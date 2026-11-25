@@ -73,6 +73,7 @@ fn main() {
         loom_ui::bind_keys(cx);
         chat::bind_keys(cx);
         agents::bind_keys(cx);
+        gallery::bind_keys(cx);
         cx.bind_keys([KeyBinding::new("ctrl-q", Quit, None)]);
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.on_window_closed(|cx, _| {
@@ -96,15 +97,18 @@ fn main() {
             options
         };
         if gallery {
-            if let Err(err) = cx.open_window(options, |window, cx| cx.new(|cx| gallery::Gallery::new(window, cx))) {
-                eprintln!("loom: no window: {err}");
-                cx.quit();
+            match cx.open_window(options, |window, cx| cx.new(|cx| gallery::Gallery::new(window, cx))) {
+                Ok(window) => devhooks::start(window.into(), cx),
+                Err(err) => {
+                    eprintln!("loom: no window: {err}");
+                    cx.quit();
+                }
             }
             return;
         }
         match cx.open_window(options, |window, cx| cx.new(|cx| agents::Agents::new(window, cx))) {
             Ok(window) => {
-                devhooks::start(window, cx);
+                devhooks::start(window.into(), cx);
                 follow_launches(window, &window_socket, folders, cx);
             }
             Err(err) => {

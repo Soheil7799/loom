@@ -3,16 +3,25 @@
 
 pub mod bidi;
 pub mod button;
+pub mod chip;
+pub mod dialog;
 pub mod focus;
 pub mod fonts;
 pub mod lines;
+pub mod menu;
+pub mod popover;
 pub mod scroll;
+pub mod split;
+pub mod toast;
+pub mod tooltip;
 pub mod text_input;
 pub mod theme;
 
 /// Binds every widget's keys (once, at start).
 pub fn bind_keys(cx: &mut gpui::App) {
     button::bind_keys(cx);
+    dialog::bind_keys(cx);
+    menu::bind_keys(cx);
     focus::bind_keys(cx);
     text_input::bind_keys(cx);
 }

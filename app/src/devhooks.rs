@@ -29,14 +29,14 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use gpui::{App, AppContext, AsyncApp, Entity, ListState, Window, WindowHandle, point, px};
+use gpui::{AnyWindowHandle, App, AppContext, AsyncApp, Entity, ListState, Window, WindowHandle, point, px};
 use loom_core::window::conn;
 
 use crate::agents::Agents;
 use crate::chat::Chat;
 
 /// Starts following `LOOM_CONTROL`, if set (debug builds only).
-pub fn start(window: WindowHandle<Agents>, cx: &mut App) {
+pub fn start(window: AnyWindowHandle, cx: &mut App) {
     if !cfg!(debug_assertions) {
         return;
     }
@@ -56,10 +56,44 @@ pub fn start(window: WindowHandle<Agents>, cx: &mut App) {
     .detach();
 }
 
-fn run(line: &str, window: WindowHandle<Agents>, cx: &mut AsyncApp) -> Result<(), String> {
+fn run(line: &str, any: AnyWindowHandle, cx: &mut AsyncApp) -> Result<(), String> {
     let (command, argument) = line.split_once(':').unwrap_or((line, ""));
     match command {
-        "quit" => window.update(cx, |_, window, _| window.remove_window()).map_err(|e| e.to_string()),
+        "quit" => cx.update_window(any, |_, window, _| window.remove_window()).map_err(|e| e.to_string()),
+        "snap" => snap(Path::new(argument)),
+        "key" => cx
+            // The window, not its root view: an action the key runs updates that view.
+            .update_window(any, |_, window, cx| {
+                for key in argument.split_whitespace() {
+                    // Keystroke::parse wants 'static text: a test command's few bytes are leaked.
+                    let key: &'static str = Box::leak(key.to_owned().into_boxed_str());
+                    let keystroke = gpui::Keystroke::parse(key).map_err(|e| format!("{key}: {e}"))?;
+                    window.dispatch_keystroke(keystroke, cx);
+                }
+                Ok(())
+            })
+            .map_err(|e| e.to_string())?,
+        "type" => cx
+            // The window, not its root view: an action the key runs updates that view.
+            .update_window(any, |_, window, cx| {
+                for c in argument.replace("\\n", "\n").chars() {
+                    let keystroke = if c == '\n' {
+                        gpui::Keystroke::parse("shift-enter").map_err(|e| e.to_string())?
+                    } else {
+                        gpui::Keystroke { modifiers: Default::default(), key: c.to_string(), key_char: Some(c.to_string()) }
+                    };
+                    window.dispatch_keystroke(keystroke, cx);
+                }
+                Ok(())
+            })
+            .map_err(|e| e.to_string())?,
+        _ => run_agents(command, argument, any.downcast::<Agents>().ok_or("not the agents window")?, cx),
+    }
+}
+
+/// The commands of the agents window.
+fn run_agents(command: &str, argument: &str, window: WindowHandle<Agents>, cx: &mut AsyncApp) -> Result<(), String> {
+    match command {
         "agent" => {
             let n: usize = argument.parse().map_err(|_| "agent:<n>")?;
             window
@@ -72,33 +106,6 @@ fn run(line: &str, window: WindowHandle<Agents>, cx: &mut AsyncApp) -> Result<()
             conn::command("loom control", "send", serde_json::json!({ "agent": agent.to_string(), "text": text }));
             Ok(())
         }
-        "snap" => snap(Path::new(argument)),
-        "key" => cx
-            // The window, not its root view: an action the key runs updates that view.
-            .update_window(window.into(), |_, window, cx| {
-                for key in argument.split_whitespace() {
-                    // Keystroke::parse wants 'static text: a test command's few bytes are leaked.
-                    let key: &'static str = Box::leak(key.to_owned().into_boxed_str());
-                    let keystroke = gpui::Keystroke::parse(key).map_err(|e| format!("{key}: {e}"))?;
-                    window.dispatch_keystroke(keystroke, cx);
-                }
-                Ok(())
-            })
-            .map_err(|e| e.to_string())?,
-        "type" => cx
-            // The window, not its root view: an action the key runs updates that view.
-            .update_window(window.into(), |_, window, cx| {
-                for c in argument.replace("\\n", "\n").chars() {
-                    let keystroke = if c == '\n' {
-                        gpui::Keystroke::parse("shift-enter").map_err(|e| e.to_string())?
-                    } else {
-                        gpui::Keystroke { modifiers: Default::default(), key: c.to_string(), key_char: Some(c.to_string()) }
-                    };
-                    window.dispatch_keystroke(keystroke, cx);
-                }
-                Ok(())
-            })
-            .map_err(|e| e.to_string())?,
         "fixture" => {
             let sources = fixture(Path::new(argument))?;
             window.update(cx, |agents, _, cx| agents.show_chat(sources, cx)).map_err(|e| e.to_string())
