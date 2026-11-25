@@ -1,0 +1,1469 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 5ddb62e..ca91596 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -1,99 +1,8 @@
+ [workspace]
+ resolver = "2"
+ members = [
+-    "crates/acp_thread",
+-    "crates/acp_tools",
+-    "crates/action_log",
+-    "crates/activity_indicator",
+-    "crates/agent",
+-    "crates/agent_servers",
+-    "crates/agent_settings",
+-    "crates/agent_skills",
+-    "crates/agent_ui",
+-    "crates/agent_ui_benchmarks",
+-    "crates/ai_onboarding",
+-    "crates/anthropic",
+-    "crates/askpass",
+-    "crates/assets",
+-    "crates/audio",
+-    "crates/auto_update",
+-    "crates/auto_update_helper",
+-    "crates/auto_update_ui",
+-    "crates/aws_http_client",
+-    "crates/bedrock",
+     "crates/bench_metrics",
+-    "crates/benchmarks",
+-    "crates/breadcrumbs",
+-    "crates/buffer_diff",
+-    "crates/call",
+-    "crates/call_hierarchy",
+-    "crates/channel",
+-    "crates/cli",
+-    "crates/client",
+-    "crates/clock",
+-    "crates/cloud_api_client",
+-    "crates/cloud_api_types",
+-    "crates/cloud_llm_client",
+-    "crates/codestral",
+-    "crates/collab",
+-    "crates/collab_ui",
+     "crates/collections",
+-    "crates/command_palette",
+-    "crates/command_palette_hooks",
+-    "crates/component",
+-    "crates/component_preview",
+-    "crates/context_server",
+-    "crates/copilot",
+-    "crates/copilot_chat",
+-    "crates/crashes",
+-    "crates/credentials_provider",
+-    "crates/dap",
+-    "crates/dap_adapters",
+-    "crates/db",
+-    "crates/debug_adapter_extension",
+-    "crates/debugger_tools",
+-    "crates/debugger_ui",
+-    "crates/deepseek",
+-    "crates/dev_container",
+-    "crates/diagnostics",
+-    "crates/docs_preprocessor",
+-    "crates/edit_prediction",
+-    "crates/edit_prediction_cli",
+-    "crates/edit_prediction_context",
+-    "crates/edit_prediction_metrics",
+-    "crates/edit_prediction_types",
+-    "crates/edit_prediction_ui",
+-    "crates/editor",
+-    "crates/editor_benchmarks",
+-    "crates/encoding_selector",
+-    "crates/env_var",
+-    "crates/etw_tracing",
+-    "crates/eval_cli",
+-    "crates/eval_utils",
+-    "crates/explorer_command_injector",
+-    "crates/extension",
+-    "crates/extension_api",
+-    "crates/extension_cli",
+-    "crates/extension_host",
+-    "crates/extension_suggest",
+-    "crates/extensions_ui",
+-    "crates/feature_flags",
+-    "crates/feature_flags_macros",
+-    "crates/feedback",
+-    "crates/file_content",
+-    "crates/file_finder",
+-    "crates/file_icons",
+-    "crates/fs",
+-    "crates/fs_benchmarks",
+-    "crates/fuzzy",
+-    "crates/fuzzy_nucleo",
+-    "crates/git",
+-    "crates/git_hosting_providers",
+-    "crates/git_ui",
+-    "crates/git_ui_core",
+-    "crates/github_releases",
+-    "crates/go_to_line",
+-    "crates/google_ai",
+     "crates/gpui",
+     "crates/gpui_apple",
+     "crates/gpui_ios",
+@@ -102,180 +11,19 @@ members = [
+     "crates/gpui_macros",
+     "crates/gpui_platform",
+     "crates/gpui_shared_string",
+-    "crates/gpui_tokio",
+     "crates/gpui_util",
+     "crates/gpui_web",
+     "crates/gpui_wgpu",
+     "crates/gpui_windows",
+-    "crates/grammars",
+-    "crates/hang_telemetry",
+-    "crates/html_to_markdown",
+     "crates/http_client",
+-    "crates/http_client_tls",
+-    "crates/http_proxy",
+-    "crates/icons",
+-    "crates/image_viewer",
+-    "crates/input_latency_ui",
+-    "crates/inspector_ui",
+-    "crates/install_cli",
+-    "crates/journal",
+-    "crates/json_schema_store",
+-    "crates/keymap_editor",
+-    "crates/language",
+-    "crates/language_core",
+-    "crates/language_detection",
+-    "crates/language_extension",
+-    "crates/language_model",
+-    "crates/language_model_core",
+-    "crates/language_model_selector",
+-    "crates/language_models",
+-    "crates/language_models_cloud",
+-    "crates/language_onboarding",
+-    "crates/language_selector",
+-    "crates/language_tools",
+-    "crates/languages",
+-    "crates/line_ending_selector",
+-    "crates/livekit_api",
+-    "crates/livekit_client",
+-    "crates/llama_cpp",
+-    "crates/lmstudio",
+-    "crates/lsp",
+-    "crates/lsp_command_selector",
+-    "crates/lsp_locations",
+-    "crates/markdown",
+-    "crates/markdown_preview",
+-    "crates/menu",
+-    "crates/mermaid_render",
+-    "crates/migrator",
+-    "crates/miniprofiler_ui",
+-    "crates/mistral",
+-    "crates/multi_buffer",
+-    "crates/net",
+-    "crates/node_runtime",
+-    "crates/notifications",
+-    "crates/oauth_callback_server",
+-    "crates/ollama",
+-    "crates/onboarding",
+-    "crates/open_ai",
+-    "crates/open_path_prompt",
+-    "crates/open_router",
+-    "crates/openai_subscribed",
+-    "crates/opencode",
+-    "crates/outline",
+-    "crates/outline_panel",
+-    "crates/path",
+-    "crates/paths",
+-    "crates/picker",
+-    "crates/picker_preview",
+-    "crates/platform_title_bar",
+-    "crates/prettier",
+-    "crates/project",
+-    "crates/project_benchmarks",
+-    "crates/project_panel",
+-    "crates/project_symbols",
+-    "crates/project_bookmarks",
+-    "crates/prompt_store",
+-    "crates/proto",
+-    "crates/proxy_handshake",
+-    "crates/recent_projects",
+     "crates/refineable",
+     "crates/refineable/derive_refineable",
+-    "crates/release_channel",
+-    "crates/remote",
+-    "crates/remote_connection",
+-    "crates/remote_server",
+-    "crates/repl",
+-    "crates/reqwest_client",
+-    "crates/rope",
+-    "crates/rpc",
+-    "crates/sandbox",
+-    "crates/sandbox_linux",
+     "crates/scheduler",
+-    "crates/schema_generator",
+-    "crates/search",
+-    "crates/session",
+-    "crates/settings",
+-    "crates/settings_content",
+-    "crates/settings_json",
+-    "crates/settings_macros",
+-    "crates/settings_profile_selector",
+-    "crates/settings_ui",
+-    "crates/shell_command_parser",
+-    "crates/sidebar",
+-    "crates/snippet",
+-    "crates/snippet_provider",
+-    "crates/snippets_ui",
+-    "crates/sqlez",
+-    "crates/sqlez_macros",
+-    "crates/streaming_diff",
+     "crates/sum_tree",
+-    "crates/svg_preview",
+-    "crates/syntax_theme",
+-    "crates/system_specs",
+-    "crates/tab_switcher",
+-    "crates/tabular_data_preview",
+-    "crates/task",
+-    "crates/tasks_ui",
+-    "crates/telemetry",
+-    "crates/telemetry_events",
+-    "crates/terminal",
+-    "crates/terminal_view",
+-    "crates/text",
+-    "crates/theme",
+-    "crates/theme_extension",
+-    "crates/theme_importer",
+-    "crates/theme_selector",
+-    "crates/theme_settings",
+-    "crates/time_format",
+-    "crates/title_bar",
+-    "crates/toolchain_selector",
+-    "crates/ui",
+-    "crates/ui_input",
+-    "crates/ui_macros",
+-    "crates/ui_prompt",
+-    "crates/util",
+-    "crates/util_macros",
+-    "crates/vim",
+-    "crates/vim_mode_setting",
+-    "crates/watch",
+-    "crates/web_search",
+-    "crates/web_search_providers",
+-    "crates/which_key",
+-    "crates/windows_resources",
+-    "crates/workspace",
+-    "crates/worktree",
+-    "crates/worktree_benchmarks",
+-    "crates/x_ai",
+-    "crates/x_ai_subscribed",
+-    "crates/zed",
+-    "crates/zed_actions",
+-    "crates/zed_credentials_provider",
+-    "crates/zed_env_vars",
+-    "crates/zeta_prompt",
+     "crates/zlog",
+-    "crates/zlog_settings",
+     "crates/ztracing",
+     "crates/ztracing_macro",
+-
+-    #
+-    # Extensions
+-    #
+-
+-    "extensions/glsl",
+-    "extensions/html",
+-    "extensions/proto",
+-    "extensions/test-extension",
+-
+-    #
+-    # Tooling
+-    #
+-
+-    "tooling/compliance",
+-    "tooling/crates_io_client",
+-    "tooling/perf",
+-    "tooling/xtask",
+ ]
+-default-members = ["crates/zed"]
+ 
+ [workspace.package]
+ publish = false
+diff --git a/crates/gpui/src/elements/text.rs b/crates/gpui/src/elements/text.rs
+index 096e304..39a6b6b 100644
+--- a/crates/gpui/src/elements/text.rs
++++ b/crates/gpui/src/elements/text.rs
+@@ -1060,11 +1060,7 @@ impl TextLayout {
+ 
+         for wrapped in self.0.borrow().as_ref().unwrap().lines.iter() {
+             let mut seen = 0;
+-            for boundary in wrapped.layout.wrap_boundaries.iter() {
+-                let index = wrapped.layout.unwrapped_layout.runs[boundary.run_ix].glyphs
+-                    [boundary.glyph_ix]
+-                    .index;
+-
++            for index in wrapped.layout.row_starts().into_iter().skip(1) {
+                 accumulator.push_str(&wrapped.text[seen..index]);
+                 accumulator.push('\n');
+                 seen = index;
+diff --git a/crates/gpui/src/text_system/line.rs b/crates/gpui/src/text_system/line.rs
+index 1b0c8e6..994ac76 100644
+--- a/crates/gpui/src/text_system/line.rs
++++ b/crates/gpui/src/text_system/line.rs
+@@ -567,18 +567,24 @@ fn paint_line(
+         );
+         let mut prev_glyph_position = Point::default();
+         let mut max_glyph_size = size(px(0.), px(0.));
+-        let mut first_glyph_x = origin.x;
+         for (run_ix, run) in layout.runs.iter().enumerate() {
+             max_glyph_size = text_system.bounding_box(run.font_id, layout.font_size).size;
+ 
+             for (glyph_ix, glyph) in run.glyphs.iter().enumerate() {
+                 glyph_origin.x += glyph.position.x - prev_glyph_position.x;
+-                if glyph_ix == 0 && run_ix == 0 {
+-                    first_glyph_x = glyph_origin.x;
+-                }
+-
+                 if wraps.peek() == Some(&&WrapBoundary { run_ix, glyph_ix }) {
+                     wraps.next();
++                    // Where the next line starts under the current alignment; a
++                    // decoration that continues onto it must resume there, not
++                    // at the line box's left edge.
++                    let next_line_x = aligned_origin_x(
++                        origin,
++                        align_width.unwrap_or(layout.width),
++                        glyph.position.x,
++                        &align,
++                        layout,
++                        wraps.peek(),
++                    );
+                     if let Some((underline_origin, underline_style, underline_range)) =
+                         current_underline.as_mut()
+                     {
+@@ -593,7 +599,7 @@ fn paint_line(
+                             window,
+                         );
+                         if glyph.index < run_end {
+-                            underline_origin.x = origin.x;
++                            underline_origin.x = next_line_x;
+                             underline_origin.y += line_height;
+                         } else {
+                             current_underline = None;
+@@ -611,21 +617,14 @@ fn paint_line(
+                             strikethrough_style,
+                         );
+                         if glyph.index < run_end {
+-                            strikethrough_origin.x = origin.x;
++                            strikethrough_origin.x = next_line_x;
+                             strikethrough_origin.y += line_height;
+                         } else {
+                             current_strikethrough = None;
+                         }
+                     }
+ 
+-                    glyph_origin.x = aligned_origin_x(
+-                        origin,
+-                        align_width.unwrap_or(layout.width),
+-                        glyph.position.x,
+-                        &align,
+-                        layout,
+-                        wraps.peek(),
+-                    );
++                    glyph_origin.x = next_line_x;
+                     glyph_origin.y += line_height;
+                 }
+                 prev_glyph_position = glyph.position;
+@@ -750,12 +749,24 @@ fn paint_line(
+             }
+         }
+ 
+-        let mut last_line_end_x = first_glyph_x + layout.width;
+-        if let Some(boundary) = wrap_boundaries.last() {
+-            let run = &layout.runs[boundary.run_ix];
+-            let glyph = &run.glyphs[boundary.glyph_ix];
+-            last_line_end_x -= glyph.position.x;
+-        }
++        // The last line starts where its alignment puts it, which is the
++        // first line's start only for left-aligned text.
++        let last_line_start = wrap_boundaries
++            .last()
++            .map(|boundary| {
++                layout.runs[boundary.run_ix].glyphs[boundary.glyph_ix]
++                    .position
++                    .x
++            })
++            .unwrap_or_default();
++        let last_line_end_x = aligned_origin_x(
++            origin,
++            align_width.unwrap_or(layout.width),
++            last_line_start,
++            &align,
++            layout,
++            None,
++        ) + (layout.width - last_line_start);
+ 
+         if let Some((mut underline_start, underline_style, underline_range)) =
+             current_underline.take()
+@@ -1314,6 +1325,159 @@ mod tests {
+         });
+     }
+ 
++    #[gpui::test]
++    fn test_wrapped_decorations_follow_text_align(cx: &mut TestAppContext) {
++        test_underline_handler_at_scales(cx, |window, cx| {
++            let underline_style = UnderlineStyle {
++                thickness: px(1.),
++                color: Some(black()),
++                wavy: false,
++            };
++            let strikethrough_style = StrikethroughStyle {
++                thickness: px(1.),
++                color: Some(black()),
++            };
++            let plain = DecorationRun {
++                len: 4,
++                color: black(),
++                background_color: None,
++                underline: None,
++                strikethrough: None,
++            };
++            // Integral coordinates land on device pixels at every tested scale, so
++            // underline and strikethrough primitives snap identically and their
++            // x-geometry can be compared directly.
++            let origin = point(px(40.), px(10.));
++            let line_height = px(20.);
++            let align_width = px(48.);
++            // "abcdef" at an 8px advance wraps after "abcd" into a 32px line above a
++            // 16px line. Aligned within 48px, the two lines start at different x for
++            // everything but `TextAlign::Left`.
++            let wrap = |line: ShapedLine| WrappedLine {
++                layout: Arc::new(WrappedLineLayout {
++                    unwrapped_layout: line.layout,
++                    wrap_boundaries: SmallVec::from_buf([WrapBoundary {
++                        run_ix: 0,
++                        glyph_ix: 4,
++                    }]),
++                    wrap_width: Some(align_width),
++                }),
++                text: line.text,
++                decoration_runs: line.decoration_runs.into_vec(),
++            };
++            // Either the decoration spans the wrap, or it sits entirely on the last line.
++            let decorations =
++                |spans_wrap: bool,
++                 underline: Option<UnderlineStyle>,
++                 strikethrough: Option<StrikethroughStyle>| {
++                    let decorated = DecorationRun {
++                        len: if spans_wrap { 6 } else { 2 },
++                        underline,
++                        strikethrough,
++                        ..plain.clone()
++                    };
++                    if spans_wrap {
++                        vec![decorated]
++                    } else {
++                        vec![plain.clone(), decorated]
++                    }
++                };
++
++            for (align, first_line_start, last_line_start) in [
++                (TextAlign::Left, 0., 0.),
++                (TextAlign::Center, 8., 16.),
++                (TextAlign::Right, 16., 32.),
++            ] {
++                let first_line_start = origin.x + px(first_line_start);
++                let last_line_start = origin.x + px(last_line_start);
++                for spans_wrap in [true, false] {
++                    let line = underline_test_line(
++                        "abcdef",
++                        &decorations(spans_wrap, Some(underline_style), None),
++                        false,
++                        window,
++                    );
++                    let y = origin.y + underline_y_offset(line_height, line.ascent, line.descent);
++                    let wrapped = wrap(line);
++                    let expected = if spans_wrap {
++                        vec![
++                            (0..6, point(first_line_start, y), px(32.), underline_style),
++                            (
++                                0..6,
++                                point(last_line_start, y + line_height),
++                                px(16.),
++                                underline_style,
++                            ),
++                        ]
++                    } else {
++                        vec![(
++                            4..6,
++                            point(last_line_start, y + line_height),
++                            px(16.),
++                            underline_style,
++                        )]
++                    };
++
++                    window.next_frame.scene.clear();
++                    wrapped
++                        .paint(origin, line_height, align, None, window, cx)
++                        .unwrap();
++                    let underlines = window.next_frame.scene.underlines.clone();
++
++                    window.next_frame.scene.clear();
++                    let mut strokes = Vec::new();
++                    paint_line(
++                        origin,
++                        &wrapped.unwrapped_layout,
++                        line_height,
++                        align,
++                        Some(align_width),
++                        &wrapped.decoration_runs,
++                        &wrapped.wrap_boundaries,
++                        window,
++                        cx,
++                        &mut |range, origin, width, style, window| {
++                            strokes.push((range, origin, width, *style));
++                            window.paint_underline(origin, width, style);
++                        },
++                    )
++                    .unwrap();
++                    assert_eq!(strokes, expected, "{align:?} spans_wrap={spans_wrap}");
++                    assert_underline_primitives_eq(
++                        &window.next_frame.scene.underlines,
++                        &underlines,
++                    );
++
++                    // Strikethroughs are painted as `Underline` primitives from the same
++                    // x-geometry, so they must land on the same columns.
++                    let line = underline_test_line(
++                        "abcdef",
++                        &decorations(spans_wrap, None, Some(strikethrough_style)),
++                        false,
++                        window,
++                    );
++                    let wrapped = wrap(line);
++                    window.next_frame.scene.clear();
++                    wrapped
++                        .paint(origin, line_height, align, None, window, cx)
++                        .unwrap();
++                    let strikethroughs = &window.next_frame.scene.underlines;
++                    assert_eq!(strikethroughs.len(), underlines.len());
++                    for (strikethrough, underline) in strikethroughs.iter().zip(&underlines) {
++                        assert_eq!(
++                            (
++                                strikethrough.bounds.origin.x,
++                                strikethrough.bounds.size.width
++                            ),
++                            (underline.bounds.origin.x, underline.bounds.size.width),
++                            "{align:?} spans_wrap={spans_wrap}"
++                        );
++                    }
++                }
++            }
++        });
++    }
++
+     #[test]
+     fn test_split_at_invariants() {
+         // Split "abcdef" at every possible byte index and verify structural invariants.
+diff --git a/crates/gpui/src/text_system/line_layout.rs b/crates/gpui/src/text_system/line_layout.rs
+index 1b9ccc4..58d34c9 100644
+--- a/crates/gpui/src/text_system/line_layout.rs
++++ b/crates/gpui/src/text_system/line_layout.rs
+@@ -1,6 +1,5 @@
+ use crate::{FontId, GlyphId, Pixels, PlatformTextSystem, Point, SharedString, Size, point, px};
+-use collections::{FxHashMap, FxHashSet};
+-use itertools::Itertools;
++use collections::FxHashMap;
+ use smallvec::SmallVec;
+ use std::{
+     borrow::Borrow,
+@@ -191,111 +190,161 @@ impl LineLayout {
+         (left, right)
+     }
+ 
+-    fn compute_wrap_boundaries(
++    /// This line wrapped to `wrap_width`: laid out again with its rows end to
++    /// end, and where each row after the first begins. `None` when it fits.
++    ///
++    /// Rows are broken in the order the text is read, and each keeps the left
++    /// to right order its glyphs have in the whole line, packed together. That
++    /// is the order the row would be given on its own: the Unicode
++    /// bidirectional algorithm orders a line by reversing contiguous runs of it
++    /// (UAX #9, L2), and a contiguous part of a line keeps the order the whole
++    /// gave it. Broken in the order the glyphs are drawn, a right-to-left
++    /// paragraph began with its last words.
++    fn wrap(
+         &self,
+         text: &str,
+         wrap_width: Pixels,
+         max_lines: Option<usize>,
+         scratch: &mut WrapScratch,
+-    ) -> SmallVec<[WrapBoundary; 1]> {
+-        let mut boundaries = SmallVec::new();
+-        let mut current_segment: Option<Range<usize>> = None;
+-        let mut last_candidate_ix = None;
+-        let mut last_candidate_x = px(0.);
+-        let mut last_boundary = WrapBoundary {
+-            run_ix: 0,
+-            glyph_ix: 0,
+-        };
+-        let mut last_boundary_x = px(0.);
+-        // Shaping can combine characters across a line break opportunity, so we ignore those
+-        // break opportunities that would separate them.
++    ) -> Option<(LineLayout, SmallVec<[WrapBoundary; 1]>)> {
+         let WrapScratch {
+-            glyph_indices,
++            drawn,
++            clusters,
+             break_indices,
+         } = scratch;
+-        glyph_indices.clear();
+-        glyph_indices.extend(
+-            self.runs
++
++        // Every glyph left to right, with how far it moves the pen.
++        drawn.clear();
++        drawn.extend(self.runs.iter().enumerate().flat_map(|(run_ix, run)| {
++            run.glyphs
+                 .iter()
+-                .flat_map(|run| run.glyphs.iter().map(|glyph| glyph.index)),
+-        );
+-        break_indices.clear();
+-        break_indices
+-            .extend(LineWrapper::break_indices(text).filter(|index| glyph_indices.contains(index)));
+-        let mut glyphs = self
+-            .runs
+-            .iter()
+-            .enumerate()
+-            .flat_map(move |(run_ix, run)| {
+-                run.glyphs.iter().enumerate().map(move |(glyph_ix, glyph)| {
+-                    (
+-                        WrapBoundary { run_ix, glyph_ix },
+-                        glyph.index,
+-                        glyph.position.x,
+-                    )
++                .enumerate()
++                .map(move |(glyph_ix, glyph)| DrawnGlyph {
++                    run_ix,
++                    glyph_ix,
++                    index: glyph.index,
++                    x: glyph.position.x,
++                    advance: Pixels::ZERO,
+                 })
+-            })
+-            .dedup_by(|(_, previous_index, ..), (_, index, ..)| previous_index == index)
+-            .peekable();
++        }));
++        drawn.sort_by_key(|glyph| glyph.x);
++        for ix in 0..drawn.len() {
++            let next_x = drawn.get(ix + 1).map_or(self.width, |next| next.x);
++            drawn[ix].advance = next_x - drawn[ix].x;
++        }
+ 
+-        while let Some((boundary, index, x)) = glyphs.next() {
+-            let byte = text.as_bytes()[index];
+-            if byte == b'\n' {
++        // The width of each cluster, in the order the text is read. Shaping can
++        // combine characters across a break opportunity, so only a cluster's
++        // start is a place to break.
++        clusters.clear();
++        clusters.extend(drawn.iter().map(|glyph| (glyph.index, glyph.advance)));
++        clusters.sort_by_key(|(index, _)| *index);
++        clusters.dedup_by(|(index, advance), (previous_index, previous_advance)| {
++            let same = index == previous_index;
++            if same {
++                *previous_advance += *advance;
++            }
++            same
++        });
++        break_indices.clear();
++        break_indices.extend(LineWrapper::break_indices(text).filter(|index| {
++            clusters
++                .binary_search_by_key(index, |(start, _)| *start)
++                .is_ok()
++        }));
++
++        let mut row_starts = SmallVec::<[usize; 1]>::new();
++        let mut row_start_x = px(0.);
++        let mut candidate = None;
++        let mut x = px(0.);
++        for &(index, advance) in clusters.iter() {
++            let row_start = row_starts.last().copied().unwrap_or(0);
++            x += advance;
++            if text.as_bytes()[index] == b'\n' {
+                 continue;
+             }
++            if index > row_start && break_indices.binary_search(&index).is_ok() {
++                candidate = Some((index, x - advance));
++            }
++            if x - row_start_x > wrap_width && index > row_start {
++                // When used line_clamp, we should limit the number of lines.
++                if max_lines.is_some_and(|max_lines| row_starts.len() + 1 >= max_lines) {
++                    break;
++                }
++                let (start, start_x) = candidate.take().unwrap_or((index, x - advance));
++                row_starts.push(start);
++                row_start_x = start_x;
++            }
++        }
++        if row_starts.is_empty() {
++            return None;
++        }
+ 
+-            if byte != b' '
+-                && current_segment
+-                    .as_ref()
+-                    .is_none_or(|segment| !segment.contains(&index))
++        let mut wrapped = LineLayout {
++            font_size: self.font_size,
++            width: self.width,
++            ascent: self.ascent,
++            descent: self.descent,
++            runs: Vec::new(),
++            len: self.len,
++        };
++        let mut boundaries = SmallVec::new();
++        let mut x = px(0.);
++        let mut row_start = 0;
++        for row_end in row_starts.iter().copied().chain([self.len]) {
++            let mut row_glyphs = drawn
++                .iter()
++                .filter(|glyph| (row_start..row_end).contains(&glyph.index))
++                .peekable();
++            if let Some(first) = row_glyphs.peek()
++                && row_start > 0
+             {
+-                // Detect transitions between line-break segments rather than matching glyph
+-                // indices directly, to accommodate RTL text. Workaround for the lack of complete
+-                // UAX #9 support.
+-                let segment = break_indices.partition_point(|break_index| *break_index <= index);
+-                if current_segment.is_some() {
+-                    last_candidate_ix = Some(boundary);
+-                    last_candidate_x = x;
++                let font_id = self.runs[first.run_ix].font_id;
++                if wrapped.runs.last().is_none_or(|run| run.font_id != font_id) {
++                    wrapped.runs.push(ShapedRun {
++                        font_id,
++                        glyphs: Vec::new(),
++                    });
+                 }
+-                let start = segment
+-                    .checked_sub(1)
+-                    .and_then(|previous| break_indices.get(previous))
+-                    .copied()
+-                    .unwrap_or(0);
+-                let end = break_indices.get(segment).copied().unwrap_or(text.len());
+-                current_segment = Some(start..end);
++                let run_ix = wrapped.runs.len() - 1;
++                boundaries.push(WrapBoundary {
++                    run_ix,
++                    glyph_ix: wrapped.runs[run_ix].glyphs.len(),
++                });
+             }
+-
+-            let next_x = glyphs.peek().map_or(self.width, |(_, _, x)| *x);
+-            let width = next_x - last_boundary_x;
+-
+-            if width > wrap_width && boundary > last_boundary {
+-                // When used line_clamp, we should limit the number of lines.
+-                if let Some(max_lines) = max_lines
+-                    && boundaries.len() >= max_lines.saturating_sub(1)
++            for drawn_glyph in row_glyphs {
++                let run = &self.runs[drawn_glyph.run_ix];
++                let glyph = &run.glyphs[drawn_glyph.glyph_ix];
++                if wrapped
++                    .runs
++                    .last()
++                    .is_none_or(|last| last.font_id != run.font_id)
+                 {
+-                    break;
++                    wrapped.runs.push(ShapedRun {
++                        font_id: run.font_id,
++                        glyphs: Vec::new(),
++                    });
+                 }
+-
+-                if let Some(last_candidate_ix) = last_candidate_ix.take() {
+-                    last_boundary = last_candidate_ix;
+-                    last_boundary_x = last_candidate_x;
+-                } else {
+-                    last_boundary = boundary;
+-                    last_boundary_x = x;
++                if let Some(last) = wrapped.runs.last_mut() {
++                    last.glyphs.push(ShapedGlyph {
++                        position: point(x, glyph.position.y),
++                        ..glyph.clone()
++                    });
+                 }
+-                boundaries.push(last_boundary);
++                x += drawn_glyph.advance;
+             }
++            row_start = row_end;
+         }
+ 
+-        boundaries
++        Some((wrapped, boundaries))
+     }
+ }
+ 
+ /// A line of text that has been wrapped to fit a given width
+ #[derive(Default, Debug)]
+ pub struct WrappedLineLayout {
+-    /// The line layout, pre-wrapping.
++    /// The line laid out as one: its rows end to end when it was wrapped, each
++    /// as it is drawn.
+     pub unwrapped_layout: Arc<LineLayout>,
+ 
+     /// The boundaries at which the line was wrapped
+@@ -351,6 +400,46 @@ impl WrappedLineLayout {
+         &self.wrap_boundaries
+     }
+ 
++    /// The byte offset at which each row starts, in order: a row holds the
++    /// text up to where the next one starts.
++    ///
++    /// Not the index of a row's boundary glyph, which is the first drawn: in a
++    /// right-to-left row that is its last character.
++    pub fn row_starts(&self) -> SmallVec<[usize; 2]> {
++        let mut starts = SmallVec::from_buf_and_len([0; 2], 1);
++        let mut wraps = self.wrap_boundaries.iter().peekable();
++        for (run_ix, run) in self.unwrapped_layout.runs.iter().enumerate() {
++            for (glyph_ix, glyph) in run.glyphs.iter().enumerate() {
++                if wraps
++                    .next_if_eq(&&WrapBoundary { run_ix, glyph_ix })
++                    .is_some()
++                {
++                    starts.push(glyph.index);
++                } else if starts.len() > 1
++                    && let Some(start) = starts.last_mut()
++                {
++                    *start = (*start).min(glyph.index);
++                }
++            }
++        }
++        starts
++    }
++
++    /// Where each row starts and ends on the unwrapped layout's x axis.
++    fn row_extents(&self) -> impl Iterator<Item = (Pixels, Pixels)> + '_ {
++        let edges = self
++            .wrap_boundaries
++            .iter()
++            .map(|boundary| {
++                self.unwrapped_layout.runs[boundary.run_ix].glyphs[boundary.glyph_ix]
++                    .position
++                    .x
++            })
++            .collect::<SmallVec<[Pixels; 2]>>();
++        let lefts = [Pixels::ZERO].into_iter().chain(edges.clone());
++        lefts.zip(edges.into_iter().chain([self.unwrapped_layout.width]))
++    }
++
+     /// The font size of this layout
+     pub fn font_size(&self) -> Pixels {
+         self.unwrapped_layout.font_size
+@@ -391,82 +480,40 @@ impl WrappedLineLayout {
+         line_height: Pixels,
+         closest: bool,
+     ) -> Result<usize, usize> {
+-        let wrapped_line_ix = (position.y / line_height) as usize;
+-
+-        let wrapped_line_start_index;
+-        let wrapped_line_start_x;
+-        if wrapped_line_ix > 0 {
+-            let Some(line_start_boundary) = self.wrap_boundaries.get(wrapped_line_ix - 1) else {
+-                return Err(0);
+-            };
+-            let run = &self.unwrapped_layout.runs[line_start_boundary.run_ix];
+-            let glyph = &run.glyphs[line_start_boundary.glyph_ix];
+-            wrapped_line_start_index = glyph.index;
+-            wrapped_line_start_x = glyph.position.x;
+-        } else {
+-            wrapped_line_start_index = 0;
+-            wrapped_line_start_x = Pixels::ZERO;
++        let row = (position.y / line_height) as usize;
++        let starts = self.row_starts();
++        let (Some(&start), Some((left, right))) = (starts.get(row), self.row_extents().nth(row))
++        else {
++            return Err(0);
+         };
+-
+-        let wrapped_line_end_index;
+-        let wrapped_line_end_x;
+-        if wrapped_line_ix < self.wrap_boundaries.len() {
+-            let next_wrap_boundary_ix = wrapped_line_ix;
+-            let next_wrap_boundary = self.wrap_boundaries[next_wrap_boundary_ix];
+-            let run = &self.unwrapped_layout.runs[next_wrap_boundary.run_ix];
+-            let glyph = &run.glyphs[next_wrap_boundary.glyph_ix];
+-            wrapped_line_end_index = glyph.index;
+-            wrapped_line_end_x = glyph.position.x;
++        let end = starts.get(row + 1).copied().unwrap_or(self.len());
++
++        let x = position.x + left;
++        if x < left {
++            Err(start)
++        } else if x >= right {
++            Err(end)
++        } else if closest {
++            Ok(self.unwrapped_layout.closest_index_for_x(x))
+         } else {
+-            wrapped_line_end_index = self.unwrapped_layout.len;
+-            wrapped_line_end_x = self.unwrapped_layout.width;
+-        };
+-
+-        let mut position_in_unwrapped_line = position;
+-        position_in_unwrapped_line.x += wrapped_line_start_x;
+-        if position_in_unwrapped_line.x < wrapped_line_start_x {
+-            Err(wrapped_line_start_index)
+-        } else if position_in_unwrapped_line.x >= wrapped_line_end_x {
+-            Err(wrapped_line_end_index)
+-        } else {
+-            if closest {
+-                Ok(self
+-                    .unwrapped_layout
+-                    .closest_index_for_x(position_in_unwrapped_line.x))
+-            } else {
+-                // The shaper can place a trailing zero-width wrap boundary glyph slightly past
+-                // the line's width, so the row can extend past where `index_for_x` has glyphs.
+-                self.unwrapped_layout
+-                    .index_for_x(position_in_unwrapped_line.x)
+-                    .ok_or(wrapped_line_end_index)
+-            }
++            // The shaper can place a trailing zero-width wrap boundary glyph slightly past
++            // the line's width, so the row can extend past where `index_for_x` has glyphs.
++            self.unwrapped_layout.index_for_x(x).ok_or(end)
+         }
+     }
+ 
+     /// Returns the pixel position for the given byte index.
+     pub fn position_for_index(&self, index: usize, line_height: Pixels) -> Option<Point<Pixels>> {
+-        let mut line_start_ix = 0;
+-        let line_end_indices = self
+-            .wrap_boundaries
+-            .iter()
+-            .map(|wrap_boundary| {
+-                let run = &self.unwrapped_layout.runs[wrap_boundary.run_ix];
+-                let glyph = &run.glyphs[wrap_boundary.glyph_ix];
+-                glyph.index
+-            })
+-            .chain([self.len()])
+-            .enumerate();
+-        for (ix, line_end_ix) in line_end_indices {
+-            let line_y = ix as f32 * line_height;
+-            if index < line_start_ix {
++        let starts = self.row_starts();
++        let ends = starts.iter().skip(1).copied().chain([self.len()]);
++        for (row, ((&start, end), (left, _))) in
++            starts.iter().zip(ends).zip(self.row_extents()).enumerate()
++        {
++            if index < start {
+                 break;
+-            } else if index > line_end_ix {
+-                line_start_ix = line_end_ix;
+-                continue;
+-            } else {
+-                let line_start_x = self.unwrapped_layout.x_for_index(line_start_ix);
+-                let x = self.unwrapped_layout.x_for_index(index) - line_start_x;
+-                return Some(point(x, line_y));
++            } else if index <= end {
++                let x = self.unwrapped_layout.x_for_index(index) - left;
++                return Some(point(x, row as f32 * line_height));
+             }
+         }
+ 
+@@ -499,10 +546,22 @@ pub(crate) struct LineLayoutCache {
+ 
+ #[derive(Default)]
+ struct WrapScratch {
+-    glyph_indices: FxHashSet<usize>,
++    drawn: Vec<DrawnGlyph>,
++    clusters: Vec<(usize, Pixels)>,
+     break_indices: Vec<usize>,
+ }
+ 
++/// A glyph of a line, found by where it is in the line's runs.
++struct DrawnGlyph {
++    run_ix: usize,
++    glyph_ix: usize,
++    /// Where its cluster starts in the text.
++    index: usize,
++    x: Pixels,
++    /// How far it moves the pen: to the next glyph drawn, or the line's end.
++    advance: Pixels,
++}
++
+ #[derive(Default)]
+ struct LineLayoutCacheState {
+     previous_frame: FrameCache,
+@@ -657,20 +716,25 @@ impl LineLayoutCache {
+             drop(state);
+             let text = SharedString::from(text);
+             let unwrapped_layout = self.layout_line::<&SharedString>(&text, font_size, runs, None);
+-            let wrap_boundaries = if let Some(wrap_width) = wrap_width {
+-                unwrapped_layout.compute_wrap_boundaries(
++            let wrapped = wrap_width.and_then(|wrap_width| {
++                unwrapped_layout.wrap(
+                     text.as_ref(),
+                     wrap_width,
+                     max_lines,
+                     &mut self.wrap_scratch.borrow_mut(),
+                 )
+-            } else {
+-                SmallVec::new()
+-            };
+-            let layout = Arc::new(WrappedLineLayout {
+-                unwrapped_layout,
+-                wrap_boundaries,
+-                wrap_width,
++            });
++            let layout = Arc::new(match wrapped {
++                Some((wrapped_layout, wrap_boundaries)) => WrappedLineLayout {
++                    unwrapped_layout: Arc::new(wrapped_layout),
++                    wrap_boundaries,
++                    wrap_width,
++                },
++                None => WrappedLineLayout {
++                    unwrapped_layout,
++                    wrap_boundaries: SmallVec::new(),
++                    wrap_width,
++                },
+             });
+             let key = Arc::new(CacheKey {
+                 text,
+@@ -782,21 +846,26 @@ fn apply_force_width_to_layout(layout: &mut LineLayout, force_width: Pixels) {
+     let mut last_base_shaped_x = px(f32::NEG_INFINITY);
+     let mut last_base_actual_x = px(0.);
+ 
+-    for run in layout.runs.iter_mut() {
+-        for glyph in run.glyphs.iter_mut() {
+-            let shaped_x = glyph.position.x;
++    let mut glyphs_in_visual_order: Vec<&mut ShapedGlyph> = layout
++        .runs
++        .iter_mut()
++        .flat_map(|run| run.glyphs.iter_mut())
++        .collect();
++    glyphs_in_visual_order.sort_by_key(|glyph| glyph.position.x);
+ 
+-            if shaped_x > last_base_shaped_x + force_width * 0.5 {
+-                let forced_x = glyph_pos * force_width;
+-                if (shaped_x - forced_x).abs() > px(1.) {
+-                    glyph.position.x = forced_x;
+-                }
+-                last_base_shaped_x = shaped_x;
+-                last_base_actual_x = glyph.position.x;
+-                glyph_pos += 1;
+-            } else {
+-                glyph.position.x = last_base_actual_x + (shaped_x - last_base_shaped_x);
++    for glyph in glyphs_in_visual_order {
++        let shaped_x = glyph.position.x;
++
++        if shaped_x > last_base_shaped_x + force_width * 0.5 {
++            let forced_x = glyph_pos * force_width;
++            if (shaped_x - forced_x).abs() > px(1.) {
++                glyph.position.x = forced_x;
+             }
++            last_base_shaped_x = shaped_x;
++            last_base_actual_x = glyph.position.x;
++            glyph_pos += 1;
++        } else {
++            glyph.position.x = last_base_actual_x + (shaped_x - last_base_shaped_x);
+         }
+     }
+ }
+@@ -965,6 +1034,57 @@ mod tests {
+             .collect()
+     }
+ 
++    /// Wraps `layout` and returns, row by row, the byte index of each glyph
++    /// left to right with its x within the row.
++    fn wrapped_rows(layout: &LineLayout, text: &str, wrap_width: f32) -> Vec<Vec<(usize, f32)>> {
++        let Some((wrapped, boundaries)) =
++            layout.wrap(text, px(wrap_width), None, &mut WrapScratch::default())
++        else {
++            return vec![
++                layout
++                    .runs
++                    .iter()
++                    .flat_map(|run| &run.glyphs)
++                    .map(|glyph| (glyph.index, f32::from(glyph.position.x)))
++                    .collect(),
++            ];
++        };
++        let mut rows = vec![Vec::new()];
++        let mut row_x = 0.;
++        let mut wraps = boundaries.iter().peekable();
++        for (run_ix, run) in wrapped.runs.iter().enumerate() {
++            for (glyph_ix, glyph) in run.glyphs.iter().enumerate() {
++                let x = f32::from(glyph.position.x);
++                if wraps
++                    .next_if_eq(&&WrapBoundary { run_ix, glyph_ix })
++                    .is_some()
++                {
++                    rows.push(Vec::new());
++                    row_x = x;
++                }
++                if let Some(row) = rows.last_mut() {
++                    row.push((glyph.index, x - row_x));
++                }
++            }
++        }
++        rows
++    }
++
++    /// A layout of `text` with one 10 px glyph per entry of `drawn`, the byte
++    /// index each glyph is of, left to right.
++    fn drawn_layout(text: &str, drawn: &[usize]) -> LineLayout {
++        let mut layout = make_layout(
++            drawn
++                .iter()
++                .enumerate()
++                .map(|(position, index)| glyph_at(position as f32 * 10., *index))
++                .collect(),
++        );
++        layout.width = px(drawn.len() as f32 * 10.);
++        layout.len = text.len();
++        layout
++    }
++
+     #[test]
+     fn test_wrap_preserves_shaped_clusters() {
+         let mut layout = make_layout(vec![
+@@ -976,13 +1096,8 @@ mod tests {
+         layout.width = px(20.);
+         layout.len = "你好".len();
+         assert_eq!(
+-            layout
+-                .compute_wrap_boundaries("你好", px(15.), None, &mut WrapScratch::default())
+-                .as_slice(),
+-            &[WrapBoundary {
+-                run_ix: 0,
+-                glyph_ix: 2
+-            }],
++            wrapped_rows(&layout, "你好", 15.),
++            [vec![(0, 0.), (0, 5.)], vec![(3, 0.), (3, 5.)]],
+         );
+ 
+         let mut layout = make_layout(vec![glyph_at(0., 0), glyph_at(10., 0)]);
+@@ -990,38 +1105,52 @@ mod tests {
+         layout.len = 1;
+         assert!(
+             layout
+-                .compute_wrap_boundaries("a", px(10.), None, &mut WrapScratch::default())
+-                .is_empty()
++                .wrap("a", px(10.), None, &mut WrapScratch::default())
++                .is_none()
+         );
+     }
+ 
+     #[test]
+-    fn test_wrap_right_to_left_text() {
+-        for (text, indices, expected_boundaries) in [
+-            ("אבג דהו", vec![11, 9, 7, 6, 4, 2, 0], vec![4]),
+-            ("a אבג b", vec![0, 1, 6, 4, 2, 8, 9], vec![2, 6]),
+-        ] {
+-            let mut layout = make_layout(
+-                indices
+-                    .iter()
+-                    .enumerate()
+-                    .map(|(position, index)| glyph_at(position as f32 * 10., *index))
+-                    .collect(),
+-            );
+-            layout.width = px(indices.len() as f32 * 10.);
+-            layout.len = text.len();
+-            assert_eq!(
+-                layout.compute_wrap_boundaries(text, px(40.), None, &mut WrapScratch::default()),
+-                expected_boundaries
+-                    .into_iter()
+-                    .map(|glyph_ix| WrapBoundary {
+-                        run_ix: 0,
+-                        glyph_ix
+-                    })
+-                    .collect::<SmallVec<[WrapBoundary; 1]>>(),
+-                "{text:?}",
+-            );
+-        }
++    fn a_right_to_left_paragraph_wraps_from_its_first_word() {
++        // Drawn right to left: the first word, אבג, at the right.
++        let text = "אבג דהו";
++        let layout = drawn_layout(text, &[11, 9, 7, 6, 4, 2, 0]);
++        assert_eq!(
++            wrapped_rows(&layout, text, 40.),
++            [
++                vec![(6, 0.), (4, 10.), (2, 20.), (0, 30.)],
++                vec![(11, 0.), (9, 10.), (7, 20.)],
++            ],
++        );
++    }
++
++    #[test]
++    fn a_row_of_a_right_to_left_paragraph_keeps_its_latin_word_at_the_right() {
++        // "אב ab גד": drawn as גד ab אב, the paragraph read from the right.
++        let text = "אב ab גד";
++        let layout = drawn_layout(text, &[10, 8, 7, 5, 6, 4, 2, 0]);
++        assert_eq!(
++            wrapped_rows(&layout, text, 50.),
++            [
++                vec![(4, 0.), (2, 10.), (0, 20.)],
++                vec![(10, 0.), (8, 10.), (7, 20.), (5, 30.), (6, 40.)],
++            ],
++            "the second row starts with ab, which stays right of גד",
++        );
++    }
++
++    #[test]
++    fn a_left_to_right_paragraph_with_a_right_to_left_word_wraps_in_reading_order() {
++        let text = "a אבג b";
++        let layout = drawn_layout(text, &[0, 1, 6, 4, 2, 8, 9]);
++        assert_eq!(
++            wrapped_rows(&layout, text, 40.),
++            [
++                vec![(0, 0.), (1, 10.)],
++                vec![(6, 0.), (4, 10.), (2, 20.), (8, 30.)],
++                vec![(9, 0.)],
++            ],
++        );
+     }
+ 
+     #[test]
+@@ -1036,13 +1165,11 @@ mod tests {
+         layout.width = px(80.);
+         layout.len = text.len();
+         assert_eq!(
+-            layout
+-                .compute_wrap_boundaries(text, px(60.), None, &mut WrapScratch::default())
+-                .as_slice(),
+-            &[WrapBoundary {
+-                run_ix: 0,
+-                glyph_ix: 2
+-            }],
++            wrapped_rows(&layout, text, 60.),
++            [
++                vec![(0, 0.), (1, 10.)],
++                vec![(2, 0.), (5, 30.), (6, 40.), (7, 50.)],
++            ],
+         );
+     }
+ 
+@@ -1116,6 +1243,22 @@ mod tests {
+         assert_eq!(positions, vec![0.5, 8., 16.]);
+     }
+ 
++    #[test]
++    fn test_force_width_right_to_left_glyphs_stay_in_their_cells() {
++        let cell_width = px(8.);
++        let mut layout = make_layout(vec![
++            glyph_at(20., 0),
++            glyph_at(20., 0),
++            glyph_at(10., 4),
++            glyph_at(0., 6),
++        ]);
++
++        apply_force_width_to_layout(&mut layout, cell_width);
++
++        let positions = glyph_x_positions(&layout);
++        assert_eq!(positions, vec![16., 16., 8., 0.]);
++    }
++
+     #[test]
+     fn test_force_width_combining_mark_after_within_tolerance_base() {
+         let cell_width = px(8.);
+diff --git a/crates/gpui_linux/src/linux/platform.rs b/crates/gpui_linux/src/linux/platform.rs
+index ed77695..af1f4a0 100644
+--- a/crates/gpui_linux/src/linux/platform.rs
++++ b/crates/gpui_linux/src/linux/platform.rs
+@@ -1689,7 +1689,7 @@ pub(super) fn compositor_gpu_hint_from_dev_t(dev: u64) -> Option<gpui_wgpu::Comp
+ 
+     fn read_sysfs_hex_id(path: &str) -> Option<u32> {
+         let content = std::fs::read_to_string(path).ok()?;
+-        let trimmed = content.trim().trim_prefix("0x");
++        let trimmed = { let t = content.trim(); t.strip_prefix("0x").unwrap_or(t) }; // loom: trim_prefix needs Rust 1.100
+         u32::from_str_radix(trimmed, 16).ok()
+     }
+ 
+diff --git a/crates/gpui_macros/src/derive_inspector_reflection.rs b/crates/gpui_macros/src/derive_inspector_reflection.rs
+index bd1b09a..82bdf6e 100644
+--- a/crates/gpui_macros/src/derive_inspector_reflection.rs
++++ b/crates/gpui_macros/src/derive_inspector_reflection.rs
+@@ -166,7 +166,7 @@ fn extract_doc_comment(attrs: &[Attribute]) -> Option<String> {
+             && let Lit::Str(lit_str) = &expr_lit.lit
+         {
+             let line = lit_str.value();
+-            let line = line.trim_prefix(' ');
++            let line = line.strip_prefix(' ').unwrap_or(&line); // loom: trim_prefix needs Rust 1.100
+             doc_lines.push(line.to_string());
+         }
+     }
+diff --git a/crates/gpui_wgpu/src/cosmic_text_system.rs b/crates/gpui_wgpu/src/cosmic_text_system.rs
+index eafe974..2b7908e 100644
+--- a/crates/gpui_wgpu/src/cosmic_text_system.rs
++++ b/crates/gpui_wgpu/src/cosmic_text_system.rs
+@@ -28,6 +28,17 @@ struct FontKey {
+     family: SharedString,
+     features: FontFeatures,
+     fallbacks: Option<FontFallbacks>,
++    role: FaceRole,
++}
++
++/// What a family is loaded for. A face can be a primary font only when it
++/// has a Latin `m`, which layout measures; a fallback face needs no Latin
++/// glyph at all, as an Arabic or an emoji family has none. The role is part
++/// of the key, so a face loaded as a fallback never becomes a primary font.
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
++enum FaceRole {
++    Primary,
++    Fallback,
+ }
+ 
+ impl FontKey {
+@@ -36,6 +47,16 @@ impl FontKey {
+             family,
+             features,
+             fallbacks,
++            role: FaceRole::Primary,
++        }
++    }
++
++    fn fallback(family: SharedString, features: FontFeatures) -> Self {
++        Self {
++            family,
++            features,
++            fallbacks: None,
++            role: FaceRole::Fallback,
+         }
+     }
+ }
+@@ -197,8 +218,12 @@ impl PlatformTextSystem for CosmicTextSystem {
+         let candidates = if let Some(font_ids) = state.font_ids_by_family_cache.get(&key) {
+             font_ids.as_slice()
+         } else {
+-            let font_ids =
+-                state.load_family(&font.family, &font.features, font.fallbacks.as_ref())?;
++            let font_ids = state.load_family(
++                &font.family,
++                &font.features,
++                font.fallbacks.as_ref(),
++                FaceRole::Primary,
++            )?;
+             state.font_ids_by_family_cache.insert(key.clone(), font_ids);
+             state.font_ids_by_family_cache[&key].as_ref()
+         };
+@@ -341,12 +366,18 @@ impl CosmicTextSystemState {
+         name: &str,
+         features: &FontFeatures,
+         fallbacks: Option<&FontFallbacks>,
++        role: FaceRole,
+     ) -> Result<SmallVec<[FontId; 4]>> {
+-        let loaded_font_key = FontKey::new(
+-            SharedString::from(name.to_owned()),
+-            features.clone(),
+-            fallbacks.cloned(),
+-        );
++        let loaded_font_key = match role {
++            FaceRole::Primary => FontKey::new(
++                SharedString::from(name.to_owned()),
++                features.clone(),
++                fallbacks.cloned(),
++            ),
++            FaceRole::Fallback => {
++                FontKey::fallback(SharedString::from(name.to_owned()), features.clone())
++            }
++        };
+ 
+         // recurse with `fallbacks = None` so a fallback family cannot pull in
+         // another chain. missing fallback families are dropped so a typo in
+@@ -355,15 +386,15 @@ impl CosmicTextSystemState {
+             Some(fallbacks) if !fallbacks.fallback_list().is_empty() => {
+                 let mut chain: Vec<(FontId, SharedString)> = Vec::new();
+                 for fallback_name in fallbacks.fallback_list() {
+-                    let fb_key = FontKey::new(
++                    let fb_key = FontKey::fallback(
+                         SharedString::from(fallback_name.clone()),
+                         features.clone(),
+-                        None,
+                     );
+                     let fb_ids = if let Some(cached) = self.font_ids_by_family_cache.get(&fb_key) {
+                         cached.clone()
+                     } else {
+-                        let loaded = self.load_family(fallback_name, features, None)?;
++                        let loaded =
++                            self.load_family(fallback_name, features, None, FaceRole::Fallback)?;
+                         self.font_ids_by_family_cache.insert(fb_key, loaded.clone());
+                         loaded
+                     };
+@@ -424,8 +455,10 @@ impl CosmicTextSystemState {
+             // Don't remove the face from the font database. Arabic, Devanagari
+             // and emoji fonts often have no Latin glyphs, and they are exactly
+             // what cosmic-text falls back to when the primary font lacks a
+-            // glyph.
+-            if font.as_swash().charmap().map('m') == 0
++            // glyph. A family named as a fallback keeps such faces, so the
++            // chain is used in the order it names.
++            if role == FaceRole::Primary
++                && font.as_swash().charmap().map('m') == 0
+                 && !allowed_bad_font_names.contains(&postscript_name.as_str())
+             {
+                 continue;
+@@ -1897,4 +1930,70 @@ mod tests {
+         let spans = compute_run_spans("anything", 3, 0, primary, &fb, &covers);
+         assert!(spans.is_empty());
+     }
++
++    const ARABIC: &[u8] = include_bytes!("../test_fonts/GpuiTestArabic.ttf");
++    const LATIN_ARABIC: &[u8] = include_bytes!("../test_fonts/GpuiTestLatinArabic.ttf");
++
++    /// IBM Plex Sans, then `fallbacks` in that order.
++    fn plex_then(fallbacks: &[&str]) -> Font {
++        let mut font = gpui::font("IBM Plex Sans");
++        font.fallbacks = Some(FontFallbacks::from_fonts(
++            fallbacks.iter().map(|family| family.to_string()).collect(),
++        ));
++        font
++    }
++
++    /// The fonts the glyphs of `text` came from.
++    fn glyph_fonts(text_system: &CosmicTextSystem, text: &str, font: &Font) -> Result<Vec<FontId>> {
++        let font_id = text_system.font_id(font)?;
++        let layout = text_system.layout_line(
++            text,
++            gpui::px(16.),
++            &[FontRun {
++                len: text.len(),
++                font_id,
++            }],
++        );
++        Ok(layout
++            .runs
++            .iter()
++            .flat_map(|run| run.glyphs.iter().map(|_| run.font_id))
++            .collect())
++    }
++
++    #[test]
++    fn fallback_families_without_a_latin_glyph_keep_their_place() -> Result<()> {
++        let text_system = text_system()?;
++        text_system.add_fonts(vec![Cow::Borrowed(ARABIC), Cow::Borrowed(LATIN_ARABIC)])?;
++        let latin_arabic = text_system
++            .font_metrics(text_system.font_id(&gpui::font("GPUI Test Latin Arabic"))?)
++            .units_per_em;
++        let units_per_em = |chain: [&str; 2]| -> Result<Vec<u32>> {
++            Ok(glyph_fonts(&text_system, "مرحبا", &plex_then(&chain))?
++                .into_iter()
++                .map(|font_id| text_system.font_metrics(font_id).units_per_em)
++                .collect())
++        };
++        // GPUI Test Arabic has no Latin glyph and 1000 units per em; GPUI
++        // Test Latin Arabic has an `m` and 2048. The family named first draws.
++        let first = units_per_em(["GPUI Test Arabic", "GPUI Test Latin Arabic"])?;
++        assert!(!first.is_empty());
++        assert!(first.iter().all(|em| *em != latin_arabic), "{first:?}");
++        let second = units_per_em(["GPUI Test Latin Arabic", "GPUI Test Arabic"])?;
++        assert!(second.iter().all(|em| *em == latin_arabic), "{second:?}");
++        Ok(())
++    }
++
++    #[test]
++    fn a_fallback_family_without_a_latin_glyph_is_never_a_primary_font() -> Result<()> {
++        let text_system = text_system()?;
++        text_system.add_fonts(vec![Cow::Borrowed(ARABIC)])?;
++        glyph_fonts(&text_system, "مرحبا", &plex_then(&["GPUI Test Arabic"]))?;
++        assert!(
++            text_system
++                .font_id(&gpui::font("GPUI Test Arabic"))
++                .is_err()
++        );
++        Ok(())
++    }
+ }

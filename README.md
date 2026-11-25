@@ -125,3 +125,6 @@ view to settle, and Scribe leaves them alone.
 ## License
 
 MIT
+
+Third-party code: `vendor/zed/` holds Zed's GPUI crates (Apache-2.0, `vendor/zed/LICENSE-APACHE`),
+with the patches listed in `vendor/PATCHES.md`.

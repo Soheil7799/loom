@@ -1,0 +1,355 @@
+diff --git a/crates/gpui_wgpu/src/cosmic_text_system.rs b/crates/gpui_wgpu/src/cosmic_text_system.rs
+index eafe97442b7e98..2b7908e62daa8e 100644
+--- a/crates/gpui_wgpu/src/cosmic_text_system.rs
++++ b/crates/gpui_wgpu/src/cosmic_text_system.rs
+@@ -28,6 +28,17 @@ struct FontKey {
+     family: SharedString,
+     features: FontFeatures,
+     fallbacks: Option<FontFallbacks>,
++    role: FaceRole,
++}
++
++/// What a family is loaded for. A face can be a primary font only when it
++/// has a Latin `m`, which layout measures; a fallback face needs no Latin
++/// glyph at all, as an Arabic or an emoji family has none. The role is part
++/// of the key, so a face loaded as a fallback never becomes a primary font.
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
++enum FaceRole {
++    Primary,
++    Fallback,
+ }
+ 
+ impl FontKey {
+@@ -36,6 +47,16 @@ impl FontKey {
+             family,
+             features,
+             fallbacks,
++            role: FaceRole::Primary,
++        }
++    }
++
++    fn fallback(family: SharedString, features: FontFeatures) -> Self {
++        Self {
++            family,
++            features,
++            fallbacks: None,
++            role: FaceRole::Fallback,
+         }
+     }
+ }
+@@ -197,8 +218,12 @@ impl PlatformTextSystem for CosmicTextSystem {
+         let candidates = if let Some(font_ids) = state.font_ids_by_family_cache.get(&key) {
+             font_ids.as_slice()
+         } else {
+-            let font_ids =
+-                state.load_family(&font.family, &font.features, font.fallbacks.as_ref())?;
++            let font_ids = state.load_family(
++                &font.family,
++                &font.features,
++                font.fallbacks.as_ref(),
++                FaceRole::Primary,
++            )?;
+             state.font_ids_by_family_cache.insert(key.clone(), font_ids);
+             state.font_ids_by_family_cache[&key].as_ref()
+         };
+@@ -341,12 +366,18 @@ impl CosmicTextSystemState {
+         name: &str,
+         features: &FontFeatures,
+         fallbacks: Option<&FontFallbacks>,
++        role: FaceRole,
+     ) -> Result<SmallVec<[FontId; 4]>> {
+-        let loaded_font_key = FontKey::new(
+-            SharedString::from(name.to_owned()),
+-            features.clone(),
+-            fallbacks.cloned(),
+-        );
++        let loaded_font_key = match role {
++            FaceRole::Primary => FontKey::new(
++                SharedString::from(name.to_owned()),
++                features.clone(),
++                fallbacks.cloned(),
++            ),
++            FaceRole::Fallback => {
++                FontKey::fallback(SharedString::from(name.to_owned()), features.clone())
++            }
++        };
+ 
+         // recurse with `fallbacks = None` so a fallback family cannot pull in
+         // another chain. missing fallback families are dropped so a typo in
+@@ -355,15 +386,15 @@ impl CosmicTextSystemState {
+             Some(fallbacks) if !fallbacks.fallback_list().is_empty() => {
+                 let mut chain: Vec<(FontId, SharedString)> = Vec::new();
+                 for fallback_name in fallbacks.fallback_list() {
+-                    let fb_key = FontKey::new(
++                    let fb_key = FontKey::fallback(
+                         SharedString::from(fallback_name.clone()),
+                         features.clone(),
+-                        None,
+                     );
+                     let fb_ids = if let Some(cached) = self.font_ids_by_family_cache.get(&fb_key) {
+                         cached.clone()
+                     } else {
+-                        let loaded = self.load_family(fallback_name, features, None)?;
++                        let loaded =
++                            self.load_family(fallback_name, features, None, FaceRole::Fallback)?;
+                         self.font_ids_by_family_cache.insert(fb_key, loaded.clone());
+                         loaded
+                     };
+@@ -424,8 +455,10 @@ impl CosmicTextSystemState {
+             // Don't remove the face from the font database. Arabic, Devanagari
+             // and emoji fonts often have no Latin glyphs, and they are exactly
+             // what cosmic-text falls back to when the primary font lacks a
+-            // glyph.
+-            if font.as_swash().charmap().map('m') == 0
++            // glyph. A family named as a fallback keeps such faces, so the
++            // chain is used in the order it names.
++            if role == FaceRole::Primary
++                && font.as_swash().charmap().map('m') == 0
+                 && !allowed_bad_font_names.contains(&postscript_name.as_str())
+             {
+                 continue;
+@@ -1897,4 +1930,70 @@ mod tests {
+         let spans = compute_run_spans("anything", 3, 0, primary, &fb, &covers);
+         assert!(spans.is_empty());
+     }
++
++    const ARABIC: &[u8] = include_bytes!("../test_fonts/GpuiTestArabic.ttf");
++    const LATIN_ARABIC: &[u8] = include_bytes!("../test_fonts/GpuiTestLatinArabic.ttf");
++
++    /// IBM Plex Sans, then `fallbacks` in that order.
++    fn plex_then(fallbacks: &[&str]) -> Font {
++        let mut font = gpui::font("IBM Plex Sans");
++        font.fallbacks = Some(FontFallbacks::from_fonts(
++            fallbacks.iter().map(|family| family.to_string()).collect(),
++        ));
++        font
++    }
++
++    /// The fonts the glyphs of `text` came from.
++    fn glyph_fonts(text_system: &CosmicTextSystem, text: &str, font: &Font) -> Result<Vec<FontId>> {
++        let font_id = text_system.font_id(font)?;
++        let layout = text_system.layout_line(
++            text,
++            gpui::px(16.),
++            &[FontRun {
++                len: text.len(),
++                font_id,
++            }],
++        );
++        Ok(layout
++            .runs
++            .iter()
++            .flat_map(|run| run.glyphs.iter().map(|_| run.font_id))
++            .collect())
++    }
++
++    #[test]
++    fn fallback_families_without_a_latin_glyph_keep_their_place() -> Result<()> {
++        let text_system = text_system()?;
++        text_system.add_fonts(vec![Cow::Borrowed(ARABIC), Cow::Borrowed(LATIN_ARABIC)])?;
++        let latin_arabic = text_system
++            .font_metrics(text_system.font_id(&gpui::font("GPUI Test Latin Arabic"))?)
++            .units_per_em;
++        let units_per_em = |chain: [&str; 2]| -> Result<Vec<u32>> {
++            Ok(glyph_fonts(&text_system, "مرحبا", &plex_then(&chain))?
++                .into_iter()
++                .map(|font_id| text_system.font_metrics(font_id).units_per_em)
++                .collect())
++        };
++        // GPUI Test Arabic has no Latin glyph and 1000 units per em; GPUI
++        // Test Latin Arabic has an `m` and 2048. The family named first draws.
++        let first = units_per_em(["GPUI Test Arabic", "GPUI Test Latin Arabic"])?;
++        assert!(!first.is_empty());
++        assert!(first.iter().all(|em| *em != latin_arabic), "{first:?}");
++        let second = units_per_em(["GPUI Test Latin Arabic", "GPUI Test Arabic"])?;
++        assert!(second.iter().all(|em| *em == latin_arabic), "{second:?}");
++        Ok(())
++    }
++
++    #[test]
++    fn a_fallback_family_without_a_latin_glyph_is_never_a_primary_font() -> Result<()> {
++        let text_system = text_system()?;
++        text_system.add_fonts(vec![Cow::Borrowed(ARABIC)])?;
++        glyph_fonts(&text_system, "مرحبا", &plex_then(&["GPUI Test Arabic"]))?;
++        assert!(
++            text_system
++                .font_id(&gpui::font("GPUI Test Arabic"))
++                .is_err()
++        );
++        Ok(())
++    }
+ }
+diff --git a/crates/gpui_wgpu/test_fonts/GpuiTestArabic.ttf b/crates/gpui_wgpu/test_fonts/GpuiTestArabic.ttf
+new file mode 100644
+index 00000000000000..1908ef7c88a3c7
+Binary files /dev/null and b/crates/gpui_wgpu/test_fonts/GpuiTestArabic.ttf differ
+diff --git a/crates/gpui_wgpu/test_fonts/GpuiTestColorEmoji.ttf b/crates/gpui_wgpu/test_fonts/GpuiTestColorEmoji.ttf
+new file mode 100644
+index 00000000000000..19f7e1f75855de
+Binary files /dev/null and b/crates/gpui_wgpu/test_fonts/GpuiTestColorEmoji.ttf differ
+diff --git a/crates/gpui_wgpu/test_fonts/GpuiTestLatinArabic.ttf b/crates/gpui_wgpu/test_fonts/GpuiTestLatinArabic.ttf
+new file mode 100644
+index 00000000000000..2de8c4ad9b67e7
+Binary files /dev/null and b/crates/gpui_wgpu/test_fonts/GpuiTestLatinArabic.ttf differ
+diff --git a/crates/gpui_wgpu/test_fonts/GpuiTestTextEmoji.ttf b/crates/gpui_wgpu/test_fonts/GpuiTestTextEmoji.ttf
+new file mode 100644
+index 00000000000000..e1a32db43e514b
+Binary files /dev/null and b/crates/gpui_wgpu/test_fonts/GpuiTestTextEmoji.ttf differ
+diff --git a/crates/gpui_wgpu/test_fonts/OFL.txt b/crates/gpui_wgpu/test_fonts/OFL.txt
+new file mode 100644
+index 00000000000000..8135683490b68d
+--- /dev/null
++++ b/crates/gpui_wgpu/test_fonts/OFL.txt
+@@ -0,0 +1,96 @@
++GpuiTestColorEmoji.ttf, from Noto Color Emoji: Copyright 2022 Google Inc.
++GpuiTestTextEmoji.ttf, from Noto Emoji: Copyright 2013-2026 Google LLC
++GpuiTestArabic.ttf, from Noto Sans Arabic: Copyright 2022 The Noto Project Authors (https://github.com/notofonts/arabic)
++GpuiTestLatinArabic.ttf, from Vazirmatn: Copyright 2015 The Vazirmatn Project Authors (https://github.com/rastikerdar/vazirmatn)
++
++This Font Software is licensed under the SIL Open Font License, Version 1.1.
++This license is copied below, and is also available with a FAQ at:
++https://openfontlicense.org
++
++
++-----------------------------------------------------------
++SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
++-----------------------------------------------------------
++
++PREAMBLE
++The goals of the Open Font License (OFL) are to stimulate worldwide
++development of collaborative font projects, to support the font creation
++efforts of academic and linguistic communities, and to provide a free and
++open framework in which fonts may be shared and improved in partnership
++with others.
++
++The OFL allows the licensed fonts to be used, studied, modified and
++redistributed freely as long as they are not sold by themselves. The
++fonts, including any derivative works, can be bundled, embedded, 
++redistributed and/or sold with any software provided that any reserved
++names are not used by derivative works. The fonts and derivatives,
++however, cannot be released under any other type of license. The
++requirement for fonts to remain under this license does not apply
++to any document created using the fonts or their derivatives.
++
++DEFINITIONS
++"Font Software" refers to the set of files released by the Copyright
++Holder(s) under this license and clearly marked as such. This may
++include source files, build scripts and documentation.
++
++"Reserved Font Name" refers to any names specified as such after the
++copyright statement(s).
++
++"Original Version" refers to the collection of Font Software components as
++distributed by the Copyright Holder(s).
++
++"Modified Version" refers to any derivative made by adding to, deleting,
++or substituting -- in part or in whole -- any of the components of the
++Original Version, by changing formats or by porting the Font Software to a
++new environment.
++
++"Author" refers to any designer, engineer, programmer, technical
++writer or other person who contributed to the Font Software.
++
++PERMISSION & CONDITIONS
++Permission is hereby granted, free of charge, to any person obtaining
++a copy of the Font Software, to use, study, copy, merge, embed, modify,
++redistribute, and sell modified and unmodified copies of the Font
++Software, subject to the following conditions:
++
++1) Neither the Font Software nor any of its individual components,
++in Original or Modified Versions, may be sold by itself.
++
++2) Original or Modified Versions of the Font Software may be bundled,
++redistributed and/or sold with any software, provided that each copy
++contains the above copyright notice and this license. These can be
++included either as stand-alone text files, human-readable headers or
++in the appropriate machine-readable metadata fields within text or
++binary files as long as those fields can be easily viewed by the user.
++
++3) No Modified Version of the Font Software may use the Reserved Font
++Name(s) unless explicit written permission is granted by the corresponding
++Copyright Holder. This restriction only applies to the primary font name as
++presented to the users.
++
++4) The name(s) of the Copyright Holder(s) or the Author(s) of the Font
++Software shall not be used to promote, endorse or advertise any
++Modified Version, except to acknowledge the contribution(s) of the
++Copyright Holder(s) and the Author(s) or with their explicit written
++permission.
++
++5) The Font Software, modified or unmodified, in part or in whole,
++must be distributed entirely under this license, and must not be
++distributed under any other license. The requirement for fonts to
++remain under this license does not apply to any document created
++using the Font Software.
++
++TERMINATION
++This license becomes null and void if any of the above conditions are
++not met.
++
++DISCLAIMER
++THE FONT SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
++EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF
++MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT
++OF COPYRIGHT, PATENT, TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL THE
++COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
++INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
++DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
++FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
++OTHER DEALINGS IN THE FONT SOFTWARE.
+diff --git a/crates/gpui_wgpu/test_fonts/make_test_fonts.py b/crates/gpui_wgpu/test_fonts/make_test_fonts.py
+new file mode 100644
+index 00000000000000..e8fdf6b322bab7
+--- /dev/null
++++ b/crates/gpui_wgpu/test_fonts/make_test_fonts.py
+@@ -0,0 +1,50 @@
++# Builds the test fonts of this folder from the fonts of Fedora 45.
++#
++#   python3 make_test_fonts.py <folder>      (needs fontTools)
++#
++# Each is a subset of a font under the SIL Open Font License, renamed so that
++# no system has its family and a test does not depend on the computer.
++import sys
++from fontTools import subset
++from fontTools.ttLib import TTFont
++
++out = sys.argv[1]
++JOBS = [
++    ("/usr/share/fonts/google-noto-color-emoji-fonts/Noto-COLRv1.ttf",
++     "GpuiTestColorEmoji.ttf", "GPUI Test Color Emoji", "U+1F44D,U+2764,U+FE0F"),
++    ("/usr/share/fonts/google-noto-emoji-fonts/NotoEmoji-Regular.ttf",
++     "GpuiTestTextEmoji.ttf", "GPUI Test Text Emoji", "U+1F44D,U+2764"),
++    ("/usr/share/fonts/google-noto-vf/NotoSansArabic[wght].ttf",
++     "GpuiTestArabic.ttf", "GPUI Test Arabic", "U+0627,U+0628,U+0631,U+062D,U+0645"),
++    ("/usr/share/fonts/vazirmatn-vf-fonts/Vazirmatn[wght].ttf",
++     "GpuiTestLatinArabic.ttf", "GPUI Test Latin Arabic", "U+006D,U+0627,U+0628,U+0631,U+062D,U+0645"),
++]
++for source, name, family, unicodes in JOBS:
++    options = subset.Options()
++    options.layout_features = ["*"]
++    options.name_IDs = [0, 1, 2, 3, 4, 5, 6]
++    options.notdef_outline = True
++    font = TTFont(source, recalcTimestamp=False)
++    # A variable font is pinned to its default instance.
++    if "fvar" in font:
++        from fontTools.varLib import instancer
++        font = instancer.instantiateVariableFont(
++            font, {axis.axisTag: axis.defaultValue for axis in font["fvar"].axes}
++        )
++    subsetter = subset.Subsetter(options)
++    subsetter.populate(unicodes=subset.parse_unicodes(unicodes))
++    subsetter.subset(font)
++    names = font["name"]
++    postscript = family.replace(" ", "")
++    for record in list(names.names):
++        if record.nameID in (1, 4, 16, 21):
++            record.string = family
++        elif record.nameID == 3:
++            record.string = postscript + "-Regular;fixture"
++        elif record.nameID == 6:
++            record.string = postscript + "-Regular"
++        elif record.nameID == 2:
++            record.string = "Regular"
++    names.names = [r for r in names.names if r.nameID not in (16, 17, 21, 22, 25)]
++    font.save(f"{out}/{name}")
++    print(name, sorted(font.getBestCmap()), sorted(t for t in font.keys() if t in ("COLR", "CPAL", "glyf", "CBDT")))
