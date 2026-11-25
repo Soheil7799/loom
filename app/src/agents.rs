@@ -379,7 +379,7 @@ impl Render for Agents {
             .id("loom")
             .role(Role::Application)
             .aria_label("loom")
-            .key_context("Agents")
+            .key_context("Agents Window")
             .track_focus(&self.focus_handle)
             .on_action(loom_ui::focus::next)
             .on_action(loom_ui::focus::previous)

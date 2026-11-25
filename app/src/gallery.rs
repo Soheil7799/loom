@@ -146,6 +146,7 @@ impl Render for Gallery {
         let (menu_this, dialog_this, toast_this) = (this.clone(), this.clone(), this.clone());
         div()
             .id("gallery")
+            .key_context("Window")
             .relative()
             .on_action(cx.listener(|g, _: &OpenMenu, window, cx| g.open_menu(point(px(220.), px(200.)), window, cx)))
             .role(Role::Application)

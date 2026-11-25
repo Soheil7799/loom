@@ -41,10 +41,10 @@ test app id, `test` a unit or end-to-end test.
 | Keys | What | Status | Ticket | Check |
 |---|---|---|---|---|
 | Enter | Send (while Claude works: queued for when it finishes) | wip (sends; queueing view in 16) | 12 | control (`prompt:`), a real turn |
-| Ctrl+Enter | Send now, into the running turn (the queue too) | todo | 16 | control (`key`) |
+| Ctrl+Enter | Send now, into the running turn (the queue too) | done | 16 | control (`key:`), a real turn |
 | Shift+Enter | New line | done | 12 | unit tests (text input) |
-| ↑ / ↓ | Earlier messages you sent | todo | 16 | control (`key`) |
-| Esc | Stop the turn (or a ! command) | todo | 12 | control (`key`) |
+| ↑ / ↓ | Earlier messages you sent | done | 16 | control (`key:`) |
+| Esc | Stop the turn (or a ! command) | done | 16 | control (`key:`), a real turn |
 | Ctrl+F | Find in the conversation | todo | 15 | control (`key`) |
 | Page Up / Page Down | Scroll the conversation | todo | 15 | control (`key`) |
 | Ctrl+↑ / Ctrl+↓ | Your previous / next message | todo | 15 | control (`key`) |
@@ -52,10 +52,10 @@ test app id, `test` a unit or end-to-end test.
 | Ctrl+Home / Ctrl+End | Top / latest | todo | 15 | control (`key`) |
 | Ctrl+V | Paste an image | todo | 16 | control (`key`) |
 | /clear | A fresh conversation here | todo | 16 | control (`key`) |
-| Shift+Tab | Next permission mode | todo | 16 | control (`key`) |
+| Shift+Tab | Next permission mode | done | 16 | control (`key:`), loomd's mode read back |
 | @ | Mention a file | todo | 16 | control (`key`) |
 | / | Claude Code's commands | todo | 16 | control (`key`) |
-| ! | Run a command; its output goes to Claude when it ends | todo | 16 | control (`key`) |
+| ! | Run a command; its output goes to Claude when it ends | done | 16 | loomd runs it (core); the window sends the text |
 | Ctrl+C | Copy the text selected in the chat | done | 11 | control (`select:`), unit tests |
 | Ctrl+L | Back to the input | todo | 16 | control (`key`) |
 
@@ -158,7 +158,7 @@ All land in ticket 22 unless noted; checked by hand, and by `control` for what a
 | Pasted images | todo | 16 | control (`attach`) |
 | Queue while Claude works; steer the running turn (Ctrl+Enter) | todo | 16 | control (`sendnow`) |
 | Questions and permission requests answered from the keyboard | done (a real permission question not seen yet: the test agent wasn't asked) | 14 | control (`fixture:`, `key:`) |
-| Suggestions (Tab fills in) | todo | 16 | by hand |
+| Suggestions (Tab fills in) | wip (Tab takes `inputs.suggestion`; not seen live) | 16 | by hand |
 | Job tray; `!command` in the chat | todo | 20 | control |
 | Files: project tree, images, git graph, drag and drop | todo | 21 | by hand |
 | File editor | todo | 30 | by hand |

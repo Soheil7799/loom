@@ -28,7 +28,7 @@ use render::{CHAT_PADDING, COLUMN_MAX, FONT_PX, LINE_HEIGHT, MESSAGE_GAP, Segs};
 use rows::RowIndex;
 use select::{Pos, Selection, SharedSel};
 
-actions!(chat, [CopySelection, Allow, Deny, SendForm]);
+actions!(chat, [CopySelection, Allow, Deny, SendForm, Stop, SendNow, NextMode, TakeSuggestion, Older, Newer]);
 
 /// Picks option n (from 1) of the waiting question.
 #[derive(Clone, Debug, PartialEq, gpui::Action, serde::Deserialize, schemars::JsonSchema)]
@@ -41,12 +41,19 @@ pub struct Pick(pub usize);
 pub struct AltPick(pub usize);
 
 pub fn bind_keys(cx: &mut App) {
-    // In no key context: a focused text input's own Ctrl+C comes first.
+    // In the window's context, not none: a focused text input's own Ctrl+C comes first (and
+    // hands it on when it has nothing selected: `text_input::Copy` below).
     cx.bind_keys([
-        KeyBinding::new("ctrl-c", CopySelection, None),
+        KeyBinding::new("ctrl-c", CopySelection, Some("Window")),
         KeyBinding::new("alt-y", Allow, Some("Chat")),
         KeyBinding::new("alt-n", Deny, Some("Chat")),
         KeyBinding::new("alt-enter", SendForm, Some("Chat")),
+        KeyBinding::new("escape", Stop, Some("Chat")),
+        KeyBinding::new("ctrl-enter", SendNow, Some("Chat")),
+        KeyBinding::new("shift-tab", NextMode, Some("Chat")),
+        KeyBinding::new("tab", TakeSuggestion, Some("Chat")),
+        KeyBinding::new("up", Older, Some("Chat")),
+        KeyBinding::new("down", Newer, Some("Chat")),
     ]);
     const DIGITS: [&str; 9] = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
     const ALT_DIGITS: [&str; 9] = ["alt-1", "alt-2", "alt-3", "alt-4", "alt-5", "alt-6", "alt-7", "alt-8", "alt-9"];
@@ -81,6 +88,13 @@ pub struct Chat {
     forms: render::Forms,
     /// The agent's plan (its to-do list), as it last said it.
     plan: Option<Feed>,
+    /// What waits in the agents' inputs (queued messages, a suggestion), and the agents (this
+    /// one's mode, whether a turn is under way).
+    inputs: Option<Feed>,
+    agents: Option<Feed>,
+    /// ↑/↓ through the messages sent: which one is shown, and what was typed before.
+    history_at: Option<usize>,
+    history_draft: String,
     _follow: Option<Task<()>>,
 }
 
@@ -90,6 +104,7 @@ impl Chat {
         let composer = cx.new(|cx| TextInput::new("Message", "Message the agent…", cx));
         cx.subscribe(&composer, move |chat, _, Submit(text), cx| {
             conn::command("loom window", "send", serde_json::json!({ "agent": agent.to_string(), "text": text }));
+            chat.history_at = None;
             // Sending brings the end into view, as typing a message does.
             chat.list.scroll_to_end();
             cx.notify();
@@ -102,9 +117,14 @@ impl Chat {
         let feed = Feed::new(&format!("conversation/{agent}"), move || {
             let _ = wake.try_send(());
         });
-        let plan = Feed::new(&format!("plan/{agent}"), move || {
-            let _ = plan_wake.try_send(());
-        });
+        let feed_of = |resource: String, wake: async_channel::Sender<()>| {
+            Feed::new(&resource, move || {
+                let _ = wake.try_send(());
+            })
+        };
+        let plan = feed_of(format!("plan/{agent}"), plan_wake.clone());
+        let inputs = feed_of("inputs".into(), plan_wake.clone());
+        let agents = feed_of("agents".into(), plan_wake);
         let follow = cx.spawn(async move |this, cx| {
             while woken.recv().await.is_ok() {
                 if this.update(cx, |chat, cx| chat.update(cx)).is_err() {
@@ -116,6 +136,8 @@ impl Chat {
         chat.composer = Some(composer);
         chat.agent = Some(agent);
         chat.plan = plan;
+        chat.inputs = inputs;
+        chat.agents = agents;
         chat._follow = Some(follow);
         // What came with the feed (Feed::new took it in already): drawn whole.
         if let Some(feed) = chat.feed.take() {
@@ -153,15 +175,15 @@ impl Chat {
         // reply streams in, until the user scrolls up (and again once they scroll back down).
         let list = ListState::new(0, ListAlignment::Bottom, px(1000.));
         list.set_follow_mode(FollowMode::Tail);
-        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, sel: SharedSel::default(), fixed: Vec::new(), composer: None, agent: None, forms: Rc::default(), plan: None, _follow: None }
+        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, sel: SharedSel::default(), fixed: Vec::new(), composer: None, agent: None, forms: Rc::default(), plan: None, inputs: None, agents: None, history_at: None, history_draft: String::new(), _follow: None }
     }
 
     /// Applies what loomd sent: compared from the first message it changed.
     fn update(&mut self, cx: &mut Context<Self>) {
-        if let Some(plan) = &self.plan
-            && plan.update() != Changed::Nothing
-        {
-            cx.notify();
+        for side in [&self.plan, &self.inputs, &self.agents].into_iter().flatten() {
+            if side.update() != Changed::Nothing {
+                cx.notify();
+            }
         }
         let Some(feed) = self.feed.take() else { return };
         let from = match feed.update() {
@@ -398,6 +420,137 @@ impl Chat {
         cx.notify();
     }
 
+    /// This agent's item in `feed` (inputs or agents).
+    fn mine(&self, feed: &Option<Feed>) -> Option<Value> {
+        let id = self.agent?.to_string();
+        feed.as_ref()?.items().iter().find(|i| i["id"].as_str() == Some(id.as_str())).cloned()
+    }
+
+    /// Esc: the agent's turn stopped (while one is under way).
+    fn stop(&mut self, _: &Stop, _: &mut Window, cx: &mut Context<Self>) {
+        match (self.agent, self.mine(&self.agents)) {
+            (Some(agent), Some(me)) if me["busy"].as_bool().unwrap_or(false) => {
+                conn::command("loom window", "stop", json!({ "agent": agent.to_string() }));
+            }
+            _ => cx.propagate(),
+        }
+    }
+
+    /// Ctrl+Enter: what is typed goes too, and the queue goes into the running turn now.
+    fn send_now(&mut self, _: &SendNow, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(agent) = self.agent else { return };
+        if let Some(composer) = &self.composer {
+            composer.update(cx, |c, cx| c.send(window, cx));
+        }
+        conn::command("loom window", "send_now", json!({ "agent": agent.to_string() }));
+    }
+
+    /// Shift+Tab: the agent's next permission mode.
+    fn next_mode(&mut self, _: &NextMode, _: &mut Window, cx: &mut Context<Self>) {
+        let (Some(agent), Some(me)) = (self.agent, self.mine(&self.agents)) else { return cx.propagate() };
+        let modes: Vec<&str> = me["modes"].as_array().into_iter().flatten().filter_map(|m| m.as_str().or(m["id"].as_str())).collect();
+        let now = me["mode"].as_str().unwrap_or_default();
+        let at = modes.iter().position(|m| *m == now).map_or(0, |i| i + 1);
+        if let Some(next) = modes.get(at % modes.len().max(1)) {
+            conn::command("loom window", "set_mode", json!({ "agent": agent.to_string(), "mode": next }));
+        }
+    }
+
+    /// Tab in an empty composer: the agent's suggested next message (otherwise Tab moves on).
+    fn take_suggestion(&mut self, _: &TakeSuggestion, _: &mut Window, cx: &mut Context<Self>) {
+        let suggestion = self.mine(&self.inputs).and_then(|i| i["suggestion"].as_str().filter(|s| !s.is_empty()).map(str::to_owned));
+        match (suggestion, &self.composer) {
+            (Some(text), Some(composer)) if composer.read(cx).content.is_empty() => composer.update(cx, |c, cx| c.set_text(text, true, cx)),
+            _ => cx.propagate(),
+        }
+    }
+
+    /// ↑ (`older`) or ↓ on the composer's edge: through the messages sent; past the newest,
+    /// what was being typed.
+    fn recall(&mut self, older: bool, cx: &mut Context<Self>) {
+        let Some(composer) = self.composer.clone() else { return cx.propagate() };
+        let history: Vec<String> = self.sources.iter().filter(|s| s.kind == "user").map(|s| s.text.clone()).collect();
+        if history.is_empty() {
+            return;
+        }
+        let next = match (self.history_at, older) {
+            (None, true) => {
+                self.history_draft = composer.read(cx).content.to_string();
+                Some(history.len() - 1)
+            }
+            (None, false) => return,
+            (Some(0), true) => Some(0),
+            (Some(i), true) => Some(i - 1),
+            (Some(i), false) if i + 1 < history.len() => Some(i + 1),
+            (Some(_), false) => None,
+        };
+        self.history_at = next;
+        let text = next.map_or_else(|| self.history_draft.clone(), |i| history[i].clone());
+        composer.update(cx, |c, cx| c.set_text(text, !older, cx));
+    }
+
+    /// Above the composer: the messages queued for when the turn ends (× takes one back), the
+    /// suggestion, and the mode chip.
+    fn input_bar(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let agent = self.agent?;
+        let input = self.mine(&self.inputs);
+        let me = self.mine(&self.agents);
+        let queued: Vec<String> = input.as_ref().and_then(|i| i["queued"].as_array().cloned()).unwrap_or_default().iter().map(|q| q.as_str().or(q["text"].as_str()).unwrap_or_default().to_owned()).collect();
+        let suggestion = input.as_ref().and_then(|i| i["suggestion"].as_str().map(str::to_owned)).filter(|s| !s.is_empty());
+        let mode = me.as_ref().and_then(|m| m["mode"].as_str().map(str::to_owned));
+        let busy = me.as_ref().is_some_and(|m| m["busy"].as_bool().unwrap_or(false));
+        let this = cx.entity().downgrade();
+        Some(
+            div().w_full().flex().justify_center().px(px(CHAT_PADDING[1])).pb(px(6.)).child(
+                div()
+                    .w_full()
+                    .max_w(px(COLUMN_MAX))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .text_size(px(12.))
+                    .children(queued.into_iter().enumerate().map(|(i, text)| {
+                        div()
+                            .id(("queued", i))
+                            .role(A11yRole::ListItem)
+                            .aria_label(format!("Queued: {text}"))
+                            .flex()
+                            .gap(px(8.))
+                            .px(px(10.))
+                            .py(px(4.))
+                            .rounded(px(6.))
+                            .bg(theme.pane)
+                            .child(div().text_color(theme.quiet).child("Queued"))
+                            .child(div().flex_1().truncate().child(text))
+                            .child(
+                                div()
+                                    .id(("unqueue", i))
+                                    .role(A11yRole::Button)
+                                    .aria_label("Take it back")
+                                    .cursor_pointer()
+                                    .text_color(theme.quiet)
+                                    .on_click(move |_, _, _| conn::command("loom window", "unqueue", json!({ "agent": agent.to_string(), "index": i })))
+                                    .child("×"),
+                            )
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(8.))
+                            .items_center()
+                            .text_color(theme.quiet)
+                            .children(mode.map(|mode| {
+                                loom_ui::chip::Chip::new("mode", mode).on_click(move |window, cx| {
+                                    this.update(cx, |c, cx| c.next_mode(&NextMode, window, cx)).ok();
+                                })
+                            }))
+                            .when(busy, |d| d.child("Working · Esc stops · Ctrl+Enter sends now"))
+                            .children(suggestion.map(|s| div().truncate().child(format!("Tab: {s}")))),
+                    ),
+            ),
+        )
+    }
+
     /// The plan card above the composer, while the plan has steps left.
     fn plan_card(&self, theme: &Theme) -> Option<impl IntoElement + use<>> {
         let plan = self.plan.as_ref()?;
@@ -604,6 +757,7 @@ impl Render for Chat {
             .aria_label("Conversation")
             .key_context("Chat")
             .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(|c, _: &loom_ui::text_input::Copy, w, cx| c.copy(&CopySelection, w, cx)))
             .on_action(cx.listener(|c, _: &Allow, _, _| c.allow(true)))
             .on_action(cx.listener(|c, _: &Deny, _, _| c.allow(false)))
             .on_action(cx.listener(|c, _: &SendForm, _, _| {
@@ -621,6 +775,12 @@ impl Render for Chat {
             .on_action(cx.listener(|c, AltPick(n): &AltPick, _, cx| {
                 c.pick(*n, cx);
             }))
+            .on_action(cx.listener(Self::stop))
+            .on_action(cx.listener(Self::send_now))
+            .on_action(cx.listener(Self::next_mode))
+            .on_action(cx.listener(Self::take_suggestion))
+            .on_action(cx.listener(|c, _: &Older, _, cx| c.recall(true, cx)))
+            .on_action(cx.listener(|c, _: &Newer, _, cx| c.recall(false, cx)))
             .size_full()
             .flex()
             .flex_col()
@@ -631,6 +791,7 @@ impl Render for Chat {
             .text_color(theme.fg)
             .child(rows)
             .children(self.plan_card(&theme))
+            .children(self.input_bar(&theme, cx))
             .children(self.composer.clone().map(|composer| {
                 div()
                     .w_full()

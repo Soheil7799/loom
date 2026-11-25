@@ -159,12 +159,39 @@ impl TextInput {
         }
     }
 
+    /// Whether the caret is on the first (`top`) or last visual row: ↑ there, or ↓, goes to
+    /// whoever holds the input (a chat recalls earlier messages with it).
+    pub fn caret_on_edge(&self, top: bool) -> bool {
+        match &self.last_lines {
+            Some((text, lines)) if *text == self.content => {
+                let row = (lines.caret(self.cursor_offset()).y / px(LINE_HEIGHT)).round() as usize;
+                if top { row == 0 } else { row + 1 >= lines.row_count() }
+            }
+            _ => true,
+        }
+    }
+
     fn up(&mut self, _: &Up, window: &mut Window, cx: &mut Context<Self>) {
+        if self.caret_on_edge(true) {
+            return cx.propagate();
+        }
         self.move_to(self.vertical_target(-1), window, cx);
     }
 
     fn down(&mut self, _: &Down, window: &mut Window, cx: &mut Context<Self>) {
+        if self.caret_on_edge(false) {
+            return cx.propagate();
+        }
         self.move_to(self.vertical_target(1), window, cx);
+    }
+
+    /// Replaces the text, the caret at its end (or start).
+    pub fn set_text(&mut self, text: impl Into<SharedString>, caret_at_end: bool, cx: &mut Context<Self>) {
+        self.content = text.into();
+        let at = if caret_at_end { self.content.len() } else { 0 };
+        self.selected_range = at..at;
+        self.keep_caret_visible = true;
+        cx.notify();
     }
 
     fn select_up(&mut self, _: &SelectUp, window: &mut Window, cx: &mut Context<Self>) {
