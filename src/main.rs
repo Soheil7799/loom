@@ -28,7 +28,7 @@ use loom_core::memory;
 mod icons;
 mod menu;
 mod logo;
-mod markdown;
+use loom_proto::markdown;
 mod overview;
 mod notes_chat;
 mod notes_panel;

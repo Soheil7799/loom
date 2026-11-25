@@ -6,6 +6,7 @@ description = "What loom does, without a UI: jobs, agents, notes (the GTK app an
 license = "MIT"
 
 [dependencies]
+loom-proto = { path = "../proto" }
 async-channel = "2"
 serde = { version = "1", features = ["derive"] }
 data-encoding = "2"

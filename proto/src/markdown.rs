@@ -1,7 +1,6 @@
 //! Agent messages are Markdown: this turns them into Pango markup for labels, with code
 //! blocks (and tables) set apart to be drawn in a monospace box.
 
-use gtk::glib::markup_escape_text as escape;
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -257,6 +256,26 @@ pub fn looks_like_path(text: &str) -> bool {
     known || anchored || folder || BARE.contains(&name)
 }
 
+/// Text as Pango markup, as GLib's `markup_escape_text` does: the five markup characters, and
+/// control characters (which markup can't hold raw) as character references.
+fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '\'' => out.push_str("&#39;"),
+            '"' => out.push_str("&quot;"),
+            '\u{1}'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{7f}'..='\u{84}' | '\u{86}'..='\u{9f}' => {
+                out.push_str(&format!("&#x{:x};", c as u32))
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod typed_tests {
     use super::*;
@@ -350,10 +369,16 @@ mod tests {
         let s = segments("> look:\n>\n> ```\n> x\n> ```");
         for segment in &s {
             if let Segment::Text(markup) = segment {
-                assert!(gtk::pango::parse_markup(markup, '\0').is_ok(), "{markup}");
+                assert!(!crate::blocks::spans(markup).is_empty(), "{markup}");
             }
         }
         assert!(s.contains(&Segment::Code { lang: String::new(), code: "x".into() }));
+    }
+
+    #[test]
+    fn escapes_as_glib_does() {
+        assert_eq!(escape("a<b>&'\"c"), "a&lt;b&gt;&amp;&#39;&quot;c");
+        assert_eq!(escape("bell\u{7}\ttab\nline"), "bell&#x7;\ttab\nline");
     }
 
     #[test]

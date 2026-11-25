@@ -129,7 +129,7 @@ pub fn bytes_of(data: &str) -> Vec<u8> {
 }
 
 /// `field` of `item` with `text` added (set if it was missing or not text).
-pub(crate) fn append_to(item: &mut Value, field: &str, text: &str) {
+pub fn append_to(item: &mut Value, field: &str, text: &str) {
     let Some(map) = item.as_object_mut() else { return };
     match map.get_mut(field) {
         Some(Value::String(s)) => s.push_str(text),

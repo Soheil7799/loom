@@ -21,7 +21,7 @@ pub mod spec;
 pub mod web;
 pub mod socket;
 mod store;
-pub mod wire;
+pub use loom_proto::wire;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};

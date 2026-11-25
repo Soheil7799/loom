@@ -1136,6 +1136,24 @@ pub fn unescape(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// loom-proto's markdown escapes by itself (no GLib): what it makes must still be Pango
+    /// markup, control characters and quotes included.
+    #[test]
+    fn markdown_is_valid_pango_markup() {
+        use crate::markdown::{Segment, segments};
+        let text = "> look:\n>\n> ```\n> x\n> ```\n\n**a \"b\" 'c'** <d> & e\u{7}f `g<` | x |\n\n| a | `b&` |\n|---|---|\n| 1 | 2 |";
+        for segment in segments(text) {
+            let markups = match segment {
+                Segment::Text(m) => vec![m],
+                Segment::Table(rows) => rows.into_iter().flatten().collect(),
+                _ => continue,
+            };
+            for m in markups {
+                assert!(gtk::pango::parse_markup(&m, '\0').is_ok(), "{m}");
+            }
+        }
+    }
+
     #[test]
     fn entities_come_back_as_text() {
         assert_eq!(super::unescape("a &lt;b&gt; &amp; &quot;c&quot; &#39; &#x41; &bogus"), "a <b> & \"c\" ' A &bogus");
