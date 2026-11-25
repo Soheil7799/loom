@@ -25,7 +25,7 @@ codegen-units = 1
 strip = true
 
 [workspace]
-members = ["core", "proto", "link", "remote", "daemon", "app"]
+members = ["core", "proto", "link", "remote", "daemon", "ui", "app"]
 # Zed's GPUI crates, patched (vendor/PATCHES.md): built only as loom-gpui's dependencies.
 exclude = ["vendor"]
 

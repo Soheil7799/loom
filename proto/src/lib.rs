@@ -4,4 +4,5 @@
 
 pub mod blocks;
 pub mod markdown;
+pub mod palette;
 pub mod wire;

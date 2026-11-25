@@ -169,7 +169,7 @@ All land in ticket 22 unless noted; checked by hand, and by `control` for what a
 | Browser view for agents | todo | 25 | by hand |
 | Diagrams (SVG, Mermaid) | todo | 26 | control (`fakereply`) |
 | Themes: Nocturne, Klein, Kingfisher, Emerald, Peony; dark or light | todo | 09 | by hand |
-| The system theme's colours (Appearance → System) | todo | 22 | open question: GPUI follows no GTK theme; read the desktop's colours, or drop it |
+| The GTK theme's colours (Appearance → System), read from the GTK theme's CSS as the GTK window does | todo | 22 | by hand |
 | Screen reader: every control labelled | todo | 27 | AT-SPI tree check |
 | About window | todo | 18 | control (`about`) |
 | Desktop notifications | todo | 18 | by hand |
