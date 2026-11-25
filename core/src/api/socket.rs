@@ -311,9 +311,15 @@ fn is_window(exe: &str, mode: Option<&str>, window: &Path) -> bool {
     Path::new(exe.strip_suffix(" (deleted)").unwrap_or(exe)) == window && !mode.is_some_and(|m| NOT_THE_WINDOW.contains(&m))
 }
 
-/// loom's window program: `loom` beside this one (loomd's, or the window's own when it hosts).
-fn window_program() -> Option<PathBuf> {
-    std::env::current_exe().ok()?.parent().map(|dir| dir.join("loom"))
+/// loom's window programs beside this one (loomd's, or the window's own when it hosts).
+fn window_programs() -> Vec<PathBuf> {
+    std::env::current_exe().ok().and_then(|exe| exe.parent().map(windows_in)).unwrap_or_default()
+}
+
+/// The window programs in `dir`: `loom`, and `loom-gpui` while the GPUI window is being ported.
+// shortcut: two windows during the GTK-to-GPUI port; drop `loom-gpui` at the switch.
+fn windows_in(dir: &Path) -> Vec<PathBuf> {
+    vec![dir.join("loom"), dir.join("loom-gpui")]
 }
 
 /// Who process `pid` speaks for: the first of its ancestors `owner` knows, else the CLI.
@@ -325,8 +331,8 @@ pub fn principal_of(pid: u32, owner: &impl Fn(u32) -> Option<Principal>) -> Prin
     // loom's window, as a client of loomd.
     let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok();
     let mode = std::fs::read(format!("/proc/{pid}/cmdline")).ok().and_then(|raw| raw.split(|b| *b == 0).nth(1).map(|m| String::from_utf8_lossy(m).into_owned()));
-    if let (Some(exe), Some(window)) = (exe, window_program())
-        && is_window(&exe.to_string_lossy(), mode.as_deref(), &window)
+    if let Some(exe) = exe
+        && window_programs().iter().any(|window| is_window(&exe.to_string_lossy(), mode.as_deref(), window))
     {
         return Principal::Window;
     }
@@ -368,6 +374,17 @@ mod tests {
         assert!(!is_window("/home/u/.local/bin/loom", Some("mcp"), window), "an agent's tools");
         assert!(!is_window("/tmp/loom", None, window), "a copy elsewhere");
         assert!(!is_window("/usr/bin/socat", None, window));
+    }
+
+    #[test]
+    fn loom_gpui_beside_loomd_is_the_window_too() {
+        let windows = windows_in(Path::new("/home/u/.local/bin"));
+        let window = |exe: &str, mode: Option<&str>| windows.iter().any(|w| is_window(exe, mode, w));
+        assert!(window("/home/u/.local/bin/loom", None));
+        assert!(window("/home/u/.local/bin/loom-gpui", None));
+        assert!(!window("/home/u/.local/bin/loom-gpui", Some("api")), "a mode that isn't the window");
+        assert!(!window("/tmp/loom-gpui", None), "a copy elsewhere");
+        assert!(!window("/home/u/.local/bin/loom-other", None), "another program");
     }
 
     #[test]
