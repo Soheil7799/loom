@@ -6,6 +6,8 @@
 //!
 //! - `quit`: close the window (loomd keeps running, as the window leaves it)
 //! - `agent:<n>`: focus the agent at place n in the list (from 1)
+//! - `key:<keys>`: keys pressed as typed, GPUI's names (`ctrl-w`, `f2`, `alt-shift-up`), several
+//!   separated by spaces; `type:<text>` types text into what has focus
 //! - `prompt:<text>`: send text to the focused agent (`\n`: a line break)
 //! - `fixture:<chat.json>`: show a fixed conversation instead (`[{"role", "text"}]`, roles
 //!   user, assistant, tool: the toolkit bench's chat fixtures)
@@ -14,6 +16,9 @@
 //! - `fakestream:<file.md>`: that text streams in as a new agent reply, 24 characters a frame
 //!   (about 1,400 a second), through the same path as loomd's appends; then prints
 //!   `STREAM frames=… p50=…ms over25=…%` (the gate: p50 ≤ 16.8 ms, under 1 % over 25 ms)
+//! - `switchtest:<a.json>,<b.json>`: both chats loaded once, then shown in turn 10 times,
+//!   600 ms apart; prints `SWITCH laps=… p50=…ms max=…ms`, each lap from the switch to the next
+//!   frame presented (the gate: p50 ≤ 40 ms)
 //! - `scrolltest`: scroll the shown chat from its end to its top, 50 px a frame, then print
 //!   `SCROLL frames=… p50=…ms over25=…%` (the perf gate: under 1 % of frames over 25 ms)
 //! - `snap:<file.png>`: a picture of the window. Needs headless gamescope (run under
@@ -24,7 +29,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use gpui::{App, AsyncApp, Entity, ListState, Window, WindowHandle, point, px};
+use gpui::{App, AppContext, AsyncApp, Entity, ListState, Window, WindowHandle, point, px};
 use loom_core::window::conn;
 
 use crate::agents::Agents;
@@ -68,6 +73,32 @@ fn run(line: &str, window: WindowHandle<Agents>, cx: &mut AsyncApp) -> Result<()
             Ok(())
         }
         "snap" => snap(Path::new(argument)),
+        "key" => cx
+            // The window, not its root view: an action the key runs updates that view.
+            .update_window(window.into(), |_, window, cx| {
+                for key in argument.split_whitespace() {
+                    // Keystroke::parse wants 'static text: a test command's few bytes are leaked.
+                    let key: &'static str = Box::leak(key.to_owned().into_boxed_str());
+                    let keystroke = gpui::Keystroke::parse(key).map_err(|e| format!("{key}: {e}"))?;
+                    window.dispatch_keystroke(keystroke, cx);
+                }
+                Ok(())
+            })
+            .map_err(|e| e.to_string())?,
+        "type" => cx
+            // The window, not its root view: an action the key runs updates that view.
+            .update_window(window.into(), |_, window, cx| {
+                for c in argument.replace("\\n", "\n").chars() {
+                    let keystroke = if c == '\n' {
+                        gpui::Keystroke::parse("shift-enter").map_err(|e| e.to_string())?
+                    } else {
+                        gpui::Keystroke { modifiers: Default::default(), key: c.to_string(), key_char: Some(c.to_string()) }
+                    };
+                    window.dispatch_keystroke(keystroke, cx);
+                }
+                Ok(())
+            })
+            .map_err(|e| e.to_string())?,
         "fixture" => {
             let sources = fixture(Path::new(argument))?;
             window.update(cx, |agents, _, cx| agents.show_chat(sources, cx)).map_err(|e| e.to_string())
@@ -95,6 +126,17 @@ fn run(line: &str, window: WindowHandle<Agents>, cx: &mut AsyncApp) -> Result<()
                     Ok(())
                 })
                 .map_err(|e| e.to_string())?
+        }
+        "switchtest" => {
+            let (a, b) = argument.split_once(',').ok_or("switchtest:<a.json>,<b.json>")?;
+            let (a, b) = (fixture(Path::new(a))?, fixture(Path::new(b))?);
+            window
+                .update(cx, |agents, window, cx| {
+                    let chats = [cx.new(|cx| Chat::fixed(a, cx)), cx.new(|cx| Chat::fixed(b, cx))];
+                    agents.show(chats[0].clone(), cx);
+                    switch_lap(cx.entity(), chats, 0, Vec::new(), window, cx);
+                })
+                .map_err(|e| e.to_string())
         }
         "scrolltest" => window
             .update(cx, |agents, window, cx| {
@@ -188,4 +230,30 @@ fn scroll_frame(list: ListState, mut frames: Vec<f64>, last: Option<Instant>, wi
     list.set_offset_from_scrollbar(point(px(0.), -(above - px(50.)).max(px(0.))));
     window.refresh();
     window.on_next_frame(move |window, _| scroll_frame(list, frames, Some(now), window));
+}
+
+/// One lap of the switch test: after 600 ms, show the other chat and time it to the next frame.
+fn switch_lap(agents: Entity<Agents>, chats: [Entity<Chat>; 2], n: usize, mut laps: Vec<f64>, window: &mut Window, cx: &App) {
+    if n == 10 {
+        laps.sort_by(f64::total_cmp);
+        println!("SWITCH laps={} p50={:.2}ms max={:.2}ms", laps.len(), laps[laps.len() / 2], laps[laps.len() - 1]);
+        return;
+    }
+    window
+        .spawn(cx, async move |cx| {
+            cx.background_executor().timer(Duration::from_millis(600)).await;
+            let _ = cx.update(|window, cx| {
+                let started = Instant::now();
+                agents.update(cx, |a, cx| a.show(chats[(n + 1) % 2].clone(), cx));
+                // Next-frame callbacks run before that frame draws: the second one comes once the
+                // frame showing the other chat has been presented (as the toolkit bench timed it).
+                window.on_next_frame(move |window, _| {
+                    window.on_next_frame(move |window, cx| {
+                        laps.push(started.elapsed().as_secs_f64() * 1000.0);
+                        switch_lap(agents, chats, n + 1, laps, window, cx);
+                    });
+                });
+            });
+        })
+        .detach();
 }

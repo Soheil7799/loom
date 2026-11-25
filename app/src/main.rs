@@ -62,6 +62,7 @@ fn main() {
 
         loom_ui::bind_keys(cx);
         chat::bind_keys(cx);
+        agents::bind_keys(cx);
         cx.bind_keys([KeyBinding::new("ctrl-q", Quit, None)]);
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.on_window_closed(|cx, _| {
@@ -91,7 +92,7 @@ fn main() {
             }
             return;
         }
-        match cx.open_window(options, |_, cx| cx.new(agents::Agents::new)) {
+        match cx.open_window(options, |window, cx| cx.new(|cx| agents::Agents::new(window, cx))) {
             Ok(window) => devhooks::start(window, cx),
             Err(err) => {
                 eprintln!("loom: no window: {err}");

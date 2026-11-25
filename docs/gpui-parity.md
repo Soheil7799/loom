@@ -19,13 +19,13 @@ test app id, `test` a unit or end-to-end test.
 | Ctrl+N | New agent, or resume a past conversation | todo | 17 | control (`key`) |
 | Ctrl+Shift+N | Open a project folder | todo | 17 | control (`key`) |
 | Ctrl+K | Go to an agent | todo | 17 | control (`key`) |
-| Ctrl+Tab / Alt+↓ | Next agent | todo | 17 | control (`key`) |
-| Ctrl+Shift+Tab / Alt+↑ | Previous agent | todo | 17 | control (`key`) |
-| Ctrl+1…9 | Agent by its place in the sidebar | todo | 17 | control (`key`) |
-| Ctrl+Shift+T | Reopen the last closed agent | todo | 17 | control (`key`) |
-| F2 | Rename the agent (or the project, on its page) | todo | 17 | control (`key`) |
-| Ctrl+W | Close the agent (the conversation is kept) | todo | 17 | control (`key`) |
-| Alt+Shift+↑ / Alt+Shift+↓ | Move the agent up or down | todo | 17 | control (`key`) |
+| Ctrl+Tab / Alt+↓ | Next agent | done | 17 | control (`key:`) |
+| Ctrl+Shift+Tab / Alt+↑ | Previous agent | done | 17 | control (`key:`) |
+| Ctrl+1…9 | Agent by its place in the sidebar | done | 17 | control (`key:`) |
+| Ctrl+Shift+T | Reopen the last closed agent | done | 17 | control (`key:`) |
+| F2 | Rename the agent (or the project, on its page) | done | 17 | control (`key:`) |
+| Ctrl+W | Close the agent (the conversation is kept) | done | 17 | control (`key:`) |
+| Alt+Shift+↑ / Alt+Shift+↓ | Move the agent up or down | done | 17 | control (`key:`) |
 
 ### Notes (while Notes is on)
 
@@ -149,8 +149,8 @@ All land in ticket 22 unless noted; checked by hand, and by `control` for what a
 | Feature | Status | Ticket | Check |
 |---|---|---|---|
 | A client of loomd; starts it when needed; reconnects | todo | 07 | test |
-| Agents with a status (working, needs you, done, idle); suspended agents wake on open | todo | 17 | control (`state`) |
-| Sidebar of projects with a Running list; drag to reorder; the cup keeps one awake | todo | 17 | control (`row`, `rowmenu`) |
+| Agents with a status (working, needs you, done, idle); suspended agents wake on open | wip (dots live; waking on open is loomd's) | 17 | by hand |
+| Sidebar of projects with a Running list; drag to reorder; the cup keeps one awake | wip (Running list, projects fold, ☕ shown, keyboard reorder; drag and the cup's menu: 18) | 17 | control (`key:`), by hand |
 | Overview of every agent, with scheduled prompts | todo | 18 | control (`overview`) |
 | Chat: markdown, code blocks, tables, Persian and right-to-left | done | 11 | control (`fixture:` with the bench's Persian chat), by hand |
 | Streaming replies | done | 12 | control (`fakestream`): p50 16.67 ms, 0.48 % over 25 ms on the full fixture; a real turn |

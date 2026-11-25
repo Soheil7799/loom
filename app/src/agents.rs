@@ -1,47 +1,165 @@
-//! The agents loomd runs, one row each, kept up to date as they change.
+//! The window's shell for now: the sidebar (the Running list, then each project and its agents)
+//! and the focused agent's conversation beside it. Everything comes from loomd and follows it
+//! live; what the user does goes back as commands.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
 
 use gpui::{
-    Context, Entity, FontWeight, Hsla, Role, SharedString, Task, Window, div, prelude::*, px,
+    App, Context, Entity, FocusHandle, FontWeight, Hsla, KeyBinding, Role, SharedString, Task,
+    Window, actions, div, prelude::*, px,
 };
 use loom_core::agent::Status;
-use loom_core::window::feed::{Feed, SideAgent};
+use loom_core::window::conn;
+use loom_core::window::feed::{Feed, SideAgent, SideProject};
 use loom_ui::fonts;
+use loom_ui::text_input::{Submit, TextInput};
 use loom_ui::theme::Theme;
+use serde_json::json;
 
 use crate::chat::Chat;
 
+actions!(
+    agents,
+    [
+        CloseAgent,
+        ReopenClosed,
+        Rename,
+        CancelRename,
+        MoveUp,
+        MoveDown,
+        NextAgent,
+        PreviousAgent,
+        Agent1,
+        Agent2,
+        Agent3,
+        Agent4,
+        Agent5,
+        Agent6,
+        Agent7,
+        Agent8,
+        Agent9
+    ]
+);
+
+/// The sidebar's keys, as the GTK window's (its cheatsheet's Agents section).
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("ctrl-w", CloseAgent, None),
+        KeyBinding::new("ctrl-shift-t", ReopenClosed, None),
+        KeyBinding::new("f2", Rename, None),
+        KeyBinding::new("escape", CancelRename, Some("Rename")),
+        KeyBinding::new("alt-shift-up", MoveUp, None),
+        KeyBinding::new("alt-shift-down", MoveDown, None),
+        KeyBinding::new("ctrl-tab", NextAgent, None),
+        KeyBinding::new("alt-down", NextAgent, None),
+        KeyBinding::new("ctrl-shift-tab", PreviousAgent, None),
+        KeyBinding::new("alt-up", PreviousAgent, None),
+        KeyBinding::new("ctrl-1", Agent1, None),
+        KeyBinding::new("ctrl-2", Agent2, None),
+        KeyBinding::new("ctrl-3", Agent3, None),
+        KeyBinding::new("ctrl-4", Agent4, None),
+        KeyBinding::new("ctrl-5", Agent5, None),
+        KeyBinding::new("ctrl-6", Agent6, None),
+        KeyBinding::new("ctrl-7", Agent7, None),
+        KeyBinding::new("ctrl-8", Agent8, None),
+        KeyBinding::new("ctrl-9", Agent9, None),
+    ]);
+}
+
+/// loomd's resources the sidebar draws.
+struct Feeds {
+    agents: Option<Feed>,
+    projects: Option<Feed>,
+    closed: Option<Feed>,
+}
+
 pub struct Agents {
-    feed: Option<Feed>,
+    /// The window's own focus: the shell's keys work while nothing inside has focus.
+    focus_handle: FocusHandle,
+    feeds: Feeds,
     /// The agent in focus (its id).
     focused: Option<u32>,
-    /// The conversation shown: the focused agent's (or a fixture's, in tests).
-    chat: Option<Entity<Chat>>,
+    /// The Running list's order: agents as they started running, kept while they run.
+    running: Vec<u32>,
+    /// Each opened agent's conversation, kept while the agent lives (switching back is
+    /// instant); `shown` is the one in view.
+    chats: HashMap<u32, Entity<Chat>>,
+    shown: Option<Entity<Chat>>,
+    /// The agent being renamed, and the box its new name is typed in.
+    renaming: Option<(u32, Entity<TextInput>)>,
     /// Applies what loomd sends while the view lives.
     _follow: Task<()>,
 }
 
 impl Agents {
-    pub fn new(cx: &mut Context<Self>) -> Agents {
-        // The feed's `ready` comes from the core with no access to the view: it wakes a task
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Agents {
+        // A feed's `ready` comes from the core with no access to the view: it wakes a task
         // that does.
         let (wake, woken) = async_channel::bounded::<()>(1);
-        let feed = Feed::new("agents", move || {
-            let _ = wake.try_send(());
-        });
+        let feed = |resource: &str| {
+            let wake = wake.clone();
+            Feed::new(resource, move || {
+                let _ = wake.try_send(());
+            })
+        };
+        let feeds = Feeds { agents: feed("agents"), projects: feed("projects"), closed: feed("closed") };
         let follow = cx.spawn(async move |this, cx| {
             while woken.recv().await.is_ok() {
-                let alive = this.update(cx, |agents, cx| {
-                    if let Some(feed) = &agents.feed {
-                        feed.update();
-                    }
-                    cx.notify();
-                });
-                if alive.is_err() {
+                if this.update(cx, |agents, cx| agents.update(cx)).is_err() {
                     break;
                 }
             }
         });
-        Agents { feed, focused: None, chat: None, _follow: follow }
+        let focus_handle = cx.focus_handle();
+        focus_handle.focus(window, cx);
+        let mut agents = Agents { focus_handle,
+        feeds, focused: None, running: Vec::new(), chats: HashMap::new(), shown: None, renaming: None, _follow: follow };
+        agents.update(cx);
+        agents
+    }
+
+    /// Applies what loomd sent: the Running list follows the agents, closed agents' chats go.
+    fn update(&mut self, cx: &mut Context<Self>) {
+        for feed in [&self.feeds.agents, &self.feeds.projects, &self.feeds.closed].into_iter().flatten() {
+            feed.update();
+        }
+        let agents = self.agents();
+        let live: Vec<u32> = agents.iter().filter(|a| a.status != Status::Suspended).map(|a| a.id).collect();
+        self.running.retain(|id| live.contains(id));
+        for id in live {
+            if !self.running.contains(&id) {
+                self.running.push(id);
+            }
+        }
+        self.chats.retain(|id, _| agents.iter().any(|a| a.id == *id));
+        if self.focused.is_some_and(|id| !self.chats.contains_key(&id) && !agents.iter().any(|a| a.id == id)) {
+            self.focused = None;
+            self.shown = None;
+        }
+        cx.notify();
+    }
+
+    fn agents(&self) -> Vec<SideAgent> {
+        self.feeds.agents.as_ref().map(|f| f.items().iter().filter_map(SideAgent::from).collect()).unwrap_or_default()
+    }
+
+    fn projects(&self) -> Vec<SideProject> {
+        self.feeds.projects.as_ref().map(|f| f.items().iter().filter_map(SideProject::from).collect()).unwrap_or_default()
+    }
+
+    /// Every agent in the sidebar's order: the Running list, then each unfolded project's.
+    fn order(&self) -> Vec<u32> {
+        let agents = self.agents();
+        let mut out = self.running.clone();
+        for p in self.projects().iter().filter(|p| !p.collapsed) {
+            for a in agents.iter().filter(|a| a.project == p.path) {
+                if !out.contains(&a.id) {
+                    out.push(a.id);
+                }
+            }
+        }
+        out
     }
 
     /// The agent in focus, if it is still there.
@@ -49,35 +167,146 @@ impl Agents {
         self.focused.filter(|id| self.agents().iter().any(|a| a.id == *id))
     }
 
-    /// Focuses the agent at place `n` (from 0).
+    /// Focuses the agent at place `n` (from 0) in loomd's list.
     pub fn focus_nth(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
         let agent = self.agents().get(n).map(|a| a.id).ok_or("no such agent")?;
         self.focus(agent, window, cx);
         Ok(())
     }
 
-    /// Focuses `agent`, showing its conversation.
+    /// Focuses `agent`, showing its conversation (made the first time, kept after).
     fn focus(&mut self, agent: u32, window: &mut Window, cx: &mut Context<Self>) {
-        if self.focused != Some(agent) || self.chat.is_none() {
-            self.chat = Some(cx.new(|cx| Chat::follow(agent, window, cx)));
-        }
+        let chat = match self.chats.get(&agent) {
+            Some(chat) => chat.clone(),
+            None => {
+                let chat = cx.new(|cx| Chat::follow(agent, window, cx));
+                self.chats.insert(agent, chat.clone());
+                chat
+            }
+        };
+        self.shown = Some(chat);
         self.focused = Some(agent);
+        self.renaming = None;
+        conn::command("loom window", "mark_seen", json!({ "agent": agent.to_string() }));
         cx.notify();
     }
 
-    /// Shows `chat` instead of an agent's (debug: a fixture).
+    /// Shows a fixed conversation instead of an agent's (debug: a fixture).
     pub fn show_chat(&mut self, items: Vec<serde_json::Value>, cx: &mut Context<Self>) {
-        self.chat = Some(cx.new(|cx| Chat::fixed(items, cx)));
+        self.shown = Some(cx.new(|cx| Chat::fixed(items, cx)));
+        cx.notify();
+    }
+
+    /// Shows `chat` (debug: the switch test).
+    pub fn show(&mut self, chat: Entity<Chat>, cx: &mut Context<Self>) {
+        self.shown = Some(chat);
         cx.notify();
     }
 
     /// The conversation shown.
     pub fn chat(&self) -> Option<Entity<Chat>> {
-        self.chat.clone()
+        self.shown.clone()
     }
 
-    fn agents(&self) -> Vec<SideAgent> {
-        self.feed.as_ref().map(|f| f.items().iter().filter_map(SideAgent::from).collect()).unwrap_or_default()
+    fn step(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let order = self.order();
+        if order.is_empty() {
+            return;
+        }
+        let at = self.focused.and_then(|id| order.iter().position(|o| *o == id));
+        let next = match at {
+            Some(at) => (at as isize + by).rem_euclid(order.len() as isize) as usize,
+            None => 0,
+        };
+        self.focus(order[next], window, cx);
+    }
+
+    fn running_nth(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(&id) = self.running.get(n) {
+            self.focus(id, window, cx);
+        }
+    }
+
+    fn close(&mut self, _: &CloseAgent, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(agent) = self.focused() {
+            conn::command("loom window", "close_agent", json!({ "agent": agent.to_string() }));
+            self.chats.remove(&agent);
+            self.shown = None;
+            self.focused = None;
+            // The chat's composer had the focus: the shell takes it back, so keys still work.
+            self.focus_handle.focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn reopen(&mut self, _: &ReopenClosed, _: &mut Window, _: &mut Context<Self>) {
+        let newest = self.feeds.closed.as_ref().and_then(|f| f.items().first().and_then(|c| c["id"].as_str().map(str::to_owned)));
+        if let Some(session) = newest {
+            conn::command("loom window", "reopen", json!({ "session": session }));
+        }
+    }
+
+    fn rename(&mut self, _: &Rename, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(agent) = self.focused() else { return };
+        let title = self.agents().into_iter().find(|a| a.id == agent).map(|a| a.title).unwrap_or_default();
+        let input = cx.new(|cx| {
+            let mut input = TextInput::new("New name", "A name for the agent", cx);
+            input.content = title.into();
+            input.selected_range = 0..input.content.len();
+            input
+        });
+        cx.subscribe_in(&input, window, move |agents, _, Submit(name), window, cx| {
+            conn::command("loom window", "rename", json!({ "agent": agent.to_string(), "title": name.trim() }));
+            agents.renaming = None;
+            agents.focus_handle.focus(window, cx);
+            cx.notify();
+        })
+        .detach();
+        let focus = input.read(cx).focus_handle.clone();
+        focus.focus(window, cx);
+        self.renaming = Some((agent, input));
+        cx.notify();
+    }
+
+    fn cancel_rename(&mut self, _: &CancelRename, window: &mut Window, cx: &mut Context<Self>) {
+        self.renaming = None;
+        self.focus_handle.focus(window, cx);
+        cx.notify();
+    }
+
+    fn move_by(&mut self, by: i64) {
+        if let Some(agent) = self.focused() {
+            conn::command("loom window", "move_agent", json!({ "agent": agent.to_string(), "by": by }));
+        }
+    }
+
+    fn row(&self, a: &SideAgent, number: Option<usize>, focused: bool, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let id = a.id;
+        let label: SharedString = format!("{}, {}, {}{}", a.title, a.project_name, a.status.css(), if a.unseen { ", new" } else { "" }).into();
+        let renaming = self.renaming.as_ref().filter(|(r, _)| *r == id).map(|(_, input)| input.clone());
+        let title = div().flex_1().min_w_0().truncate().when(a.unseen, |t| t.font_weight(FontWeight::BOLD)).child(a.title.clone());
+        div()
+            .id(("agent", a.id as usize))
+            .role(Role::ListItem)
+            .aria_label(label)
+            .aria_selected(focused)
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .px(px(10.))
+            .py(px(6.))
+            .rounded(px(8.))
+            .when(focused, |row| row.bg(theme.bubble))
+            .hover(|s| s.bg(theme.pane))
+            .cursor_pointer()
+            .on_click(cx.listener(move |agents, _, window, cx| agents.focus(id, window, cx)))
+            .children(number.map(|n| div().w(px(12.)).text_size(px(11.)).text_color(theme.quiet).child(n.to_string())))
+            .child(div().size(px(8.)).flex_shrink_0().rounded_full().bg(dot(a.status, theme)))
+            .child(match renaming {
+                Some(input) => div().flex_1().key_context("Rename").child(input).into_any_element(),
+                None => title.into_any_element(),
+            })
+            .when(a.awake, |row| row.child(div().text_color(theme.wait).child("☕")))
     }
 }
 
@@ -95,47 +324,86 @@ fn dot(status: Status, theme: &Theme) -> Hsla {
 impl Render for Agents {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx);
-        let synced = self.feed.as_ref().is_some_and(Feed::synced);
+        let synced = self.feeds.agents.as_ref().is_some_and(Feed::synced);
         let agents = self.agents();
         let focused = self.focused();
-        let list = div().id("agents").role(Role::List).aria_label("Agents").flex().flex_col().gap(px(2.));
-        let list = if agents.is_empty() {
-            let note = if synced { "No agents yet" } else { "Connecting to loomd…" };
-            list.child(div().p(px(12.)).text_color(theme.quiet).child(note))
-        } else {
-            list.children(agents.into_iter().map(|a| {
-                let id = a.id;
-                let label: SharedString = format!("{}, {}, {}", a.title, a.project_name, a.status.css()).into();
-                div()
-                    .id(("agent", a.id as usize))
-                    .role(Role::ListItem)
-                    .aria_label(label)
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .px(px(12.))
-                    .py(px(7.))
-                    .rounded(px(8.))
-                    .when(focused == Some(a.id), |row| row.bg(theme.bubble))
-                    .hover(|s| s.bg(theme.pane))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |agents, _, window, cx| agents.focus(id, window, cx)))
-                    .child(div().size(px(8.)).rounded_full().bg(dot(a.status, &theme)))
-                    .child(div().flex_1().truncate().child(a.title))
-                    .child(div().text_color(theme.quiet).text_size(px(12.)).child(a.project_name))
-            }))
+        let heading = |id: SharedString, text: String| {
+            div().id(id).role(Role::Heading).px(px(10.)).pt(px(12.)).pb(px(4.)).text_size(px(12.)).text_color(theme.quiet).child(text)
         };
+        let mut list = div().id("agents").role(Role::List).aria_label("Agents").flex().flex_col().gap(px(2.));
+        if agents.is_empty() {
+            let note = if synced { "No agents yet" } else { "Connecting to loomd…" };
+            list = list.child(div().p(px(12.)).text_color(theme.quiet).child(note));
+        } else {
+            let running: Vec<&SideAgent> = self.running.iter().filter_map(|id| agents.iter().find(|a| a.id == *id)).collect();
+            if !running.is_empty() {
+                list = list.child(heading("running".into(), format!("Running · {}", running.len())));
+                for (i, a) in running.iter().enumerate() {
+                    list = list.child(self.row(a, (i < 9).then_some(i + 1), focused == Some(a.id), &theme, cx));
+                }
+            }
+            for p in self.projects() {
+                let path: PathBuf = p.path.clone();
+                let mine: Vec<&SideAgent> = agents.iter().filter(|a| a.project == path).collect();
+                let fold = if p.collapsed { "▸" } else { "▾" };
+                let (project, collapsed) = (path.to_string_lossy().into_owned(), p.collapsed);
+                list = list.child(
+                    heading(format!("project-{project}").into(), format!("{fold} {} · {}", p.name, mine.len()))
+                        .cursor_pointer()
+                        .aria_expanded(!collapsed)
+                        .on_click(move |_, _, _| {
+                            conn::command("loom window", "set_collapsed", json!({ "project": project, "collapsed": !collapsed }));
+                        }),
+                );
+                if !p.collapsed {
+                    for a in mine {
+                        list = list.child(self.row(a, None, focused == Some(a.id), &theme, cx));
+                    }
+                }
+            }
+        }
         div()
             .id("loom")
             .role(Role::Application)
             .aria_label("loom")
+            .key_context("Agents")
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::close))
+            .on_action(cx.listener(Self::reopen))
+            .on_action(cx.listener(Self::rename))
+            .on_action(cx.listener(Self::cancel_rename))
+            .on_action(cx.listener(|a, _: &MoveUp, _, _| a.move_by(-1)))
+            .on_action(cx.listener(|a, _: &MoveDown, _, _| a.move_by(1)))
+            .on_action(cx.listener(|a, _: &NextAgent, w, cx| a.step(1, w, cx)))
+            .on_action(cx.listener(|a, _: &PreviousAgent, w, cx| a.step(-1, w, cx)))
+            .on_action(cx.listener(|a, _: &Agent1, w, cx| a.running_nth(0, w, cx)))
+            .on_action(cx.listener(|a, _: &Agent2, w, cx| a.running_nth(1, w, cx)))
+            .on_action(cx.listener(|a, _: &Agent3, w, cx| a.running_nth(2, w, cx)))
+            .on_action(cx.listener(|a, _: &Agent4, w, cx| a.running_nth(3, w, cx)))
+            .on_action(cx.listener(|a, _: &Agent5, w, cx| a.running_nth(4, w, cx)))
+            .on_action(cx.listener(|a, _: &Agent6, w, cx| a.running_nth(5, w, cx)))
+            .on_action(cx.listener(|a, _: &Agent7, w, cx| a.running_nth(6, w, cx)))
+            .on_action(cx.listener(|a, _: &Agent8, w, cx| a.running_nth(7, w, cx)))
+            .on_action(cx.listener(|a, _: &Agent9, w, cx| a.running_nth(8, w, cx)))
             .size_full()
             .flex()
             .bg(theme.window)
             .text_color(theme.fg)
             .font(fonts::font(fonts::SANS, FontWeight::NORMAL))
             .text_size(px(14.))
-            .child(div().w(px(300.)).flex_shrink_0().h_full().p(px(8.)).bg(theme.sidebar).border_r_1().border_color(theme.line).child(list))
-            .child(div().flex_1().min_w_0().h_full().children(self.chat.clone()))
+            .child(
+                div()
+                    .id("sidebar")
+                    .w(px(300.))
+                    .flex_shrink_0()
+                    .h_full()
+                    .p(px(8.))
+                    .overflow_y_scroll()
+                    .bg(theme.sidebar)
+                    .border_r_1()
+                    .border_color(theme.line)
+                    .child(list),
+            )
+            .child(div().flex_1().min_w_0().h_full().children(self.shown.clone()))
     }
 }
