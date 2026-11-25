@@ -18,6 +18,7 @@ use loom_ui::theme::Theme;
 use serde_json::json;
 
 use crate::chat::Chat;
+use crate::jobs::{self, Tray};
 
 actions!(
     agents,
@@ -86,6 +87,8 @@ pub struct Agents {
     /// instant); `shown` is the one in view.
     chats: HashMap<u32, Entity<Chat>>,
     shown: Option<Entity<Chat>>,
+    /// The focused project's jobs.
+    tray: Entity<Tray>,
     /// The agent being renamed, and the box its new name is typed in.
     renaming: Option<(u32, Entity<TextInput>)>,
     /// Applies what loomd sends while the view lives.
@@ -115,7 +118,10 @@ impl Agents {
         focus_handle.focus(window, cx);
         // shortcut: refusals go to stderr; the shell's toast takes them in ticket 18.
         conn::on_refused(|text| eprintln!("loom: {text}"));
+        let tray = cx.new(Tray::new);
+        tray.update(cx, |t, _| t.return_focus_to(focus_handle.clone()));
         let mut agents = Agents { focus_handle,
+        tray,
         feeds, focused: None, running: Vec::new(), chats: HashMap::new(), shown: None, renaming: None, _follow: follow };
         agents.update(cx);
         agents
@@ -189,6 +195,11 @@ impl Agents {
         self.shown = Some(chat);
         self.focused = Some(agent);
         self.renaming = None;
+        let project = self.agents().into_iter().find(|a| a.id == agent).map(|a| (a.project, a.project_name));
+        self.tray.update(cx, |tray, cx| match project {
+            Some((path, name)) => tray.set_project(Some(path), name, cx),
+            None => tray.set_project(None, String::new(), cx),
+        });
         conn::command("loom window", "mark_seen", json!({ "agent": agent.to_string() }));
         cx.notify();
     }
@@ -387,6 +398,9 @@ impl Render for Agents {
             .on_action(cx.listener(Self::reopen))
             .on_action(cx.listener(Self::rename))
             .on_action(cx.listener(Self::cancel_rename))
+            .on_action(cx.listener(|a, _: &jobs::RunCommand, w, cx| a.tray.update(cx, |t, cx| t.ask_command(w, cx))))
+            .on_action(cx.listener(|a, _: &jobs::PeekNewest, _, cx| a.tray.update(cx, |t, cx| t.peek_newest(cx))))
+            .on_action(cx.listener(|a, _: &jobs::ClearFinished, _, cx| a.tray.update(cx, |t, _| t.clear_finished())))
             .on_action(cx.listener(|a, _: &MoveUp, _, _| a.move_by(-1)))
             .on_action(cx.listener(|a, _: &MoveDown, _, _| a.move_by(1)))
             .on_action(cx.listener(|a, _: &NextAgent, w, cx| a.step(1, w, cx)))
@@ -419,6 +433,6 @@ impl Render for Agents {
                     .border_color(theme.line)
                     .child(list),
             )
-            .child(div().flex_1().min_w_0().h_full().children(self.shown.clone()))
+            .child(div().flex_1().min_w_0().h_full().flex().flex_col().child(div().flex_1().min_h_0().children(self.shown.clone())).child(self.tray.clone()))
     }
 }

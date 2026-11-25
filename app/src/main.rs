@@ -5,6 +5,7 @@ mod chat;
 mod devhooks;
 mod gallery;
 mod instance;
+mod jobs;
 
 use gpui::{
     App, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions, actions, prelude::*, px,
@@ -74,6 +75,7 @@ fn main() {
         chat::bind_keys(cx);
         agents::bind_keys(cx);
         gallery::bind_keys(cx);
+        jobs::bind_keys(cx);
         cx.bind_keys([KeyBinding::new("ctrl-q", Quit, None)]);
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.on_window_closed(|cx, _| {

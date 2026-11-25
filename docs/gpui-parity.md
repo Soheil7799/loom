@@ -82,9 +82,9 @@ test app id, `test` a unit or end-to-end test.
 | Keys | What | Status | Ticket | Check |
 |---|---|---|---|---|
 | Ctrl+` | Scratch terminal | todo | 29 | control (`key`) |
-| Ctrl+J | Run a command in the tray | todo | 20 | control (`key`) |
-| Ctrl+Shift+J | Peek at the newest job | todo | 20 | control (`key`) |
-| Ctrl+Shift+X | Clear finished jobs | todo | 20 | control (`key`) |
+| Ctrl+J | Run a command in the tray | done | 20 | control (`key:`), a real job |
+| Ctrl+Shift+J | Peek at the newest job | done | 20 | control (`key:`), a real job |
+| Ctrl+Shift+X | Clear finished jobs | done | 20 | control (`key:`), a real job |
 | Ctrl+Shift+C / Ctrl+Shift+V | Copy / paste in a terminal | todo | 29 | control (`key`) |
 
 ### Files
@@ -159,7 +159,7 @@ All land in ticket 22 unless noted; checked by hand, and by `control` for what a
 | Queue while Claude works; steer the running turn (Ctrl+Enter) | todo | 16 | control (`sendnow`) |
 | Questions and permission requests answered from the keyboard | done (a real permission question not seen yet: the test agent wasn't asked) | 14 | control (`fixture:`, `key:`) |
 | Suggestions (Tab fills in) | wip (Tab takes `inputs.suggestion`; not seen live) | 16 | by hand |
-| Job tray; `!command` in the chat | todo | 20 | control |
+| Job tray; `!command` in the chat | done (output read-only, no colours yet; pin and terminal input later) | 20 | control (`key:`), a real job |
 | Files: project tree, images, git graph, drag and drop | todo | 21 | by hand |
 | File editor | todo | 30 | by hand |
 | Scratch terminal | todo | 29 | by hand |
@@ -172,7 +172,7 @@ All land in ticket 22 unless noted; checked by hand, and by `control` for what a
 | The GTK theme's colours (Appearance → System), read from the GTK theme's CSS as the GTK window does | todo | 22 | by hand |
 | Screen reader: every control labelled | todo | 27 | AT-SPI tree check |
 | About window | todo | 18 | control (`about`) |
-| Desktop notifications | todo | 18 | by hand |
+| Desktop notifications | wip (jobs: written, not seen; agents: 18) | 18, 20 | by hand |
 | Web page (`loom api web --open`) | done | 01 | served by loomd, not the window |
 
 ## Test-control commands (`LOOM_CONTROL`)
