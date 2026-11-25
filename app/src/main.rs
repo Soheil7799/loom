@@ -1,6 +1,7 @@
 //! loom's window in GPUI: a client of loomd, as the GTK window is. For now it lists the agents.
 
 mod agents;
+mod chat;
 mod devhooks;
 mod gallery;
 
@@ -60,6 +61,7 @@ fn main() {
         cx.set_global(Theme::named(&settings.theme, settings.theme_mode != "light"));
 
         loom_ui::bind_keys(cx);
+        chat::bind_keys(cx);
         cx.bind_keys([KeyBinding::new("ctrl-q", Quit, None)]);
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.on_window_closed(|cx, _| {
@@ -74,6 +76,13 @@ fn main() {
             titlebar: Some(TitlebarOptions { title: Some("loom".into()), ..Default::default() }),
             app_id: Some(app_id),
             ..Default::default()
+        };
+        // A window driven by tests is often unfocused (headless gamescope): keep its full frame
+        // rate there, or timings measure GPUI's 30 fps cap for inactive windows.
+        let options = if cfg!(debug_assertions) && std::env::var_os("LOOM_CONTROL").is_some() {
+            WindowOptions { inactive_frame_interval: None, low_power_frame_interval: None, ..options }
+        } else {
+            options
         };
         if gallery {
             if let Err(err) = cx.open_window(options, |window, cx| cx.new(|cx| gallery::Gallery::new(window, cx))) {

@@ -1,17 +1,21 @@
 //! The agents loomd runs, one row each, kept up to date as they change.
 
 use gpui::{
-    Context, FontWeight, Hsla, Role, SharedString, Task, Window, div, prelude::*, px,
+    Context, Entity, FontWeight, Hsla, Role, SharedString, Task, Window, div, prelude::*, px,
 };
 use loom_core::agent::Status;
 use loom_core::window::feed::{Feed, SideAgent};
 use loom_ui::fonts;
 use loom_ui::theme::Theme;
 
+use crate::chat::Chat;
+
 pub struct Agents {
     feed: Option<Feed>,
     /// The agent in focus (its id).
     focused: Option<u32>,
+    /// The conversation shown: the focused agent's (or a fixture's, in tests).
+    chat: Option<Entity<Chat>>,
     /// Applies what loomd sends while the view lives.
     _follow: Task<()>,
 }
@@ -37,7 +41,7 @@ impl Agents {
                 }
             }
         });
-        Agents { feed, focused: None, _follow: follow }
+        Agents { feed, focused: None, chat: None, _follow: follow }
     }
 
     /// The agent in focus, if it is still there.
@@ -48,9 +52,28 @@ impl Agents {
     /// Focuses the agent at place `n` (from 0).
     pub fn focus_nth(&mut self, n: usize, cx: &mut Context<Self>) -> Result<(), String> {
         let agent = self.agents().get(n).map(|a| a.id).ok_or("no such agent")?;
+        self.focus(agent, cx);
+        Ok(())
+    }
+
+    /// Focuses `agent`, showing its conversation.
+    fn focus(&mut self, agent: u32, cx: &mut Context<Self>) {
+        if self.focused != Some(agent) || self.chat.is_none() {
+            self.chat = Some(cx.new(|cx| Chat::follow(agent, cx)));
+        }
         self.focused = Some(agent);
         cx.notify();
-        Ok(())
+    }
+
+    /// Shows `chat` instead of an agent's (debug: a fixture).
+    pub fn show_chat(&mut self, chat: Chat, cx: &mut Context<Self>) {
+        self.chat = Some(cx.new(|_| chat));
+        cx.notify();
+    }
+
+    /// The conversation shown.
+    pub fn chat(&self) -> Option<Entity<Chat>> {
+        self.chat.clone()
     }
 
     fn agents(&self) -> Vec<SideAgent> {
@@ -81,6 +104,7 @@ impl Render for Agents {
             list.child(div().p(px(12.)).text_color(theme.quiet).child(note))
         } else {
             list.children(agents.into_iter().map(|a| {
+                let id = a.id;
                 let label: SharedString = format!("{}, {}, {}", a.title, a.project_name, a.status.css()).into();
                 div()
                     .id(("agent", a.id as usize))
@@ -94,6 +118,8 @@ impl Render for Agents {
                     .rounded(px(8.))
                     .when(focused == Some(a.id), |row| row.bg(theme.bubble))
                     .hover(|s| s.bg(theme.pane))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |agents, _, _, cx| agents.focus(id, cx)))
                     .child(div().size(px(8.)).rounded_full().bg(dot(a.status, &theme)))
                     .child(div().flex_1().truncate().child(a.title))
                     .child(div().text_color(theme.quiet).text_size(px(12.)).child(a.project_name))
@@ -109,6 +135,7 @@ impl Render for Agents {
             .text_color(theme.fg)
             .font(fonts::font(fonts::SANS, FontWeight::NORMAL))
             .text_size(px(14.))
-            .child(div().w(px(300.)).h_full().p(px(8.)).bg(theme.sidebar).border_r_1().border_color(theme.line).child(list))
+            .child(div().w(px(300.)).flex_shrink_0().h_full().p(px(8.)).bg(theme.sidebar).border_r_1().border_color(theme.line).child(list))
+            .child(div().flex_1().min_w_0().h_full().children(self.chat.clone()))
     }
 }

@@ -56,7 +56,7 @@ test app id, `test` a unit or end-to-end test.
 | @ | Mention a file | todo | 16 | control (`key`) |
 | / | Claude Code's commands | todo | 16 | control (`key`) |
 | ! | Run a command; its output goes to Claude when it ends | todo | 16 | control (`key`) |
-| Ctrl+C | Copy the text selected in the chat | todo | 15 | control (`key`) |
+| Ctrl+C | Copy the text selected in the chat | done | 11 | control (`select:`), unit tests |
 | Ctrl+L | Back to the input | todo | 16 | control (`key`) |
 
 ### Questions and permissions
@@ -152,7 +152,7 @@ All land in ticket 22 unless noted; checked by hand, and by `control` for what a
 | Agents with a status (working, needs you, done, idle); suspended agents wake on open | todo | 17 | control (`state`) |
 | Sidebar of projects with a Running list; drag to reorder; the cup keeps one awake | todo | 17 | control (`row`, `rowmenu`) |
 | Overview of every agent, with scheduled prompts | todo | 18 | control (`overview`) |
-| Chat: markdown, code blocks, tables, Persian and right-to-left | todo | 11 | control (`fakereply`), by hand |
+| Chat: markdown, code blocks, tables, Persian and right-to-left | done | 11 | control (`fixture:` with the bench's Persian chat), by hand |
 | Streaming replies | todo | 12 | control (`fakestream`), perf gate |
 | Tool cards and subagents | todo | 13 | control (`fakecrew`) |
 | Pasted images | todo | 16 | control (`attach`) |

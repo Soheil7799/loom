@@ -1,0 +1,363 @@
+//! Text selection across the chat's messages.
+//!
+//! Every piece of text in a message (a line, a table cell, a code box, a tool row) is a
+//! segment, numbered in reading order. A position is (message, segment, byte), so one
+//! selection spans messages whether or not their rows are on screen. `SelText` wraps a
+//! segment's `StyledText`: it paints its part of the selection under the glyphs and records
+//! its laid-out text for hit-testing (`Shared::painted`, refilled every frame).
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use gpui::{
+    App, Bounds, Element, ElementId, GlobalElementId, Hsla, InspectorElementId,
+    LayoutId, Pixels, Point, SharedString, StyledText, TextAlign, TextLayout, TextRun, Window,
+    fill, point, px,
+};
+use unicode_segmentation::UnicodeSegmentation;
+
+use loom_ui::bidi;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Pos {
+    pub msg: usize,
+    pub seg: usize,
+    pub byte: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Selection {
+    pub anchor: Pos,
+    pub head: Pos,
+}
+
+impl Selection {
+    pub fn ordered(&self) -> (Pos, Pos) {
+        (self.anchor.min(self.head), self.anchor.max(self.head))
+    }
+
+    /// This segment's selected bytes, if any.
+    fn in_segment(&self, msg: usize, seg: usize, len: usize) -> Option<(usize, usize)> {
+        let (s, e) = self.ordered();
+        let key = (msg, seg);
+        if key < (s.msg, s.seg) || key > (e.msg, e.seg) {
+            return None;
+        }
+        let lo = if key == (s.msg, s.seg) { s.byte } else { 0 };
+        let hi = if key == (e.msg, e.seg) { e.byte } else { len };
+        (lo < hi).then_some((lo, hi))
+    }
+}
+
+/// A segment as painted this frame.
+pub struct Painted {
+    layout: TextLayout,
+    align: TextAlign,
+    text: SharedString,
+}
+
+#[derive(Default)]
+pub struct Shared {
+    pub selection: Option<Selection>,
+    pub dragging: bool,
+    pub painted: HashMap<(usize, usize), Painted>,
+    /// Where the pointer was last seen during a drag, and whether autoscroll is running.
+    pub drag_point: Option<Point<Pixels>>,
+    pub autoscrolling: bool,
+}
+
+impl Shared {
+    pub fn painted_text(&self, msg: usize, seg: usize) -> Option<String> {
+        self.painted.get(&(msg, seg)).map(|p| p.text.to_string())
+    }
+}
+
+pub type SharedSel = Rc<RefCell<Shared>>;
+
+/// A segment's text element: a StyledText that paints its selection and registers itself.
+pub struct SelText {
+    text: StyledText,
+    string: SharedString,
+    key: (usize, usize),
+    shared: SharedSel,
+    highlight: Hsla,
+}
+
+impl SelText {
+    pub fn new(
+        string: SharedString,
+        runs: Vec<TextRun>,
+        key: (usize, usize),
+        shared: SharedSel,
+        highlight: Hsla,
+    ) -> Self {
+        Self {
+            text: StyledText::new(string.clone()).with_runs(runs),
+            string,
+            key,
+            shared,
+            highlight,
+        }
+    }
+}
+
+impl Element for SelText {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        self.text.request_layout(id, inspector_id, window, cx)
+    }
+
+    fn prepaint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        state: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.text
+            .prepaint(id, inspector_id, bounds, state, window, cx)
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        state: &mut (),
+        prepaint: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let painted = Painted {
+            layout: self.text.layout().clone(),
+            align: window.text_style().text_align,
+            text: self.string.clone(),
+        };
+        let selected = self.shared.borrow().selection.and_then(|s| {
+            s.in_segment(self.key.0, self.key.1, self.string.len())
+        });
+        if let Some((lo, hi)) = selected {
+            for quad in painted.highlight(lo, hi) {
+                window.paint_quad(fill(quad, self.highlight));
+            }
+        }
+        self.text
+            .paint(id, inspector_id, bounds, state, prepaint, window, cx);
+        self.shared.borrow_mut().painted.insert(self.key, painted);
+    }
+}
+
+impl Painted {
+    /// Each hard line (split at '\n') with its start byte, top y, and drawn rows.
+    fn lines(&self) -> Vec<(usize, Pixels, Vec<bidi::Row>)> {
+        let bounds = self.layout.bounds();
+        let line_height = self.layout.line_height();
+        let mut out = Vec::new();
+        let (mut start, mut top) = (0, bounds.top());
+        for (layout, text) in self
+            .layout
+            .line_layouts()
+            .into_iter()
+            .zip(self.text.split('\n'))
+        {
+            let height = layout.size(line_height).height;
+            out.push((start, top, bidi::wrapped_rows(&layout, text)));
+            start += text.len() + 1;
+            top += height;
+        }
+        out
+    }
+
+    fn row_left(&self, row: &bidi::Row) -> Pixels {
+        let bounds = self.layout.bounds();
+        bounds.left() + bidi::align_offset(self.align, bounds.size.width, row.width)
+    }
+
+    /// The selection quads for bytes `lo..hi`: one per visual piece on each row.
+    fn highlight(&self, lo: usize, hi: usize) -> Vec<Bounds<Pixels>> {
+        let line_height = self.layout.line_height();
+        let mut quads = Vec::new();
+        for (start, top, rows) in self.lines() {
+            for (r, row) in rows.iter().enumerate() {
+                let left = self.row_left(row);
+                let y = top + line_height * r as f32;
+                let (lo, hi) = (lo.saturating_sub(start), hi.saturating_sub(start));
+                for (a, b) in bidi::selected_spans(row, lo, hi) {
+                    quads.push(Bounds::from_corners(
+                        point(left + a, y),
+                        point(left + b, y + line_height),
+                    ));
+                }
+            }
+        }
+        quads
+    }
+
+    /// The byte nearest to `p` (window coordinates, anywhere: clamped to the text).
+    fn index_at(&self, p: Point<Pixels>) -> usize {
+        let line_height = self.layout.line_height();
+        let lines = self.lines();
+        let Some((start, top, rows)) = lines
+            .iter()
+            .rev()
+            .find(|(_, top, _)| p.y >= *top)
+            .or(lines.first())
+        else {
+            return 0;
+        };
+        let r = (((p.y - *top) / line_height).max(0.) as usize).min(rows.len() - 1);
+        let row = &rows[r];
+        let line_len = self.text[*start..].split('\n').next().map_or(0, str::len);
+        let all = bidi::cluster_starts(rows);
+        let i = start + bidi::index_for_x_in(row, &all, line_len, p.x - self.row_left(row));
+        // A truncated row's layout can index past its own text into the ellipsis.
+        let mut i = i.min(self.text.len());
+        while !self.text.is_char_boundary(i) {
+            i -= 1;
+        }
+        i
+    }
+}
+
+/// The position under `p`: in the segment under it, else the end of the nearest segment
+/// above, else the start of the first one below.
+pub fn hit(shared: &Shared, p: Point<Pixels>) -> Option<Pos> {
+    let pos = |key: &(usize, usize), byte| Pos {
+        msg: key.0,
+        seg: key.1,
+        byte,
+    };
+    let dx = |b: &Bounds<Pixels>| {
+        if p.x < b.left() {
+            b.left() - p.x
+        } else if p.x > b.right() {
+            p.x - b.right()
+        } else {
+            px(0.)
+        }
+    };
+    let on_band = shared
+        .painted
+        .iter()
+        .map(|(k, s)| (k, s, s.layout.bounds()))
+        .filter(|(_, _, b)| p.y >= b.top() && p.y < b.bottom())
+        .min_by(|a, b| dx(&a.2).partial_cmp(&dx(&b.2)).unwrap().then(a.0.cmp(b.0)));
+    if let Some((k, s, _)) = on_band {
+        return Some(pos(k, s.index_at(p)));
+    }
+    let above = shared
+        .painted
+        .iter()
+        .filter(|(_, s)| s.layout.bounds().bottom() <= p.y)
+        .max_by(|a, b| {
+            let (ba, bb) = (a.1.layout.bounds().bottom(), b.1.layout.bounds().bottom());
+            ba.partial_cmp(&bb).unwrap().then(a.0.cmp(b.0))
+        });
+    if let Some((k, s)) = above {
+        return Some(pos(k, s.text.len()));
+    }
+    shared.painted.keys().min().map(|k| pos(k, 0))
+}
+
+/// The word (or run of spaces/punctuation) around `byte` in the segment's text.
+pub fn word_at(text: &str, byte: usize) -> (usize, usize) {
+    text.split_word_bound_indices()
+        .map(|(i, w)| (i, i + w.len()))
+        .find(|&(a, b)| byte >= a && byte < b)
+        .unwrap_or((byte, byte))
+}
+
+/// The selected text in reading order: segments joined by newlines, messages by blank lines.
+pub fn selected_text(segments: impl Fn(usize) -> Vec<String>, sel: &Selection) -> String {
+    let (s, e) = sel.ordered();
+    let mut out = String::new();
+    for msg in s.msg..=e.msg {
+        let segs = segments(msg);
+        let first = if msg == s.msg { s.seg } else { 0 };
+        let last = if msg == e.msg { e.seg } else { usize::MAX };
+        let mut parts = Vec::new();
+        for (k, text) in segs.iter().enumerate().skip(first) {
+            if k > last {
+                break;
+            }
+            let clamp = |b: usize| {
+                let mut b = b.min(text.len());
+                while !text.is_char_boundary(b) {
+                    b -= 1;
+                }
+                b
+            };
+            let lo = if (msg, k) == (s.msg, s.seg) { clamp(s.byte) } else { 0 };
+            let hi = if (msg, k) == (e.msg, e.seg) { clamp(e.byte) } else { text.len() };
+            parts.push(&text[lo..hi.max(lo)]);
+        }
+        if msg > s.msg {
+            out.push_str("\n\n");
+        }
+        out.push_str(&parts.join("\n"));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copies_in_reading_order_across_messages() {
+        let msgs = [vec!["one two", "three"], vec!["سلام دنیا"], vec!["x", "", "yz"]];
+        let segs = |m: usize| msgs[m].iter().map(|s| s.to_string()).collect();
+        let sel = Selection {
+            // Dragged upwards: head before anchor.
+            anchor: Pos { msg: 2, seg: 2, byte: 1 },
+            head: Pos { msg: 0, seg: 0, byte: 4 },
+        };
+        assert_eq!(selected_text(segs, &sel), "two\nthree\n\nسلام دنیا\n\nx\n\ny");
+        let sel = Selection {
+            anchor: Pos { msg: 1, seg: 0, byte: "سلام ".len() },
+            head: Pos { msg: 1, seg: usize::MAX, byte: usize::MAX },
+        };
+        assert_eq!(selected_text(segs, &sel), "دنیا");
+    }
+
+    #[test]
+    fn segment_ranges() {
+        let sel = Selection {
+            anchor: Pos { msg: 1, seg: 1, byte: 3 },
+            head: Pos { msg: 3, seg: 0, byte: 2 },
+        };
+        assert_eq!(sel.in_segment(1, 0, 9), None);
+        assert_eq!(sel.in_segment(1, 1, 9), Some((3, 9)));
+        assert_eq!(sel.in_segment(2, 5, 9), Some((0, 9)));
+        assert_eq!(sel.in_segment(3, 0, 9), Some((0, 2)));
+        assert_eq!(sel.in_segment(3, 1, 9), None);
+    }
+
+    #[test]
+    fn double_click_word() {
+        let t = "hello سلام دنیا!";
+        let at = t.find("سلام").unwrap() + 2;
+        let (a, b) = word_at(t, at);
+        assert_eq!(&t[a..b], "سلام");
+        assert_eq!(word_at("ab", 5), (5, 5));
+    }
+}

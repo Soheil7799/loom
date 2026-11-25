@@ -3947,8 +3947,11 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "loom-core",
+ "loom-proto",
  "loom-ui",
+ "serde",
  "serde_json",
+ "unicode-segmentation",
 ]
 
 [[package]]
