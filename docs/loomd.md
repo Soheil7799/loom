@@ -44,7 +44,8 @@ LOOM_APP_ID=… loomd          # another instance's agents and settings, as with
   systemd unit, loomd's stderr goes to the journal, which your agents can read too: use
   `--web` from a terminal.
 
-The web page's UI is in `web/` (Svelte; `web/README.md` builds and installs it).
+The web page is a small one built in, listing the agents; a built UI in `LOOM_WEB_UI` or
+`<data dir>/loom/web` (its `index.html` and what it loads) is served instead.
 
 Opening loom's window starts loomd if none runs: as a transient systemd user service
 (`loomd-<app id>`, started again if it crashes; its output in loom's state folder,

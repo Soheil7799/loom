@@ -29,19 +29,10 @@ podman run --rm \
         apt-get update -qq
         apt-get install -y -qq --no-install-recommends ca-certificates curl unzip git build-essential pkg-config $packages >/dev/null
         [ -x /root/.cargo/bin/cargo ] || curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --no-modify-path
-        export PATH=/root/.cargo/bin:/root/.bun/bin:\$PATH
+        export PATH=/root/.cargo/bin:\$PATH
         rustup update stable --no-self-update
-        [ -x /root/.bun/bin/bun ] || curl -fsSL https://bun.sh/install | bash >/dev/null
-        (cd web && bun install --frozen-lockfile && bun run build)
         cargo build --locked --workspace
         cargo test --locked --workspace
         cargo build --release --locked --workspace
         echo 'ci-check: passed'
     "
-
-# Files the build writes that are kept in git (the web page's API types, from the API spec):
-# changed by the build means the committed copy is stale.
-if ! git diff --quiet -- web/src/lib/api-types.ts; then
-    echo "ci-check: web/src/lib/api-types.ts is out of date (the build regenerated it): commit it." >&2
-    exit 1
-fi
