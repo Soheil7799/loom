@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use loom_core::api::remote::{Remote, RemoteSub};
+use crate::api::remote::{Remote, RemoteSub};
 use serde_json::Value;
 
 thread_local! {
@@ -67,17 +67,17 @@ pub fn command_then(who: &str, method: &str, params: Value, then: impl FnOnce(Op
 
 /// Does command `method` as the window, then `then` with its answer or why it was refused
 /// (logged under `who` too).
-pub fn command_result(who: &str, method: &str, params: Value, then: impl FnOnce(Result<Value, loom_core::api::Error>) + 'static) {
+pub fn command_result(who: &str, method: &str, params: Value, then: impl FnOnce(Result<Value, crate::api::Error>) + 'static) {
     let (_who, said) = (who.to_owned(), method.to_owned());
-    let reply = move |result: Result<Value, loom_core::api::Error>| {
+    let reply = move |result: Result<Value, crate::api::Error>| {
         if let Err(err) = &result {
-            loom_core::log::debug!(who, "{said} refused: {err}");
+            crate::log::debug!(who, "{said} refused: {err}");
         }
         then(result);
     };
     match loomd() {
-        Some(remote) => remote.command_later(&loom_core::rt::uuid(), method, params, reply),
-        None => reply(Err(loom_core::api::Error::NotFound("loomd".into()))),
+        Some(remote) => remote.command_later(&crate::rt::uuid(), method, params, reply),
+        None => reply(Err(crate::api::Error::NotFound("loomd".into()))),
     }
 }
 
@@ -98,16 +98,16 @@ pub fn start_loomd(socket: &Path, app_id: &str) -> Result<(), String> {
     if !program.is_file() {
         return Err(format!("{} is not installed", program.display()));
     }
-    let log = loom_core::state::dir().join(match loom_core::state::suffix(app_id) {
+    let log = crate::state::dir().join(match crate::state::suffix(app_id) {
         Some(suffix) => format!("loomd-{suffix}.log"),
         None => "loomd.log".to_owned(),
     });
-    std::fs::create_dir_all(loom_core::state::dir()).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(crate::state::dir()).map_err(|e| e.to_string())?;
     if !under_systemd(&program, &log, app_id) {
         spawn_loomd(&program, &log)?;
     }
     let deadline = Instant::now() + Duration::from_secs(10);
-    while loom_core::api::socket::running(socket).as_deref() != Some("daemon") {
+    while crate::api::socket::running(socket).as_deref() != Some("daemon") {
         if Instant::now() > deadline {
             return Err(format!("loomd didn't start (its output: {})", log.display()));
         }

@@ -49,6 +49,7 @@ pub mod state;
 pub mod stt;
 pub mod topics;
 pub mod vault;
+pub mod window;
 pub mod workflow;
 pub mod workspace;
 pub mod worktrees;

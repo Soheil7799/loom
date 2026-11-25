@@ -5,10 +5,10 @@ use std::cell::{Ref, RefCell};
 use std::rc::Rc;
 use std::path::PathBuf;
 
-use loom_core::agent::Status;
-use loom_core::api::{Applied, Mirror};
+use crate::agent::Status;
+use crate::api::{Applied, Mirror};
 
-use crate::conn::Sub;
+use super::conn::Sub;
 use serde_json::Value;
 
 pub struct Feed {
@@ -19,7 +19,7 @@ pub struct Feed {
 impl Feed {
     /// Follows `resource`; `ready` is called when something new waits (call `update` then).
     pub fn new(resource: &str, ready: impl Fn() + 'static) -> Option<Feed> {
-        let sub = Rc::new(crate::conn::subscribe(resource, ready)?);
+        let sub = Rc::new(super::conn::subscribe(resource, ready)?);
         let feed = Feed { sub, mirror: Rc::default() };
         feed.update();
         Some(feed)
@@ -85,7 +85,7 @@ impl SideAgent {
             project_name: item["project"].as_str().unwrap_or_default().to_owned(),
             status: Status::from_css(item["status"].as_str().unwrap_or_default()),
             unseen: item["unseen"].as_bool().unwrap_or(false),
-            used: loom_core::api::seconds(&item["used"]).map_or(0, |s| s.max(0) as u64),
+            used: crate::api::seconds(&item["used"]).map_or(0, |s| s.max(0) as u64),
             place: item["place"].as_str().unwrap_or_default().to_owned(),
             edited: item["edited"].as_u64().unwrap_or(0) as usize,
             awake: item["awake"].as_bool().unwrap_or(false),

@@ -15,9 +15,9 @@ mod cheatsheet;
 mod column;
 #[cfg_attr(not(debug_assertions), allow(dead_code))]
 mod devhooks;
-mod conn;
+use loom_core::window::conn;
 mod remote_agent;
-mod feed;
+use loom_core::window::feed;
 mod files;
 mod history;
 mod hub;
