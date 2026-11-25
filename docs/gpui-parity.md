@@ -1,0 +1,254 @@
+# GPUI port: parity checklist
+
+Every user-visible feature of the GTK window, and where the GPUI window (`loom-gpui`) stands on
+it. The GTK window is replaced only when every row is `done`, `later` or `dropped`.
+
+Status: `todo`, `wip`, `done`, `later` (after the switch, on purpose), `dropped` (with why).
+Ticket: the migration ticket it lands in. Check: how it is shown to work. `control` means a
+test-control command (`LOOM_CONTROL`) drives it in a test, `by hand` a visual check under a
+test app id, `test` a unit or end-to-end test.
+
+## Shortcuts (from the cheatsheet, Ctrl+/)
+
+
+### Agents
+
+| Keys | What | Status | Ticket | Check |
+|---|---|---|---|---|
+| Ctrl+Shift+P | Command palette: every action by name | todo | 18 | control (`key`) |
+| Ctrl+N | New agent, or resume a past conversation | todo | 17 | control (`key`) |
+| Ctrl+Shift+N | Open a project folder | todo | 17 | control (`key`) |
+| Ctrl+K | Go to an agent | todo | 17 | control (`key`) |
+| Ctrl+Tab / Alt+↓ | Next agent | todo | 17 | control (`key`) |
+| Ctrl+Shift+Tab / Alt+↑ | Previous agent | todo | 17 | control (`key`) |
+| Ctrl+1…9 | Agent by its place in the sidebar | todo | 17 | control (`key`) |
+| Ctrl+Shift+T | Reopen the last closed agent | todo | 17 | control (`key`) |
+| F2 | Rename the agent (or the project, on its page) | todo | 17 | control (`key`) |
+| Ctrl+W | Close the agent (the conversation is kept) | todo | 17 | control (`key`) |
+| Alt+Shift+↑ / Alt+Shift+↓ | Move the agent up or down | todo | 17 | control (`key`) |
+
+### Notes (while Notes is on)
+
+| Keys | What | Status | Ticket | Check |
+|---|---|---|---|---|
+| Ctrl+Shift+M | The Notes view, and back to the agents | todo | 24 | control (`key`) |
+| Ctrl+N | New chat (in the Notes view) | todo | 24 | control (`key`) |
+| Alt+↑ / Alt+↓ | Previous or next chat (in the Notes view) | todo | 24 | control (`key`) |
+| Ctrl+E | Topics and history panel (in the Notes view) | todo | 24 | control (`key`) |
+
+### Chat
+
+| Keys | What | Status | Ticket | Check |
+|---|---|---|---|---|
+| Enter | Send (while Claude works: queued for when it finishes) | todo | 16 | control (`key`) |
+| Ctrl+Enter | Send now, into the running turn (the queue too) | todo | 16 | control (`key`) |
+| Shift+Enter | New line | todo | 16 | control (`key`) |
+| ↑ / ↓ | Earlier messages you sent | todo | 16 | control (`key`) |
+| Esc | Stop the turn (or a ! command) | todo | 12 | control (`key`) |
+| Ctrl+F | Find in the conversation | todo | 15 | control (`key`) |
+| Page Up / Page Down | Scroll the conversation | todo | 15 | control (`key`) |
+| Ctrl+↑ / Ctrl+↓ | Your previous / next message | todo | 15 | control (`key`) |
+| F8 / Shift+F8 | The next / previous question or failure | todo | 15 | control (`key`) |
+| Ctrl+Home / Ctrl+End | Top / latest | todo | 15 | control (`key`) |
+| Ctrl+V | Paste an image | todo | 16 | control (`key`) |
+| /clear | A fresh conversation here | todo | 16 | control (`key`) |
+| Shift+Tab | Next permission mode | todo | 16 | control (`key`) |
+| @ | Mention a file | todo | 16 | control (`key`) |
+| / | Claude Code's commands | todo | 16 | control (`key`) |
+| ! | Run a command; its output goes to Claude when it ends | todo | 16 | control (`key`) |
+| Ctrl+C | Copy the text selected in the chat | todo | 15 | control (`key`) |
+| Ctrl+L | Back to the input | todo | 16 | control (`key`) |
+
+### Questions and permissions
+
+| Keys | What | Status | Ticket | Check |
+|---|---|---|---|---|
+| 1…9 (input empty) | Pick an option | todo | 14 | control (`key`) |
+| Alt+1…9 | Pick an option while typing | todo | 14 | control (`key`) |
+| Alt+Y | Allow | todo | 14 | control (`key`) |
+| Alt+N | Deny | todo | 14 | control (`key`) |
+| Alt+Enter | Send the answers to Claude's question | todo | 14 | control (`key`) |
+| Ctrl+I | Questions from every agent | todo | 14 | control (`key`) |
+
+### Split view
+
+| Keys | What | Status | Ticket | Check |
+|---|---|---|---|---|
+| Ctrl+\\ | The previous agent beside this one | todo | 18 | control (`key`) |
+| Alt+← / Alt+→ | Swap the two sides | todo | 18 | control (`key`) |
+
+### Tray and terminals
+
+| Keys | What | Status | Ticket | Check |
+|---|---|---|---|---|
+| Ctrl+` | Scratch terminal | todo | 29 | control (`key`) |
+| Ctrl+J | Run a command in the tray | todo | 20 | control (`key`) |
+| Ctrl+Shift+J | Peek at the newest job | todo | 20 | control (`key`) |
+| Ctrl+Shift+X | Clear finished jobs | todo | 20 | control (`key`) |
+| Ctrl+Shift+C / Ctrl+Shift+V | Copy / paste in a terminal | todo | 29 | control (`key`) |
+
+### Files
+
+| Keys | What | Status | Ticket | Check |
+|---|---|---|---|---|
+| Ctrl+P | Find a file in the project | todo | 21 | control (`key`) |
+| Ctrl+E | Files panel | todo | 21 | control (`key`) |
+| Ctrl+O | Open a file | todo | 21 | control (`key`) |
+| Ctrl+S | Save (in the editor) | todo | 30 | control (`key`) |
+| Ctrl+F (in the editor) | Find in the file | todo | 30 | control (`key`) |
+| Ctrl+Shift+O | Open the file in another editor (Settings → Advanced) | todo | 21 | control (`key`) |
+
+### Ctrl+B, then (herdr's letters)
+
+| Keys | What | Status | Ticket | Check |
+|---|---|---|---|---|
+| V | Split | todo | 18 | control (`key`) |
+| H / L | Swap sides | todo | 18 | control (`key`) |
+| J / K | Next / previous agent | todo | 18 | control (`key`) |
+| C | New agent | todo | 18 | control (`key`) |
+| X | Close the agent | todo | 18 | control (`key`) |
+| Z | Zoom | todo | 18 | control (`key`) |
+| B | Sidebar | todo | 18 | control (`key`) |
+| D | Send what runs to the background | todo | 18 | control (`key`) |
+| F | Files | todo | 18 | control (`key`) |
+| T | Scratch terminal | todo | 18 | control (`key`) |
+| R | Run a command | todo | 18 | control (`key`) |
+| G | Find a file | todo | 18 | control (`key`) |
+| S | Go to an agent | todo | 18 | control (`key`) |
+| I | Questions | todo | 18 | control (`key`) |
+| M | Notes view | todo | 18 | control (`key`) |
+
+### App
+
+| Keys | What | Status | Ticket | Check |
+|---|---|---|---|---|
+| Ctrl+, | Settings | todo | 22 | control (`key`) |
+| Ctrl+/ | This cheatsheet | todo | 18 | control (`key`) |
+| Ctrl+= / Ctrl+- | Bigger / smaller text | todo | 18 | control (`key`) |
+| Ctrl+0 | Normal text size | todo | 18 | control (`key`) |
+
+## Settings pages (Ctrl+,)
+
+All land in ticket 22 unless noted; checked by hand, and by `control` for what a test reads back.
+
+| Page | Groups | Status | Ticket | Check |
+|---|---|---|---|---|
+| General | Notifications; Sidebar; Starting and closing; Editor and terminal | todo | 22 | by hand |
+| Appearance | Colours (theme, dark or light); Text size; Terminal font | todo | 22 | by hand |
+| Agents | Defaults (permission mode, tool servers); Conversation (thinking, suggestions, compact reminder); Background (suspend, schedules) | todo | 22 | by hand |
+| Claude | loom's Claude folder: skills, agents, commands, hooks on and off | todo | 22 | by hand |
+| Add-ons | Notes, Telegram, Remote, Speech to text switches | todo | 22 | by hand |
+| Notes | Vault folder; Scribe model, effort, daily limit | todo | 22, 24 | by hand |
+| Telegram | Bot token, linking the account | todo | 22 | by hand |
+| Remote | Devices (pair by QR, confirm, remove); Connection (relay) | todo | 22 | by hand |
+| Speech to text | Service address, key, model, language, test | todo | 22 | by hand |
+| Advanced | Meaning search; Agent tools (browser, strict sandbox); Troubleshooting (debug log) | todo | 22 | by hand |
+
+## Features (from the README)
+
+| Feature | Status | Ticket | Check |
+|---|---|---|---|
+| A client of loomd; starts it when needed; reconnects | todo | 07 | test |
+| Agents with a status (working, needs you, done, idle); suspended agents wake on open | todo | 17 | control (`state`) |
+| Sidebar of projects with a Running list; drag to reorder; the cup keeps one awake | todo | 17 | control (`row`, `rowmenu`) |
+| Overview of every agent, with scheduled prompts | todo | 18 | control (`overview`) |
+| Chat: markdown, code blocks, tables, Persian and right-to-left | todo | 11 | control (`fakereply`), by hand |
+| Streaming replies | todo | 12 | control (`fakestream`), perf gate |
+| Tool cards and subagents | todo | 13 | control (`fakecrew`) |
+| Pasted images | todo | 16 | control (`attach`) |
+| Queue while Claude works; steer the running turn (Ctrl+Enter) | todo | 16 | control (`sendnow`) |
+| Questions and permission requests answered from the keyboard | todo | 14 | control (`fakeform`, `answer`) |
+| Suggestions (Tab fills in) | todo | 16 | by hand |
+| Job tray; `!command` in the chat | todo | 20 | control |
+| Files: project tree, images, git graph, drag and drop | todo | 21 | by hand |
+| File editor | todo | 30 | by hand |
+| Scratch terminal | todo | 29 | by hand |
+| Schedules | todo | 18 | control (`schedule`) |
+| Board and history | todo | 23 | control (`board`, `pick`) |
+| Notes view: vault, history, Notes chat, Scribe's questions | todo | 24 | control (`noteshistory`, `teach`) |
+| Browser view for agents | todo | 25 | by hand |
+| Diagrams (SVG, Mermaid) | todo | 26 | control (`fakereply`) |
+| Themes: Nocturne, Klein, Kingfisher, Emerald, Peony; dark or light | todo | 09 | by hand |
+| The system theme's colours (Appearance → System) | todo | 22 | open question: GPUI follows no GTK theme; read the desktop's colours, or drop it |
+| Screen reader: every control labelled | todo | 27 | AT-SPI tree check |
+| About window | todo | 18 | control (`about`) |
+| Desktop notifications | todo | 18 | by hand |
+| Web page (`loom api web --open`) | done | 01 | served by loomd, not the window |
+
+## Test-control commands (`LOOM_CONTROL`)
+
+The GPUI window takes the same commands where they still mean something, so the end-to-end
+tests carry over (ticket 08 sets the file up; each command lands with its feature).
+GTK-only ones (widget snapshots, GTK sizes) get a GPUI equivalent or are dropped there.
+
+| Command | Status | Ticket |
+|---|---|---|
+| `prompt` | todo | 08 |
+| `submit` | todo | 08 |
+| `pluginchanged` | todo | 08 |
+| `sendnow` | todo | 08 |
+| `latest` | todo | 08 |
+| `send` | todo | 08 |
+| `attach` | todo | 08 |
+| `usage` | todo | 08 |
+| `fakecrew` | todo | 08 |
+| `fakebg` | todo | 08 |
+| `overview` | todo | 08 |
+| `noteshistory` | todo | 08 |
+| `teach` | todo | 08 |
+| `keeprule` | todo | 08 |
+| `wfopen` | todo | 08 |
+| `wfstop` | todo | 08 |
+| `fixnewest` | todo | 08 |
+| `unfold` | todo | 08 |
+| `rowmenu` | todo | 08 |
+| `poptext` | todo | 08 |
+| `scribenews` | todo | 08 |
+| `about` | todo | 08 |
+| `dropline` | todo | 08 |
+| `schedule` | todo | 08 |
+| `fakeplan` | todo | 08 |
+| `fakeuser` | todo | 08 |
+| `pressswitch` | todo | 08 |
+| `fakereply` | todo | 08 |
+| `fakestream` | todo | 08 |
+| `fakeform` | todo | 08 |
+| `minwidth` | todo | 08 |
+| `click` | todo | 08 |
+| `state` | todo | 08 |
+| `remotestate` | todo | 08 |
+| `type` | todo | 08 |
+| `plancomment` | todo | 08 |
+| `planchanges` | todo | 08 |
+| `scrollby` | todo | 08 |
+| `overflow` | todo | 08 |
+| `tail` | todo | 08 |
+| `maximize` | todo | 08 |
+| `scrollinfo` | todo | 08 |
+| `toast` | todo | 08 |
+| `snap` | todo | 08 |
+| `snapnode` | todo | 08 |
+| `snapchat` | todo | 08 |
+| `snappop` | todo | 08 |
+| `page` | todo | 08 |
+| `memory` | todo | 08 |
+| `stop` | todo | 08 |
+| `aside` | todo | 08 |
+| `main` | todo | 08 |
+| `squeezed` | todo | 08 |
+| `snapall` | todo | 08 |
+| `answer` | todo | 08 |
+| `sendto` | todo | 08 |
+| `pickerfirst` | todo | 08 |
+| `findcode` | todo | 08 |
+| `awayfor` | todo | 08 |
+| `row` | todo | 08 |
+| `agent` | todo | 08 |
+| `new` | todo | 08 |
+| `board` | todo | 08 |
+| `name` | todo | 08 |
+| `pick` | todo | 08 |
+| `project` | todo | 08 |
+| `quit` | todo | 08 |
+| `measure` | todo | 08 |
+| `key` | todo | 08 |
