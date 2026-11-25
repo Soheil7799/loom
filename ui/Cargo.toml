@@ -8,3 +8,7 @@ license = "MIT"
 [dependencies]
 loom-proto = { path = "../proto" }
 gpui = { path = "../vendor/zed/crates/gpui", default-features = false, features = ["font-kit", "wayland", "x11"] }
+unicode-segmentation = "1"
+
+[dev-dependencies]
+gpui_wgpu = { path = "../vendor/zed/crates/gpui_wgpu" }

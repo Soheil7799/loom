@@ -3989,7 +3989,9 @@ name = "loom-ui"
 version = "0.7.5"
 dependencies = [
  "gpui",
+ "gpui_wgpu",
  "loom-proto",
+ "unicode-segmentation",
 ]
 
 [[package]]
