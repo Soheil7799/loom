@@ -154,7 +154,7 @@ All land in ticket 22 unless noted; checked by hand, and by `control` for what a
 | Overview of every agent, with scheduled prompts | todo | 18 | control (`overview`) |
 | Chat: markdown, code blocks, tables, Persian and right-to-left | done | 11 | control (`fixture:` with the bench's Persian chat), by hand |
 | Streaming replies | done | 12 | control (`fakestream`): p50 16.67 ms, 0.48 % over 25 ms on the full fixture; a real turn |
-| Tool cards and subagents | todo | 13 | control (`fakecrew`) |
+| Tool cards and subagents | wip (tool rows, groups, detail, diffs done; subagents and crew: later in 13's follow-ups) | 13 | control (`fixture:` with tool items, `key:`) |
 | Pasted images | todo | 16 | control (`attach`) |
 | Queue while Claude works; steer the running turn (Ctrl+Enter) | todo | 16 | control (`sendnow`) |
 | Questions and permission requests answered from the keyboard | todo | 14 | control (`fakeform`, `answer`) |

@@ -377,6 +377,8 @@ impl Render for Agents {
             .aria_label("loom")
             .key_context("Agents")
             .track_focus(&self.focus_handle)
+            .on_action(loom_ui::focus::next)
+            .on_action(loom_ui::focus::previous)
             .on_action(cx.listener(Self::close))
             .on_action(cx.listener(Self::reopen))
             .on_action(cx.listener(Self::rename))

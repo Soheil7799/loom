@@ -8,6 +8,8 @@ pub mod rows;
 pub mod select;
 
 use std::cell::RefCell;
+use std::collections::HashSet;
+use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
@@ -40,8 +42,10 @@ pub struct Chat {
     feed: Option<Feed>,
     /// Each message and what it was drawn from (so an unchanged item isn't parsed again).
     sources: Vec<Source>,
-    /// Each message's item: its place in the conversation's items.
-    item_ix: Vec<usize>,
+    /// The conversation's items each message covers (a group: several).
+    item_ix: Vec<Range<usize>>,
+    /// Groups and calls the user opened or closed against how they start (their ids).
+    toggled: HashSet<String>,
     messages: Shared<Vec<Message>>,
     /// The list's rows, finer than messages (rows.rs).
     index: Shared<RowIndex>,
@@ -117,7 +121,7 @@ impl Chat {
         // reply streams in, until the user scrolls up (and again once they scroll back down).
         let list = ListState::new(0, ListAlignment::Bottom, px(1000.));
         list.set_follow_mode(FollowMode::Tail);
-        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), messages: Rc::default(), index: Rc::default(), list, sel: SharedSel::default(), fixed: Vec::new(), composer: None, _follow: None }
+        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, sel: SharedSel::default(), fixed: Vec::new(), composer: None, _follow: None }
     }
 
     /// Applies what loomd sent: compared from the first message it changed.
@@ -126,21 +130,22 @@ impl Chat {
         let from = match feed.update() {
             Changed::Nothing => None,
             Changed::All => Some(0),
-            // Changes come near the end (a streaming reply): the earliest changed message,
-            // looked for from the end; ids not drawn yet are new, after the last.
+            // Changes come near the end (a streaming reply): the earliest changed item, looked
+            // for from the end, and the message covering it.
             Changed::Items(mut ids) => {
-                let mut from = self.sources.len();
-                for (i, source) in self.sources.iter().enumerate().rev() {
+                let items = feed.items();
+                let mut first = items.len();
+                for (ix, item) in items.iter().enumerate().rev() {
                     if ids.is_empty() {
                         break;
                     }
                     let before = ids.len();
-                    ids.retain(|id| *id != source.id);
+                    ids.retain(|id| item["id"].as_str() != Some(id.as_str()));
                     if ids.len() < before {
-                        from = i;
+                        first = ix;
                     }
                 }
-                Some(from)
+                Some(self.item_ix.partition_point(|r| r.end <= first))
             }
         };
         if let Some(from) = from {
@@ -155,16 +160,20 @@ impl Chat {
     pub fn apply(&mut self, items: &[Value], from: usize, cx: &mut Context<Self>) {
         let from = from.min(self.sources.len());
         let old_count = self.sources.len();
-        // The items from message `from`'s on, each with its place among the messages.
-        let start = if from == 0 { 0 } else { self.item_ix[from - 1] + 1 };
-        let tail: Vec<(usize, &Value)> = items.iter().enumerate().skip(start).filter(|(_, i)| model::drawn(i)).collect();
-        let same = from + self.sources[from..].iter().zip(&tail).take_while(|(s, (_, i))| s.is(i)).count();
+        // The messages from `from` on, made again from their items (compared, then kept where
+        // they are the same).
+        let start = match self.item_ix.get(from) {
+            Some(range) => range.start,
+            None => self.item_ix.last().map_or(0, |r| r.end),
+        };
+        let tail = model::sources_from(items, start);
+        let same = from + self.sources[from..].iter().zip(&tail).take_while(|(a, (_, b))| *a == b).count();
         let new_count = from + tail.len();
         if same == new_count && same == old_count {
             return;
         }
         let tail = &tail[same - from..];
-        let sources: Vec<Source> = tail.iter().map(|(_, i)| Source::of(i)).collect();
+        let sources: Vec<Source> = tail.iter().map(|(_, s)| s.clone()).collect();
         let fg = Theme::of(cx).fg.to_rgb();
         let fg = [fg.r, fg.g, fg.b].map(|c| (c * 255.0).round() as u8);
         let mut messages = self.messages.borrow_mut();
@@ -172,14 +181,14 @@ impl Chat {
         let old_rows = index.len();
         if same + 1 == old_count && new_count == old_count {
             // The last message changed (a reply streaming): its rows from the first change.
-            let new = sources[0].message(fg);
+            let new = sources[0].message(fg, &self.toggled);
             let (rows, added) = index.replace_last(&messages[same], &new);
             messages[same] = new;
             self.list.splice(rows, added);
         } else if same == old_count {
             // Messages added at the end; the old last row loses its bottom padding.
             for source in &sources {
-                let message = source.message(fg);
+                let message = source.message(fg, &self.toggled);
                 index.push(&message);
                 messages.push(message);
             }
@@ -191,7 +200,7 @@ impl Chat {
             // Anything else: made again from the first change (and the row before it, whose
             // bottom gap may change).
             messages.truncate(same);
-            messages.extend(sources.iter().map(|s| s.message(fg)));
+            messages.extend(sources.iter().map(|s| s.message(fg, &self.toggled)));
             let from = if same == 0 { 0 } else { index.first.get(same - 1).copied().unwrap_or(old_rows) };
             *index = RowIndex::new(&messages);
             self.list.splice(from..old_rows, index.len() - from);
@@ -200,12 +209,31 @@ impl Chat {
         self.sources.truncate(same);
         self.sources.extend(sources);
         self.item_ix.truncate(same);
-        self.item_ix.extend(tail.iter().map(|(ix, _)| *ix));
+        self.item_ix.extend(tail.iter().map(|(range, _)| range.clone()));
         // A selection in a message that changed may point past its text: let it go.
         let mut sel = self.sel.borrow_mut();
         if sel.selection.is_some_and(|s| s.anchor.msg >= same || s.head.msg >= same) {
             sel.selection = None;
         }
+        cx.notify();
+    }
+
+    /// Opens or closes the group or call `id` (a click or Enter on its line): its message is
+    /// made again and its rows laid out again.
+    fn toggle(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self.toggled.remove(id) {
+            self.toggled.insert(id.to_owned());
+        }
+        let found = self.messages.borrow().iter().position(|m| m.id == id || m.tools.iter().any(|t| t.id == id));
+        let Some(at) = found else { return };
+        let fg = Theme::of(cx).fg.to_rgb();
+        let fg = [fg.r, fg.g, fg.b].map(|c| (c * 255.0).round() as u8);
+        let mut messages = self.messages.borrow_mut();
+        messages[at] = self.sources[at].message(fg, &self.toggled);
+        let mut index = self.index.borrow_mut();
+        let (from, old_rows) = (index.first[at], index.len());
+        *index = RowIndex::new(&messages);
+        self.list.splice(from..old_rows, index.len() - from);
         cx.notify();
     }
 
@@ -364,6 +392,10 @@ impl Render for Chat {
         self.sel.borrow_mut().painted.clear();
         let listeners = (self.list.clone(), self.sel.clone());
         let (messages, index, shared) = (self.messages.clone(), self.index.clone(), self.sel.clone());
+        let chat = cx.entity().downgrade();
+        let toggle: render::Toggle = Rc::new(move |id, _window, cx| {
+            chat.update(cx, |chat, cx| chat.toggle(id, cx)).ok();
+        });
         let rows = list(self.list.clone(), move |ix, _window, _cx| {
             let index = index.borrow();
             let (msg, part) = &index.rows[ix];
@@ -389,7 +421,7 @@ impl Render for Chat {
                 } else {
                     0.0
                 }))
-                .child(div().w_full().max_w(px(COLUMN_MAX)).child(render::row_body(&messages[*msg], part, ix == mine.start, message_end, &mut segs)))
+                .child(div().w_full().max_w(px(COLUMN_MAX)).child(render::row_body(&messages[*msg], part, ix == mine.start, message_end, &mut segs, &toggle)))
                 .into_any_element()
         })
         .flex_1();

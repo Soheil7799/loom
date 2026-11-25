@@ -10,7 +10,7 @@
 //!   separated by spaces; `type:<text>` types text into what has focus
 //! - `prompt:<text>`: send text to the focused agent (`\n`: a line break)
 //! - `fixture:<chat.json>`: show a fixed conversation instead (`[{"role", "text"}]`, roles
-//!   user, assistant, tool: the toolkit bench's chat fixtures)
+//!   user, assistant, tool: the toolkit bench's chat fixtures; or items as loomd sends them)
 //! - `select:<a>,<b>`: select messages a through b (from 0); prints `SELECTED <text>`, what
 //!   Ctrl+C would copy
 //! - `fakestream:<file.md>`: that text streams in as a new agent reply, 24 characters a frame
@@ -165,16 +165,24 @@ fn snap(path: &Path) -> Result<(), String> {
     if status.success() { Ok(()) } else { Err(format!("gamescopectl: {status}")) }
 }
 
-/// A chat fixture as conversation items, as loomd sends them: `[{"role", "text"}]`.
+/// A chat fixture as conversation items, as loomd sends them: `[{"role", "text"}]` (the
+/// toolkit bench's), or items as they are (`{"kind", …}`: tool calls with their content).
 fn fixture(path: &Path) -> Result<Vec<serde_json::Value>, String> {
-    #[derive(serde::Deserialize)]
-    struct Entry {
-        role: String,
-        text: String,
-    }
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    let entries: Vec<Entry> = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-    Ok(entries.into_iter().enumerate().map(|(i, e)| serde_json::json!({ "id": format!("f{i}"), "kind": e.role, "text": e.text })).collect())
+    let entries: Vec<serde_json::Value> = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    Ok(entries
+        .into_iter()
+        .enumerate()
+        .map(|(i, mut e)| {
+            if e.get("kind").is_none() {
+                e = serde_json::json!({ "kind": e["role"], "text": e["text"] });
+            }
+            if e.get("id").is_none() {
+                e["id"] = format!("f{i}").into();
+            }
+            e
+        })
+        .collect())
 }
 
 /// Characters a frame of a fake stream: about 1,400 a second at 60 Hz (a fast stream).

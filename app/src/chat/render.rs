@@ -3,16 +3,17 @@
 //! where it was measured against loom's GTK chat.
 
 use std::cell::Cell;
+use std::rc::Rc;
 
 use gpui::{
-    AnyElement, Font, FontFallbacks, FontStyle, FontWeight, Hsla, Role as A11yRole, SharedString,
-    StrikethroughStyle, TextRun, UnderlineStyle, div, hsla, prelude::*, px, relative,
+    AnyElement, App, Font, FontFallbacks, FontStyle, FontWeight, Hsla, Role as A11yRole, SharedString,
+    StrikethroughStyle, TextRun, UnderlineStyle, Window, div, hsla, prelude::*, px, relative,
 };
 use loom_proto::blocks::{Block, Line, LineKind, Span};
 use loom_ui::fonts::{MONO, PERSIAN, SANS, by_script};
 use loom_ui::theme::Theme;
 
-use super::model::{Message, Role};
+use super::model::{Detail, Message, Role, Tool, tool_line};
 use super::rows::{self, Part};
 use super::select::{SelText, SharedSel};
 
@@ -141,25 +142,8 @@ impl Segs {
     }
 }
 
-pub fn tool_text(m: &Message) -> String {
-    m.blocks
-        .iter()
-        .filter_map(|b| match b {
-            Block::Text(l) => Some(l),
-            _ => None,
-        })
-        .flatten()
-        .flat_map(|l| &l.spans)
-        .map(|s| s.text.as_str())
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
 /// A message's segment texts, in the order its rows number them (rows.rs).
 pub fn segment_texts(m: &Message) -> Vec<String> {
-    if m.role == Role::Tool {
-        return vec![tool_text(m)];
-    }
     let mut out = Vec::new();
     for p in rows::parts(m) {
         rows::part_texts(m, &p, &mut out);
@@ -398,7 +382,7 @@ pub fn row_a11y(m: &Message, part: &Part, first: bool) -> (Option<A11yRole>, Opt
     };
     let prefix = if first { format!("{who}: ") } else { String::new() };
     if m.role == Role::Tool {
-        return (Some(A11yRole::Label), None, prefix + &tool_text(m));
+        return (Some(A11yRole::Group), None, prefix + &tool_line(m, part.block));
     }
     let mut texts = Vec::new();
     rows::part_texts(m, part, &mut texts);
@@ -423,28 +407,72 @@ pub fn row_a11y(m: &Message, part: &Part, first: bool) -> (Option<A11yRole>, Opt
     }
 }
 
-pub fn row_body(m: &Message, part: &Part, first: bool, last: bool, segs: &mut Segs) -> AnyElement {
+/// What a click (or Enter) on a group's line or a call does: flips the one of that id.
+pub type Toggle = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+
+/// A tool message's row: the folded group's line, a call (its detail under it when open), or a
+/// plain quiet line.
+fn tool_row(m: &Message, part: &Part, segs: &mut Segs, toggle: &Toggle) -> AnyElement {
+    let text = tool_line(m, part.block);
+    let runs = vec![TextRun { len: text.len(), font: font_for(MONO, false, false), color: fg(TOOL_ALPHA), background_color: None, underline: None, strikethrough: None }];
+    segs.next = part.seg0;
+    let line = div().px(px(8.0)).py(px(2.0)).font_family(MONO).text_size(px(FONT_PX * 0.92)).text_color(fg(TOOL_ALPHA)).truncate().child(segs.text((text.clone().into(), runs)));
+    let (id, open) = match (m.folded, m.tools.get(part.block)) {
+        _ if m.tools.is_empty() => return line.into_any_element(),
+        (true, _) => (m.id.clone(), false),
+        (false, Some(tool)) => (tool.id.clone(), tool.open),
+        (false, None) => return line.into_any_element(),
+    };
+    let (on_key, on_click) = (toggle.clone(), toggle.clone());
+    let (key_id, click_id) = (id.clone(), id.clone());
+    let button = div()
+        .id(SharedString::from(format!("tool-{id}")))
+        .role(A11yRole::Button)
+        .aria_label(text)
+        .aria_expanded(if m.folded { false } else { open })
+        .tab_index(0)
+        .rounded(px(6.0))
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .focus_visible(|s| s.border_color(accent(1.0)))
+        .hover(|s| s.bg(fg(0.05)))
+        .cursor_pointer()
+        .on_click(move |_, window, cx| on_click(&click_id, window, cx))
+        .on_key_down(move |e, window, cx| {
+            if matches!(e.keystroke.key.as_str(), "enter" | "space") {
+                on_key(&key_id, window, cx);
+                cx.stop_propagation();
+            }
+        })
+        .child(line);
+    let tool = if m.folded { None } else { m.tools.get(part.block).filter(|t| t.open) };
+    div().flex().flex_col().child(button).children(tool.map(detail_view)).into_any_element()
+}
+
+/// An open call's detail: its diffs (removed and added lines) and what it printed or said.
+fn detail_view(tool: &Tool) -> AnyElement {
+    let mono = |text: String, color: Hsla| div().font_family(MONO).text_size(px(FONT_PX * 0.85)).text_color(color).child(text);
+    let mut out = div().flex().flex_col().gap(px(4.0)).ml(px(18.0)).mb(px(6.0)).px(px(10.0)).py(px(6.0)).rounded(px(6.0)).bg(fg(CODE_BG_ALPHA));
+    for d in &tool.detail {
+        out = out.child(match d {
+            Detail::Diff { path, lines } => div()
+                .flex()
+                .flex_col()
+                .child(mono(path.clone(), quiet()))
+                .children(lines.iter().map(|(sign, line)| {
+                    let color = if *sign == '+' { theme().ok } else { theme().err };
+                    mono(format!("{sign} {line}"), color).bg(color.opacity(0.08))
+                }))
+                .into_any_element(),
+            Detail::Text(text) => mono(text.trim_end().to_owned(), fg(TOOL_ALPHA)).into_any_element(),
+        });
+    }
+    out.into_any_element()
+}
+
+pub fn row_body(m: &Message, part: &Part, first: bool, last: bool, segs: &mut Segs, toggle: &Toggle) -> AnyElement {
     match m.role {
-        Role::Tool => {
-            let text = tool_text(m);
-            let runs = vec![TextRun {
-                len: text.len(),
-                font: font_for(MONO, false, false),
-                color: fg(TOOL_ALPHA),
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            }];
-            div()
-                .px(px(8.0))
-                .py(px(2.0))
-                .font_family(MONO)
-                .text_size(px(FONT_PX * 0.92))
-                .text_color(fg(TOOL_ALPHA))
-                .truncate()
-                .child(segs.text((text.into(), runs)))
-                .into_any_element()
-        }
+        Role::Tool => tool_row(m, part, segs, toggle),
         Role::User | Role::Agent => {
             let text_color = if m.role == Role::User {
                 fg(1.0)

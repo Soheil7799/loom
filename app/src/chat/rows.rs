@@ -54,10 +54,17 @@ fn segments_in(b: &Block, range: &Range<usize>) -> usize {
     }
 }
 
-/// The message's rows in order. A tool message is one row (its blocks joined on one line).
+/// The message's rows in order. A tool message is a row per call of its group (one when
+/// folded, or a plain line); `block` is the call.
 pub fn parts(m: &Message) -> Vec<Part> {
     let whole = |chunks| Part { block: 0, chunk: 0, chunks, range: 0..0, seg0: 0 };
-    if m.role == Role::Tool || m.blocks.is_empty() {
+    if m.role == Role::Tool {
+        if m.tools.is_empty() || m.folded {
+            return vec![whole(1)];
+        }
+        return (0..m.tools.len()).map(|i| Part { block: i, chunk: 0, chunks: 1, range: 0..0, seg0: i }).collect();
+    }
+    if m.blocks.is_empty() {
         return vec![whole(1)];
     }
     let mut out = Vec::new();
@@ -77,6 +84,10 @@ pub fn parts(m: &Message) -> Vec<Part> {
 
 /// A row's segment texts, in the order it numbers them (see `segment_texts`).
 pub fn part_texts(m: &Message, p: &Part, out: &mut Vec<String>) {
+    if m.role == Role::Tool {
+        out.push(super::model::tool_line(m, p.block));
+        return;
+    }
     let spans = |s: &[loom_proto::blocks::Span]| s.iter().map(|s| s.text.as_str()).collect();
     match &m.blocks[p.block] {
         Block::Text(lines) => out.extend(lines[p.range.clone()].iter().map(|l| match l.kind {
@@ -97,6 +108,12 @@ pub fn part_texts(m: &Message, p: &Part, out: &mut Vec<String>) {
 
 /// Whether row `p` draws the same thing in `a` and `b` (a streaming message re-parsed).
 pub fn same_part(a: &Message, b: &Message, p: &Part) -> bool {
+    if a.role == Role::Tool || b.role == Role::Tool {
+        // A group's row: the same call drawn the same way (or the same folded line).
+        return a.role == b.role
+            && a.folded == b.folded
+            && if a.folded { a.tools.len() == b.tools.len() } else { a.tools.get(p.block).is_some() && a.tools.get(p.block) == b.tools.get(p.block) };
+    }
     let (Some(x), Some(y)) = (a.blocks.get(p.block), b.blocks.get(p.block)) else {
         return false;
     };
@@ -208,15 +225,15 @@ mod tests {
                     .collect()
             })
             .collect();
-        Message {
-            role: Role::Agent,
-            blocks: vec![
+        Message::new(
+            Role::Agent,
+            vec![
                 Block::Text((0..50).map(|i| text_line(&format!("p{i}"))).collect()),
                 Block::Code { lang: "rs".into(), code: String::new(), lines: code },
                 Block::Rule,
                 Block::Table { rows },
-            ],
-        }
+            ]
+        )
     }
 
     const C: usize = CHUNK;
@@ -248,7 +265,7 @@ mod tests {
 
     #[test]
     fn rows_map_both_ways() {
-        let tool = Message { role: Role::Tool, blocks: vec![Block::Text(vec![text_line("ls")])] };
+        let tool = Message::new(Role::Tool, vec![Block::Text(vec![text_line("ls")])]);
         let messages = [tool.clone(), big(), tool];
         let index = RowIndex::new(&messages);
         let n = parts(&big()).len();
@@ -294,10 +311,7 @@ mod tests {
 
     #[test]
     fn streaming_resplices_only_the_tail() {
-        let short = Message {
-            role: Role::Agent,
-            blocks: vec![Block::Text((0..45).map(|i| text_line(&format!("p{i}"))).collect())],
-        };
+        let short = Message::new(Role::Agent, vec![Block::Text((0..45).map(|i| text_line(&format!("p{i}"))).collect())]);
         let mut longer = short.clone();
         if let Block::Text(l) = &mut longer.blocks[0] {
             l.extend((45..90).map(|i| text_line(&format!("p{i}"))));
