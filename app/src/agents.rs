@@ -10,6 +10,8 @@ use loom_ui::theme::Theme;
 
 pub struct Agents {
     feed: Option<Feed>,
+    /// The agent in focus (its id).
+    focused: Option<u32>,
     /// Applies what loomd sends while the view lives.
     _follow: Task<()>,
 }
@@ -35,7 +37,20 @@ impl Agents {
                 }
             }
         });
-        Agents { feed, _follow: follow }
+        Agents { feed, focused: None, _follow: follow }
+    }
+
+    /// The agent in focus, if it is still there.
+    pub fn focused(&self) -> Option<u32> {
+        self.focused.filter(|id| self.agents().iter().any(|a| a.id == *id))
+    }
+
+    /// Focuses the agent at place `n` (from 0).
+    pub fn focus_nth(&mut self, n: usize, cx: &mut Context<Self>) -> Result<(), String> {
+        let agent = self.agents().get(n).map(|a| a.id).ok_or("no such agent")?;
+        self.focused = Some(agent);
+        cx.notify();
+        Ok(())
     }
 
     fn agents(&self) -> Vec<SideAgent> {
@@ -59,6 +74,7 @@ impl Render for Agents {
         let theme = Theme::of(cx);
         let synced = self.feed.as_ref().is_some_and(Feed::synced);
         let agents = self.agents();
+        let focused = self.focused();
         let list = div().id("agents").role(Role::List).aria_label("Agents").flex().flex_col().gap(px(2.));
         let list = if agents.is_empty() {
             let note = if synced { "No agents yet" } else { "Connecting to loomd…" };
@@ -76,6 +92,7 @@ impl Render for Agents {
                     .px(px(12.))
                     .py(px(7.))
                     .rounded(px(8.))
+                    .when(focused == Some(a.id), |row| row.bg(theme.bubble))
                     .hover(|s| s.bg(theme.pane))
                     .child(div().size(px(8.)).rounded_full().bg(dot(a.status, &theme)))
                     .child(div().flex_1().truncate().child(a.title))

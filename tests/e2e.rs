@@ -4,6 +4,8 @@
 //!
 //! It opens a window, so it needs a display and is not run by default:
 //!     cargo build -p loomd && cargo test --test e2e -- --ignored --nocapture
+//! LOOM_E2E_BIN=loom-gpui runs it against the GPUI window instead (built beside loom:
+//! `cargo build -p loomd -p loom-gpui` first).
 //! With LOOM_E2E_AGENT=1 it also has Claude Code do a turn that asks a question, answered
 //! through the API (a few cents of use).
 
@@ -55,9 +57,11 @@ fn start_as(app_id: &str, prepare: impl FnOnce(&Path), env: &[(&str, String)]) -
         std::fs::create_dir_all(root.join(dir)).unwrap();
     }
     prepare(&root);
-    let loomd = Path::new(env!("CARGO_BIN_EXE_loom")).with_file_name("loomd");
+    let window = Path::new(env!("CARGO_BIN_EXE_loom")).with_file_name(std::env::var("LOOM_E2E_BIN").unwrap_or_else(|_| "loom".to_owned()));
+    let loomd = window.with_file_name("loomd");
     assert!(loomd.is_file(), "{} is missing: cargo build -p loomd first", loomd.display());
-    let child = Command::new(env!("CARGO_BIN_EXE_loom"))
+    assert!(window.is_file(), "{} is missing: build it first", window.display());
+    let child = Command::new(&window)
         .env("LOOM_APP_ID", app_id)
         .env("XDG_CONFIG_HOME", root.join("config"))
         .env("XDG_DATA_HOME", root.join("data"))

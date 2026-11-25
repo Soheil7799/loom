@@ -183,7 +183,7 @@ GTK-only ones (widget snapshots, GTK sizes) get a GPUI equivalent or are dropped
 
 | Command | Status | Ticket |
 |---|---|---|
-| `prompt` | todo | 08 |
+| `prompt` | wip (sends; checked with a real turn in 12) | 08 |
 | `submit` | todo | 08 |
 | `pluginchanged` | todo | 08 |
 | `sendnow` | todo | 08 |
@@ -226,7 +226,7 @@ GTK-only ones (widget snapshots, GTK sizes) get a GPUI equivalent or are dropped
 | `maximize` | todo | 08 |
 | `scrollinfo` | todo | 08 |
 | `toast` | todo | 08 |
-| `snap` | todo | 08 |
+| `snap` | done (headless gamescope only) | 08 |
 | `snapnode` | todo | 08 |
 | `snapchat` | todo | 08 |
 | `snappop` | todo | 08 |
@@ -243,12 +243,12 @@ GTK-only ones (widget snapshots, GTK sizes) get a GPUI equivalent or are dropped
 | `findcode` | todo | 08 |
 | `awayfor` | todo | 08 |
 | `row` | todo | 08 |
-| `agent` | todo | 08 |
+| `agent` | done | 08 |
 | `new` | todo | 08 |
 | `board` | todo | 08 |
 | `name` | todo | 08 |
 | `pick` | todo | 08 |
 | `project` | todo | 08 |
-| `quit` | todo | 08 |
+| `quit` | done | 08 |
 | `measure` | todo | 08 |
 | `key` | todo | 08 |

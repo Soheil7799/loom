@@ -3948,6 +3948,7 @@ dependencies = [
  "gpui_platform",
  "loom-core",
  "loom-ui",
+ "serde_json",
 ]
 
 [[package]]

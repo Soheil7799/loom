@@ -1,6 +1,7 @@
 //! loom's window in GPUI: a client of loomd, as the GTK window is. For now it lists the agents.
 
 mod agents;
+mod devhooks;
 
 use gpui::{
     App, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions, actions, prelude::*, px,
@@ -67,9 +68,12 @@ fn main() {
             app_id: Some(app_id),
             ..Default::default()
         };
-        if let Err(err) = cx.open_window(options, |_, cx| cx.new(agents::Agents::new)) {
-            eprintln!("loom: no window: {err}");
-            cx.quit();
+        match cx.open_window(options, |_, cx| cx.new(agents::Agents::new)) {
+            Ok(window) => devhooks::start(window, cx),
+            Err(err) => {
+                eprintln!("loom: no window: {err}");
+                cx.quit();
+            }
         }
     });
 }
