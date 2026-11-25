@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::path::PathBuf;
 
 use crate::agent::Status;
-use crate::api::{Applied, Mirror};
+use crate::api::{Applied, Body, Mirror, Op};
 
 use super::conn::Sub;
 use serde_json::Value;
@@ -25,12 +25,16 @@ impl Feed {
         Some(feed)
     }
 
-    /// Applies what waits.
-    pub fn update(&self) {
+    /// Applies what waits; says what changed (a window drawing a long list redraws only that).
+    pub fn update(&self) -> Changed {
+        let mut changed = Changed::Nothing;
         loop {
             let messages = self.sub.drain();
             if messages.is_empty() {
-                return;
+                return changed;
+            }
+            for m in &messages {
+                changed.add(&m.body);
             }
             // What follows a gap is dropped by the copy until the snapshot asked for comes.
             let mut gap = false;
@@ -55,6 +59,43 @@ impl Feed {
 
     pub fn items(&self) -> Ref<'_, Vec<Value>> {
         Ref::map(self.mirror.borrow(), |m| &m.items)
+    }
+}
+
+/// What an `update` changed in a feed's items.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Changed {
+    Nothing,
+    /// Only the items with these ids (changed, or added at the end).
+    Items(Vec<String>),
+    /// Anything: removed, reordered, a fresh snapshot.
+    All,
+}
+
+impl Changed {
+    fn add(&mut self, body: &Body) {
+        let ids: Vec<String> = match body {
+            Body::Changes { ops } => {
+                let mut ids = Vec::new();
+                for op in ops {
+                    match op {
+                        Op::Upsert { item } => match item["id"].as_str() {
+                            Some(id) => ids.push(id.to_owned()),
+                            None => return *self = Changed::All,
+                        },
+                        Op::Append { id, .. } | Op::Bytes { id, .. } => ids.push(id.clone()),
+                        Op::Remove { .. } | Op::Order { .. } | Op::Unknown => return *self = Changed::All,
+                    }
+                }
+                ids
+            }
+            _ => return *self = Changed::All,
+        };
+        match self {
+            Changed::Nothing => *self = Changed::Items(ids),
+            Changed::Items(have) => have.extend(ids),
+            Changed::All => {}
+        }
     }
 }
 
@@ -109,5 +150,24 @@ impl SideProject {
             name: item["name"].as_str().unwrap_or_default().to_owned(),
             collapsed: item["collapsed"].as_bool().unwrap_or(false),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn changes_name_their_items_and_anything_else_is_all() {
+        let mut c = Changed::Nothing;
+        c.add(&Body::Changes { ops: vec![Op::Append { id: "e7".into(), field: "text".into(), text: "x".into() }] });
+        c.add(&Body::Changes { ops: vec![Op::Upsert { item: json!({"id": "e8"}) }] });
+        assert_eq!(c, Changed::Items(vec!["e7".into(), "e8".into()]));
+        c.add(&Body::Changes { ops: vec![Op::Remove { id: "e1".into() }] });
+        assert_eq!(c, Changed::All);
+        let mut c = Changed::Nothing;
+        c.add(&Body::Synced);
+        assert_eq!(c, Changed::All);
     }
 }

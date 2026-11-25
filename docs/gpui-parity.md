@@ -40,9 +40,9 @@ test app id, `test` a unit or end-to-end test.
 
 | Keys | What | Status | Ticket | Check |
 |---|---|---|---|---|
-| Enter | Send (while Claude works: queued for when it finishes) | todo | 16 | control (`key`) |
+| Enter | Send (while Claude works: queued for when it finishes) | wip (sends; queueing view in 16) | 12 | control (`prompt:`), a real turn |
 | Ctrl+Enter | Send now, into the running turn (the queue too) | todo | 16 | control (`key`) |
-| Shift+Enter | New line | todo | 16 | control (`key`) |
+| Shift+Enter | New line | done | 12 | unit tests (text input) |
 | ↑ / ↓ | Earlier messages you sent | todo | 16 | control (`key`) |
 | Esc | Stop the turn (or a ! command) | todo | 12 | control (`key`) |
 | Ctrl+F | Find in the conversation | todo | 15 | control (`key`) |
@@ -153,7 +153,7 @@ All land in ticket 22 unless noted; checked by hand, and by `control` for what a
 | Sidebar of projects with a Running list; drag to reorder; the cup keeps one awake | todo | 17 | control (`row`, `rowmenu`) |
 | Overview of every agent, with scheduled prompts | todo | 18 | control (`overview`) |
 | Chat: markdown, code blocks, tables, Persian and right-to-left | done | 11 | control (`fixture:` with the bench's Persian chat), by hand |
-| Streaming replies | todo | 12 | control (`fakestream`), perf gate |
+| Streaming replies | done | 12 | control (`fakestream`): p50 16.67 ms, 0.48 % over 25 ms on the full fixture; a real turn |
 | Tool cards and subagents | todo | 13 | control (`fakecrew`) |
 | Pasted images | todo | 16 | control (`attach`) |
 | Queue while Claude works; steer the running turn (Ctrl+Enter) | todo | 16 | control (`sendnow`) |
@@ -183,7 +183,7 @@ GTK-only ones (widget snapshots, GTK sizes) get a GPUI equivalent or are dropped
 
 | Command | Status | Ticket |
 |---|---|---|
-| `prompt` | wip (sends; checked with a real turn in 12) | 08 |
+| `prompt` | done | 08 |
 | `submit` | todo | 08 |
 | `pluginchanged` | todo | 08 |
 | `sendnow` | todo | 08 |

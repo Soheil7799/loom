@@ -1,5 +1,6 @@
-//! An agent's conversation, read-only for now: block-level rows in a virtual list (only what
-//! is on screen is laid out), selection across messages, copy in reading order.
+//! An agent's conversation: block-level rows in a virtual list (only what is on screen is laid
+//! out), selection across messages, copy in reading order, and the composer below. A streaming
+//! reply re-cuts only its own rows; the list follows the end while it is scrolled there.
 
 pub mod model;
 pub mod render;
@@ -10,13 +11,15 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::{
-    App, ClipboardItem, Context, DispatchPhase, KeyBinding, ListAlignment, ListState, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Role as A11yRole, Task, Window,
-    actions, canvas, div, list, point, prelude::*, px, relative,
+    App, ClipboardItem, Context, DispatchPhase, Entity, FollowMode, KeyBinding, ListAlignment,
+    ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
+    Role as A11yRole, Task, Window, actions, canvas, div, list, point, prelude::*, px, relative,
 };
-use loom_core::window::feed::Feed;
+use loom_core::window::{conn, feed::{Changed, Feed}};
 use loom_ui::fonts;
+use loom_ui::text_input::{Submit, TextInput};
 use loom_ui::theme::Theme;
+use serde_json::Value;
 
 use model::{Message, Source};
 use render::{CHAT_PADDING, COLUMN_MAX, FONT_PX, LINE_HEIGHT, MESSAGE_GAP, Segs};
@@ -37,17 +40,33 @@ pub struct Chat {
     feed: Option<Feed>,
     /// Each message and what it was drawn from (so an unchanged item isn't parsed again).
     sources: Vec<Source>,
+    /// Each message's item: its place in the conversation's items.
+    item_ix: Vec<usize>,
     messages: Shared<Vec<Message>>,
     /// The list's rows, finer than messages (rows.rs).
     index: Shared<RowIndex>,
     list: ListState,
     sel: SharedSel,
+    /// A fixed conversation's items (debug).
+    fixed: Vec<Value>,
+    /// Where the user writes to the agent (none for a fixture).
+    composer: Option<Entity<TextInput>>,
     _follow: Option<Task<()>>,
 }
 
 impl Chat {
     /// Agent `agent`'s conversation, kept up to date as loomd sends it.
-    pub fn follow(agent: u32, cx: &mut Context<Self>) -> Chat {
+    pub fn follow(agent: u32, window: &mut Window, cx: &mut Context<Self>) -> Chat {
+        let composer = cx.new(|cx| TextInput::new("Message", "Message the agent…", cx));
+        cx.subscribe(&composer, move |chat, _, Submit(text), cx| {
+            conn::command("loom window", "send", serde_json::json!({ "agent": agent.to_string(), "text": text }));
+            // Sending brings the end into view, as typing a message does.
+            chat.list.scroll_to_end();
+            cx.notify();
+        })
+        .detach();
+        let focus = composer.read(cx).focus_handle.clone();
+        focus.focus(window, cx);
         let (wake, woken) = async_channel::bounded::<()>(1);
         let feed = Feed::new(&format!("conversation/{agent}"), move || {
             let _ = wake.try_send(());
@@ -60,50 +79,128 @@ impl Chat {
             }
         });
         let mut chat = Chat::empty(feed);
+        chat.composer = Some(composer);
         chat._follow = Some(follow);
-        chat.update(cx);
+        // What came with the feed (Feed::new took it in already): drawn whole.
+        if let Some(feed) = chat.feed.take() {
+            chat.apply(&feed.items(), 0, cx);
+            chat.feed = Some(feed);
+        }
         chat
     }
 
-    /// A fixed conversation (debug: a chat fixture, `fixture:` in devhooks).
-    pub fn fixed(messages: Vec<Message>) -> Chat {
-        let chat = Chat::empty(None);
-        let index = RowIndex::new(&messages);
-        chat.list.reset(index.len());
-        *chat.index.borrow_mut() = index;
-        *chat.messages.borrow_mut() = messages;
-        chat.list.scroll_to_end();
+    /// A fixed conversation (debug: a chat fixture, `fixture:` in devhooks), of items as loomd
+    /// sends them.
+    pub fn fixed(items: Vec<Value>, cx: &mut Context<Self>) -> Chat {
+        let mut chat = Chat::empty(None);
+        chat.apply(&items, 0, cx);
+        chat.fixed = items;
         chat
+    }
+
+    /// Debug: the fixed conversation's last reply is now `text` (a new one at first), as a
+    /// streamed append from loomd would make it.
+    pub fn stream_fake(&mut self, text: &str, cx: &mut Context<Self>) {
+        let mut items = std::mem::take(&mut self.fixed);
+        match items.last_mut() {
+            Some(last) if last["id"] == "fakestream" => last["text"] = text.into(),
+            _ => items.push(serde_json::json!({ "id": "fakestream", "kind": "agent", "text": text })),
+        }
+        // Only the last item changed, as loomd's append says.
+        let from = self.sources.len().saturating_sub(usize::from(self.sources.last().is_some_and(|s| s.id == "fakestream")));
+        self.apply(&items, from, cx);
+        self.fixed = items;
     }
 
     fn empty(feed: Option<Feed>) -> Chat {
-        // Bottom alignment with no anchor: the list opens at its end, as loom's chat does.
+        // Bottom alignment, following the end: the list opens there and stays there while a
+        // reply streams in, until the user scrolls up (and again once they scroll back down).
         let list = ListState::new(0, ListAlignment::Bottom, px(1000.));
-        Chat { feed, sources: Vec::new(), messages: Rc::default(), index: Rc::default(), list, sel: SharedSel::default(), _follow: None }
+        list.set_follow_mode(FollowMode::Tail);
+        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), messages: Rc::default(), index: Rc::default(), list, sel: SharedSel::default(), fixed: Vec::new(), composer: None, _follow: None }
     }
 
-    /// Applies what loomd sent: messages from the first changed item on are made again, and
-    /// only their rows are laid out again.
+    /// Applies what loomd sent: compared from the first message it changed.
     fn update(&mut self, cx: &mut Context<Self>) {
-        let Some(feed) = &self.feed else { return };
-        feed.update();
-        let sources: Vec<Source> = feed.items().iter().filter_map(Source::of).collect();
-        let same = self.sources.iter().zip(&sources).take_while(|(a, b)| a == b).count();
-        if same == sources.len() && same == self.sources.len() {
+        let Some(feed) = self.feed.take() else { return };
+        let from = match feed.update() {
+            Changed::Nothing => None,
+            Changed::All => Some(0),
+            // Changes come near the end (a streaming reply): the earliest changed message,
+            // looked for from the end; ids not drawn yet are new, after the last.
+            Changed::Items(mut ids) => {
+                let mut from = self.sources.len();
+                for (i, source) in self.sources.iter().enumerate().rev() {
+                    if ids.is_empty() {
+                        break;
+                    }
+                    let before = ids.len();
+                    ids.retain(|id| *id != source.id);
+                    if ids.len() < before {
+                        from = i;
+                    }
+                }
+                Some(from)
+            }
+        };
+        if let Some(from) = from {
+            self.apply(&feed.items(), from, cx);
+        }
+        self.feed = Some(feed);
+    }
+
+    /// The conversation's items are now `items`, the same as before up to message `from`:
+    /// messages from the first changed one on are made again, and only rows that changed are
+    /// laid out again (a streaming reply: the rows from its first changed block).
+    pub fn apply(&mut self, items: &[Value], from: usize, cx: &mut Context<Self>) {
+        let from = from.min(self.sources.len());
+        let old_count = self.sources.len();
+        // The items from message `from`'s on, each with its place among the messages.
+        let start = if from == 0 { 0 } else { self.item_ix[from - 1] + 1 };
+        let tail: Vec<(usize, &Value)> = items.iter().enumerate().skip(start).filter(|(_, i)| model::drawn(i)).collect();
+        let same = from + self.sources[from..].iter().zip(&tail).take_while(|(s, (_, i))| s.is(i)).count();
+        let new_count = from + tail.len();
+        if same == new_count && same == old_count {
             return;
         }
+        let tail = &tail[same - from..];
+        let sources: Vec<Source> = tail.iter().map(|(_, i)| Source::of(i)).collect();
         let fg = Theme::of(cx).fg.to_rgb();
         let fg = [fg.r, fg.g, fg.b].map(|c| (c * 255.0).round() as u8);
         let mut messages = self.messages.borrow_mut();
-        messages.truncate(same);
-        messages.extend(sources[same..].iter().map(|s| s.message(fg)));
         let mut index = self.index.borrow_mut();
-        let old_len = index.len();
-        // The rows from the message before the first changed one (its bottom gap may change).
-        let from = if same == 0 { 0 } else { index.first.get(same - 1).copied().unwrap_or(old_len) };
-        *index = RowIndex::new(&messages);
-        self.list.splice(from..old_len, index.len() - from);
-        self.sources = sources;
+        let old_rows = index.len();
+        if same + 1 == old_count && new_count == old_count {
+            // The last message changed (a reply streaming): its rows from the first change.
+            let new = sources[0].message(fg);
+            let (rows, added) = index.replace_last(&messages[same], &new);
+            messages[same] = new;
+            self.list.splice(rows, added);
+        } else if same == old_count {
+            // Messages added at the end; the old last row loses its bottom padding.
+            for source in &sources {
+                let message = source.message(fg);
+                index.push(&message);
+                messages.push(message);
+            }
+            self.list.splice(old_rows..old_rows, index.len() - old_rows);
+            if old_rows > 0 {
+                self.list.remeasure_items(old_rows - 1..old_rows);
+            }
+        } else {
+            // Anything else: made again from the first change (and the row before it, whose
+            // bottom gap may change).
+            messages.truncate(same);
+            messages.extend(sources.iter().map(|s| s.message(fg)));
+            let from = if same == 0 { 0 } else { index.first.get(same - 1).copied().unwrap_or(old_rows) };
+            *index = RowIndex::new(&messages);
+            self.list.splice(from..old_rows, index.len() - from);
+        }
+        drop((messages, index));
+        self.sources.truncate(same);
+        self.sources.extend(sources);
+        self.item_ix.truncate(same);
+        self.item_ix.extend(tail.iter().map(|(ix, _)| *ix));
         // A selection in a message that changed may point past its text: let it go.
         let mut sel = self.sel.borrow_mut();
         if sel.selection.is_some_and(|s| s.anchor.msg >= same || s.head.msg >= same) {
@@ -143,6 +240,8 @@ impl Chat {
     pub fn list(&self) -> ListState {
         self.list.clone()
     }
+
+
 }
 
 /// The chat's mouse handling for selection, registered each frame while painting (window-level
@@ -308,6 +407,15 @@ impl Render for Chat {
             .line_height(relative(LINE_HEIGHT))
             .text_color(theme.fg)
             .child(rows)
+            .children(self.composer.clone().map(|composer| {
+                div()
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .px(px(CHAT_PADDING[1]))
+                    .pb(px(16.))
+                    .child(div().w_full().max_w(px(COLUMN_MAX)).child(composer))
+            }))
             .child(
                 canvas(|_, _, _| {}, move |_, _, window, _| {
                     let (list, sel) = listeners;

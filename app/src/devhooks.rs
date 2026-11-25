@@ -11,6 +11,9 @@
 //!   user, assistant, tool: the toolkit bench's chat fixtures)
 //! - `select:<a>,<b>`: select messages a through b (from 0); prints `SELECTED <text>`, what
 //!   Ctrl+C would copy
+//! - `fakestream:<file.md>`: that text streams in as a new agent reply, 24 characters a frame
+//!   (about 1,400 a second), through the same path as loomd's appends; then prints
+//!   `STREAM frames=… p50=…ms over25=…%` (the gate: p50 ≤ 16.8 ms, under 1 % over 25 ms)
 //! - `scrolltest`: scroll the shown chat from its end to its top, 50 px a frame, then print
 //!   `SCROLL frames=… p50=…ms over25=…%` (the perf gate: under 1 % of frames over 25 ms)
 //! - `snap:<file.png>`: a picture of the window. Needs headless gamescope (run under
@@ -21,11 +24,11 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use gpui::{App, AsyncApp, ListState, Window, WindowHandle, point, px};
+use gpui::{App, AsyncApp, Entity, ListState, Window, WindowHandle, point, px};
 use loom_core::window::conn;
 
 use crate::agents::Agents;
-use crate::chat::{Chat, model};
+use crate::chat::Chat;
 
 /// Starts following `LOOM_CONTROL`, if set (debug builds only).
 pub fn start(window: WindowHandle<Agents>, cx: &mut App) {
@@ -55,7 +58,7 @@ fn run(line: &str, window: WindowHandle<Agents>, cx: &mut AsyncApp) -> Result<()
         "agent" => {
             let n: usize = argument.parse().map_err(|_| "agent:<n>")?;
             window
-                .update(cx, |agents, _, cx| agents.focus_nth(n.saturating_sub(1), cx))
+                .update(cx, |agents, window, cx| agents.focus_nth(n.saturating_sub(1), window, cx))
                 .map_err(|e| e.to_string())?
         }
         "prompt" => {
@@ -66,8 +69,8 @@ fn run(line: &str, window: WindowHandle<Agents>, cx: &mut AsyncApp) -> Result<()
         }
         "snap" => snap(Path::new(argument)),
         "fixture" => {
-            let messages = fixture(Path::new(argument))?;
-            window.update(cx, |agents, _, cx| agents.show_chat(Chat::fixed(messages), cx)).map_err(|e| e.to_string())
+            let sources = fixture(Path::new(argument))?;
+            window.update(cx, |agents, _, cx| agents.show_chat(sources, cx)).map_err(|e| e.to_string())
         }
         "select" => {
             let (a, b) = argument.split_once(',').and_then(|(a, b)| Some((a.trim().parse().ok()?, b.trim().parse().ok()?))).ok_or("select:<a>,<b>")?;
@@ -79,6 +82,16 @@ fn run(line: &str, window: WindowHandle<Agents>, cx: &mut AsyncApp) -> Result<()
                         chat.selected_text()
                     });
                     println!("SELECTED {}", text.unwrap_or_default());
+                    Ok(())
+                })
+                .map_err(|e| e.to_string())?
+        }
+        "fakestream" => {
+            let text = std::fs::read_to_string(argument).map_err(|e| format!("{argument}: {e}"))?;
+            window
+                .update(cx, |agents, window, _| {
+                    let chat = agents.chat().ok_or("no chat")?;
+                    window.on_next_frame(move |window, cx| stream_frame(chat, text, 0, (Vec::new(), Vec::new()), None, window, cx));
                     Ok(())
                 })
                 .map_err(|e| e.to_string())?
@@ -110,8 +123,8 @@ fn snap(path: &Path) -> Result<(), String> {
     if status.success() { Ok(()) } else { Err(format!("gamescopectl: {status}")) }
 }
 
-/// A chat fixture as messages: `[{"role", "text"}]`.
-fn fixture(path: &Path) -> Result<Vec<model::Message>, String> {
+/// A chat fixture as conversation items, as loomd sends them: `[{"role", "text"}]`.
+fn fixture(path: &Path) -> Result<Vec<serde_json::Value>, String> {
     #[derive(serde::Deserialize)]
     struct Entry {
         role: String,
@@ -119,7 +132,41 @@ fn fixture(path: &Path) -> Result<Vec<model::Message>, String> {
     }
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     let entries: Vec<Entry> = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-    Ok(entries.iter().map(|e| model::message(&e.role, &e.text, [0xe1, 0xea, 0xf7])).collect())
+    Ok(entries.into_iter().enumerate().map(|(i, e)| serde_json::json!({ "id": format!("f{i}"), "kind": e.role, "text": e.text })).collect())
+}
+
+/// Characters a frame of a fake stream: about 1,400 a second at 60 Hz (a fast stream).
+const STREAM_CHARS: usize = 24;
+
+/// One frame of a fake stream: the reply grows by STREAM_CHARS, the frame times are noted, and
+/// once the whole text has been shown for a frame they are printed.
+fn stream_frame(chat: Entity<Chat>, text: String, shown: usize, mut frames: (Vec<f64>, Vec<f64>), last: Option<Instant>, window: &mut Window, cx: &mut App) {
+    let now = Instant::now();
+    if let Some(last) = last {
+        frames.0.push(now.duration_since(last).as_secs_f64() * 1000.0);
+    }
+    if shown == text.len() {
+        report("STREAM", frames.0);
+        report("STREAM-UPDATE", frames.1);
+        return;
+    }
+    let mut end = (shown + STREAM_CHARS).min(text.len());
+    while !text.is_char_boundary(end) {
+        end += 1;
+    }
+    let started = Instant::now();
+    chat.update(cx, |chat, cx| chat.stream_fake(&text[..end], cx));
+    frames.1.push(started.elapsed().as_secs_f64() * 1000.0);
+    window.refresh();
+    window.on_next_frame(move |window, cx| stream_frame(chat, text, end, frames, Some(now), window, cx));
+}
+
+/// Prints `<what> frames=… p50=…ms over25=…%` for frame times in ms.
+fn report(what: &str, mut frames: Vec<f64>) {
+    frames.sort_by(f64::total_cmp);
+    let over = frames.iter().filter(|&&f| f > 25.0).count();
+    let p50 = frames.get(frames.len() / 2).copied().unwrap_or_default();
+    println!("{what} frames={} p50={p50:.2}ms over25={:.2}%", frames.len(), 100.0 * over as f64 / frames.len().max(1) as f64);
 }
 
 /// One frame of the scroll test: note the time since the last frame, scroll 50 px up, stop at
@@ -134,10 +181,7 @@ fn scroll_frame(list: ListState, mut frames: Vec<f64>, last: Option<Instant>, wi
     let top = above <= px(0.) && list.logical_scroll_top().item_ix == 0;
     let total: f64 = frames.iter().sum();
     if top || total > 20_000.0 {
-        frames.sort_by(f64::total_cmp);
-        let over = frames.iter().filter(|&&f| f > 25.0).count();
-        let p50 = frames.get(frames.len() / 2).copied().unwrap_or_default();
-        println!("SCROLL frames={} p50={p50:.2}ms over25={:.2}%", frames.len(), 100.0 * over as f64 / frames.len().max(1) as f64);
+        report("SCROLL", frames);
         return;
     }
     // Not ListState::scroll_by: from a bottom-aligned list's "at the end" anchor it doesn't move.

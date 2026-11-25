@@ -50,24 +50,24 @@ impl Agents {
     }
 
     /// Focuses the agent at place `n` (from 0).
-    pub fn focus_nth(&mut self, n: usize, cx: &mut Context<Self>) -> Result<(), String> {
+    pub fn focus_nth(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
         let agent = self.agents().get(n).map(|a| a.id).ok_or("no such agent")?;
-        self.focus(agent, cx);
+        self.focus(agent, window, cx);
         Ok(())
     }
 
     /// Focuses `agent`, showing its conversation.
-    fn focus(&mut self, agent: u32, cx: &mut Context<Self>) {
+    fn focus(&mut self, agent: u32, window: &mut Window, cx: &mut Context<Self>) {
         if self.focused != Some(agent) || self.chat.is_none() {
-            self.chat = Some(cx.new(|cx| Chat::follow(agent, cx)));
+            self.chat = Some(cx.new(|cx| Chat::follow(agent, window, cx)));
         }
         self.focused = Some(agent);
         cx.notify();
     }
 
     /// Shows `chat` instead of an agent's (debug: a fixture).
-    pub fn show_chat(&mut self, chat: Chat, cx: &mut Context<Self>) {
-        self.chat = Some(cx.new(|_| chat));
+    pub fn show_chat(&mut self, items: Vec<serde_json::Value>, cx: &mut Context<Self>) {
+        self.chat = Some(cx.new(|cx| Chat::fixed(items, cx)));
         cx.notify();
     }
 
@@ -119,7 +119,7 @@ impl Render for Agents {
                     .when(focused == Some(a.id), |row| row.bg(theme.bubble))
                     .hover(|s| s.bg(theme.pane))
                     .cursor_pointer()
-                    .on_click(cx.listener(move |agents, _, _, cx| agents.focus(id, cx)))
+                    .on_click(cx.listener(move |agents, _, window, cx| agents.focus(id, window, cx)))
                     .child(div().size(px(8.)).rounded_full().bg(dot(a.status, &theme)))
                     .child(div().flex_1().truncate().child(a.title))
                     .child(div().text_color(theme.quiet).text_size(px(12.)).child(a.project_name))

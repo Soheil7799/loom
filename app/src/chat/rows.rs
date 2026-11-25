@@ -96,7 +96,6 @@ pub fn part_texts(m: &Message, p: &Part, out: &mut Vec<String>) {
 }
 
 /// Whether row `p` draws the same thing in `a` and `b` (a streaming message re-parsed).
-#[cfg_attr(not(test), allow(dead_code))] // streaming uses it (ticket 12)
 pub fn same_part(a: &Message, b: &Message, p: &Part) -> bool {
     let (Some(x), Some(y)) = (a.blocks.get(p.block), b.blocks.get(p.block)) else {
         return false;
@@ -116,7 +115,6 @@ pub fn same_part(a: &Message, b: &Message, p: &Part) -> bool {
 
 /// Whether two parts draw the same rows of a block: same lines, segments and box edges
 /// (a block growing more chunks doesn't change its earlier, non-last ones).
-#[cfg_attr(not(test), allow(dead_code))] // streaming uses it (ticket 12)
 fn draws_alike(a: &Part, b: &Part) -> bool {
     (a.block, a.chunk, &a.range, a.seg0, a.last_chunk())
         == (b.block, b.chunk, &b.range, b.seg0, b.last_chunk())
@@ -167,7 +165,6 @@ impl RowIndex {
     /// The last message changed from `old` to `new`: its rows are re-cut. Returns the list
     /// splice: the old rows from the first changed one, and how many new rows replace them.
     /// The message's old last row is always included (its bottom padding may change).
-    #[cfg_attr(not(test), allow(dead_code))] // streaming uses it (ticket 12)
     pub fn replace_last(&mut self, old: &Message, new: &Message) -> (Range<usize>, usize) {
         let msg = self.first.len() - 1;
         let start = self.first[msg];
