@@ -108,7 +108,7 @@ fn run_agents(command: &str, argument: &str, window: WindowHandle<Agents>, cx: &
         }
         "fixture" => {
             let sources = fixture(Path::new(argument))?;
-            window.update(cx, |agents, _, cx| agents.show_chat(sources, cx)).map_err(|e| e.to_string())
+            window.update(cx, |agents, window, cx| agents.show_chat(sources, window, cx)).map_err(|e| e.to_string())
         }
         "select" => {
             let (a, b) = argument.split_once(',').and_then(|(a, b)| Some((a.trim().parse().ok()?, b.trim().parse().ok()?))).ok_or("select:<a>,<b>")?;

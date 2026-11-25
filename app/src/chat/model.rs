@@ -15,6 +15,25 @@ pub enum Role {
     Agent,
     /// One quiet line: a tool call, a notice, anything else.
     Tool,
+    /// A question the agent asks: a permission, or a form to fill in.
+    Question,
+}
+
+/// A question as the chat draws it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Question {
+    /// Its entry id (what `answer` names).
+    pub entry: String,
+    pub title: String,
+    pub detail: String,
+    /// A permission question's options: id, name, kind (allow_once, reject_once…).
+    pub options: Vec<(String, String, String)>,
+    /// A form question's JSON Schema.
+    pub form: Option<Value>,
+    /// Still waiting for an answer.
+    pub waiting: bool,
+    /// How it was answered.
+    pub answer: String,
 }
 
 /// A message: who it is from and its blocks; a group of tool calls has its `tools` instead.
@@ -27,11 +46,12 @@ pub struct Message {
     pub folded: bool,
     /// What a click on the group's line (or a call's) flips: its id.
     pub id: String,
+    pub question: Option<Question>,
 }
 
 impl Message {
     pub fn new(role: Role, blocks: Vec<Block>) -> Message {
-        Message { role, blocks, tools: Vec::new(), folded: false, id: String::new() }
+        Message { role, blocks, tools: Vec::new(), folded: false, id: String::new(), question: None }
     }
 }
 
@@ -98,6 +118,9 @@ impl Source {
         if self.kind == "tools" {
             return group(&self.id, &self.text, toggled);
         }
+        if self.kind == "question" {
+            return question(&self.id, &self.text);
+        }
         message(&self.kind, &self.text, fg)
     }
 }
@@ -133,10 +156,49 @@ pub fn sources_from(items: &[Value], start: usize) -> Vec<(Range<usize>, Source)
             continue;
         }
         close(&mut group, group_start, ix, &mut out);
-        out.push((ix..ix + 1, Source::of(item)));
+        out.push((ix..ix + 1, if item["kind"] == "question" { question_source(item) } else { Source::of(item) }));
     }
     close(&mut group, group_start, items.len(), &mut out);
     out
+}
+
+/// A question's source: what it asks and how it stands, as JSON (any of it changing redraws it).
+fn question_source(item: &Value) -> Source {
+    let keep = json!({
+        "title": item["title"], "text": item["text"], "detail": item["detail"], "options": item["options"],
+        "form": item["form"], "status": item["status"], "answer": item["answer"],
+    });
+    Source { id: item["id"].as_str().unwrap_or_default().to_owned(), kind: "question".into(), text: keep.to_string() }
+}
+
+/// A question's message from its source text.
+fn question(entry: &str, text: &str) -> Message {
+    let q: Value = serde_json::from_str(text).unwrap_or_default();
+    let options = q["options"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|o| {
+            let id = o["id"].as_str().or(o["optionId"].as_str()).unwrap_or_default().to_owned();
+            (id.clone(), o["name"].as_str().unwrap_or(&id).to_owned(), o["kind"].as_str().unwrap_or_default().to_owned())
+        })
+        .collect();
+    let title = q["title"].as_str().or(q["text"].as_str()).unwrap_or("A question").to_owned();
+    let question = Question {
+        entry: entry.to_owned(),
+        title,
+        detail: q["detail"].as_str().unwrap_or_default().to_owned(),
+        options,
+        form: q["form"].is_object().then(|| q["form"].clone()),
+        waiting: q["status"] == "awaiting_user",
+        answer: q["answer"].as_str().unwrap_or_default().to_owned(),
+    };
+    Message { role: Role::Question, blocks: Vec::new(), tools: Vec::new(), folded: false, id: entry.to_owned(), question: Some(question) }
+}
+
+/// A question's one line: what it asks, and its answer once given.
+pub fn question_line(q: &Question) -> String {
+    if q.answer.is_empty() { format!("? {}", q.title) } else { format!("? {} → {}", q.title, q.answer) }
 }
 
 /// The last `n` lines of `text`.
@@ -179,7 +241,7 @@ fn group(id: &str, text: &str, toggled: &HashSet<String>) -> Message {
         .collect();
     let edits = tools.iter().any(|t| t.detail.iter().any(|d| matches!(d, Detail::Diff { .. })));
     let quiet = tools.len() >= 3 && !edits && tools.iter().all(|t| t.status == "done");
-    Message { role: Role::Tool, blocks: Vec::new(), folded: quiet != toggled.contains(id), id: id.to_owned(), tools }
+    Message { role: Role::Tool, blocks: Vec::new(), folded: quiet != toggled.contains(id), id: id.to_owned(), tools, question: None }
 }
 
 /// A tool message's line for row `row`: the group folded, one of its calls, or a plain line.
@@ -279,6 +341,18 @@ mod tests {
         assert!(!m.tools[0].open, "and only it, not its first call");
         let running = sources_from(&[call("e2", "done"), call("e4", "done"), call("e5", "streaming")], 0);
         assert!(!running[0].1.message([255; 3], &none).folded, "not while one still runs");
+    }
+
+    #[test]
+    fn a_permission_question_has_its_options_and_waits() {
+        let item = json!({"id": "e9", "kind": "question", "status": "awaiting_user", "title": "Run cargo test?",
+            "options": [{"id": "allow", "name": "Allow", "kind": "allow_once"}, {"id": "deny", "name": "Deny", "kind": "reject_once"}]});
+        let sources = sources_from(&[item], 0);
+        let m = sources[0].1.message([255; 3], &HashSet::new());
+        let q = m.question.unwrap();
+        assert!(q.waiting);
+        assert_eq!(q.options[1], ("deny".into(), "Deny".into(), "reject_once".into()));
+        assert_eq!(question_line(&q), "? Run cargo test?");
     }
 
     #[test]

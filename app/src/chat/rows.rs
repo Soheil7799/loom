@@ -64,7 +64,7 @@ pub fn parts(m: &Message) -> Vec<Part> {
         }
         return (0..m.tools.len()).map(|i| Part { block: i, chunk: 0, chunks: 1, range: 0..0, seg0: i }).collect();
     }
-    if m.blocks.is_empty() {
+    if m.blocks.is_empty() || m.question.is_some() {
         return vec![whole(1)];
     }
     let mut out = Vec::new();
@@ -86,6 +86,10 @@ pub fn parts(m: &Message) -> Vec<Part> {
 pub fn part_texts(m: &Message, p: &Part, out: &mut Vec<String>) {
     if m.role == Role::Tool {
         out.push(super::model::tool_line(m, p.block));
+        return;
+    }
+    if let Some(q) = &m.question {
+        out.push(super::model::question_line(q));
         return;
     }
     let spans = |s: &[loom_proto::blocks::Span]| s.iter().map(|s| s.text.as_str()).collect();

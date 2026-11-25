@@ -113,6 +113,8 @@ impl Agents {
         });
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
+        // shortcut: refusals go to stderr; the shell's toast takes them in ticket 18.
+        conn::on_refused(|text| eprintln!("loom: {text}"));
         let mut agents = Agents { focus_handle,
         feeds, focused: None, running: Vec::new(), chats: HashMap::new(), shown: None, renaming: None, _follow: follow };
         agents.update(cx);
@@ -201,8 +203,10 @@ impl Agents {
     }
 
     /// Shows a fixed conversation instead of an agent's (debug: a fixture).
-    pub fn show_chat(&mut self, items: Vec<serde_json::Value>, cx: &mut Context<Self>) {
+    pub fn show_chat(&mut self, items: Vec<serde_json::Value>, window: &mut Window, cx: &mut Context<Self>) {
         self.shown = Some(cx.new(|cx| Chat::fixed(items, cx)));
+        // What had the focus may have gone with the chat shown before.
+        self.focus_handle.focus(window, cx);
         cx.notify();
     }
 

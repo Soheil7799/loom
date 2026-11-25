@@ -13,7 +13,7 @@ use loom_proto::blocks::{Block, Line, LineKind, Span};
 use loom_ui::fonts::{MONO, PERSIAN, SANS, by_script};
 use loom_ui::theme::Theme;
 
-use super::model::{Detail, Message, Role, Tool, tool_line};
+use super::model::{Detail, Message, Question, Role, Tool, question_line, tool_line};
 use super::rows::{self, Part};
 use super::select::{SelText, SharedSel};
 
@@ -379,10 +379,14 @@ pub fn row_a11y(m: &Message, part: &Part, first: bool) -> (Option<A11yRole>, Opt
         Role::User => "You",
         Role::Agent => "Agent",
         Role::Tool => "Tool",
+        Role::Question => "Question",
     };
     let prefix = if first { format!("{who}: ") } else { String::new() };
     if m.role == Role::Tool {
         return (Some(A11yRole::Group), None, prefix + &tool_line(m, part.block));
+    }
+    if let Some(q) = &m.question {
+        return (Some(A11yRole::Group), None, prefix + &question_line(q));
     }
     let mut texts = Vec::new();
     rows::part_texts(m, part, &mut texts);
@@ -407,12 +411,27 @@ pub fn row_a11y(m: &Message, part: &Part, first: bool) -> (Option<A11yRole>, Opt
     }
 }
 
-/// What a click (or Enter) on a group's line or a call does: flips the one of that id.
-pub type Toggle = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+/// What a row asks the chat to do.
+pub enum Act {
+    /// Open or close the group or tool call of this id.
+    Toggle(String),
+    /// Answer permission question `entry` with option `option`.
+    Answer { entry: String, option: String },
+    /// Pick option `option` of field `field` in form question `entry`.
+    Pick { entry: String, field: usize, option: usize },
+    /// Send form question `entry` as filled in, or skip it.
+    Send { entry: String, skip: bool },
+}
+
+/// How a row reaches the chat.
+pub type Do = Rc<dyn Fn(Act, &mut Window, &mut App)>;
+
+/// The forms being filled in, by question entry.
+pub type Forms = Rc<std::cell::RefCell<std::collections::HashMap<String, loom_core::agent::form::FormModel>>>;
 
 /// A tool message's row: the folded group's line, a call (its detail under it when open), or a
 /// plain quiet line.
-fn tool_row(m: &Message, part: &Part, segs: &mut Segs, toggle: &Toggle) -> AnyElement {
+fn tool_row(m: &Message, part: &Part, segs: &mut Segs, act: &Do) -> AnyElement {
     let text = tool_line(m, part.block);
     let runs = vec![TextRun { len: text.len(), font: font_for(MONO, false, false), color: fg(TOOL_ALPHA), background_color: None, underline: None, strikethrough: None }];
     segs.next = part.seg0;
@@ -423,7 +442,7 @@ fn tool_row(m: &Message, part: &Part, segs: &mut Segs, toggle: &Toggle) -> AnyEl
         (false, Some(tool)) => (tool.id.clone(), tool.open),
         (false, None) => return line.into_any_element(),
     };
-    let (on_key, on_click) = (toggle.clone(), toggle.clone());
+    let (on_key, on_click) = (act.clone(), act.clone());
     let (key_id, click_id) = (id.clone(), id.clone());
     let button = div()
         .id(SharedString::from(format!("tool-{id}")))
@@ -437,10 +456,10 @@ fn tool_row(m: &Message, part: &Part, segs: &mut Segs, toggle: &Toggle) -> AnyEl
         .focus_visible(|s| s.border_color(accent(1.0)))
         .hover(|s| s.bg(fg(0.05)))
         .cursor_pointer()
-        .on_click(move |_, window, cx| on_click(&click_id, window, cx))
+        .on_click(move |_, window, cx| on_click(Act::Toggle(click_id.clone()), window, cx))
         .on_key_down(move |e, window, cx| {
             if matches!(e.keystroke.key.as_str(), "enter" | "space") {
-                on_key(&key_id, window, cx);
+                on_key(Act::Toggle(key_id.clone()), window, cx);
                 cx.stop_propagation();
             }
         })
@@ -470,9 +489,100 @@ fn detail_view(tool: &Tool) -> AnyElement {
     out.into_any_element()
 }
 
-pub fn row_body(m: &Message, part: &Part, first: bool, last: bool, segs: &mut Segs, toggle: &Toggle) -> AnyElement {
+/// A small button in a question card: `label`, running `act`'s `what` on a click or Enter.
+fn card_button(id: SharedString, label: String, selected: bool, act: &Do, what: impl Fn() -> Act + 'static) -> AnyElement {
+    let (on_key, on_click) = (act.clone(), act.clone());
+    let what = Rc::new(what);
+    let key_what = what.clone();
+    div()
+        .id(id)
+        .role(A11yRole::Button)
+        .aria_label(label.clone())
+        .aria_selected(selected)
+        .tab_index(0)
+        .px(px(10.0))
+        .py(px(3.0))
+        .rounded(px(6.0))
+        .border_1()
+        .border_color(if selected { accent(1.0) } else { fg(0.25) })
+        .text_color(if selected { accent(1.0) } else { fg(1.0) })
+        .cursor_pointer()
+        .hover(|s| s.bg(fg(0.06)))
+        .focus_visible(|s| s.border_color(fg(1.0)))
+        .on_click(move |_, window, cx| on_click(what(), window, cx))
+        .on_key_down(move |e, window, cx| {
+            if matches!(e.keystroke.key.as_str(), "enter" | "space") {
+                on_key(key_what(), window, cx);
+                cx.stop_propagation();
+            }
+        })
+        .child(label)
+        .into_any_element()
+}
+
+/// A question's row: waiting, its card (options, or the form's choices); answered, one line.
+fn question_row(q: &Question, act: &Do, forms: &Forms) -> AnyElement {
+    if !q.waiting {
+        return div().px(px(8.0)).py(px(2.0)).font_family(MONO).text_size(px(FONT_PX * 0.92)).text_color(fg(TOOL_ALPHA)).child(question_line(q)).into_any_element();
+    }
+    let mut card = div()
+        .id(SharedString::from(format!("question-{}", q.entry)))
+        .role(A11yRole::Alert)
+        .aria_label(format!("Question: {}", q.title))
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .p(px(12.0))
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(theme().wait)
+        .bg(theme().wait.opacity(0.06))
+        .child(div().font_weight(FontWeight::BOLD).child(q.title.clone()))
+        .when(!q.detail.is_empty(), |c| c.child(div().text_color(quiet()).child(q.detail.clone())));
+    if !q.options.is_empty() {
+        let row = div().flex().flex_wrap().gap(px(6.0)).children(q.options.iter().enumerate().map(|(i, (id, name, _))| {
+            let (entry, option) = (q.entry.clone(), id.clone());
+            let label = if i < 9 { format!("{}  {name}", i + 1) } else { name.clone() };
+            card_button(format!("option-{}-{i}", q.entry).into(), label, false, act, move || Act::Answer { entry: entry.clone(), option: option.clone() })
+        }));
+        card = card.child(row).child(div().text_size(px(12.0)).text_color(quiet()).child("1…9 picks · Alt+Y allows · Alt+N denies"));
+    } else if q.form.is_some() {
+        let forms = forms.borrow();
+        if let Some(model) = forms.get(&q.entry) {
+            let mut numbered = false;
+            for (f, field) in model.fields.iter().enumerate() {
+                let heading = if field.description.is_empty() { field.title.clone() } else { format!("{} · {}", field.title, field.description) };
+                card = card.child(div().text_color(quiet()).child(heading));
+                if let loom_core::agent::form::Kind::Choice { options, picked, .. } = &field.kind {
+                    let number = !numbered;
+                    numbered = true;
+                    card = card.child(div().flex().flex_wrap().gap(px(6.0)).children(options.iter().zip(picked).enumerate().map(|(i, (choice, on))| {
+                        let entry = q.entry.clone();
+                        let label = if number && i < 9 { format!("{}  {}", i + 1, choice.name) } else { choice.name.clone() };
+                        card_button(format!("pick-{}-{f}-{i}", q.entry).into(), label, *on, act, move || Act::Pick { entry: entry.clone(), field: f, option: i })
+                    })));
+                }
+            }
+        }
+        let (skip, send) = (q.entry.clone(), q.entry.clone());
+        card = card.child(
+            div()
+                .flex()
+                .gap(px(6.0))
+                .child(card_button(format!("skip-{}", q.entry).into(), "Skip".into(), false, act, move || Act::Send { entry: skip.clone(), skip: true }))
+                .child(card_button(format!("send-{}", q.entry).into(), "Send (Alt+Enter)".into(), true, act, move || Act::Send { entry: send.clone(), skip: false })),
+        );
+    }
+    card.into_any_element()
+}
+
+pub fn row_body(m: &Message, part: &Part, first: bool, last: bool, segs: &mut Segs, act: &Do, forms: &Forms) -> AnyElement {
     match m.role {
-        Role::Tool => tool_row(m, part, segs, toggle),
+        Role::Tool => tool_row(m, part, segs, act),
+        Role::Question => match &m.question {
+            Some(q) => question_row(q, act, forms),
+            None => div().into_any_element(),
+        },
         Role::User | Role::Agent => {
             let text_color = if m.role == Role::User {
                 fg(1.0)

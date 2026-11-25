@@ -63,11 +63,11 @@ test app id, `test` a unit or end-to-end test.
 
 | Keys | What | Status | Ticket | Check |
 |---|---|---|---|---|
-| 1…9 (input empty) | Pick an option | todo | 14 | control (`key`) |
-| Alt+1…9 | Pick an option while typing | todo | 14 | control (`key`) |
-| Alt+Y | Allow | todo | 14 | control (`key`) |
-| Alt+N | Deny | todo | 14 | control (`key`) |
-| Alt+Enter | Send the answers to Claude's question | todo | 14 | control (`key`) |
+| 1…9 (input empty) | Pick an option | done | 14 | control (`fixture:` with questions, `key:`) |
+| Alt+1…9 | Pick an option while typing | done | 14 | control (`fixture:` with questions, `key:`) |
+| Alt+Y | Allow | done | 14 | control (`fixture:` with questions, `key:`) |
+| Alt+N | Deny | done | 14 | control (`fixture:` with questions, `key:`) |
+| Alt+Enter | Send the answers to Claude's question | done | 14 | control (`fixture:` with questions, `key:`) |
 | Ctrl+I | Questions from every agent | todo | 14 | control (`key`) |
 
 ### Split view
@@ -157,7 +157,7 @@ All land in ticket 22 unless noted; checked by hand, and by `control` for what a
 | Tool cards and subagents | wip (tool rows, groups, detail, diffs done; subagents and crew: later in 13's follow-ups) | 13 | control (`fixture:` with tool items, `key:`) |
 | Pasted images | todo | 16 | control (`attach`) |
 | Queue while Claude works; steer the running turn (Ctrl+Enter) | todo | 16 | control (`sendnow`) |
-| Questions and permission requests answered from the keyboard | todo | 14 | control (`fakeform`, `answer`) |
+| Questions and permission requests answered from the keyboard | done (a real permission question not seen yet: the test agent wasn't asked) | 14 | control (`fixture:`, `key:`) |
 | Suggestions (Tab fills in) | todo | 16 | by hand |
 | Job tray; `!command` in the chat | todo | 20 | control |
 | Files: project tree, images, git graph, drag and drop | todo | 21 | by hand |

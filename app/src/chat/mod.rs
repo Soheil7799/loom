@@ -21,18 +21,38 @@ use loom_core::window::{conn, feed::{Changed, Feed}};
 use loom_ui::fonts;
 use loom_ui::text_input::{Submit, TextInput};
 use loom_ui::theme::Theme;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use model::{Message, Source};
 use render::{CHAT_PADDING, COLUMN_MAX, FONT_PX, LINE_HEIGHT, MESSAGE_GAP, Segs};
 use rows::RowIndex;
 use select::{Pos, Selection, SharedSel};
 
-actions!(chat, [CopySelection]);
+actions!(chat, [CopySelection, Allow, Deny, SendForm]);
+
+/// Picks option n (from 1) of the waiting question.
+#[derive(Clone, Debug, PartialEq, gpui::Action, serde::Deserialize, schemars::JsonSchema)]
+#[action(namespace = chat)]
+pub struct Pick(pub usize);
+
+/// The same, while typing (Alt+n).
+#[derive(Clone, Debug, PartialEq, gpui::Action, serde::Deserialize, schemars::JsonSchema)]
+#[action(namespace = chat)]
+pub struct AltPick(pub usize);
 
 pub fn bind_keys(cx: &mut App) {
     // In no key context: a focused text input's own Ctrl+C comes first.
-    cx.bind_keys([KeyBinding::new("ctrl-c", CopySelection, None)]);
+    cx.bind_keys([
+        KeyBinding::new("ctrl-c", CopySelection, None),
+        KeyBinding::new("alt-y", Allow, Some("Chat")),
+        KeyBinding::new("alt-n", Deny, Some("Chat")),
+        KeyBinding::new("alt-enter", SendForm, Some("Chat")),
+    ]);
+    const DIGITS: [&str; 9] = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
+    const ALT_DIGITS: [&str; 9] = ["alt-1", "alt-2", "alt-3", "alt-4", "alt-5", "alt-6", "alt-7", "alt-8", "alt-9"];
+    for n in 0..9 {
+        cx.bind_keys([KeyBinding::new(DIGITS[n], Pick(n + 1), Some("Chat")), KeyBinding::new(ALT_DIGITS[n], AltPick(n + 1), Some("Chat"))]);
+    }
 }
 
 type Shared<T> = Rc<RefCell<T>>;
@@ -55,6 +75,12 @@ pub struct Chat {
     fixed: Vec<Value>,
     /// Where the user writes to the agent (none for a fixture).
     composer: Option<Entity<TextInput>>,
+    /// The agent followed (none for a fixture: answers are printed instead).
+    agent: Option<u32>,
+    /// Forms being filled in, by question entry.
+    forms: render::Forms,
+    /// The agent's plan (its to-do list), as it last said it.
+    plan: Option<Feed>,
     _follow: Option<Task<()>>,
 }
 
@@ -72,8 +98,12 @@ impl Chat {
         let focus = composer.read(cx).focus_handle.clone();
         focus.focus(window, cx);
         let (wake, woken) = async_channel::bounded::<()>(1);
+        let plan_wake = wake.clone();
         let feed = Feed::new(&format!("conversation/{agent}"), move || {
             let _ = wake.try_send(());
+        });
+        let plan = Feed::new(&format!("plan/{agent}"), move || {
+            let _ = plan_wake.try_send(());
         });
         let follow = cx.spawn(async move |this, cx| {
             while woken.recv().await.is_ok() {
@@ -84,6 +114,8 @@ impl Chat {
         });
         let mut chat = Chat::empty(feed);
         chat.composer = Some(composer);
+        chat.agent = Some(agent);
+        chat.plan = plan;
         chat._follow = Some(follow);
         // What came with the feed (Feed::new took it in already): drawn whole.
         if let Some(feed) = chat.feed.take() {
@@ -121,11 +153,16 @@ impl Chat {
         // reply streams in, until the user scrolls up (and again once they scroll back down).
         let list = ListState::new(0, ListAlignment::Bottom, px(1000.));
         list.set_follow_mode(FollowMode::Tail);
-        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, sel: SharedSel::default(), fixed: Vec::new(), composer: None, _follow: None }
+        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, sel: SharedSel::default(), fixed: Vec::new(), composer: None, agent: None, forms: Rc::default(), plan: None, _follow: None }
     }
 
     /// Applies what loomd sent: compared from the first message it changed.
     fn update(&mut self, cx: &mut Context<Self>) {
+        if let Some(plan) = &self.plan
+            && plan.update() != Changed::Nothing
+        {
+            cx.notify();
+        }
         let Some(feed) = self.feed.take() else { return };
         let from = match feed.update() {
             Changed::Nothing => None,
@@ -205,6 +242,16 @@ impl Chat {
             *index = RowIndex::new(&messages);
             self.list.splice(from..old_rows, index.len() - from);
         }
+        // A form question waiting: its form, to fill in (kept while it waits).
+        {
+            let mut forms = self.forms.borrow_mut();
+            forms.retain(|entry, _| messages.iter().any(|m| m.question.as_ref().is_some_and(|q| q.waiting && q.entry == *entry)));
+            for q in messages[same..].iter().filter_map(|m| m.question.as_ref()).filter(|q| q.waiting) {
+                if let Some(schema) = &q.form {
+                    forms.entry(q.entry.clone()).or_insert_with(|| loom_core::agent::form::FormModel::from_schema(schema));
+                }
+            }
+        }
         drop((messages, index));
         self.sources.truncate(same);
         self.sources.extend(sources);
@@ -237,6 +284,93 @@ impl Chat {
         cx.notify();
     }
 
+    /// What a row asked for.
+    fn act(&mut self, act: render::Act, cx: &mut Context<Self>) {
+        use render::Act;
+        match act {
+            Act::Toggle(id) => self.toggle(&id, cx),
+            Act::Answer { entry, option } => self.answer(&entry, json!({ "option": option })),
+            Act::Pick { entry, field, option } => {
+                if let Some(model) = self.forms.borrow_mut().get_mut(&entry) {
+                    let on = match &model.fields.get(field).map(|f| &f.kind) {
+                        Some(loom_core::agent::form::Kind::Choice { multi: true, picked, .. }) => !picked.get(option).copied().unwrap_or(false),
+                        _ => true,
+                    };
+                    model.set_picked(field, option, on);
+                }
+                self.redraw_question(&entry, cx);
+            }
+            Act::Send { entry, skip } => self.send_form(&entry, skip),
+        }
+    }
+
+    /// Sends `answer` (its `option`, `content` or `skip`) for question `entry`: to loomd, or
+    /// printed for a fixture (`ANSWER {…}`).
+    fn answer(&self, entry: &str, mut answer: Value) {
+        answer["entry"] = entry.into();
+        match self.agent {
+            Some(agent) => {
+                answer["agent"] = agent.to_string().into();
+                conn::command("loom window", "answer", answer);
+            }
+            None => println!("ANSWER {answer}"),
+        }
+    }
+
+    fn send_form(&self, entry: &str, skip: bool) {
+        if skip {
+            return self.answer(entry, json!({ "skip": true }));
+        }
+        let content = self.forms.borrow().get(entry).map(|m| m.content());
+        match content {
+            Some(Ok(content)) => self.answer(entry, json!({ "content": content })),
+            Some(Err(why)) => conn::tell(&why),
+            None => {}
+        }
+    }
+
+    /// The waiting question (the last one, if it waits).
+    fn waiting(&self) -> Option<model::Question> {
+        self.messages.borrow().iter().rev().find_map(|m| m.question.clone()).filter(|q| q.waiting)
+    }
+
+    /// Option `n` (from 1) of the waiting question: a permission's option, or a choice in the
+    /// form's first list of choices.
+    fn pick(&mut self, n: usize, cx: &mut Context<Self>) -> bool {
+        let Some(q) = self.waiting() else { return false };
+        if let Some((id, ..)) = q.options.get(n - 1) {
+            self.answer(&q.entry, json!({ "option": id }));
+            return true;
+        }
+        let field = self.forms.borrow().get(&q.entry).and_then(|m| m.fields.iter().position(|f| matches!(f.kind, loom_core::agent::form::Kind::Choice { .. })));
+        match field {
+            Some(field) => {
+                self.act(render::Act::Pick { entry: q.entry, field, option: n - 1 }, cx);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Alt+Y / Alt+N: the waiting permission question's first option allowing, or denying.
+    fn allow(&mut self, allow: bool) {
+        let Some(q) = self.waiting() else { return };
+        let wanted = if allow { "allow" } else { "reject" };
+        if let Some((id, ..)) = q.options.iter().find(|(_, _, kind)| kind.starts_with(wanted)) {
+            self.answer(&q.entry, json!({ "option": id }));
+        }
+    }
+
+    /// Question `entry`'s row drawn again (its form changed).
+    fn redraw_question(&mut self, entry: &str, cx: &mut Context<Self>) {
+        let at = self.messages.borrow().iter().position(|m| m.id == entry);
+        if let Some(at) = at {
+            let row = self.index.borrow().first[at];
+            self.list.remeasure_items(row..row + 1);
+            cx.notify();
+        }
+    }
+
     fn copy(&mut self, _: &CopySelection, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = self.selected_text() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -262,6 +396,44 @@ impl Chat {
             head: Pos { msg: b.min(last), seg: usize::MAX, byte: usize::MAX },
         });
         cx.notify();
+    }
+
+    /// The plan card above the composer, while the plan has steps left.
+    fn plan_card(&self, theme: &Theme) -> Option<impl IntoElement + use<>> {
+        let plan = self.plan.as_ref()?;
+        let steps: Vec<(String, String)> = plan.items().iter().map(|s| (s["content"].as_str().unwrap_or_default().to_owned(), s["status"].as_str().unwrap_or_default().to_owned())).collect();
+        if steps.is_empty() || steps.iter().all(|(_, status)| status == "completed") {
+            return None;
+        }
+        let done = steps.iter().filter(|(_, s)| s == "completed").count();
+        Some(
+            div().w_full().flex().justify_center().px(px(CHAT_PADDING[1])).pb(px(8.)).child(
+                div()
+                    .id("plan")
+                    .role(A11yRole::List)
+                    .aria_label(format!("Plan, {done} of {} done", steps.len()))
+                    .w_full()
+                    .max_w(px(COLUMN_MAX))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .p(px(10.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(theme.line)
+                    .bg(theme.pane)
+                    .text_size(px(13.))
+                    .child(div().text_color(theme.quiet).child(format!("Plan · {done}/{}", steps.len())))
+                    .children(steps.into_iter().enumerate().map(|(i, (step, status))| {
+                        let (mark, color) = match status.as_str() {
+                            "completed" => ("☑", theme.quiet),
+                            "in_progress" => ("◐", theme.accent),
+                            _ => ("☐", theme.fg),
+                        };
+                        div().id(("step", i)).role(A11yRole::ListItem).aria_label(format!("{step}, {status}")).flex().gap(px(8.)).text_color(color).child(mark).child(step)
+                    })),
+            ),
+        )
     }
 
     /// The list, to scroll it from outside (debug: the scroll test).
@@ -393,9 +565,10 @@ impl Render for Chat {
         let listeners = (self.list.clone(), self.sel.clone());
         let (messages, index, shared) = (self.messages.clone(), self.index.clone(), self.sel.clone());
         let chat = cx.entity().downgrade();
-        let toggle: render::Toggle = Rc::new(move |id, _window, cx| {
-            chat.update(cx, |chat, cx| chat.toggle(id, cx)).ok();
+        let act: render::Do = Rc::new(move |act, _window, cx| {
+            chat.update(cx, |chat, cx| chat.act(act, cx)).ok();
         });
+        let forms = self.forms.clone();
         let rows = list(self.list.clone(), move |ix, _window, _cx| {
             let index = index.borrow();
             let (msg, part) = &index.rows[ix];
@@ -421,7 +594,7 @@ impl Render for Chat {
                 } else {
                     0.0
                 }))
-                .child(div().w_full().max_w(px(COLUMN_MAX)).child(render::row_body(&messages[*msg], part, ix == mine.start, message_end, &mut segs, &toggle)))
+                .child(div().w_full().max_w(px(COLUMN_MAX)).child(render::row_body(&messages[*msg], part, ix == mine.start, message_end, &mut segs, &act, &forms)))
                 .into_any_element()
         })
         .flex_1();
@@ -429,7 +602,25 @@ impl Render for Chat {
             .id("conversation")
             .role(A11yRole::Feed)
             .aria_label("Conversation")
+            .key_context("Chat")
             .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(|c, _: &Allow, _, _| c.allow(true)))
+            .on_action(cx.listener(|c, _: &Deny, _, _| c.allow(false)))
+            .on_action(cx.listener(|c, _: &SendForm, _, _| {
+                if let Some(q) = c.waiting() {
+                    c.send_form(&q.entry, false);
+                }
+            }))
+            .on_action(cx.listener(|c, Pick(n): &Pick, _, cx| {
+                // Digits pick only while the composer is empty; otherwise they are typed.
+                let empty = c.composer.as_ref().is_none_or(|i| i.read(cx).content.is_empty());
+                if !(empty && c.pick(*n, cx)) {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|c, AltPick(n): &AltPick, _, cx| {
+                c.pick(*n, cx);
+            }))
             .size_full()
             .flex()
             .flex_col()
@@ -439,6 +630,7 @@ impl Render for Chat {
             .line_height(relative(LINE_HEIGHT))
             .text_color(theme.fg)
             .child(rows)
+            .children(self.plan_card(&theme))
             .children(self.composer.clone().map(|composer| {
                 div()
                     .w_full()

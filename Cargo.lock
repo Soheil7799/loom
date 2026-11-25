@@ -3949,6 +3949,7 @@ dependencies = [
  "loom-core",
  "loom-proto",
  "loom-ui",
+ "schemars",
  "serde",
  "serde_json",
  "unicode-segmentation",
