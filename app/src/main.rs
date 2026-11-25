@@ -4,6 +4,7 @@ mod agents;
 mod chat;
 mod devhooks;
 mod gallery;
+mod instance;
 
 use gpui::{
     App, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions, actions, prelude::*, px,
@@ -23,6 +24,15 @@ fn main() {
     let app_id = std::env::var("LOOM_APP_ID").unwrap_or_else(|_| APP_ID.to_owned());
     // --gallery (debug builds): loom-ui's widgets, with no loomd.
     let gallery = cfg!(debug_assertions) && std::env::args().any(|a| a == "--gallery");
+    // A window already runs for this app id: it gets the folders to open and comes forward.
+    let window_socket = instance::socket_path(&app_id);
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let folders: Vec<String> = instance::folders(&args, &cwd).iter().map(|p| p.to_string_lossy().into_owned()).collect();
+    if !gallery && instance::hand_over(&window_socket, &folders) {
+        eprintln!("loom: handed over to the window already running");
+        return;
+    }
     gpui_platform::application().run(move |cx: &mut App| {
         // The core's futures and timers run on this thread, in GPUI's loop.
         let (foreground, background) = (cx.foreground_executor().clone(), cx.background_executor().clone());
@@ -93,11 +103,41 @@ fn main() {
             return;
         }
         match cx.open_window(options, |window, cx| cx.new(|cx| agents::Agents::new(window, cx))) {
-            Ok(window) => devhooks::start(window, cx),
+            Ok(window) => {
+                devhooks::start(window, cx);
+                follow_launches(window, &window_socket, folders, cx);
+            }
             Err(err) => {
                 eprintln!("loom: no window: {err}");
                 cx.quit();
             }
         }
     });
+}
+
+/// Opens this launch's `folders`, then each later launch's, bringing the window forward.
+fn follow_launches(window: gpui::WindowHandle<agents::Agents>, socket: &std::path::Path, folders: Vec<String>, cx: &mut App) {
+    let launches = match instance::listen(socket) {
+        Ok(launches) => Some(launches),
+        Err(err) => {
+            eprintln!("loom: a second launch can't reach this window: {err}");
+            None
+        }
+    };
+    cx.spawn(async move |cx| {
+        let mut next = Some(folders);
+        while let Some(folders) = next.take() {
+            let _ = window.update(cx, |agents, window, cx| {
+                window.activate_window();
+                for folder in &folders {
+                    agents.open_folder(std::path::Path::new(folder), window, cx);
+                }
+            });
+            next = match &launches {
+                Some(launches) => launches.recv().await.ok(),
+                None => None,
+            };
+        }
+    })
+    .detach();
 }

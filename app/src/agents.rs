@@ -191,6 +191,15 @@ impl Agents {
         cx.notify();
     }
 
+    /// `loom-gpui <folder>`: that folder's first agent, or a new one there.
+    /// shortcut: the GTK window shows the project's page; GPUI has none yet (ticket 23).
+    pub fn open_folder(&mut self, folder: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
+        match self.agents().into_iter().find(|a| folder.starts_with(&a.project)) {
+            Some(agent) => self.focus(agent.id, window, cx),
+            None => conn::command("loom window", "new_agent", json!({ "folder": folder })),
+        }
+    }
+
     /// Shows a fixed conversation instead of an agent's (debug: a fixture).
     pub fn show_chat(&mut self, items: Vec<serde_json::Value>, cx: &mut Context<Self>) {
         self.shown = Some(cx.new(|cx| Chat::fixed(items, cx)));
