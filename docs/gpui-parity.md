@@ -81,11 +81,11 @@ test app id, `test` a unit or end-to-end test.
 
 | Keys | What | Status | Ticket | Check |
 |---|---|---|---|---|
-| Ctrl+` | Scratch terminal | todo | 29 | control (`key`) |
+| Ctrl+` | Scratch terminal | done (Ghostty's libghostty-vt, the user's shell in the project, under the chat) | 29 | control (`key`) |
 | Ctrl+J | Run a command in the tray | done | 20 | control (`key:`), a real job |
 | Ctrl+Shift+J | Peek at the newest job | done | 20 | control (`key:`), a real job |
 | Ctrl+Shift+X | Clear finished jobs | done | 20 | control (`key:`), a real job |
-| Ctrl+Shift+C / Ctrl+Shift+V | Copy / paste in a terminal | todo | 29 | control (`key`) |
+| Ctrl+Shift+C / Ctrl+Shift+V | Copy / paste in a terminal | wip (paste, bracketed; copy takes the whole screen until mouse selection comes) | 29 | control (`key`) |
 
 ### Files
 
@@ -111,7 +111,7 @@ test app id, `test` a unit or end-to-end test.
 | B | Sidebar | done | 18 | control (`key`) |
 | D | Send what runs to the background | done | 18 | control (`key`) |
 | F | Files | done | 18 | control (`key`) |
-| T | Scratch terminal | todo | 18 | control (`key`) |
+| T | Scratch terminal | done | 18 | control (`key`) |
 | R | Run a command | done | 18 | control (`key`) |
 | G | Find a file | done | 18 | control (`key`) |
 | S | Go to an agent | done | 18 | control (`key`) |
@@ -163,7 +163,7 @@ All land in ticket 22 unless noted; checked by hand, and by `control` for what a
 | Narrow windows: the chat keeps its room, the sidebar steps aside first | done | 18 | control (`resize:`) |
 | Files: project tree, images, git graph, drag and drop | wip (tree, changes with diffs and Revert, read-only viewer, pictures, loom_open, Ctrl+P, files dropped on the chat or the tree (copied in, or moved within the project), board cards dragged, the commit graph done; a real drop from a file manager not tried (synthetic platform drops do not reach on_drop); a commit opened from the graph done) | 21 | a real turn; the tree by screenshot |
 | File editor | done (loom-ui's code_editor: lines in view drawn, syntax colour, grouped undo, IME; opened from the viewer's Edit, in place of the chat; no multi-caret, folding or LSP) | 30 | by hand |
-| Scratch terminal | todo | 29 | by hand |
+| Scratch terminal | wip (shell, colours, keys through Ghostty's encoder, resize, scrollback by the wheel; not yet: mouse selection, wide characters' width, mouse modes) | 29 | by hand |
 | Schedules | done (made from a card; run now, pause or resume, remove) | 18 | control (`schedule`) |
 | Board and history | done (cards move by Alt+←/→ or by dragging them to a lane; resume from the page not tried: no past conversation in the test) | 23 | control (`board:`, `key:`): a card moved, the file changed |
 | Notes view: vault, history, Notes chat, Scribe's questions | wip (chats, vault top level, a note read, the Notes chat, Scribe's panel: status, questions, changes to OK, written with Undo; topics with a chat about each. Folders open in the vault list. Teach cards (why not, a rule to keep) and comments on a change written, not tried live (Scribe must run). And the full history page (searched, by topic, by day; not written shown or hidden)) | 24 | control (`key:`) |

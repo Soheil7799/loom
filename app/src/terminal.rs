@@ -1,0 +1,486 @@
+//! A scratch terminal (Ctrl+`): the user's shell in the project's folder, on a pty, its screen
+//! kept by Ghostty's libghostty-vt and drawn as a grid of cells. Every libghostty call sits in
+//! `Screen` (the one place to change if the engine ever is alacritty_terminal instead).
+//!
+//! shortcut: no mouse selection or copy yet, and a wide character takes one cell's width
+//! when drawn (CJK reads cramped); add both from libghostty's selection API and cell widths.
+
+use std::io::{Read, Write};
+use std::path::Path;
+
+use gpui::{
+    App, Bounds, ClipboardItem, Context, Element, ElementId, Entity, FocusHandle, Focusable, GlobalElementId, Hsla, KeyBinding, KeyDownEvent, LayoutId, NoAction, Pixels, Point, Role,
+    ScrollEvent, ShapedLine, SharedString, Style, Task, TextAlign, TextRun, Window, actions, div, fill, point, prelude::*, px, relative, rgb, size,
+};
+use ghostty_vt::{RenderState, Terminal as Vt, TerminalOptions};
+use loom_ui::fonts::MONO;
+use loom_ui::theme::Theme;
+use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
+
+actions!(terminal, [Paste, CopyAll]);
+
+/// The terminal's keys: paste, and the window's keys it must not take (they go to the shell).
+pub fn bind_keys(cx: &mut App) {
+    let c = Some("Terminal");
+    cx.bind_keys([KeyBinding::new("ctrl-shift-v", Paste, c), KeyBinding::new("ctrl-shift-c", CopyAll, c)]);
+    // A shell reads these itself (Ctrl+W deletes a word, Tab completes…): the window's own
+    // bindings for them are switched off inside the terminal.
+    let shells: [&'static str; 30] = [
+        "tab", "shift-tab", "escape", "ctrl-w", "ctrl-n", "ctrl-k", "ctrl-e", "ctrl-p", "ctrl-i", "ctrl-o", "ctrl-b", "ctrl-l", "ctrl-f", "ctrl-a", "ctrl-c", "ctrl-v", "ctrl-z", "ctrl-1",
+        "ctrl-2", "ctrl-3", "ctrl-4", "ctrl-5", "ctrl-6", "ctrl-7", "ctrl-8", "ctrl-9", "alt-up", "alt-down", "ctrl-/", "ctrl-tab",
+    ];
+    cx.bind_keys(shells.iter().map(|k| KeyBinding::new(k, NoAction, c)));
+}
+
+/// One drawn cell run: text (one char per cell), its colour, background, bold, italic.
+#[derive(Clone)]
+struct Run {
+    text: String,
+    fg: Hsla,
+    bg: Option<Hsla>,
+    bold: bool,
+    italic: bool,
+}
+
+/// The screen as libghostty keeps it, and what the shell's keys become.
+struct Screen {
+    vt: Vt,
+    render: RenderState,
+    rows: ghostty_vt::render::RowIterator,
+    cells: ghostty_vt::render::CellIterator,
+    keys: ghostty_vt::key::Encoder,
+}
+
+/// A colour of libghostty's as GPUI's.
+fn colour(c: ghostty_vt::style::RgbColor) -> Hsla {
+    rgb(u32::from(c.r) << 16 | u32::from(c.g) << 8 | u32::from(c.b)).into()
+}
+
+impl Screen {
+    fn new(cols: u16, rows: u16) -> Result<Screen, String> {
+        let e = |e: ghostty_vt::Error| e.to_string();
+        Ok(Screen {
+            vt: Vt::new(TerminalOptions { cols, rows, ..Default::default() }).map_err(e)?,
+            render: RenderState::new().map_err(e)?,
+            rows: ghostty_vt::render::RowIterator::new().map_err(e)?,
+            cells: ghostty_vt::render::CellIterator::new().map_err(e)?,
+            keys: ghostty_vt::key::Encoder::new().map_err(e)?,
+        })
+    }
+
+    /// The shell's output read; what the terminal answers back (queries), and its new title.
+    fn feed(&mut self, bytes: &[u8]) -> (Vec<u8>, Option<String>) {
+        self.vt.vt_write(bytes);
+        let (mut back, mut title) = (Vec::new(), None);
+        for event in self.vt.events() {
+            match event {
+                ghostty_vt::Event::PtyWrite(b) => back.extend(b),
+                ghostty_vt::Event::TitleChanged(t) => title = Some(t),
+                _ => {}
+            }
+        }
+        (back, title)
+    }
+
+    fn size(&self) -> (u16, u16) {
+        (self.vt.cols().unwrap_or(80), self.vt.rows().unwrap_or(24))
+    }
+
+    fn resize(&mut self, cols: u16, rows: u16, cell: (u32, u32)) {
+        let _ = self.vt.resize(cols, rows, cell.0, cell.1);
+    }
+
+    fn scroll(&mut self, lines: isize) {
+        self.vt.scroll_viewport(ghostty_vt::terminal::ScrollViewport::Delta(lines));
+    }
+
+    fn bracketed_paste(&self) -> bool {
+        self.vt.mode(ghostty_vt::terminal::Mode::BRACKETED_PASTE).unwrap_or(false)
+    }
+
+    /// The rows in view as runs of cells of one look, the cursor's cell (when shown), and
+    /// the default background.
+    fn snapshot(&mut self, fallback_fg: Hsla) -> (Vec<Vec<Run>>, Option<(u16, u16)>, Option<Hsla>) {
+        let Screen { vt, render, rows, cells, .. } = self;
+        let Ok(snap) = render.update(vt) else { return (Vec::new(), None, None) };
+        let colors = snap.colors().ok();
+        let default_fg = colors.as_ref().map_or(fallback_fg, |c| colour(c.foreground));
+        let cursor = snap.cursor_visible().unwrap_or(false).then(|| snap.cursor_viewport().ok().flatten()).flatten().map(|c| (c.x, c.y));
+        let mut out = Vec::new();
+        if let Ok(mut row_it) = rows.update(&snap) {
+            while let Some(row) = row_it.next() {
+                let mut runs: Vec<Run> = Vec::new();
+                if let Ok(mut cell_it) = cells.update(row) {
+                    while let Some(cell) = cell_it.next() {
+                        let style = cell.style().ok();
+                        let mut fg = cell.fg_color().ok().flatten().map_or(default_fg, colour);
+                        let mut bg = cell.bg_color().ok().flatten().map(colour);
+                        if style.as_ref().is_some_and(|s| s.inverse) {
+                            let back = bg.unwrap_or(colors.as_ref().map_or(gpui::black(), |c| colour(c.background)));
+                            bg = Some(fg);
+                            fg = back;
+                        }
+                        if style.as_ref().is_some_and(|s| s.faint) {
+                            fg = fg.opacity(0.6);
+                        }
+                        let graphemes = cell.graphemes().unwrap_or_default();
+                        let ch: String = if graphemes.is_empty() { " ".into() } else { graphemes.into_iter().collect() };
+                        let (bold, italic) = style.as_ref().map_or((false, false), |s| (s.bold, s.italic));
+                        match runs.last_mut() {
+                            Some(r) if r.fg == fg && r.bg == bg && r.bold == bold && r.italic == italic => r.text.push_str(&ch),
+                            _ => runs.push(Run { text: ch, fg, bg, bold, italic }),
+                        }
+                    }
+                }
+                out.push(runs);
+            }
+        }
+        (out, cursor, colors.map(|c| colour(c.background)))
+    }
+
+    /// A key pressed, as the bytes the shell reads (libghostty's encoder, with the terminal's
+    /// modes); None for a key it doesn't know.
+    fn encode(&mut self, key: &str, text: Option<&str>, m: &gpui::Modifiers) -> Option<Vec<u8>> {
+        use ghostty_vt::key::{Action, Event, Key, Mods};
+        let named = match key {
+            "enter" => Key::Enter,
+            "backspace" => Key::Backspace,
+            "tab" => Key::Tab,
+            "escape" => Key::Escape,
+            "space" => Key::Space,
+            "up" => Key::ArrowUp,
+            "down" => Key::ArrowDown,
+            "left" => Key::ArrowLeft,
+            "right" => Key::ArrowRight,
+            "home" => Key::Home,
+            "end" => Key::End,
+            "pageup" => Key::PageUp,
+            "pagedown" => Key::PageDown,
+            "delete" => Key::Delete,
+            "insert" => Key::Insert,
+            k if k.len() == 1 && k.as_bytes()[0].is_ascii_lowercase() => Key::try_from(Key::A as i32 + i32::from(k.as_bytes()[0] - b'a')).ok()?,
+            k if k.len() == 1 && k.as_bytes()[0].is_ascii_digit() => Key::try_from(Key::Digit0 as i32 + i32::from(k.as_bytes()[0] - b'0')).ok()?,
+            k if k.starts_with('f') && k[1..].parse::<u8>().is_ok_and(|n| (1..=12).contains(&n)) => Key::try_from(Key::F1 as i32 + i32::from(k[1..].parse::<u8>().ok()? - 1)).ok()?,
+            _ => Key::Unidentified,
+        };
+        // Shift+Enter is Enter to a shell (an encoded one would print as junk at a prompt).
+        if named == Key::Enter && !m.control && !m.alt {
+            return Some(b"\r".to_vec());
+        }
+        let mut mods = Mods::empty();
+        mods.set(Mods::SHIFT, m.shift);
+        mods.set(Mods::CTRL, m.control);
+        mods.set(Mods::ALT, m.alt);
+        mods.set(Mods::SUPER, m.platform);
+        let mut event = Event::new().ok()?;
+        event.set_action(Action::Press).set_key(named).set_mods(mods);
+        // What it types (none with Ctrl: the encoder makes the control code).
+        let typed = text.filter(|t| !t.is_empty() && !m.control);
+        if let Some(t) = typed {
+            event.set_utf8(Some(t));
+            if let Some(c) = key.chars().next().filter(|_| key.chars().count() == 1) {
+                event.set_unshifted_codepoint(c);
+            }
+        } else if let Some(c) = key.chars().next().filter(|_| key.chars().count() == 1) {
+            event.set_unshifted_codepoint(c);
+        }
+        if named == Key::Unidentified && typed.is_none() {
+            return None;
+        }
+        self.keys.set_options_from_terminal(&self.vt);
+        let mut out = Vec::new();
+        self.keys.encode_to_vec(&event, &mut out).ok()?;
+        if out.is_empty() {
+            // A character the encoder left to the text (a key of another layout).
+            out.extend(typed?.as_bytes());
+        }
+        Some(out)
+    }
+}
+
+pub struct Terminal {
+    pub focus_handle: FocusHandle,
+    screen: Screen,
+    /// What goes to the shell (its writer thread).
+    to_shell: std::sync::mpsc::Sender<Vec<u8>>,
+    master: Box<dyn MasterPty + Send>,
+    child: Box<dyn portable_pty::Child + Send + Sync>,
+    pub title: String,
+    pub exited: bool,
+    /// A cell's size as last measured.
+    cell: (Pixels, Pixels),
+    _read: Task<()>,
+}
+
+impl Focusable for Terminal {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+    }
+}
+
+const FONT_SIZE: f32 = 13.;
+
+/// A shell started on a pty, not yet a view: its pty, process, output and input.
+pub struct Started {
+    master: Box<dyn MasterPty + Send>,
+    child: Box<dyn portable_pty::Child + Send + Sync>,
+    reader: Box<dyn Read + Send>,
+    writer: Box<dyn Write + Send>,
+    screen: Screen,
+}
+
+/// The user's shell started in `cwd`, on a pty (TERM xterm-256color), 80 × 24 until drawn.
+pub fn start(cwd: &Path) -> Result<Started, String> {
+    if !cwd.is_dir() {
+        return Err(format!("{} is not a folder", cwd.display()));
+    }
+    let (cols, rows) = (80u16, 24u16);
+    let pair = native_pty_system().openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 }).map_err(|e| e.to_string())?;
+    let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/bash".into());
+    let mut cmd = CommandBuilder::new(&shell);
+    cmd.cwd(cwd);
+    cmd.env("TERM", "xterm-256color");
+    cmd.env("COLORTERM", "truecolor");
+    let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
+    drop(pair.slave);
+    let reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
+    let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
+    Ok(Started { master: pair.master, child, reader, writer, screen: Screen::new(cols, rows)? })
+}
+
+impl Terminal {
+    /// The view of a started shell.
+    pub fn new(started: Started, cx: &mut Context<Self>) -> Terminal {
+        let Started { master, child, mut reader, mut writer, screen } = started;
+        let (to_shell, from_window) = std::sync::mpsc::channel::<Vec<u8>>();
+        std::thread::spawn(move || {
+            while let Ok(bytes) = from_window.recv() {
+                if writer.write_all(&bytes).and_then(|()| writer.flush()).is_err() {
+                    break;
+                }
+            }
+        });
+        // The shell's output, read on a thread of its own and fed to the screen here.
+        let (out, output) = async_channel::unbounded::<Vec<u8>>();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 16 * 1024];
+            while let Ok(n) = reader.read(&mut buf) {
+                if n == 0 || out.send_blocking(buf[..n].to_vec()).is_err() {
+                    break;
+                }
+            }
+        });
+        let read = cx.spawn(async move |this, cx| {
+            while let Ok(mut bytes) = output.recv().await {
+                // What else came meanwhile, fed in one go (one frame for a burst).
+                while let Ok(more) = output.try_recv() {
+                    bytes.extend(more);
+                }
+                if this.update(cx, |t, cx| t.feed(&bytes, cx)).is_err() {
+                    return;
+                }
+            }
+            this.update(cx, |t, cx| {
+                t.exited = true;
+                cx.notify();
+            })
+            .ok();
+        });
+        Terminal {
+            focus_handle: cx.focus_handle().tab_stop(true),
+            screen,
+            to_shell,
+            master,
+            child,
+            title: String::new(),
+            exited: false,
+            cell: (px(FONT_SIZE * 0.6), px(FONT_SIZE * 1.35)),
+            _read: read,
+        }
+    }
+
+    fn feed(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
+        let (back, title) = self.screen.feed(bytes);
+        if !back.is_empty() {
+            let _ = self.to_shell.send(back);
+        }
+        if let Some(t) = title {
+            self.title = t;
+        }
+        cx.notify();
+    }
+
+    fn write(&mut self, bytes: Vec<u8>) {
+        let _ = self.to_shell.send(bytes);
+        // Typing brings the view back to the prompt.
+        self.screen.vt.scroll_viewport(ghostty_vt::terminal::ScrollViewport::Bottom);
+    }
+
+    /// The grid fits `cols` × `rows` cells of `cell` size now: the screen and the pty told.
+    fn fit(&mut self, cols: u16, rows: u16, cell: (Pixels, Pixels)) {
+        self.cell = cell;
+        if (cols, rows) != self.screen.size() && cols > 1 && rows > 1 {
+            self.screen.resize(cols, rows, (f32::from(cell.0) as u32, f32::from(cell.1) as u32));
+            let _ = self.master.resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 });
+        }
+    }
+
+    fn on_key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let k = &e.keystroke;
+        if let Some(bytes) = self.screen.encode(&k.key, k.key_char.as_deref(), &k.modifiers) {
+            self.write(bytes);
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
+
+    fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else { return };
+        // A pasted text's own end-of-paste mark would let it run commands: taken out.
+        let text = text.replace("\x1b[201~", "").replace("\r\n", "\r").replace('\n', "\r");
+        let bytes = if self.screen.bracketed_paste() { format!("\x1b[200~{text}\x1b[201~") } else { text };
+        self.write(bytes.into_bytes());
+    }
+
+    /// Ctrl+Shift+C: what the screen shows now, copied (until mouse selection comes).
+    fn copy_all(&mut self, _: &CopyAll, _: &mut Window, cx: &mut Context<Self>) {
+        let (rows, _, _) = self.screen.snapshot(gpui::white());
+        let text: Vec<String> = rows.iter().map(|r| r.iter().map(|run| run.text.as_str()).collect::<String>().trim_end().to_owned()).collect();
+        cx.write_to_clipboard(ClipboardItem::new_string(text.join("\n").trim_end().to_owned()));
+    }
+
+    fn on_scroll(&mut self, e: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let lines = (f32::from(e.delta.pixel_delta(self.cell.1).y) / f32::from(self.cell.1)).round() as isize;
+        if lines != 0 {
+            self.screen.scroll(-lines);
+            cx.notify();
+        }
+    }
+}
+
+impl Render for Terminal {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::of(cx);
+        div()
+            .id("terminal")
+            .role(Role::Terminal)
+            .aria_label(if self.title.is_empty() { "Terminal".to_owned() } else { format!("Terminal: {}", self.title) })
+            .key_context("Terminal")
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(Self::on_key))
+            .on_action(cx.listener(Self::paste))
+            .on_action(cx.listener(Self::copy_all))
+            .on_scroll(cx.listener(Self::on_scroll))
+            .on_mouse_down(gpui::MouseButton::Left, cx.listener(|t, _, window, cx| t.focus_handle.focus(window, cx)))
+            .size_full()
+            .bg(theme.window)
+            .p(px(6.))
+            .child(Grid { term: cx.entity() })
+    }
+}
+
+/// The cells, as many as fit (the terminal resized to that).
+struct Grid {
+    term: Entity<Terminal>,
+}
+
+struct Painted {
+    lines: Vec<(Point<Pixels>, ShapedLine)>,
+    backgrounds: Vec<(Bounds<Pixels>, Hsla)>,
+    cursor: Option<Bounds<Pixels>>,
+}
+
+impl Element for Grid {
+    type RequestLayoutState = ();
+    type PrepaintState = Painted;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&gpui::InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
+        let mut style = Style::default();
+        style.size.width = relative(1.).into();
+        style.size.height = relative(1.).into();
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&gpui::InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) -> Painted {
+        let theme = Theme::of(cx);
+        let font_size = px(FONT_SIZE);
+        let font = gpui::Font { family: MONO.into(), ..Default::default() };
+        let text_system = window.text_system();
+        let font_id = text_system.resolve_font(&font);
+        let cell_w = text_system.advance(font_id, font_size, 'm').map(|a| a.width).unwrap_or(px(FONT_SIZE * 0.6));
+        let cell_h = px(FONT_SIZE * 1.35);
+        let cols = (f32::from(bounds.size.width) / f32::from(cell_w)).floor().max(2.) as u16;
+        let rows = (f32::from(bounds.size.height) / f32::from(cell_h)).floor().max(2.) as u16;
+        let (lines, cursor) = self.term.update(cx, |t, _| {
+            t.fit(cols, rows, (cell_w, cell_h));
+            let (lines, cursor, _) = t.screen.snapshot(theme.fg);
+            (lines, cursor)
+        });
+        let mut shaped = Vec::new();
+        let mut backgrounds = Vec::new();
+        for (y, runs) in lines.iter().enumerate() {
+            let top = bounds.origin.y + cell_h * y as f32;
+            let mut text = String::new();
+            let mut text_runs = Vec::new();
+            let mut col = 0usize;
+            for run in runs {
+                let cells = run.text.chars().count();
+                if let Some(bg) = run.bg {
+                    backgrounds.push((Bounds::new(point(bounds.origin.x + cell_w * col as f32, top), size(cell_w * cells as f32, cell_h)), bg));
+                }
+                text_runs.push(TextRun {
+                    len: run.text.len(),
+                    font: gpui::Font { family: MONO.into(), weight: if run.bold { gpui::FontWeight::BOLD } else { gpui::FontWeight::NORMAL }, style: if run.italic { gpui::FontStyle::Italic } else { gpui::FontStyle::Normal }, ..Default::default() },
+                    color: run.fg,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                });
+                text.push_str(&run.text);
+                col += cells;
+            }
+            if text.trim().is_empty() {
+                continue;
+            }
+            // Each character exactly one cell wide: the grid stays a grid.
+            let line = window.text_system().shape_line(SharedString::from(text), font_size, &text_runs, Some(cell_w));
+            shaped.push((point(bounds.origin.x, top), line));
+        }
+        let cursor = cursor.map(|(x, y)| Bounds::new(point(bounds.origin.x + cell_w * x as f32, bounds.origin.y + cell_h * y as f32), size(cell_w, cell_h)));
+        Painted { lines: shaped, backgrounds, cursor }
+    }
+
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&gpui::InspectorElementId>, _: Bounds<Pixels>, _: &mut (), p: &mut Painted, window: &mut Window, cx: &mut App) {
+        let theme = Theme::of(cx);
+        for (b, colour) in &p.backgrounds {
+            window.paint_quad(fill(*b, *colour));
+        }
+        let cell_h = px(FONT_SIZE * 1.35);
+        for (at, line) in &p.lines {
+            let _ = line.paint(*at, cell_h, TextAlign::Left, None, window, cx);
+        }
+        if let Some(c) = p.cursor {
+            let focused = self.term.read(cx).focus_handle.is_focused(window);
+            // A block while the terminal has focus, an outline otherwise.
+            if focused {
+                window.paint_quad(fill(c, theme.accent.opacity(0.7)));
+            } else {
+                window.paint_quad(gpui::outline(c, theme.accent, gpui::BorderStyle::Solid));
+            }
+        }
+    }
+}

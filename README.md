@@ -83,8 +83,10 @@ Arch…).
 
 ### From source
 
-With Rust installed, run `./install.sh` in a checkout; it builds loom first (with six jobs; set
-`JOBS=` for a different number).
+With Rust and Zig 0.17 installed (Zig builds the terminal's engine, Ghostty's libghostty-vt;
+Arch: `pacman -S zig`, elsewhere `ci/install-zig.sh`), run `./install.sh` in a checkout; it
+builds loom first (with six jobs; set `JOBS=` for a different number). The first build also
+downloads libghostty-vt's source, checked against its pinned sha256.
 
 ### What it installs
 

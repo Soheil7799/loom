@@ -70,6 +70,7 @@ actions!(
         ExportConversation,
         ReviewChanges,
         EditLastMessage,
+        ToggleTerminal,
         OpenFile,
         OpenElsewhere
     ]
@@ -167,6 +168,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-b i", Inbox, Some("Agents")),
         KeyBinding::new("ctrl-b m", ToggleNotes, Some("Agents")),
         KeyBinding::new("ctrl-o", OpenFile, Some("Agents")),
+        KeyBinding::new("ctrl-`", ToggleTerminal, Some("Agents")),
+        KeyBinding::new("ctrl-b t", ToggleTerminal, Some("Agents")),
         KeyBinding::new("ctrl-shift-o", OpenElsewhere, Some("Agents")),
         KeyBinding::new("ctrl-=", TextBigger, Some("Agents")),
         KeyBinding::new("ctrl-+", TextBigger, Some("Agents")),
@@ -193,6 +196,7 @@ const PALETTE: &[(&str, Make)] = &[
     ("Move the agent up (Alt+Shift+↑)", || Box::new(MoveUp)),
     ("Move the agent down (Alt+Shift+↓)", || Box::new(MoveDown)),
     ("Files panel (Ctrl+E)", || Box::new(ToggleFiles)),
+    ("Scratch terminal in the project, and back (Ctrl+`)", || Box::new(ToggleTerminal)),
     ("Open a file (Ctrl+O)", || Box::new(OpenFile)),
     ("Open the file shown in another editor (Ctrl+Shift+O)", || Box::new(OpenElsewhere)),
     ("Clear: a fresh conversation here (/clear)", || Box::new(ClearConversation)),
@@ -267,6 +271,10 @@ pub struct Agents {
     /// a restart is under way (it says so until that is over).
     loomd_sign: (&'static str, String, String),
     restarting: bool,
+    /// Each project's scratch terminal (kept while loom runs, its shell going on when hidden),
+    /// and whether the focused project's shows.
+    terminals: HashMap<PathBuf, Entity<crate::terminal::Terminal>>,
+    terminal_shown: bool,
     /// After a rewind: the agents there were then; the first new one is opened when it shows.
     open_next_new: Option<Vec<u32>>,
     /// Ctrl+B z: the sidebar and the files panel hidden; Ctrl+B b: the sidebar alone.
@@ -343,6 +351,8 @@ impl Agents {
         pending_folders: Vec::new(),
         notes_shown: false,
         zoomed: false,
+        terminals: HashMap::new(),
+        terminal_shown: false,
         open_next_new: None,
         sidebar_hidden: false,
         loomd_sign: ("suspended", "loomd…".to_owned(), "Connecting to loomd…".to_owned()),
@@ -1032,6 +1042,40 @@ impl Agents {
         self.show_overlay(dialog, window, cx);
     }
 
+    /// The focused project's folder (else the first project's).
+    fn project_folder(&self) -> Option<PathBuf> {
+        self.focused.and_then(|id| self.agents().into_iter().find(|a| a.id == id)).map(|a| a.project).or_else(|| self.projects().first().map(|p| p.path.clone()))
+    }
+
+    /// Ctrl+`: the project's scratch terminal shown (made the first time, or again once its
+    /// shell ended) and focused, or hidden (its shell goes on).
+    fn toggle_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.terminal_shown {
+            self.terminal_shown = false;
+            self.close_overlay(window, cx);
+            return;
+        }
+        let Some(folder) = self.project_folder() else {
+            return self.show_toast("Open a project first: the terminal starts in its folder".into(), cx);
+        };
+        let gone = self.terminals.get(&folder).is_none_or(|t| t.read(cx).exited);
+        if gone {
+            match crate::terminal::start(&folder) {
+                Ok(started) => {
+                    let term = cx.new(|cx| crate::terminal::Terminal::new(started, cx));
+                    cx.observe(&term, |_, _, cx| cx.notify()).detach();
+                    self.terminals.insert(folder.clone(), term);
+                }
+                Err(err) => return self.show_toast(format!("No terminal: {err}"), cx),
+            }
+        }
+        if let Some(term) = self.terminals.get(&folder) {
+            term.read(cx).focus_handle.clone().focus(window, cx);
+        }
+        self.terminal_shown = true;
+        cx.notify();
+    }
+
     /// Every change the focused agent made, in one view in place of the chat.
     fn open_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(agent) = self.focused else {
@@ -1386,6 +1430,7 @@ impl Render for Agents {
                 }
             }
         }
+        let terminal = self.terminal_shown.then(|| self.project_folder()).flatten().and_then(|f| self.terminals.get(&f).cloned());
         // The footer: loomd's state (a dot, a word; the whole story in its tooltip and label).
         let (state, words, tip) = self.loomd_sign.clone();
         let footer = div()
@@ -1500,6 +1545,7 @@ impl Render for Agents {
             .on_action(cx.listener(|a, _: &OpenFile, w, cx| a.open_file_dialog(w, cx)))
             .on_action(cx.listener(|a, _: &ExportConversation, w, cx| a.export_conversation(w, cx)))
             .on_action(cx.listener(|a, _: &ReviewChanges, w, cx| a.open_review(w, cx)))
+            .on_action(cx.listener(|a, _: &ToggleTerminal, w, cx| a.toggle_terminal(w, cx)))
             .on_action(cx.listener(|a, _: &EditLastMessage, w, cx| {
                 let last = a.shown.as_ref().and_then(|c| c.read(cx).last_user_entry());
                 match (a.focused, last) {
@@ -1560,7 +1606,10 @@ impl Render for Agents {
                         (None, Some(split)) => d.child(split),
                         (None, None) => d.children(self.shown.clone()),
                     }),
-                ).child(self.tray.clone()),
+                )
+                // The project's scratch terminal, under the chat (Ctrl+` hides it).
+                .children(terminal.map(|t| div().h(gpui::relative(0.4)).flex_shrink_0().border_t_1().border_color(theme.line).child(t)))
+                .child(self.tray.clone()),
             )
             .when(files_shown, |d| d.child(self.files.clone()))
             .children(self.overlay.clone().map(|view| {

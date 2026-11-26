@@ -31,6 +31,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libgtk-4-dev libgtksourceview-5-dev libvte-2.91-gtk4-dev librsvg2-common libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev
 
+      - name: Install Zig 0.17.1 (libghostty-vt, loom-gpui's terminal, builds with it)
+        run: |
+          sudo ci/install-zig.sh /opt/zig
+          echo /opt/zig >> "$GITHUB_PATH"
+
       - name: Test and build
         run: |
           rustup update stable --no-self-update

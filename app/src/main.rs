@@ -18,6 +18,7 @@ mod picker;
 mod review;
 mod scribe;
 mod settings;
+mod terminal;
 mod themes;
 
 use gpui::{
@@ -98,6 +99,7 @@ fn main() {
         editor::bind_keys(cx);
         files::bind_keys(cx);
         review::bind_keys(cx);
+        terminal::bind_keys(cx);
         cx.bind_keys([KeyBinding::new("ctrl-q", Quit, None)]);
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.on_window_closed(|cx, _| {

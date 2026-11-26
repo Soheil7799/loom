@@ -27,7 +27,10 @@ podman run --rm \
     bash -euo pipefail -c "
         export DEBIAN_FRONTEND=noninteractive
         apt-get update -qq
-        apt-get install -y -qq --no-install-recommends ca-certificates curl unzip git build-essential pkg-config $packages >/dev/null
+        apt-get install -y -qq --no-install-recommends ca-certificates curl unzip xz-utils git build-essential pkg-config $packages >/dev/null
+        # As the workflow's Install Zig step (libghostty-vt builds with Zig 0.17).
+        ci/install-zig.sh /root/.cargo/zig >/dev/null
+        export PATH=/root/.cargo/zig:\$PATH
         [ -x /root/.cargo/bin/cargo ] || curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --no-modify-path
         export PATH=/root/.cargo/bin:\$PATH
         rustup update stable --no-self-update
