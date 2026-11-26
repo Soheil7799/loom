@@ -9,6 +9,7 @@ mod gallery;
 mod instance;
 mod jobs;
 mod picker;
+mod settings;
 
 use gpui::{
     App, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions, actions, prelude::*, px,
@@ -81,6 +82,7 @@ fn main() {
         jobs::bind_keys(cx);
         picker::bind_keys(cx);
         cheatsheet::bind_keys(cx);
+        settings::bind_keys(cx);
         cx.bind_keys([KeyBinding::new("ctrl-q", Quit, None)]);
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.on_window_closed(|cx, _| {

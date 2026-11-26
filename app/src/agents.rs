@@ -47,7 +47,8 @@ actions!(
         GoToAgent,
         ToggleFiles,
         NewAgent,
-        OpenFolder
+        OpenFolder,
+        OpenSettings
     ]
 );
 
@@ -78,6 +79,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-e", ToggleFiles, None),
         KeyBinding::new("ctrl-n", NewAgent, None),
         KeyBinding::new("ctrl-shift-n", OpenFolder, None),
+        KeyBinding::new("ctrl-,", OpenSettings, None),
     ]);
 }
 
@@ -616,6 +618,10 @@ impl Render for Agents {
             }))
             .on_action(cx.listener(|a, _: &GoToAgent, w, cx| a.go_to_agent(w, cx)))
             .on_action(cx.listener(|a, _: &NewAgent, w, cx| a.new_agent(w, cx)))
+            .on_action(cx.listener(|a, _: &OpenSettings, w, cx| {
+                let settings = cx.new(|cx| crate::settings::Settings::new(w, cx));
+                a.show_overlay(settings, w, cx);
+            }))
             .on_action(cx.listener(|a, _: &OpenFolder, w, cx| a.open_folder_dialog(w, cx)))
             .on_action(cx.listener(|a, _: &MoveUp, _, _| a.move_by(-1)))
             .on_action(cx.listener(|a, _: &MoveDown, _, _| a.move_by(1)))

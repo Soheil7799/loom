@@ -122,7 +122,7 @@ test app id, `test` a unit or end-to-end test.
 
 | Keys | What | Status | Ticket | Check |
 |---|---|---|---|---|
-| Ctrl+, | Settings | todo | 22 | control (`key`) |
+| Ctrl+, | Settings | done | 22 | control (`key:`) |
 | Ctrl+/ | This cheatsheet | done | 18 | control (`key:`) |
 | Ctrl+= / Ctrl+- | Bigger / smaller text | todo | 18 | control (`key`) |
 | Ctrl+0 | Normal text size | todo | 18 | control (`key`) |
@@ -133,9 +133,9 @@ All land in ticket 22 unless noted; checked by hand, and by `control` for what a
 
 | Page | Groups | Status | Ticket | Check |
 |---|---|---|---|---|
-| General | Notifications; Sidebar; Starting and closing; Editor and terminal | todo | 22 | by hand |
-| Appearance | Colours (theme, dark or light); Text size; Terminal font | todo | 22 | by hand |
-| Agents | Defaults (permission mode, tool servers); Conversation (thinking, suggestions, compact reminder); Background (suspend, schedules) | todo | 22 | by hand |
+| General | Notifications; Sidebar; Starting and closing; Editor and terminal | wip (switches and choices save at once; not every row yet) | 22 | control (`key:`), read back from loomd |
+| Appearance | Colours (theme, dark or light); Text size; Terminal font | wip (switches and choices save at once; not every row yet) | 22 | control (`key:`), read back from loomd |
+| Agents | Defaults (permission mode, tool servers); Conversation (thinking, suggestions, compact reminder); Background (suspend, schedules) | wip (switches and choices save at once; not every row yet) | 22 | control (`key:`), read back from loomd |
 | Claude | loom's Claude folder: skills, agents, commands, hooks on and off | todo | 22 | by hand |
 | Add-ons | Notes, Telegram, Remote, Speech to text switches | todo | 22 | by hand |
 | Notes | Vault folder; Scribe model, effort, daily limit | todo | 22, 24 | by hand |
