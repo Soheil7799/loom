@@ -691,15 +691,6 @@ impl Files {
         .detach();
     }
 
-    /// Changed file `path`'s diff opened (the changes asked for again: it may be new).
-    pub fn show_change(&mut self, path: String, cx: &mut Context<Self>) {
-        self.tab = Tab::Changes;
-        self.commit = None;
-        self.diff_of = Some(path);
-        self.refresh(cx);
-        cx.notify();
-    }
-
     /// The file shown in the viewer, if one is.
     pub fn shown_path(&self) -> Option<PathBuf> {
         self.shown.as_ref().map(|s| s.path.clone())

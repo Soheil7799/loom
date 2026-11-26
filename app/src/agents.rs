@@ -355,6 +355,8 @@ impl Agents {
             let files = cx.new(Files::new);
             // The viewer's Edit: the file opened to edit in place of the chat.
             cx.subscribe_in(&files, window, |a, _, crate::files::EditFile(path): &crate::files::EditFile, window, cx| a.open_editor(path.clone(), window, cx)).detach();
+            // The Changes tab's Review all: every change, in one view.
+            cx.subscribe_in(&files, window, |a, _, _: &crate::files::ReviewAll, window, cx| a.open_review(window, cx)).detach();
             // "Mention in the chat": the file's path, as `@path`, into the shown chat's message box.
             cx.subscribe_in(&files, window, |a, _, crate::files::Mention(path): &crate::files::Mention, window, cx| {
                 let project = a.project_folder();
@@ -880,7 +882,6 @@ impl Agents {
         // Edit from here, under one of the user's messages: how, asked.
         cx.subscribe_in(&chat, window, |a, _, crate::chat::Rewind(agent, entry): &crate::chat::Rewind, window, cx| a.ask_rewind(*agent, entry.clone(), window, cx)).detach();
         // Review all, above the composer: every change in one view.
-        cx.subscribe_in(&chat, window, |a, _, _: &crate::chat::OpenReview, window, cx| a.open_review(window, cx)).detach();
         // A file a call worked on: shown in the files panel.
         cx.subscribe(&chat, |a, _, crate::chat::OpenFile(path): &crate::chat::OpenFile, cx| {
             let fg = Theme::of(cx).fg.to_rgb();

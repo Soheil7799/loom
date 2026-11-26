@@ -26,6 +26,9 @@ use serde_json::{Value, json};
 
 use model::{Message, Source};
 
+/// What the empty composer says when Claude suggests nothing.
+const COMPOSER_HINT: &str = "Ask Claude";
+
 /// See `Chat::pace`.
 struct Pace {
     id: String,
@@ -108,14 +111,6 @@ impl gpui::EventEmitter<OpenSubagent> for Chat {}
 pub struct Rewind(pub u32, pub String);
 
 impl gpui::EventEmitter<Rewind> for Chat {}
-
-/// Every change asked for in one view (the list above the composer's Review all).
-pub struct OpenReview;
-
-/// What the empty composer says when Claude suggests nothing.
-const COMPOSER_HINT: &str = "Ask Claude";
-
-impl gpui::EventEmitter<OpenReview> for Chat {}
 
 /// A file asked to be shown (a call worked on it): its path.
 pub struct OpenFile(pub String);
