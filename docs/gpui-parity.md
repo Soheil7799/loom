@@ -16,8 +16,8 @@ test app id, `test` a unit or end-to-end test.
 | Keys | What | Status | Ticket | Check |
 |---|---|---|---|---|
 | Ctrl+Shift+P | Command palette: every action by name | todo | 18 | control (`key`) |
-| Ctrl+N | New agent, or resume a past conversation | todo | 17 | control (`key`) |
-| Ctrl+Shift+N | Open a project folder | todo | 17 | control (`key`) |
+| Ctrl+N | New agent, or resume a past conversation | done | 17 | control (`key:`): a new agent, focused; resuming not tried |
+| Ctrl+Shift+N | Open a project folder | wip (the system's folder dialog; not tried headless) | 17 | code |
 | Ctrl+K | Go to an agent | done | 18 | control (`key:`, `type:`) |
 | Ctrl+Tab / Alt+↓ | Next agent | done | 17 | control (`key:`) |
 | Ctrl+Shift+Tab / Alt+↑ | Previous agent | done | 17 | control (`key:`) |

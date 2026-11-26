@@ -5,14 +5,20 @@ use gpui::{
     App, Context, DismissEvent, Entity, EventEmitter, KeyBinding, Role, SharedString, Window,
     actions, div, prelude::*, px,
 };
-use loom_ui::text_input::{Submit, TextInput};
+use loom_ui::text_input::TextInput;
 use loom_ui::theme::Theme;
 
-actions!(picker, [Up, Down, Close]);
+actions!(picker, [Up, Down, Take, Close]);
 
 pub fn bind_keys(cx: &mut App) {
     let context = Some("Picker");
-    cx.bind_keys([KeyBinding::new("up", Up, context), KeyBinding::new("down", Down, context), KeyBinding::new("escape", Close, context)]);
+    cx.bind_keys([
+        KeyBinding::new("up", Up, context),
+        KeyBinding::new("down", Down, context),
+        KeyBinding::new("escape", Close, context),
+        // At the filter itself, ahead of its own Enter (which sends nothing while it is empty).
+        KeyBinding::new("enter", Take, Some("Picker > TextInput")),
+    ]);
 }
 
 /// An item was taken: its id.
@@ -42,8 +48,6 @@ impl Picker {
     pub fn new(title: impl Into<SharedString>, items: Vec<(String, String)>, window: &mut Window, cx: &mut Context<Self>) -> Picker {
         let title = title.into();
         let input = cx.new(|cx| TextInput::new(title.clone(), "Type to filter, ↑/↓ to choose, Enter to go", cx));
-        // The query comes with the event: by the time it arrives the box has emptied itself.
-        cx.subscribe(&input, |picker, _, Submit(query), cx| picker.take(query, cx)).detach();
         cx.observe(&input, |picker, _, cx| {
             picker.selected = 0;
             cx.notify();
@@ -54,12 +58,18 @@ impl Picker {
         Picker { title, items, input, selected: 0 }
     }
 
+    /// More items, at the end (they arrived later: past conversations).
+    pub fn extend(&mut self, more: Vec<(String, String)>, cx: &mut Context<Self>) {
+        self.items.extend(more);
+        cx.notify();
+    }
+
     fn shown(&self, cx: &App) -> Vec<(String, String)> {
         filter(&self.items, &self.input.read(cx).content).into_iter().cloned().collect()
     }
 
-    fn take(&mut self, query: &str, cx: &mut Context<Self>) {
-        match filter(&self.items, query).get(self.selected) {
+    fn take(&mut self, cx: &mut Context<Self>) {
+        match self.shown(cx).get(self.selected) {
             Some((id, _)) => cx.emit(Picked(id.clone())),
             None => cx.emit(DismissEvent),
         }
@@ -83,6 +93,7 @@ impl Render for Picker {
             .key_context("Picker")
             .on_action(cx.listener(|p, _: &Up, _, cx| p.step(-1, cx)))
             .on_action(cx.listener(|p, _: &Down, _, cx| p.step(1, cx)))
+            .on_action(cx.listener(|p, _: &Take, _, cx| p.take(cx)))
             .on_action(cx.listener(|_, _: &Close, _, cx| cx.emit(DismissEvent)))
             .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)))
             .w(px(520.))

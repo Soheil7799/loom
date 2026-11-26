@@ -45,7 +45,9 @@ actions!(
         Agent9,
         ShowCheatsheet,
         GoToAgent,
-        ToggleFiles
+        ToggleFiles,
+        NewAgent,
+        OpenFolder
     ]
 );
 
@@ -74,6 +76,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-/", ShowCheatsheet, None),
         KeyBinding::new("ctrl-k", GoToAgent, None),
         KeyBinding::new("ctrl-e", ToggleFiles, None),
+        KeyBinding::new("ctrl-n", NewAgent, None),
+        KeyBinding::new("ctrl-shift-n", OpenFolder, None),
     ]);
 }
 
@@ -332,6 +336,78 @@ impl Agents {
         self.show_overlay(picker, window, cx);
     }
 
+    /// Ctrl+N: a new agent in a project (the focused one first), or a past conversation
+    /// picked up again (they come in as loomd finds them).
+    fn new_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focused_project = self.focused.and_then(|id| self.agents().into_iter().find(|a| a.id == id)).map(|a| a.project);
+        let mut projects = self.projects();
+        projects.sort_by_key(|p| Some(&p.path) != focused_project.as_ref());
+        let items = projects.iter().map(|p| (format!("new\u{1f}{}", p.path.display()), format!("New agent in {}", p.name))).collect();
+        let picker = cx.new(|cx| Picker::new("New agent, or a past conversation", items, window, cx));
+        cx.subscribe_in(&picker, window, |a, _, Picked(id): &Picked, window, cx| {
+            a.overlay = None;
+            let parts: Vec<&str> = id.split('\u{1f}').collect();
+            let (method, params) = match parts.as_slice() {
+                ["new", folder] => ("new_agent", json!({ "folder": folder })),
+                ["resume", session, folder, title] => ("resume", json!({ "session": session, "folder": folder, "title": title })),
+                _ => return,
+            };
+            a.run_then_focus(method, params, window, cx);
+        })
+        .detach();
+        // The focused project's past conversations, added when loomd has read them.
+        if let Some(folder) = focused_project {
+            let (done, answer) = async_channel::bounded::<Vec<Value>>(1);
+            conn::command_then("loom window", "past_conversations", json!({ "folder": folder }), move |result| {
+                let _ = done.try_send(result.and_then(|r| r["conversations"].as_array().cloned()).unwrap_or_default());
+            });
+            let picker = picker.downgrade();
+            cx.spawn(async move |_, cx| {
+                if let Ok(past) = answer.recv().await {
+                    let more = past
+                        .iter()
+                        .take(50)
+                        .filter_map(|c| {
+                            let (session, folder) = (c["session"].as_str()?, c["folder"].as_str()?);
+                            let title = c["title"].as_str().unwrap_or("A past conversation");
+                            Some((format!("resume\u{1f}{session}\u{1f}{folder}\u{1f}{title}"), format!("Resume: {title}")))
+                        })
+                        .collect();
+                    picker.update(cx, |p, cx| p.extend(more, cx)).ok();
+                }
+            })
+            .detach();
+        }
+        self.show_overlay(picker, window, cx);
+    }
+
+    /// Ctrl+Shift+N: a folder picked in the system's dialog, a new agent in it.
+    fn open_folder_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Open".into()) });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = paths.await
+                && let Some(folder) = paths.into_iter().next()
+            {
+                this.update_in(cx, |a, window, cx| a.run_then_focus("new_agent", json!({ "folder": folder }), window, cx)).ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Runs `method` (new_agent, resume), then focuses the agent it answers with.
+    fn run_then_focus(&mut self, method: &str, params: Value, window: &mut Window, cx: &mut Context<Self>) {
+        let (done, answer) = async_channel::bounded::<Option<u32>>(1);
+        conn::command_then("loom window", method, params, move |result| {
+            let _ = done.try_send(result.and_then(|r| r["agent"].as_str().and_then(|a| a.parse().ok())));
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Some(agent)) = answer.recv().await {
+                this.update_in(cx, |a, window, cx| a.focus(agent, window, cx)).ok();
+            }
+        })
+        .detach();
+    }
+
     /// The about dialog: which loom this is.
     pub fn about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = format!("loom {} — the GPUI window, being ported from GTK. A light, keyboard-first home for coding agents. MIT licence; GPUI by Zed Industries (Apache-2.0).", env!("CARGO_PKG_VERSION"));
@@ -539,6 +615,8 @@ impl Render for Agents {
                 cx.notify();
             }))
             .on_action(cx.listener(|a, _: &GoToAgent, w, cx| a.go_to_agent(w, cx)))
+            .on_action(cx.listener(|a, _: &NewAgent, w, cx| a.new_agent(w, cx)))
+            .on_action(cx.listener(|a, _: &OpenFolder, w, cx| a.open_folder_dialog(w, cx)))
             .on_action(cx.listener(|a, _: &MoveUp, _, _| a.move_by(-1)))
             .on_action(cx.listener(|a, _: &MoveDown, _, _| a.move_by(1)))
             .on_action(cx.listener(|a, _: &NextAgent, w, cx| a.step(1, w, cx)))
