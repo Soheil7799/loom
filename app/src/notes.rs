@@ -36,6 +36,10 @@ pub struct Notes {
     /// Scribe and the topics, on the right while shown.
     scribe: Entity<crate::scribe::ScribePanel>,
     scribe_shown: bool,
+    /// The vault's folders opened in the list, each followed (`vault/<folder>`).
+    folders: std::collections::HashMap<String, Feed>,
+    /// Wakes the view when a followed feed changes.
+    wake: async_channel::Sender<()>,
     _follow: Task<()>,
 }
 
@@ -52,7 +56,7 @@ impl Notes {
         let follow = cx.spawn(async move |this, cx| {
             while woken.recv().await.is_ok() {
                 let alive = this.update(cx, |n, cx| {
-                    for f in [&n.chats, &n.vault].into_iter().flatten() {
+                    for f in [&n.chats, &n.vault].into_iter().flatten().chain(n.folders.values()) {
                         f.update();
                     }
                     cx.notify();
@@ -64,7 +68,7 @@ impl Notes {
         });
         let scribe = cx.new(crate::scribe::ScribePanel::new);
         cx.subscribe_in(&scribe, window, |n, _, crate::scribe::ChatAbout(topic): &crate::scribe::ChatAbout, window, cx| n.open_with(json!({ "topic": topic }), window, cx)).detach();
-        let notes = Notes { chats, vault, chat: None, note: None, scribe, scribe_shown: true, _follow: follow };
+        let notes = Notes { chats, vault, chat: None, note: None, scribe, scribe_shown: true, folders: std::collections::HashMap::new(), wake, _follow: follow };
         // The chat open in loomd (the current one), else a new one.
         let current = notes.past().into_iter().find(|c| c["current"].as_bool().unwrap_or(false)).and_then(|c| c["id"].as_str().map(str::to_owned));
         notes.open(current, window, cx);
@@ -115,6 +119,39 @@ impl Notes {
         let next = (at + by).clamp(0, past.len() as isize - 1) as usize;
         let session = past[next]["id"].as_str().map(str::to_owned);
         self.open(session, window, cx);
+    }
+
+    /// A vault folder opened in the list (followed), or closed.
+    fn toggle_folder(&mut self, folder: String, cx: &mut Context<Self>) {
+        if self.folders.remove(&folder).is_none() {
+            let wake = self.wake.clone();
+            if let Some(feed) = Feed::new(&format!("vault/{folder}"), move || {
+                let _ = wake.try_send(());
+            }) {
+                self.folders.insert(folder, feed);
+            }
+        }
+        cx.notify();
+    }
+
+    /// The vault's entries as the list shows them: the top level, and inside each opened
+    /// folder its own, indented (depth, entry).
+    fn vault_rows(&self) -> Vec<(usize, Value)> {
+        fn add(rows: &mut Vec<(usize, Value)>, entries: &[Value], depth: usize, folders: &std::collections::HashMap<String, Feed>) {
+            for e in entries {
+                rows.push((depth, e.clone()));
+                if e["kind"] == "folder"
+                    && let Some(feed) = e["path"].as_str().and_then(|p| folders.get(p))
+                    && depth < 8
+                {
+                    add(rows, &feed.items().clone(), depth + 1, folders);
+                }
+            }
+        }
+        let mut rows = Vec::new();
+        let top = self.vault.as_ref().map(|f| f.items().clone()).unwrap_or_default();
+        add(&mut rows, &top, 0, &self.folders);
+        rows
     }
 
     /// A note read: its text drawn as a reply would be (markdown), following the file.
@@ -168,7 +205,7 @@ impl Render for Notes {
                 .child(label)
         };
         let past = self.past();
-        let vault: Vec<Value> = self.vault.as_ref().map(|f| f.items().clone()).unwrap_or_default();
+        let vault = self.vault_rows();
         let reading = self.note.as_ref().map(|(p, _)| p.clone());
         let side = div()
             .id("notes-side")
@@ -189,16 +226,23 @@ impl Render for Notes {
                     .on_click(cx.listener(move |n, _, window, cx| n.open(session.clone(), window, cx)))
             }))
             .child(heading(format!("Vault · {}", vault.len())))
-            .children(vault.iter().take(200).enumerate().map(|(i, e)| {
+            .children(vault.iter().take(400).enumerate().map(|(i, (depth, e))| {
                 let path = e["path"].as_str().unwrap_or_default().to_owned();
-                let is_note = e["kind"] == "note";
-                let label = match e["kind"].as_str() {
-                    Some("folder") => format!("▸ {}", e["name"].as_str().unwrap_or_default()),
-                    _ => e["title"].as_str().or(e["name"].as_str()).unwrap_or_default().to_owned(),
+                let (is_note, is_folder) = (e["kind"] == "note", e["kind"] == "folder");
+                let opened = self.folders.contains_key(&path);
+                let label = if is_folder {
+                    format!("{} {}", if opened { "▾" } else { "▸" }, e["name"].as_str().unwrap_or_default())
+                } else {
+                    e["title"].as_str().or(e["name"].as_str()).unwrap_or_default().to_owned()
                 };
                 let open = path.clone();
                 row(SharedString::from(format!("vault-{i}")), label, reading.as_deref() == Some(path.as_str()))
-                    .when(is_note, |d| d.on_click(cx.listener(move |n, _, _, cx| n.read(open.clone(), cx))))
+                    .pl(px(10. + 14. * *depth as f32))
+                    .when(is_folder, |d| d.aria_expanded(opened).on_click(cx.listener(move |n, _, _, cx| n.toggle_folder(open.clone(), cx))))
+                    .when(is_note, |d| {
+                        let open = path.clone();
+                        d.on_click(cx.listener(move |n, _, _, cx| n.read(open.clone(), cx)))
+                    })
             }));
         let main = match (&self.note, &self.chat) {
             (Some((path, view)), _) => div().size_full().flex().flex_col().child(div().px(px(16.)).pt(px(10.)).font_weight(FontWeight::BOLD).child(path.clone())).child(div().flex_1().min_h_0().child(view.clone())).into_any_element(),
