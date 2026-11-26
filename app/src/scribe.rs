@@ -23,8 +23,9 @@ pub struct ScribePanel {
     /// The vault's topics (`topics`), as last asked.
     topics: Vec<Value>,
     showing_topics: bool,
-    /// Each question's own-answer box, by the question's id.
-    answers: HashMap<String, Entity<TextInput>>,
+    /// The boxes typed in, by what they are for and their item's id ("answer:question:3",
+    /// "why:teach:2", "rule:teach:2", "fix:change:5"): Enter sends what is in them.
+    boxes: HashMap<String, Entity<TextInput>>,
     _follow: Task<()>,
 }
 
@@ -45,7 +46,7 @@ impl ScribePanel {
                 }
             }
         });
-        let mut panel = ScribePanel { scribe, topics: Vec::new(), showing_topics: false, answers: HashMap::new(), _follow: follow };
+        let mut panel = ScribePanel { scribe, topics: Vec::new(), showing_topics: false, boxes: HashMap::new(), _follow: follow };
         panel.read_topics(cx);
         panel
     }
@@ -58,20 +59,37 @@ impl ScribePanel {
         if let Some(feed) = &self.scribe {
             feed.update();
         }
-        // An answer box for each question asked, kept while it is.
-        let questions: Vec<String> = self.items().iter().filter(|i| i["list"] == "question").filter_map(|i| i["id"].as_str().map(str::to_owned)).collect();
-        self.answers.retain(|id, _| questions.contains(id));
-        for id in questions {
-            self.answers.entry(id.clone()).or_insert_with(|| {
-                let input = cx.new(|cx| TextInput::new("Your own answer", "Or your own answer, then Enter", cx));
-                cx.subscribe(&input, move |_, _, Submit(text): &Submit, _| {
-                    if !text.trim().is_empty() {
-                        scribe("scribe_answer", json!({ "id": id, "answer": text.trim() }));
-                    }
-                })
-                .detach();
+        // A box for each thing that takes words, kept while its item is there.
+        let mut wanted: Vec<(String, &'static str, &'static str, &'static str, &'static str, String)> = Vec::new();
+        for i in self.items() {
+            let Some(id) = i["id"].as_str().map(str::to_owned) else { continue };
+            match (i["list"].as_str(), i["stage"].as_str()) {
+                (Some("question"), _) => wanted.push((format!("answer:{id}"), "Your own answer", "Or your own answer, then Enter", "scribe_answer", "answer", String::new())),
+                (Some("teach"), Some("drafting")) => {}
+                (Some("teach"), Some("draft")) => wanted.push((format!("rule:{id}"), "The rule", "The rule, then Enter to keep it", "scribe_keep_rule", "rule", i["draft"].as_str().unwrap_or_default().to_owned())),
+                (Some("teach"), _) => wanted.push((format!("why:{id}"), "Why not", "Why not? Then Enter (optional)", "scribe_teach", "said", String::new())),
+                (Some("change"), _) if i["undone"] != true && i["kind"] != "dropped" => wanted.push((format!("fix:{id}"), "Ask Scribe to change it", "Ask Scribe to change it… Enter", "scribe_fix", "said", String::new())),
+                _ => {}
+            }
+        }
+        self.boxes.retain(|key, _| wanted.iter().any(|w| w.0 == *key));
+        for (key, label, placeholder, method, field, text) in wanted {
+            if self.boxes.contains_key(&key) {
+                continue;
+            }
+            let id = key.split_once(':').map(|(_, id)| id.to_owned()).unwrap_or_default();
+            let input = cx.new(|cx| {
+                let mut input = TextInput::new(label, placeholder, cx);
+                input.set_text(text, true, cx);
                 input
             });
+            cx.subscribe(&input, move |_, _, Submit(said): &Submit, _| {
+                if !said.trim().is_empty() {
+                    scribe(method, json!({ "id": id, field: said.trim() }));
+                }
+            })
+            .detach();
+            self.boxes.insert(key, input);
         }
         cx.notify();
     }
@@ -97,7 +115,7 @@ impl ScribePanel {
     fn scribe_tab(&self, theme: &Theme) -> gpui::AnyElement {
         let items = self.items();
         let list = |name: &str| items.iter().filter(|i| i["list"] == name).cloned().collect::<Vec<_>>();
-        let (questions, pending, recent) = (list("question"), list("proposal"), list("change"));
+        let (questions, pending, recent, teach) = (list("question"), list("proposal"), list("change"), list("teach"));
         let status = items.iter().find(|i| i["id"] == "status").and_then(|s| s["doing"].as_str().filter(|d| !d.is_empty()).map(str::to_owned)).unwrap_or_else(|| "Scribe keeps what you tell your agents in your notes.".to_owned());
         let heading = |text: &'static str| div().pt(px(12.)).pb(px(4.)).text_size(px(12.)).text_color(theme.quiet).child(text);
         let small_text = |text: String| div().text_size(px(12.)).text_color(theme.quiet).child(text);
@@ -107,8 +125,41 @@ impl ScribePanel {
             small_text(format!("{}{}", v["topic"].as_str().unwrap_or_default(), if title.is_empty() { String::new() } else { format!(" · from {title}") }))
         };
         let mut body = div().flex().flex_col().child(div().id("scribe-status").role(Role::Status).aria_label(status.clone()).text_size(px(13.)).child(status));
-        if questions.is_empty() && pending.is_empty() && recent.is_empty() {
+        if questions.is_empty() && pending.is_empty() && recent.is_empty() && teach.is_empty() {
             body = body.child(div().pt(px(24.)).text_size(px(13.)).text_color(theme.quiet).child("Questions Scribe has, changes waiting for your OK, and what it wrote in your notes show up here."));
+        }
+        // A change said no to, or an answer that could become a rule: why, then a rule to keep.
+        if !teach.is_empty() {
+            body = body.child(heading("Why not?"));
+            for t in &teach {
+                let id = t["id"].as_str().unwrap_or_default().to_owned();
+                let topic = t["topic"].as_str().unwrap_or_default().to_owned();
+                let answered = t["kind"] == "answer";
+                let mut c = card().child(from(t));
+                match (answered, loom_core::scribe::proposal_from(t)) {
+                    (false, Some(proposal)) => {
+                        c = c.child(div().font_weight(FontWeight::BOLD).truncate().child(format!("{} · {}", proposal.change.note(), proposal.change.summary()))).child(div().font_family(loom_ui::fonts::MONO).text_size(px(12.)).child(proposal.change.diff()));
+                    }
+                    (true, _) => {
+                        c = c.child(div().font_weight(FontWeight::BOLD).child(t["question"].as_str().unwrap_or_default().to_owned())).child(small_text(format!("You answered: {}", t["answer"].as_str().unwrap_or_default())));
+                    }
+                    (false, None) => continue,
+                }
+                let stage = t["stage"].as_str().unwrap_or_default();
+                let forget = id.clone();
+                c = match stage {
+                    "drafting" => c.child(small_text("Drafting a rule…".into())),
+                    "draft" => {
+                        let says = if answered { format!("Keep it as a rule for {topic}, so Scribe doesn't ask this again (change it as you like):") } else { format!("A rule for {topic}, kept in its topic file (change it as you like):") };
+                        c.child(small_text(says)).children(self.boxes.get(&format!("rule:{id}")).cloned())
+                    }
+                    _ => c.child(small_text(format!("Tell Scribe why, and it keeps it as a rule for {topic} (and as a test it must pass). Optional."))).children(self.boxes.get(&format!("why:{id}")).cloned()),
+                };
+                if stage != "drafting" {
+                    c = c.child(small(SharedString::from(format!("{id}-forget")), if stage == "draft" { "Drop" } else { "Skip" }, theme, move |_, _| scribe("scribe_forget", json!({ "id": forget }))));
+                }
+                body = body.child(c);
+            }
         }
         if !questions.is_empty() {
             body = body.child(heading("Questions"));
@@ -124,7 +175,7 @@ impl ScribePanel {
                             let (id, answer) = (id.clone(), option.clone());
                             small(SharedString::from(format!("{id}-option-{i}")), option, theme, move |_, _| scribe("scribe_answer", json!({ "id": id, "answer": answer })))
                         }))
-                        .children(self.answers.get(&id).cloned())
+                        .children(self.boxes.get(&format!("answer:{id}")).cloned())
                         .child(small(SharedString::from(format!("{id}-skip")), "Skip", theme, move |_, _| scribe("scribe_drop", json!({ "id": skip })))),
                 );
             }
@@ -171,11 +222,19 @@ impl ScribePanel {
                 body = body.child(
                     div()
                         .flex()
-                        .items_center()
-                        .gap(px(8.))
+                        .flex_col()
+                        .gap(px(4.))
                         .py(px(4.))
-                        .child(div().flex_1().min_w_0().flex().flex_col().child(div().truncate().when(undone || dropped, |d| d.text_color(theme.quiet)).child(proposal.change.note().to_owned())).child(small_text(said.join(" · "))))
-                        .when(undoable, |d| d.child(small(SharedString::from(format!("{id}-undo")), "Undo", theme, move |_, _| scribe("scribe_undo", json!({ "id": undo }))))),
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(div().flex_1().min_w_0().flex().flex_col().child(div().truncate().when(undone || dropped, |d| d.text_color(theme.quiet)).child(proposal.change.note().to_owned())).child(small_text(said.join(" · "))))
+                                .when(undoable, |d| d.child(small(SharedString::from(format!("{id}-undo")), "Undo", theme, move |_, _| scribe("scribe_undo", json!({ "id": undo }))))),
+                        )
+                        // A comment on it: Scribe changes the note as the user says.
+                        .when(undoable, |d| d.children(self.boxes.get(&format!("fix:{id}")).cloned())),
                 );
             }
         }
