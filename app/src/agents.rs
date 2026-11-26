@@ -15,11 +15,12 @@ use loom_core::window::feed::{Feed, SideAgent, SideProject};
 use loom_ui::fonts;
 use loom_ui::text_input::{Submit, TextInput};
 use loom_ui::theme::Theme;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::cheatsheet::Cheatsheet;
 use crate::chat::Chat;
 use crate::picker::{Picked, Picker};
+use crate::files::Files;
 use crate::jobs::{self, Tray};
 
 actions!(
@@ -43,7 +44,8 @@ actions!(
         Agent8,
         Agent9,
         ShowCheatsheet,
-        GoToAgent
+        GoToAgent,
+        ToggleFiles
     ]
 );
 
@@ -71,6 +73,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-9", Agent9, None),
         KeyBinding::new("ctrl-/", ShowCheatsheet, None),
         KeyBinding::new("ctrl-k", GoToAgent, None),
+        KeyBinding::new("ctrl-e", ToggleFiles, None),
     ]);
 }
 
@@ -79,6 +82,8 @@ struct Feeds {
     agents: Option<Feed>,
     projects: Option<Feed>,
     closed: Option<Feed>,
+    /// What agents ask of the user beyond the chat (`loom_open`: a file to see).
+    asks: Option<Feed>,
 }
 
 pub struct Agents {
@@ -95,6 +100,14 @@ pub struct Agents {
     shown: Option<Entity<Chat>>,
     /// The focused project's jobs.
     tray: Entity<Tray>,
+    /// The files panel (Ctrl+E), and whether it is shown.
+    files: Entity<Files>,
+    files_open: bool,
+    /// The focused agent's count of changed files, as last seen (its changes are asked for
+    /// again when it moves).
+    edited: usize,
+    /// The asks already handled.
+    asks_done: std::collections::HashSet<String>,
     /// What floats over the window: the cheatsheet, a picker, the about dialog.
     overlay: Option<gpui::AnyView>,
     /// A notice at the bottom (a refusal from loomd).
@@ -116,7 +129,7 @@ impl Agents {
                 let _ = wake.try_send(());
             })
         };
-        let feeds = Feeds { agents: feed("agents"), projects: feed("projects"), closed: feed("closed") };
+        let feeds = Feeds { agents: feed("agents"), projects: feed("projects"), closed: feed("closed"), asks: feed("asks") };
         let follow = cx.spawn(async move |this, cx| {
             while woken.recv().await.is_ok() {
                 if this.update(cx, |agents, cx| agents.update(cx)).is_err() {
@@ -144,6 +157,10 @@ impl Agents {
         tray.update(cx, |t, _| t.return_focus_to(focus_handle.clone()));
         let mut agents = Agents { focus_handle,
         tray,
+        files: cx.new(|_| Files::new()),
+        files_open: false,
+        edited: 0,
+        asks_done: std::collections::HashSet::new(),
         overlay: None,
         toast: None,
         feeds, focused: None, running: Vec::new(), chats: HashMap::new(), shown: None, renaming: None, _follow: follow };
@@ -153,10 +170,17 @@ impl Agents {
 
     /// Applies what loomd sent: the Running list follows the agents, closed agents' chats go.
     fn update(&mut self, cx: &mut Context<Self>) {
-        for feed in [&self.feeds.agents, &self.feeds.projects, &self.feeds.closed].into_iter().flatten() {
+        for feed in [&self.feeds.agents, &self.feeds.projects, &self.feeds.closed, &self.feeds.asks].into_iter().flatten() {
             feed.update();
         }
+        self.handle_asks(cx);
         let agents = self.agents();
+        if let Some(edited) = self.focused.and_then(|id| agents.iter().find(|a| a.id == id)).map(|a| a.edited)
+            && edited != self.edited
+        {
+            self.edited = edited;
+            self.files.update(cx, |f, cx| f.refresh(cx));
+        }
         let live: Vec<u32> = agents.iter().filter(|a| a.status != Status::Suspended).map(|a| a.id).collect();
         self.running.retain(|id| live.contains(id));
         for id in live {
@@ -220,6 +244,8 @@ impl Agents {
         self.focused = Some(agent);
         self.renaming = None;
         let project = self.agents().into_iter().find(|a| a.id == agent).map(|a| (a.project, a.project_name));
+        self.files.update(cx, |f, cx| f.set_agent(Some(agent), cx));
+        self.edited = self.agents().into_iter().find(|a| a.id == agent).map_or(0, |a| a.edited);
         self.tray.update(cx, |tray, cx| match project {
             Some((path, name)) => tray.set_project(Some(path), name, cx),
             None => tray.set_project(None, String::new(), cx),
@@ -234,6 +260,24 @@ impl Agents {
         match self.agents().into_iter().find(|a| folder.starts_with(&a.project)) {
             Some(agent) => self.focus(agent.id, window, cx),
             None => conn::command("loom window", "new_agent", json!({ "folder": folder })),
+        }
+    }
+
+    /// Files agents opened for the user (`loom_open`): shown in the files panel, the ask done.
+    fn handle_asks(&mut self, cx: &mut Context<Self>) {
+        let items: Vec<Value> = self.feeds.asks.as_ref().map(|f| f.items().clone()).unwrap_or_default();
+        for item in items {
+            let id = item["id"].as_str().unwrap_or_default().to_owned();
+            if item["kind"] != "open" || !self.asks_done.insert(id.clone()) {
+                continue;
+            }
+            if let Some(path) = item["path"].as_str() {
+                let fg = Theme::of(cx).fg.to_rgb();
+                let fg = [fg.r, fg.g, fg.b].map(|c| (c * 255.0).round() as u8);
+                self.files.update(cx, |f, cx| f.show(std::path::Path::new(path), fg, cx));
+                self.files_open = true;
+            }
+            conn::command("loom window", "ask_done", json!({ "id": id }));
         }
     }
 
@@ -487,6 +531,13 @@ impl Render for Agents {
             .on_action(cx.listener(|a, _: &jobs::PeekNewest, _, cx| a.tray.update(cx, |t, cx| t.peek_newest(cx))))
             .on_action(cx.listener(|a, _: &jobs::ClearFinished, _, cx| a.tray.update(cx, |t, _| t.clear_finished())))
             .on_action(cx.listener(|a, _: &ShowCheatsheet, w, cx| a.cheatsheet(w, cx)))
+            .on_action(cx.listener(|a, _: &ToggleFiles, _, cx| {
+                a.files_open = !a.files_open;
+                if a.files_open {
+                    a.files.update(cx, |f, cx| f.refresh(cx));
+                }
+                cx.notify();
+            }))
             .on_action(cx.listener(|a, _: &GoToAgent, w, cx| a.go_to_agent(w, cx)))
             .on_action(cx.listener(|a, _: &MoveUp, _, _| a.move_by(-1)))
             .on_action(cx.listener(|a, _: &MoveDown, _, _| a.move_by(1)))
@@ -521,6 +572,7 @@ impl Render for Agents {
                     .child(list),
             )
             .child(div().flex_1().min_w_0().h_full().flex().flex_col().child(div().flex_1().min_h_0().children(self.shown.clone())).child(self.tray.clone()))
+            .when(self.files_open, |d| d.child(self.files.clone()))
             .children(self.overlay.clone().map(|view| {
                 div().id("overlay").absolute().inset_0().flex().justify_center().pt(px(80.)).bg(gpui::hsla(0., 0., 0., 0.3)).occlude().child(view)
             }))

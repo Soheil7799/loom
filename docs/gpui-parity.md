@@ -92,7 +92,7 @@ test app id, `test` a unit or end-to-end test.
 | Keys | What | Status | Ticket | Check |
 |---|---|---|---|---|
 | Ctrl+P | Find a file in the project | todo | 21 | control (`key`) |
-| Ctrl+E | Files panel | todo | 21 | control (`key`) |
+| Ctrl+E | Files panel | done | 21 | control (`key:`), a real turn |
 | Ctrl+O | Open a file | todo | 21 | control (`key`) |
 | Ctrl+S | Save (in the editor) | todo | 30 | control (`key`) |
 | Ctrl+F (in the editor) | Find in the file | todo | 30 | control (`key`) |
@@ -160,7 +160,7 @@ All land in ticket 22 unless noted; checked by hand, and by `control` for what a
 | Questions and permission requests answered from the keyboard | done (a real permission question not seen yet: the test agent wasn't asked) | 14 | control (`fixture:`, `key:`) |
 | Suggestions (Tab fills in) | wip (Tab takes `inputs.suggestion`; not seen live) | 16 | by hand |
 | Job tray; `!command` in the chat | done (output read-only, no colours yet; pin and terminal input later) | 20 | control (`key:`), a real job |
-| Files: project tree, images, git graph, drag and drop | todo | 21 | by hand |
+| Files: project tree, images, git graph, drag and drop | wip (changes with diffs and Revert, read-only viewer, loom_open done; tree, images, git graph, drag and drop left) | 21 | a real turn |
 | File editor | todo | 30 | by hand |
 | Scratch terminal | todo | 29 | by hand |
 | Schedules | todo | 18 | control (`schedule`) |

@@ -1,0 +1,253 @@
+//! The files panel (Ctrl+E), beside the chat: the focused agent's changes (each file's diff,
+//! and Revert), and a file shown read-only with its syntax coloured (one an agent opened for
+//! the user with `loom_open`, or one picked from the changes).
+
+use std::path::{Path, PathBuf};
+
+use gpui::{
+    Context, FontWeight, Hsla, Role, SharedString, UniformListScrollHandle, Window, div,
+    prelude::*, px, uniform_list,
+};
+use loom_core::window::conn;
+use loom_proto::blocks::{Run, highlight};
+use loom_ui::fonts;
+use loom_ui::theme::Theme;
+use serde_json::{Value, json};
+
+/// Lines of a file shown, at most (a bigger one is cut, and says so).
+const MAX_LINES: usize = 20_000;
+
+/// A file shown read-only: its path and its lines, coloured.
+struct Shown {
+    path: PathBuf,
+    lines: Vec<Vec<Run>>,
+    cut: bool,
+}
+
+pub struct Files {
+    agent: Option<u32>,
+    /// The agent's changed files (`changes`), as loomd last answered.
+    changes: Vec<Value>,
+    /// The changed file whose diff is open.
+    diff_of: Option<String>,
+    shown: Option<Shown>,
+    scroll: UniformListScrollHandle,
+}
+
+impl Files {
+    pub fn new() -> Files {
+        Files { agent: None, changes: Vec::new(), diff_of: None, shown: None, scroll: UniformListScrollHandle::new() }
+    }
+
+    /// The panel follows `agent` from now on (its changes asked for again).
+    pub fn set_agent(&mut self, agent: Option<u32>, cx: &mut Context<Self>) {
+        if self.agent != agent {
+            self.agent = agent;
+            self.changes.clear();
+            self.diff_of = None;
+            self.refresh(cx);
+        }
+    }
+
+    /// Asks loomd for the agent's changes again (they arrive later: `changes` takes time).
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        let Some(agent) = self.agent else { return };
+        let this = cx.entity().downgrade();
+        let (done, answer) = async_channel::bounded::<Vec<Value>>(1);
+        conn::command_then("loom window", "changes", json!({ "agent": agent.to_string() }), move |result| {
+            let files = result.and_then(|r| r["files"].as_array().cloned()).unwrap_or_default();
+            let _ = done.try_send(files);
+        });
+        cx.spawn(async move |_, cx| {
+            if let Ok(files) = answer.recv().await {
+                this.update(cx, |f, cx| {
+                    f.changes = files;
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Shows `path` read-only, coloured by its extension.
+    pub fn show(&mut self, path: &Path, fg: [u8; 3], cx: &mut Context<Self>) {
+        let text = match std::fs::read(path) {
+            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            Err(err) => return conn::tell(&format!("{}: {err}", path.display())),
+        };
+        let total = text.lines().count();
+        let kept: String = text.lines().take(MAX_LINES).collect::<Vec<_>>().join("\n");
+        let lang = path.extension().and_then(|e| e.to_str()).unwrap_or_default();
+        self.shown = Some(Shown { path: path.to_owned(), lines: highlight(lang, &kept, fg), cut: total > MAX_LINES });
+        self.scroll = UniformListScrollHandle::new();
+        cx.notify();
+    }
+
+    fn revert(&mut self, path: &str, cx: &mut Context<Self>) {
+        let Some(agent) = self.agent else { return };
+        let this = cx.entity().downgrade();
+        let (done, answer) = async_channel::bounded::<()>(1);
+        conn::command_then("loom window", "revert", json!({ "agent": agent.to_string(), "path": path }), move |_| {
+            let _ = done.try_send(());
+        });
+        cx.spawn(async move |_, cx| {
+            if answer.recv().await.is_ok() {
+                this.update(cx, |f, cx| {
+                    f.diff_of = None;
+                    f.refresh(cx);
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+}
+
+/// A diff line's colour: added, removed, a hunk's head, or context.
+fn diff_color(line: &str, theme: &Theme) -> Hsla {
+    match line.as_bytes().first() {
+        Some(b'+') if !line.starts_with("+++") => theme.ok,
+        Some(b'-') if !line.starts_with("---") => theme.err,
+        Some(b'@') => theme.accent,
+        _ => theme.quiet,
+    }
+}
+
+fn rgb([r, g, b]: [u8; 3]) -> Hsla {
+    gpui::Rgba { r: r as f32 / 255.0, g: g as f32 / 255.0, b: b as f32 / 255.0, a: 1.0 }.into()
+}
+
+impl Render for Files {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::of(cx);
+        let mono = fonts::font(fonts::MONO, FontWeight::NORMAL);
+        let heading = |text: String| div().px(px(10.)).pt(px(10.)).pb(px(4.)).text_size(px(12.)).text_color(theme.quiet).child(text);
+        let fg = theme.fg.to_rgb();
+        let fg = [fg.r, fg.g, fg.b].map(|c| (c * 255.0).round() as u8);
+        let mut panel = div()
+            .id("files")
+            .role(Role::Region)
+            .aria_label("Files")
+            .w(px(460.))
+            .h_full()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .bg(theme.sidebar)
+            .border_l_1()
+            .border_color(theme.line)
+            .child(heading(format!("Changes · {}", self.changes.len())));
+        let diff_of = self.diff_of.clone();
+        panel = panel.child(
+            div().id("changes").role(Role::List).aria_label("Changed files").flex().flex_col().max_h(px(220.)).overflow_y_scroll().children(self.changes.iter().map(|file| {
+                let path = file["path"].as_str().unwrap_or_default().to_owned();
+                let mark = if file["mark"] == "created" { "A" } else { "M" };
+                let open = diff_of.as_deref() == Some(path.as_str());
+                let (click, view, key) = (path.clone(), path.clone(), path.clone());
+                let repo = file["repo"].as_str().map(PathBuf::from);
+                div()
+                    .id(SharedString::from(format!("change-{path}")))
+                    .role(Role::ListItem)
+                    .aria_label(format!("{path}, {}", if mark == "A" { "created" } else { "changed" }))
+                    .aria_expanded(open)
+                    .tab_index(0)
+                    .flex()
+                    .gap(px(8.))
+                    .px(px(10.))
+                    .py(px(3.))
+                    .cursor_pointer()
+                    .when(open, |d| d.bg(theme.bubble))
+                    .hover(|d| d.bg(theme.pane))
+                    .focus_visible(|d| d.bg(theme.pane))
+                    .on_click(cx.listener(move |f, e: &gpui::ClickEvent, _, cx| {
+                        // A double click shows the file itself; one shows its diff.
+                        if e.click_count() >= 2 {
+                            let full = repo.clone().map_or_else(|| PathBuf::from(&view), |r| r.join(&view));
+                            f.show(&full, fg, cx);
+                        } else {
+                            f.diff_of = if f.diff_of.as_deref() == Some(click.as_str()) { None } else { Some(click.clone()) };
+                            cx.notify();
+                        }
+                    }))
+                    .on_key_down(cx.listener(move |f, e: &gpui::KeyDownEvent, _, cx| {
+                        if matches!(e.keystroke.key.as_str(), "enter" | "space") {
+                            f.diff_of = if f.diff_of.as_deref() == Some(key.as_str()) { None } else { Some(key.clone()) };
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                    }))
+                    .child(div().w(px(12.)).text_color(if mark == "A" { theme.ok } else { theme.wait }).child(mark))
+                    .child(div().flex_1().min_w_0().truncate().font(mono.clone()).text_size(px(12.)).child(path))
+            })),
+        );
+        if let Some(path) = self.diff_of.clone()
+            && let Some(file) = self.changes.iter().find(|f| f["path"].as_str() == Some(path.as_str()))
+        {
+            let diff = file["diff"].as_str().unwrap_or_default().to_owned();
+            let revert = path.clone();
+            panel = panel.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .px(px(10.))
+                    .pt(px(6.))
+                    .child(div().flex_1().text_size(px(12.)).text_color(theme.quiet).child(format!("Diff · {path}")))
+                    .child(
+                        div()
+                            .id("revert")
+                            .role(Role::Button)
+                            .aria_label(format!("Revert {path}"))
+                            .tab_index(0)
+                            .px(px(8.))
+                            .rounded(px(6.))
+                            .border_1()
+                            .border_color(theme.err)
+                            .text_color(theme.err)
+                            .text_size(px(12.))
+                            .cursor_pointer()
+                            .focus_visible(|d| d.bg(theme.err.opacity(0.1)))
+                            .on_click(cx.listener(move |f, _, _, cx| f.revert(&revert, cx)))
+                            .child("Revert file"),
+                    ),
+            );
+            panel = panel.child(
+                div()
+                    .id("diff")
+                    .role(Role::Document)
+                    .aria_label(format!("Diff of {path}"))
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px(px(10.))
+                    .font(mono.clone())
+                    .text_size(px(12.))
+                    .children(diff.lines().take(MAX_LINES).map(|line| div().whitespace_nowrap().text_color(diff_color(line, &theme)).child(line.to_owned())).collect::<Vec<_>>()),
+            );
+        } else if let Some(shown) = &self.shown {
+            let lines = shown.lines.clone();
+            panel = panel
+                .child(heading(format!("{}{}", shown.path.display(), if shown.cut { " (cut: too long)" } else { "" })))
+                .child(
+                    uniform_list("file", lines.len(), move |range, _, _| {
+                        range
+                            .map(|i| {
+                                let runs = &lines[i];
+                                div()
+                                    .flex()
+                                    .whitespace_nowrap()
+                                    .child(div().w(px(44.)).flex_shrink_0().text_color(gpui::hsla(0., 0., 0.5, 1.)).child(format!("{}", i + 1)))
+                                    .children(runs.iter().map(|r| div().text_color(rgb(r.rgb)).when(r.bold, |d| d.font_weight(FontWeight::BOLD)).child(r.text.clone())))
+                            })
+                            .collect()
+                    })
+                    .track_scroll(&self.scroll)
+                    .flex_1()
+                    .px(px(10.))
+                    .font(mono)
+                    .text_size(px(12.)),
+                );
+        }
+        panel
+    }
+}

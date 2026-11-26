@@ -4,6 +4,7 @@ mod agents;
 mod chat;
 mod cheatsheet;
 mod devhooks;
+mod files;
 mod gallery;
 mod instance;
 mod jobs;

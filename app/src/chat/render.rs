@@ -500,6 +500,7 @@ fn card_button(id: SharedString, label: String, selected: bool, act: &Do, what: 
         .aria_label(label.clone())
         .aria_selected(selected)
         .tab_index(0)
+        .max_w_full()
         .px(px(10.0))
         .py(px(3.0))
         .rounded(px(6.0))
