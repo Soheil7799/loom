@@ -18,12 +18,29 @@ use serde_json::{Value, json};
 const MAX_LINES: usize = 20_000;
 /// Bytes of a file read, at most (a huge log is not read whole).
 const MAX_BYTES: u64 = 4 << 20;
+/// A picture is read whole, up to this (a bigger one is not shown).
+const MAX_PICTURE_BYTES: u64 = 64 << 20;
 
-/// A file shown read-only: its path and its lines, coloured.
+/// A file shown read-only: its path and its lines, coloured (or, a picture, the picture).
 struct Shown {
     path: PathBuf,
     lines: Vec<Vec<Run>>,
     cut: bool,
+    picture: Option<std::sync::Arc<gpui::Image>>,
+}
+
+/// The picture format of a file, by its extension (none: shown as text).
+fn picture_format(path: &Path) -> Option<gpui::ImageFormat> {
+    use gpui::ImageFormat::*;
+    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "png" => Some(Png),
+        "jpg" | "jpeg" => Some(Jpeg),
+        "gif" => Some(Gif),
+        "webp" => Some(Webp),
+        "svg" => Some(Svg),
+        "bmp" => Some(Bmp),
+        _ => None,
+    }
 }
 
 pub struct Files {
@@ -143,15 +160,23 @@ impl Files {
             async move {
                 use std::io::Read;
                 let mut bytes = Vec::new();
-                let read = std::fs::File::open(&path).and_then(|f| f.take(MAX_BYTES + 1).read_to_end(&mut bytes));
-                read.map(|_| {
+                let picture = picture_format(&path);
+                let limit = if picture.is_some() { MAX_PICTURE_BYTES } else { MAX_BYTES };
+                let read = std::fs::File::open(&path).and_then(|f| f.take(limit + 1).read_to_end(&mut bytes));
+                read.and_then(|_| {
+                    if let Some(format) = picture {
+                        if bytes.len() as u64 > limit {
+                            return Err(std::io::Error::other("the picture is over 64 MB"));
+                        }
+                        return Ok((Vec::new(), false, Some(std::sync::Arc::new(gpui::Image::from_bytes(format, bytes)))));
+                    }
                     let mut cut = bytes.len() as u64 > MAX_BYTES;
                     bytes.truncate(MAX_BYTES as usize);
                     let text = String::from_utf8_lossy(&bytes);
                     cut |= text.lines().count() > MAX_LINES;
                     let kept: String = text.lines().take(MAX_LINES).collect::<Vec<_>>().join("\n");
                     let lang = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_owned();
-                    (highlight(&lang, &kept, fg), cut)
+                    Ok((highlight(&lang, &kept, fg), cut, None))
                 })
             }
         });
@@ -159,8 +184,8 @@ impl Files {
             let shown = work.await;
             this.update(cx, |f, cx| {
                 match shown {
-                    Ok((lines, cut)) => {
-                        f.shown = Some(Shown { path, lines, cut });
+                    Ok((lines, cut, picture)) => {
+                        f.shown = Some(Shown { path, lines, cut, picture });
                         f.scroll = UniformListScrollHandle::new();
                     }
                     Err(err) => conn::tell(&format!("{}: {err}", path.display())),
@@ -388,6 +413,18 @@ impl Render for Files {
                     .font(mono.clone())
                     .text_size(px(12.))
                     .children(diff.lines().take(MAX_LINES).map(|line| div().whitespace_nowrap().text_color(diff_color(line, &theme)).child(line.to_owned())).collect::<Vec<_>>()),
+            );
+        } else if let Some(shown) = self.shown.as_ref().filter(|s| s.picture.is_some()) {
+            let picture = shown.picture.clone().expect("filtered");
+            panel = panel.child(heading(shown.path.display().to_string())).child(
+                div()
+                    .id("picture")
+                    .role(Role::Image)
+                    .aria_label(shown.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+                    .flex_1()
+                    .min_h_0()
+                    .p(px(10.))
+                    .child(gpui::img(picture).size_full().object_fit(gpui::ObjectFit::ScaleDown)),
             );
         } else if let Some(shown) = &self.shown {
             let lines = shown.lines.clone();
