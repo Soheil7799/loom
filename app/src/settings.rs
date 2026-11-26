@@ -12,7 +12,9 @@ use loom_core::window::conn;
 use loom_core::window::feed::Feed;
 use loom_proto::palette::THEMES;
 use loom_ui::button::small;
+use loom_ui::choice::{Segmented, Slider};
 use loom_ui::focus;
+use loom_ui::menu::Menu;
 use loom_ui::text_input::{Submit, TextInput};
 use loom_ui::theme::Theme;
 use serde_json::{Value, json};
@@ -32,6 +34,29 @@ const CROSS: &str = "M6 6l12 12M18 6L6 18";
 
 /// The pages, as the GTK window's; those not drawn here yet say where to change them.
 const PAGES: &[&str] = &["General", "Appearance", "Agents", "Claude", "Add-ons", "Notes", "Telegram", "Remote", "Speech to text", "Advanced"];
+
+/// The settings with a control of their own to focus (a choice, a slider, a dropdown).
+const CONTROLS: &[&str] = &["theme", "theme_mode", "text_scale", "terminal_font", "default_mode", "scribe_model", "scribe_effort"];
+
+/// The text sizes the slider stops at (the GTK window's): Ctrl+= and Ctrl+- go between them.
+const SCALES: &[f64] = &[0.9, 1.0, 1.1, 1.25, 1.4];
+
+/// The permission modes new agents start in: (Claude Code's name, what it reads, what it does).
+/// Empty: none set, Claude Code's own.
+const MODES: &[(&str, &str, &str)] = &[
+    ("", "Claude Code's default", "As your Claude Code settings say."),
+    ("default", "Ask each time", "Asks before each edit and command."),
+    ("acceptEdits", "Accept edits", "Edits files without asking; commands still ask."),
+    ("plan", "Plan first", "Reads and plans; asks before changing anything."),
+    ("auto", "Auto", "Runs what looks safe; asks about the rest."),
+    ("bypassPermissions", "Don't ask", "Runs everything without asking."),
+];
+
+/// The theme cards' columns.
+const COLUMNS: usize = 3;
+
+/// A choice in a dropdown: the value saved, what it reads, and a line on what it does ("").
+type Choice = (String, String, &'static str);
 
 /// A setting shown as a switch: its name in `settings`, and what it says.
 type Switch = (&'static str, &'static str);
@@ -90,6 +115,13 @@ pub struct Settings {
     claude: Option<ClaudePage>,
     /// Its "New skill / agent / command" names (Enter makes one).
     new_names: Vec<(Kind, Entity<TextInput>)>,
+    /// Each control's place in the Tab order, by its setting's name (`CONTROLS`).
+    controls: Vec<(&'static str, FocusHandle)>,
+    /// A dropdown's open menu, and whose.
+    menu: loom_ui::menu::Open,
+    menu_of: &'static str,
+    /// The monospaced font families installed (fontconfig's), for the terminal font.
+    fonts: Vec<String>,
     page: usize,
     /// Each page's name in the list on the left, a tab stop (↑/↓ move focus with the page).
     tabs: Vec<FocusHandle>,
@@ -145,7 +177,18 @@ impl Settings {
                 (kind, input)
             })
             .collect();
-        Settings { feed, bridges, pairing, claude: None, new_names, telegram_user, telegram_user_saved: String::new(), fields, stt_test: None, page: 0, tabs: PAGES.iter().map(|_| cx.focus_handle().tab_stop(true)).collect(), focus_handle, _follow: follow }
+        let fonts = cx.background_spawn(async { std::process::Command::new("fc-list").args([":", "family", "spacing"]).output().map(|o| mono_families(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default() });
+        cx.spawn(async move |this, cx| {
+            let fonts = fonts.await;
+            this.update(cx, |s, cx| {
+                s.fonts = fonts;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        let controls = CONTROLS.iter().map(|name| (*name, cx.focus_handle().tab_stop(true))).collect();
+        Settings { feed, bridges, pairing, claude: None, new_names, telegram_user, telegram_user_saved: String::new(), fields, stt_test: None, controls, menu: None, menu_of: "", fonts: Vec::new(), page: 0, tabs: PAGES.iter().map(|_| cx.focus_handle().tab_stop(true)).collect(), focus_handle, _follow: follow }
     }
 
     fn update(&mut self, cx: &mut Context<Self>) {
@@ -231,36 +274,62 @@ fn switch_row(name: &'static str, label: &'static str, on: bool, theme: &Theme) 
     focus::ring(row, theme)
 }
 
-/// A row of choices for setting `name`: (value, label) each, the current one marked.
-fn choice_row(name: &'static str, label: &'static str, choices: Vec<(String, String)>, current: &str, theme: &Theme) -> impl IntoElement {
+/// A row of the column: what it sets (and a line on it) on the left, its control on the right.
+fn control_row(label: &'static str, note: &'static str, control: impl IntoElement, theme: &Theme) -> Div {
     div()
         .flex()
-        .flex_col()
-        .gap(px(8.))
+        .items_center()
+        .gap(px(12.))
+        .min_h(px(40.))
         .px(px(10.))
-        .py(px(8.))
-        .child(label)
-        .child(div().id(name).role(Role::RadioGroup).aria_label(label).flex().flex_wrap().gap(px(6.)).children(choices.into_iter().enumerate().map(|(i, (value, text))| {
-            let chosen = value == current;
-            let click = value;
-            let choice = div()
-                .id(SharedString::from(format!("{name}-{i}")))
-                .role(Role::RadioButton)
-                .aria_label(text.clone())
-                .aria_toggled(if chosen { gpui::Toggled::True } else { gpui::Toggled::False })
-                .tab_index(0)
-                .px(px(10.))
-                .py(px(2.))
-                .rounded(px(8.))
-                .bg(if chosen { theme.selected() } else { theme.fg.opacity(0.05) })
-                .text_color(if chosen { theme.accent } else { theme.fg })
-                .when(chosen, |d| d.font_weight(FontWeight::MEDIUM))
-                .cursor_pointer()
-                .when(!chosen, |d| d.hover(|d| d.bg(theme.fg.opacity(0.09))))
-                .on_click(move |_, _, _| Settings::set(name, json!(click)))
-                .child(text);
-            focus::ring(choice, theme)
-        })))
+        .py(px(4.))
+        .child(div().flex_1().min_w_0().flex().flex_col().child(label).when(!note.is_empty(), |d| d.child(div().text_size(px(12.)).text_color(theme.quiet).child(note))))
+        .child(control)
+}
+
+/// A segmented control for setting `name`: (value, label) each, the current one chosen.
+fn segmented(name: &'static str, label: &'static str, focus: &FocusHandle, options: &[(&'static str, &'static str)], current: &str) -> Segmented {
+    let at = options.iter().position(|(v, _)| *v == current).unwrap_or(0);
+    let values: Vec<&'static str> = options.iter().map(|(v, _)| *v).collect();
+    Segmented::new(name, label, focus, options.iter().map(|(_, l)| SharedString::from(*l)).collect(), at, move |i, _, _| Settings::set(name, json!(values[i])))
+}
+
+/// The theme `id`'s colours, as a little window: the sidebar, a conversation and its box.
+fn theme_preview(t: &Theme) -> Div {
+    let line = |w: f32, c: gpui::Hsla| div().w(px(w)).h(px(4.)).rounded_full().bg(c);
+    div()
+        .w_full()
+        .h(px(96.))
+        .flex()
+        .bg(t.window)
+        .child(
+            div()
+                .w(px(44.))
+                .h_full()
+                .bg(t.sidebar)
+                .p(px(6.))
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(div().px(px(3.)).py(px(3.)).rounded(px(3.)).bg(t.accent.opacity(0.24)).child(line(22., t.fg)))
+                .child(div().px(px(3.)).child(line(26., t.quiet)))
+                .child(div().px(px(3.)).child(line(18., t.quiet))),
+        )
+        .child(
+            div()
+                .flex_1()
+                .h_full()
+                .bg(t.pane)
+                .p(px(8.))
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(div().flex().justify_end().child(div().px(px(6.)).py(px(4.)).rounded(px(4.)).bg(t.bubble).child(line(40., t.fg))))
+                .child(line(80., t.fg.opacity(0.8)))
+                .child(line(56., t.quiet))
+                .child(div().flex_1())
+                .child(div().h(px(14.)).rounded(px(4.)).border_1().border_color(t.line).flex().justify_end().p(px(2.)).child(div().w(px(16.)).h_full().rounded(px(2.)).bg(t.accent))),
+        )
 }
 
 impl Render for Settings {
@@ -284,25 +353,44 @@ impl Render for Settings {
         match PAGES[self.page] {
             "General" => body = switches(body, GENERAL),
             "Appearance" => {
-                let mut themes = vec![("system".to_owned(), "System (your GTK theme)".to_owned())];
-                themes.extend(THEMES.iter().map(|(id, name, ..)| ((*id).to_owned(), if *id == "nocturne" { "Nocturne (loom's own)".to_owned() } else { (*name).to_owned() })));
+                let dark = values["theme_mode"].as_str() != Some("light");
+                let mut themes: Vec<(String, String, Theme)> = vec![("system".to_owned(), "System (GTK)".to_owned(), crate::themes::theme("system", dark))];
+                themes.extend(THEMES.iter().map(|(id, name, ..)| ((*id).to_owned(), (*name).to_owned(), Theme::named(id, dark))));
                 // The user's own (<config>/loom/themes/*.toml).
-                themes.extend(crate::themes::user_themes().into_iter().map(|t| (t.id, format!("{} (yours)", t.name))));
+                themes.extend(crate::themes::user_themes().into_iter().map(|t| {
+                    let colours = t.theme(dark);
+                    (t.id, format!("{} (yours)", t.name), colours)
+                }));
+                let scale = values["text_scale"].as_f64().unwrap_or(1.0);
+                // The stop nearest the size (Ctrl+= may have set one between them).
+                let stop = (0..SCALES.len()).min_by(|a, b| (SCALES[*a] - scale).abs().total_cmp(&(SCALES[*b] - scale).abs())).unwrap_or(1);
+                let font = values["terminal_font"].as_str().unwrap_or(loom_core::settings::TERMINAL_FONT).to_owned();
+                let first = first_family(&font).to_owned();
+                let mut families = self.fonts.clone();
+                if !families.contains(&first) {
+                    families.insert(0, first.clone());
+                }
+                let fonts: Vec<Choice> = families.into_iter().map(|f| (with_family(&font, &f), f, "")).collect();
                 body = body
                     .child(group("Colours"))
-                    .child(choice_row("theme", "Theme", themes, values["theme"].as_str().unwrap_or("nocturne"), &theme))
-                    .child(choice_row(
-                        "theme_mode",
-                        "Dark or light",
-                        vec![("".into(), "As the desktop".into()), ("dark".into(), "Dark".into()), ("light".into(), "Light".into())],
-                        values["theme_mode"].as_str().unwrap_or(""),
+                    .child(div().px(px(10.)).pt(px(8.)).pb(px(10.)).child("Theme"))
+                    .child(self.theme_grid(themes, values["theme"].as_str().unwrap_or("nocturne"), &theme, window))
+                    .child(div().h(px(8.)))
+                    .child(control_row("Dark or light", "", segmented("theme_mode", "Dark or light", self.control("theme_mode"), &[("dark", "Dark"), ("light", "Light"), ("", "System")], values["theme_mode"].as_str().unwrap_or("")), &theme))
+                    .child(group("Text"))
+                    .child(control_row(
+                        "Conversation text size",
+                        "Ctrl+= and Ctrl+- change it too.",
+                        Slider::new("text_scale", "Conversation text size", self.control("text_scale"), SCALES.len(), stop, |i, _, _| Settings::set("text_scale", json!(SCALES[i]))).value(scale, format!("{:.0}%", scale * 100.)),
                         &theme,
-                    ));
+                    ))
+                    .child(control_row("Terminal font", "The scratch terminal and the tray's terminals.", self.dropdown("terminal_font", "Terminal font", fonts, &font, Some(first), &theme, cx), &theme));
             }
             "Agents" => {
-                let modes = ["default", "acceptEdits", "plan", "auto", "bypassPermissions"].map(|m| (m.to_owned(), m.to_owned())).to_vec();
+                let modes: Vec<Choice> = MODES.iter().map(|(v, l, d)| ((*v).to_owned(), (*l).to_owned(), *d)).collect();
+                let mode = values["default_mode"].as_str().unwrap_or("").to_owned();
                 // The mode joins the first group (Defaults) rather than a heading of its own.
-                body = body.child(group(AGENTS[0].0)).child(choice_row("default_mode", "Permission mode", modes, values["default_mode"].as_str().unwrap_or("default"), &theme));
+                body = body.child(group(AGENTS[0].0)).child(control_row("Permission mode", "What new agents may do before asking you.", self.dropdown("default_mode", "Permission mode", modes, &mode, None, &theme, cx), &theme));
                 for (name, label) in AGENTS[0].1 {
                     body = body.child(switch_row(name, label, on(name), &theme));
                 }
@@ -324,7 +412,7 @@ impl Render for Settings {
                             .child(small("choose-vault", "Choose…", &theme, |_, cx| choose_vault(cx)).aria_label("Choose the vault's folder")),
                     )
                     .child(group("Scribe"))
-                    .child(choice_row("scribe_model", "Model", vec![("haiku".into(), "Haiku".into()), ("sonnet".into(), "Sonnet".into()), ("opus".into(), "Opus".into())], values["scribe_model"].as_str().unwrap_or("haiku"), &theme))
+                    .child(control_row("Model", "", segmented("scribe_model", "Model", self.control("scribe_model"), &[("haiku", "Haiku"), ("sonnet", "Sonnet"), ("opus", "Opus")], values["scribe_model"].as_str().unwrap_or("haiku")), &theme))
                     .child({
                         // Calls a day, 20 to 2,000, in steps of 20 (as the GTK window's spin button).
                         let calls = values["notes_daily_calls"].as_u64().unwrap_or(300);
@@ -340,13 +428,11 @@ impl Render for Settings {
                             .child(div().id("calls").role(Role::Status).aria_label(format!("{calls} calls a day")).child(format!("{calls} calls a day")))
                             .child(small("calls-more", "+", &theme, set(20)).aria_label("20 calls a day more"))
                     })
-                    .child(choice_row(
-                        "scribe_effort",
-                        "Effort",
-                        [("", "Default"), ("low", "Low"), ("medium", "Medium"), ("high", "High"), ("xhigh", "Extra high"), ("max", "Max")].map(|(v, n)| (v.to_owned(), n.to_owned())).to_vec(),
-                        values["scribe_effort"].as_str().unwrap_or(""),
-                        &theme,
-                    ));
+                    .child({
+                        let efforts: Vec<Choice> = [("", "Default"), ("low", "Low"), ("medium", "Medium"), ("high", "High"), ("xhigh", "Extra high"), ("max", "Max")].map(|(v, n)| (v.to_owned(), n.to_owned(), "")).to_vec();
+                        let effort = values["scribe_effort"].as_str().unwrap_or("").to_owned();
+                        control_row("Effort", "", self.dropdown("scribe_effort", "Effort", efforts, &effort, None, &theme, cx), &theme)
+                    });
             }
             "Advanced" => {
                 body = switches(body, ADVANCED);
@@ -487,9 +573,41 @@ impl Render for Settings {
                         )
                         // Its own scroll place per page: another page starts at its top.
                         .child(div().id(("settings-page", page)).flex_1().min_h_0().overflow_y_scroll().px(px(22.)).pb(px(32.)).child(body)),
-                ),
+                )
+                .children(self.menu.as_ref().map(|(menu, at)| loom_ui::popover::at(*at, menu.clone()))),
         )
     }
+}
+
+/// The first family of a Pango font list ("JetBrains Mono, Vazirmatn 10": JetBrains Mono).
+fn first_family(font: &str) -> &str {
+    let families = font.rsplit_once(' ').filter(|(_, size)| size.parse::<f32>().is_ok()).map_or(font, |(f, _)| f);
+    families.split(',').next().unwrap_or_default().trim()
+}
+
+/// `font` with `family` first: its fallbacks and size kept.
+fn with_family(font: &str, family: &str) -> String {
+    let (families, size) = font.rsplit_once(' ').filter(|(_, size)| size.parse::<f32>().is_ok()).map_or((font, None), |(f, s)| (f, Some(s)));
+    let rest = families.split_once(',').map(|(_, rest)| format!(",{rest}")).unwrap_or_default();
+    match size {
+        Some(size) => format!("{family}{rest} {size}"),
+        None => format!("{family}{rest}"),
+    }
+}
+
+/// The monospaced families in `fc-list : family spacing`'s lines (mono and dual width), each
+/// by its first name, emoji and symbol fonts left out.
+fn mono_families(listed: &str) -> Vec<String> {
+    let mut families: Vec<String> = listed
+        .lines()
+        .filter_map(|line| line.split_once(":spacing="))
+        .filter(|(_, spacing)| matches!(spacing.trim(), "90" | "100"))
+        .filter_map(|(names, _)| names.split(',').next().map(|n| n.trim().to_owned()))
+        .filter(|name| !name.is_empty() && !name.contains("Emoji") && !name.contains("Symbol"))
+        .collect();
+    families.sort_by_key(|f| f.to_lowercase());
+    families.dedup();
+    families
 }
 
 fn str_of_in(v: &Value, key: &str) -> String {
@@ -526,6 +644,102 @@ fn looks_like_token(text: &str) -> bool {
 }
 
 impl Settings {
+    /// Control `name`'s focus handle (one of `CONTROLS`).
+    fn control(&self, name: &str) -> &FocusHandle {
+        self.controls.iter().find(|(n, _)| *n == name).map(|(_, focus)| focus).expect("a control named in CONTROLS")
+    }
+
+    /// The themes as cards, three a row, each drawn in its own colours: a radio group, the
+    /// arrows moving between the cards.
+    fn theme_grid(&self, themes: Vec<(String, String, Theme)>, current: &str, theme: &Theme, window: &Window) -> impl IntoElement {
+        let focus = self.control("theme");
+        let ring = loom_ui::choice::ring_shows(focus, window);
+        let at = themes.iter().position(|(id, ..)| id == current).unwrap_or(0);
+        let count = themes.len();
+        let ids: Vec<String> = themes.iter().map(|(id, ..)| id.clone()).collect();
+        let pick: loom_ui::choice::OnPick = std::rc::Rc::new(move |i, _, _| Settings::set("theme", json!(ids[i])));
+        let grid = div().id("theme").role(Role::RadioGroup).aria_label("Theme").track_focus(focus);
+        loom_ui::choice::keys(grid, at, count, COLUMNS as isize, &pick).px(px(8.)).flex().flex_wrap().gap(px(10.)).children(themes.into_iter().enumerate().map(|(i, (_, name, colours))| {
+            let chosen = i == at;
+            let (pick, focus) = (pick.clone(), focus.clone());
+            div()
+                .id(i)
+                .role(Role::RadioButton)
+                .aria_label(name.clone())
+                .aria_toggled(if chosen { gpui::Toggled::True } else { gpui::Toggled::False })
+                .aria_position_in_set(i + 1)
+                .aria_size_of_set(count)
+                .when(chosen, |d| d.aria_active_descendant())
+                .w(px(172.))
+                .p(px(2.))
+                .rounded(px(12.))
+                // The keyboard's ring, outside the chosen card's own.
+                .border_2()
+                .border_color(if chosen && ring { theme.accent.opacity(0.7) } else { gpui::transparent_black() })
+                .cursor_pointer()
+                .on_click(move |_, window, cx| {
+                    focus.focus(window, cx);
+                    pick(i, window, cx);
+                })
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(theme_preview(&colours).rounded(px(8.)).overflow_hidden().border_2().border_color(if chosen { theme.accent } else { theme.fg.opacity(0.1) }))
+                .child(div().px(px(2.)).pb(px(2.)).text_size(px(13.)).truncate().text_color(if chosen { theme.fg } else { theme.quiet }).when(chosen, |d| d.font_weight(FontWeight::MEDIUM)).child(name))
+        }))
+    }
+
+    /// A dropdown for setting `name`: the choice made (or `shown`), on a button opening the
+    /// menu of `choices` under it.
+    #[allow(clippy::too_many_arguments)]
+    fn dropdown(&self, name: &'static str, label: &'static str, choices: Vec<Choice>, current: &str, shown: Option<String>, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let shown = shown.or_else(|| choices.iter().find(|c| c.0 == current).map(|c| c.1.clone())).unwrap_or_else(|| current.to_owned());
+        let open = self.menu.is_some() && self.menu_of == name;
+        let bounds = std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::default()));
+        let placed = bounds.clone();
+        let current = current.to_owned();
+        let button = div()
+            .id(name)
+            .role(Role::Button)
+            .aria_label(format!("{label}: {shown}"))
+            .aria_expanded(open)
+            .track_focus(self.control(name))
+            .relative()
+            .flex_shrink_0()
+            .w(px(240.))
+            .h(px(32.))
+            .px(px(10.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .rounded(px(6.))
+            .bg(theme.fg.opacity(0.06))
+            .cursor_pointer()
+            .hover(|d| d.bg(theme.fg.opacity(0.1)))
+            .on_click(cx.listener(move |s, _, window, cx| {
+                let under = bounds.get().bottom_left() + gpui::point(px(0.), px(4.));
+                s.open_menu(name, label, &choices, &current, under, window, cx);
+            }))
+            .child(div().flex_1().min_w_0().truncate().child(shown))
+            .child(crate::icons::icon(crate::icons::CHEVRON_DOWN, theme.quiet, 16.))
+            // Where it is drawn, for its menu to open under it.
+            .child(gpui::canvas(move |b, _, _| placed.set(b), |_, _, _, _| {}).absolute().inset_0());
+        focus::ring(button, theme)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn open_menu(&mut self, name: &'static str, label: &'static str, choices: &[Choice], current: &str, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let menu = cx.new(|cx| {
+            choices.iter().fold(Menu::new(label, window, cx).min_width(px(240.)), |menu, (value, text, detail)| {
+                let (saved, chosen) = (value.clone(), value == current);
+                let menu = menu.item(text.clone(), move |_, _| Settings::set(name, json!(saved))).chosen(chosen);
+                if detail.is_empty() { menu } else { menu.detail(*detail) }
+            })
+        });
+        self.menu_of = name;
+        loom_ui::menu::show(self, |s| &mut s.menu, menu, at, window, cx, move |s, window, cx| s.control(name).focus(window, cx));
+    }
+
     /// ↑/↓ in the list of pages: the one before or after shown, and focused.
     fn step_page(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
         let page = self.page.saturating_add_signed(by).min(PAGES.len() - 1);
@@ -987,6 +1201,16 @@ mod tests {
         assert!(!super::looks_like_token("123456:short"));
         assert!(!super::looks_like_token("my password is hunter2hunter2hunter2"));
         assert!(!super::looks_like_token(":ABCdefGHIjklMNOpqrSTUvwx"));
+    }
+
+    #[test]
+    fn the_terminal_font_keeps_its_fallbacks_and_size() {
+        assert_eq!(super::first_family("JetBrains Mono, Vazirmatn 10"), "JetBrains Mono");
+        assert_eq!(super::with_family("JetBrains Mono, Vazirmatn 10", "Iosevka"), "Iosevka, Vazirmatn 10");
+        assert_eq!(super::with_family("Fira Code 11", "Iosevka"), "Iosevka 11");
+        assert_eq!(super::with_family("Monospace", "Iosevka"), "Iosevka");
+        let listed = "JetBrains Mono,JetBrains Mono NL:spacing=100\nDejaVu Sans\nNoto Color Emoji:spacing=100\nFira Code:spacing=90\nJetBrains Mono:spacing=100\n";
+        assert_eq!(super::mono_families(listed), ["Fira Code", "JetBrains Mono"]);
     }
 
     #[test]

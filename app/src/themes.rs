@@ -61,11 +61,16 @@ pub fn theme(id: &str, dark: bool) -> Theme {
         return Theme::named(id, dark);
     }
     match user_themes().into_iter().find(|t| t.id == id) {
-        Some(t) => {
-            let p = if dark { &t.dark } else { &t.light };
-            Theme::from_roles(&std::array::from_fn(|i| p[i].as_str()))
-        }
+        Some(t) => t.theme(dark),
         None => Theme::named(id, dark),
+    }
+}
+
+impl UserTheme {
+    /// Its dark or light palette, as a theme.
+    pub fn theme(&self, dark: bool) -> Theme {
+        let p = if dark { &self.dark } else { &self.light };
+        Theme::from_roles(&std::array::from_fn(|i| p[i].as_str()))
     }
 }
 
