@@ -76,7 +76,10 @@ fn run(line: &str, any: AnyWindowHandle, cx: &mut AsyncApp) -> Result<(), String
                     // Keystroke::parse wants 'static text: a test command's few bytes are leaked.
                     let key: &'static str = Box::leak(key.to_owned().into_boxed_str());
                     let keystroke = gpui::Keystroke::parse(key).map_err(|e| format!("{key}: {e}"))?;
-                    window.dispatch_keystroke(keystroke, cx);
+                    window.dispatch_keystroke(keystroke.clone(), cx);
+                    // Released too, as a keyboard does: GPUI clicks a focused element on Enter's
+                    // or Space's release.
+                    window.dispatch_event(gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }), cx);
                 }
                 Ok(())
             })

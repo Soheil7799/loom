@@ -315,7 +315,7 @@ impl Render for Files {
                 }
                 panel = panel.child(div().id("tree").role(Role::Tree).aria_label("Project files").max_h(px(260.)).overflow_y_scroll().children(rows.into_iter().map(|(depth, name, path, is_dir)| {
                     let open = is_dir && self.open.contains_key(&path);
-                    let (click, key) = (path.clone(), path.clone());
+                    let click = path.clone();
                     div()
                         .id(SharedString::from(format!("tree-{}", path.display())))
                         .role(Role::TreeItem)
@@ -330,12 +330,6 @@ impl Render for Files {
                         .hover(|d| d.bg(theme.pane))
                         .focus_visible(|d| d.bg(theme.pane))
                         .on_click(cx.listener(move |f, _, _, cx| if is_dir { f.toggle_dir(click.clone(), cx) } else { f.show(&click, fg, cx) }))
-                        .on_key_down(cx.listener(move |f, e: &gpui::KeyDownEvent, _, cx| {
-                            if matches!(e.keystroke.key.as_str(), "enter" | "space") {
-                                if is_dir { f.toggle_dir(key.clone(), cx) } else { f.show(&key, fg, cx) }
-                                cx.stop_propagation();
-                            }
-                        }))
                         .child(format!("{}{name}", if is_dir { if open { "▾ " } else { "▸ " } } else { "  " }))
                 })));
             }
@@ -346,7 +340,7 @@ impl Render for Files {
                 let path = file["path"].as_str().unwrap_or_default().to_owned();
                 let mark = if file["mark"] == "created" { "A" } else { "M" };
                 let open = diff_of.as_deref() == Some(path.as_str());
-                let (click, view, key) = (path.clone(), path.clone(), path.clone());
+                let (click, view) = (path.clone(), path.clone());
                 let repo = file["repo"].as_str().map(PathBuf::from);
                 div()
                     .id(SharedString::from(format!("change-{path}")))
@@ -369,13 +363,6 @@ impl Render for Files {
                             f.show(&full, fg, cx);
                         } else {
                             f.diff_of = if f.diff_of.as_deref() == Some(click.as_str()) { None } else { Some(click.clone()) };
-                            cx.notify();
-                        }
-                    }))
-                    .on_key_down(cx.listener(move |f, e: &gpui::KeyDownEvent, _, cx| {
-                        if matches!(e.keystroke.key.as_str(), "enter" | "space") {
-                            f.diff_of = if f.diff_of.as_deref() == Some(key.as_str()) { None } else { Some(key.clone()) };
-                            cx.stop_propagation();
                             cx.notify();
                         }
                     }))

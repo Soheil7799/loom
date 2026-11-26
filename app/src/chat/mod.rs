@@ -707,11 +707,6 @@ impl Chat {
                                     .role(A11yRole::Button)
                                     .aria_label("Take it back")
                                     .tab_index(0)
-                                    .on_key_down(move |e, _, _| {
-                                        if matches!(e.keystroke.key.as_str(), "enter" | "space") {
-                                            conn::command("loom window", "unqueue", json!({ "agent": agent.to_string(), "index": i }));
-                                        }
-                                    })
                                     .cursor_pointer()
                                     .text_color(theme.quiet)
                                     .on_click(move |_, _, _| conn::command("loom window", "unqueue", json!({ "agent": agent.to_string(), "index": i })))

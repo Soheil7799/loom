@@ -465,7 +465,7 @@ const TALLEST: f32 = 1600.0;
 fn diagram_row(lang: &str, code: &str, lines: &[Vec<loom_proto::blocks::Run>], part: &Part, segs: &mut Segs, act: &Do, diagrams: &Diagrams, toggled: bool) -> AnyElement {
     let key = diagram_key(lang, code);
     let id = format!("diagram-{key:x}");
-    let (on_click, on_key, click_id, key_id) = (act.clone(), act.clone(), id.clone(), id.clone());
+    let (on_click, click_id) = (act.clone(), id.clone());
     let switch = div()
         .id(SharedString::from(id.clone()))
         .role(A11yRole::Button)
@@ -479,12 +479,6 @@ fn diagram_row(lang: &str, code: &str, lines: &[Vec<loom_proto::blocks::Run>], p
         .hover(|s| s.text_color(fg(1.0)))
         .focus_visible(|s| s.text_color(fg(1.0)))
         .on_click(move |_, window, cx| on_click(Act::Toggle(click_id.clone()), window, cx))
-        .on_key_down(move |e, window, cx| {
-            if matches!(e.keystroke.key.as_str(), "enter" | "space") {
-                on_key(Act::Toggle(key_id.clone()), window, cx);
-                cx.stop_propagation();
-            }
-        })
         .child(if toggled { "Diagram" } else { "Code" });
     if toggled {
         // The code box has its own header (language, Copy): only the switch above it.
@@ -522,8 +516,8 @@ fn tool_row(m: &Message, part: &Part, segs: &mut Segs, act: &Do) -> AnyElement {
         (false, Some(tool)) => (tool.id.clone(), tool.open),
         (false, None) => return line.into_any_element(),
     };
-    let (on_key, on_click) = (act.clone(), act.clone());
-    let (key_id, click_id) = (id.clone(), id.clone());
+    let on_click = act.clone();
+    let click_id = id.clone();
     let button = div()
         .id(SharedString::from(format!("tool-{id}")))
         .role(A11yRole::Button)
@@ -537,12 +531,6 @@ fn tool_row(m: &Message, part: &Part, segs: &mut Segs, act: &Do) -> AnyElement {
         .hover(|s| s.bg(fg(0.05)))
         .cursor_pointer()
         .on_click(move |_, window, cx| on_click(Act::Toggle(click_id.clone()), window, cx))
-        .on_key_down(move |e, window, cx| {
-            if matches!(e.keystroke.key.as_str(), "enter" | "space") {
-                on_key(Act::Toggle(key_id.clone()), window, cx);
-                cx.stop_propagation();
-            }
-        })
         .child(line);
     let tool = if m.folded { None } else { m.tools.get(part.block).filter(|t| t.open) };
     div().flex().flex_col().child(button).children(tool.map(detail_view)).into_any_element()
@@ -569,11 +557,10 @@ fn detail_view(tool: &Tool) -> AnyElement {
     out.into_any_element()
 }
 
-/// A small button in a question card: `label`, running `act`'s `what` on a click or Enter.
+/// A small button in a question card: `label`, running `act`'s `what` on a click (GPUI's: Enter or Space too).
 fn card_button(id: SharedString, label: String, selected: bool, act: &Do, what: impl Fn() -> Act + 'static) -> AnyElement {
-    let (on_key, on_click) = (act.clone(), act.clone());
+    let on_click = act.clone();
     let what = Rc::new(what);
-    let key_what = what.clone();
     div()
         .id(id)
         .role(A11yRole::Button)
@@ -591,12 +578,6 @@ fn card_button(id: SharedString, label: String, selected: bool, act: &Do, what: 
         .hover(|s| s.bg(fg(0.06)))
         .focus_visible(|s| s.border_color(fg(1.0)))
         .on_click(move |_, window, cx| on_click(what(), window, cx))
-        .on_key_down(move |e, window, cx| {
-            if matches!(e.keystroke.key.as_str(), "enter" | "space") {
-                on_key(key_what(), window, cx);
-                cx.stop_propagation();
-            }
-        })
         .child(label)
         .into_any_element()
 }

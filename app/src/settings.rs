@@ -197,12 +197,6 @@ fn switch_row(name: &'static str, label: &'static str, on: bool, theme: &Theme) 
         .hover(|d| d.bg(theme.pane))
         .focus_visible(|d| d.bg(theme.pane))
         .on_click(move |_, _, _| Settings::set(name, json!(!on)))
-        .on_key_down(move |e, _, cx| {
-            if matches!(e.keystroke.key.as_str(), "enter" | "space") {
-                Settings::set(name, json!(!on));
-                cx.stop_propagation();
-            }
-        })
         .child(div().flex_1().child(label))
         .child(
             div()
@@ -228,7 +222,7 @@ fn choice_row(name: &'static str, label: &'static str, choices: Vec<(String, Str
         .child(label)
         .child(div().id(name).role(Role::RadioGroup).aria_label(label).flex().flex_wrap().gap(px(6.)).children(choices.into_iter().enumerate().map(|(i, (value, text))| {
             let chosen = value == current;
-            let (click, key) = (value.clone(), value);
+            let click = value;
             div()
                 .id(SharedString::from(format!("{name}-{i}")))
                 .role(Role::RadioButton)
@@ -244,12 +238,6 @@ fn choice_row(name: &'static str, label: &'static str, choices: Vec<(String, Str
                 .cursor_pointer()
                 .focus_visible(|d| d.border_color(theme.fg))
                 .on_click(move |_, _, _| Settings::set(name, json!(click)))
-                .on_key_down(move |e, _, cx| {
-                    if matches!(e.keystroke.key.as_str(), "enter" | "space") {
-                        Settings::set(name, json!(key));
-                        cx.stop_propagation();
-                    }
-                })
                 .child(text)
         })))
 }
@@ -359,11 +347,6 @@ impl Render for Settings {
                         .hover(|d| d.bg(theme.pane))
                         .focus_visible(|d| d.bg(theme.pane))
                         .on_click(cx.listener(move |s, _, _, cx| s.show_page(i, cx)))
-                        .on_key_down(cx.listener(move |s, e: &gpui::KeyDownEvent, _, cx| {
-                            if matches!(e.keystroke.key.as_str(), "enter" | "space") {
-                                s.show_page(i, cx);
-                            }
-                        }))
                         .child(*page)
                 })),
             )
