@@ -25,6 +25,22 @@ pub struct Schedule {
 }
 
 impl Schedule {
+    /// A `schedules` item as loomd sends it.
+    pub fn from_item(s: &Value) -> Option<Schedule> {
+        let time = |v: &Value| crate::api::seconds(v);
+        Some(Schedule {
+            id: s["id"].as_str()?.parse().ok()?,
+            cwd: PathBuf::from(s["folder"].as_str().unwrap_or_default()),
+            session_id: s["session"].as_str().map(str::to_owned),
+            title: s["title"].as_str().unwrap_or_default().to_owned(),
+            prompt: s["prompt"].as_str().unwrap_or_default().to_owned(),
+            when: s["when"].as_str().unwrap_or_default().to_owned(),
+            next: time(&s["next"]),
+            paused: s["paused"].as_bool() == Some(true),
+            last_run: time(&s["last_run"]),
+        })
+    }
+
     /// "every day 09:00 · next Tue 09:00".
     pub fn describe(&self) -> String {
         let next = match (self.paused, self.next) {

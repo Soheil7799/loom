@@ -151,7 +151,7 @@ All land in ticket 22 unless noted; checked by hand, and by `control` for what a
 | A client of loomd; starts it when needed; reconnects | done (the footer shows its state; a click restarts an older or newer one, or starts a gone one) | 07 | test |
 | Agents with a status (working, needs you, done, idle); suspended agents wake on open | wip (dots live; waking on open is loomd's) | 17 | by hand |
 | Sidebar of projects with a Running list; drag to reorder; the cup keeps one awake | wip (Running list, projects fold, ☕ shown, keyboard reorder; drag and the cup's menu: 18) | 17 | control (`key:`), by hand |
-| Overview of every agent, with scheduled prompts | wip (cards sorted by what needs you, questions answerable on them; schedules not yet) | 18 | control (`overview`) |
+| Overview of every agent, with scheduled prompts | done (cards sorted by what needs you, questions answerable on them, Schedule… on each, the scheduled prompts beside them) | 18 | control (`overview`) |
 | Chat: markdown, code blocks, tables, Persian and right-to-left | done | 11 | control (`fixture:` with the bench's Persian chat), by hand |
 | Streaming replies | done | 12 | control (`fakestream`): p50 16.67 ms, 0.48 % over 25 ms on the full fixture; a real turn |
 | Tool cards and subagents | wip (tool rows, groups, detail, diffs done; subagents and crew: later in 13's follow-ups) | 13 | control (`fixture:` with tool items, `key:`) |
@@ -164,7 +164,7 @@ All land in ticket 22 unless noted; checked by hand, and by `control` for what a
 | Files: project tree, images, git graph, drag and drop | wip (tree, changes with diffs and Revert, read-only viewer, pictures, loom_open, Ctrl+P done; git graph, drag and drop left) | 21 | a real turn; the tree by screenshot |
 | File editor | todo | 30 | by hand |
 | Scratch terminal | todo | 29 | by hand |
-| Schedules | todo | 18 | control (`schedule`) |
+| Schedules | done (made from a card; run now, pause or resume, remove) | 18 | control (`schedule`) |
 | Board and history | done (resume from the page not tried: no past conversation in the test) | 23 | control (`board:`, `key:`): a card moved, the file changed |
 | Notes view: vault, history, Notes chat, Scribe's questions | wip (chats, vault top level, a note read, the Notes chat, Scribe's panel: status, questions, changes to OK, written with Undo; topics with a chat about each. Folders open in the vault list. Teach cards (why not, a rule to keep) and comments on a change written, not tried live (Scribe must run). Not yet: the full history page) | 24 | control (`key:`) |
 | Browser view for agents | done (input forwarding written, not tried on a real page) | 25 | control (`browser:`), a real browser started through loomd |

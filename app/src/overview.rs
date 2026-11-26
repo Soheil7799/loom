@@ -1,11 +1,14 @@
 //! The overview: every agent as a card, those that need the user first (questions waiting, then
 //! failed, working, idle, resting), with its questions answerable on the card and the start of
-//! its last reply. A click on a card goes to the agent.
+//! its last reply. A click on a card goes to the agent. On the right, the prompts scheduled to
+//! be sent; Schedule… on a card makes one.
 
-use gpui::{Context, EventEmitter, FontWeight, Role, SharedString, Task, Window, div, prelude::*, px};
+use gpui::{Context, Entity, EventEmitter, FontWeight, Role, SharedString, Task, Window, div, prelude::*, px};
 use loom_core::agent::Status;
 use loom_core::window::conn;
 use loom_core::window::feed::{Feed, SideAgent};
+use loom_ui::button::small;
+use loom_ui::text_input::{Submit, TextInput};
 use loom_ui::theme::Theme;
 use serde_json::{Value, json};
 
@@ -17,7 +20,27 @@ impl EventEmitter<Open> for Overview {}
 pub struct Overview {
     agents: Option<Feed>,
     overview: Option<Feed>,
+    schedules: Option<Feed>,
+    /// Schedule… asked on a card (for which agent, what and when).
+    asking: Option<Asking>,
     _follow: Task<()>,
+}
+
+/// A schedule being made: for which agent (its id, title, whether it has a conversation to go
+/// on), the prompt and when, and whether it goes on that conversation.
+struct Asking {
+    agent: u32,
+    title: String,
+    has_conversation: bool,
+    prompt: Entity<TextInput>,
+    when: Entity<TextInput>,
+    same: bool,
+}
+
+/// The first paragraph, Markdown marks dropped, on one line.
+fn one_paragraph(text: &str) -> String {
+    let first = text.trim().split("\n\n").next().unwrap_or("");
+    first.replace(['#', '*', '`'], "").split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Where an agent's card goes: what needs the user first.
@@ -41,11 +64,11 @@ impl Overview {
                 let _ = wake.try_send(());
             })
         };
-        let (agents, overview) = (feed("agents"), feed("overview"));
+        let (agents, overview, schedules) = (feed("agents"), feed("overview"), feed("schedules"));
         let follow = cx.spawn(async move |this, cx| {
             while woken.recv().await.is_ok() {
                 let alive = this.update(cx, |o, cx| {
-                    for f in [&o.agents, &o.overview].into_iter().flatten() {
+                    for f in [&o.agents, &o.overview, &o.schedules].into_iter().flatten() {
                         f.update();
                     }
                     cx.notify();
@@ -55,7 +78,73 @@ impl Overview {
                 }
             }
         });
-        Overview { agents, overview, _follow: follow }
+        Overview { agents, overview, schedules, asking: None, _follow: follow }
+    }
+
+    /// Schedule… on `agent`'s card: what to send it, and when, asked.
+    fn ask_schedule(&mut self, agent: u32, title: String, has_conversation: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let prompt = cx.new(|cx| TextInput::new("The prompt", "What to send it", cx));
+        let when = cx.new(|cx| TextInput::new("When", "09:00, weekdays 9:30, every 2h, in 20m… then Enter", cx));
+        // (the box empties itself on Enter: what was in it comes with the event)
+        cx.subscribe(&when, |o, _, Submit(typed): &Submit, cx| o.schedule(Some(typed.clone()), cx)).detach();
+        prompt.read(cx).focus_handle.clone().focus(window, cx);
+        self.asking = Some(Asking { agent, title, has_conversation, prompt, when, same: has_conversation });
+        cx.notify();
+    }
+
+    /// The prompt asked for, scheduled (loomd says if "when" can't be read); `typed`: "when"
+    /// as just entered.
+    fn schedule(&mut self, typed: Option<String>, cx: &mut Context<Self>) {
+        let Some(a) = &self.asking else { return };
+        let prompt = a.prompt.read(cx).content.trim().to_owned();
+        let when = typed.unwrap_or_else(|| a.when.read(cx).content.to_string()).trim().to_owned();
+        if prompt.is_empty() || when.is_empty() {
+            conn::tell("A schedule needs a prompt and when to send it.");
+            return;
+        }
+        conn::command("loom window", "schedule_new", json!({ "agent": a.agent.to_string(), "prompt": prompt, "when": when, "same": a.same && a.has_conversation }));
+        self.asking = None;
+        cx.notify();
+    }
+
+    fn schedules_column(&self, theme: &Theme) -> impl IntoElement {
+        let schedules: Vec<Value> = self.schedules.as_ref().map(|f| f.items().clone()).unwrap_or_default();
+        let mut column = div().id("schedules").role(Role::List).aria_label("Scheduled prompts").w(px(300.)).flex_shrink_0().flex().flex_col().gap(px(8.)).child(div().font_weight(FontWeight::BOLD).child("Scheduled"));
+        if schedules.is_empty() {
+            column = column.child(div().text_size(px(13.)).text_color(theme.quiet).child("None yet. On a card, Schedule… sends that agent a prompt at a time you pick: every day at 9, every 2h, in 20m."));
+        }
+        for (i, s) in schedules.iter().enumerate() {
+            let id = s["id"].as_str().unwrap_or_default().to_owned();
+            let folder = s["folder"].as_str().unwrap_or_default();
+            let target = if s["session"].is_string() { s["title"].as_str().unwrap_or_default().to_owned() } else { format!("a new conversation in {}", folder.rsplit('/').next().unwrap_or(folder)) };
+            let when = format!("{target} · {}", loom_core::schedule::Schedule::from_item(s).map(|s| s.describe()).unwrap_or_default());
+            let act = |what: &'static str| {
+                let id = id.clone();
+                move |_: &mut Window, _: &mut gpui::App| conn::command("loom window", "schedule_act", json!({ "id": id, "act": what }))
+            };
+            column = column.child(
+                div()
+                    .id(("schedule", i))
+                    .role(Role::ListItem)
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .p(px(10.))
+                    .rounded(px(8.))
+                    .bg(theme.pane)
+                    .child(div().truncate().child(one_paragraph(s["prompt"].as_str().unwrap_or_default())))
+                    .child(div().text_size(px(12.)).text_color(theme.quiet).child(when))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(6.))
+                            .child(small(("run-now", i), "Run now", theme, act("run_now")))
+                            .when(s["next"].is_string() || s["paused"] == true, |d| d.child(small(("pause", i), if s["paused"] == true { "Resume" } else { "Pause" }, theme, act("pause"))))
+                            .child(small(("remove-schedule", i), "Remove", theme, act("remove"))),
+                    ),
+            );
+        }
+        column
     }
 }
 
@@ -75,6 +164,54 @@ impl Render for Overview {
             })
             .collect();
         cards.sort_by_key(|(a, more)| urgency(a, more["questions"].as_array().map_or(0, Vec::len)));
+        let asking = self.asking.as_ref().map(|a| {
+            let this = cx.entity().downgrade();
+            let (cancel, switch) = (this.clone(), this.clone());
+            div()
+                .id("schedule-ask")
+                .role(Role::Group)
+                .aria_label(format!("Schedule a prompt for {}", a.title))
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .p(px(12.))
+                .rounded(px(10.))
+                .bg(theme.pane)
+                .border_1()
+                .border_color(theme.accent)
+                .child(div().font_weight(FontWeight::BOLD).child(format!("Schedule a prompt for {}", a.title)))
+                .child(a.prompt.clone())
+                .child(a.when.clone())
+                .when(a.has_conversation, |d| {
+                    d.child(small("schedule-same", if a.same { "In its conversation ✓" } else { "In a new conversation each time" }, &theme, move |_, cx| {
+                        switch
+                            .update(cx, |o, cx| {
+                                if let Some(a) = &mut o.asking {
+                                    a.same = !a.same;
+                                }
+                                cx.notify();
+                            })
+                            .ok();
+                    }))
+                })
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(6.))
+                        .child(small("schedule-cancel", "Cancel", &theme, move |_, cx| {
+                            cancel
+                                .update(cx, |o, cx| {
+                                    o.asking = None;
+                                    cx.notify();
+                                })
+                                .ok();
+                        }))
+                        .child(small("schedule-ok", "Schedule", &theme, move |_, cx| {
+                            this.update(cx, |o, cx| o.schedule(None, cx)).ok();
+                        })),
+                )
+        });
+        let schedules = self.schedules_column(&theme);
         div()
             .id("overview")
             .role(Role::Region)
@@ -83,9 +220,10 @@ impl Render for Overview {
             .overflow_y_scroll()
             .p(px(16.))
             .flex()
-            .flex_col()
-            .gap(px(10.))
+            .gap(px(16.))
+            .child(div().flex_1().min_w_0().flex().flex_col().gap(px(10.))
             .child(div().font_weight(FontWeight::BOLD).child(format!("Overview · {} agents", cards.len())))
+            .children(asking)
             .child(div().flex().flex_wrap().gap(px(10.)).children(cards.into_iter().map(|(agent, more)| {
                 let id = agent.id;
                 let questions = more["questions"].as_array().cloned().unwrap_or_default();
@@ -156,6 +294,16 @@ impl Render for Overview {
                             })))
                     }))
                     .when(!reply.is_empty(), |d| d.child(div().text_size(px(12.)).text_color(theme.quiet).child(reply)))
-            })))
+                    .child({
+                        let (title, has_conversation) = (agent.title.clone(), more["session"].is_string());
+                        let this = cx.entity().downgrade();
+                        small(("schedule-for", id as usize), "Schedule…", &theme, move |window, cx| {
+                            this.update(cx, |o, cx| o.ask_schedule(id, title.clone(), has_conversation, window, cx)).ok();
+                        })
+                        .self_start()
+                        .aria_label(format!("Schedule a prompt for {}", agent.title))
+                    })
+            }))))
+            .child(schedules)
     }
 }

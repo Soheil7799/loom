@@ -3454,22 +3454,7 @@ impl App {
         let agents = self.sidebar_feeds.borrow().as_ref().map(|(agents, _)| read(agents)).unwrap_or_default();
         let (extra, schedules) = self.overview_feeds.borrow().as_ref().map(|(o, s)| (read(o), read(s))).unwrap_or_default();
         let time = |v: &Value| loom_core::api::seconds(v);
-        let schedules: Vec<Schedule> = schedules
-            .iter()
-            .filter_map(|s| {
-                Some(Schedule {
-                    id: s["id"].as_str()?.parse().ok()?,
-                    cwd: PathBuf::from(s["folder"].as_str().unwrap_or_default()),
-                    session_id: s["session"].as_str().map(str::to_owned),
-                    title: s["title"].as_str().unwrap_or_default().to_owned(),
-                    prompt: s["prompt"].as_str().unwrap_or_default().to_owned(),
-                    when: s["when"].as_str().unwrap_or_default().to_owned(),
-                    next: time(&s["next"]),
-                    paused: s["paused"].as_bool() == Some(true),
-                    last_run: time(&s["last_run"]),
-                })
-            })
-            .collect();
+        let schedules: Vec<Schedule> = schedules.iter().filter_map(Schedule::from_item).collect();
         let cards = agents
             .iter()
             .filter_map(|a| {
