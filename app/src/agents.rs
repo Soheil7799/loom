@@ -644,6 +644,8 @@ impl Agents {
         if s.is_null() {
             return;
         }
+        // This process's own copy (speech to text and Scribe read it), as the GTK window keeps.
+        loom_core::settings::adopt(loom_core::settings::from_item(&s, &loom_core::settings::get()));
         let theme = Theme::named(s["theme"].as_str().unwrap_or("nocturne"), s["theme_mode"].as_str() != Some("light"));
         let scale = s["text_scale"].as_f64().unwrap_or(1.0) as f32;
         let old = cx.try_global::<TextScale>().map_or(1.0, |t| t.0);

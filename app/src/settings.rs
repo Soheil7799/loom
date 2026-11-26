@@ -55,6 +55,10 @@ pub struct Settings {
     telegram_user: Entity<TextInput>,
     /// The ID last saved, as shown in that box.
     telegram_user_saved: String,
+    /// Text settings typed in (Enter saves): each one's name, box, and value last saved.
+    fields: Vec<(&'static str, Entity<TextInput>, String)>,
+    /// Speech to text's test: what it said.
+    stt_test: Option<String>,
     page: usize,
     focus_handle: FocusHandle,
     _follow: Task<()>,
@@ -88,7 +92,17 @@ impl Settings {
         });
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
-        Settings { feed, bridges, telegram_user, telegram_user_saved: String::new(), page: 0, focus_handle, _follow: follow }
+        let field = |name: &'static str, label: &'static str, placeholder: &'static str, cx: &mut Context<Self>| {
+            let input = cx.new(|cx| TextInput::new(label, placeholder, cx));
+            cx.subscribe(&input, move |_, _, Submit(text): &Submit, _| Settings::set(name, json!(text.trim()))).detach();
+            (name, input, String::new())
+        };
+        let fields = vec![
+            field("stt_url", "Speech to text: address", "https://api.groq.com/openai/v1  ·  http://127.0.0.1:8000/v1", cx),
+            field("stt_model", "Speech to text: model", "none", cx),
+            field("stt_language", "Speech to text: language", "fa, en…", cx),
+        ];
+        Settings { feed, bridges, telegram_user, telegram_user_saved: String::new(), fields, stt_test: None, page: 0, focus_handle, _follow: follow }
     }
 
     fn update(&mut self, cx: &mut Context<Self>) {
@@ -103,6 +117,16 @@ impl Settings {
                 self.telegram_user.update(cx, |t, cx| t.set_text(saved.clone(), true, cx));
             }
             self.telegram_user_saved = saved;
+        }
+        let values = self.values();
+        for (name, input, last) in &mut self.fields {
+            let saved = values[*name].as_str().unwrap_or_default().to_owned();
+            if saved != *last {
+                if input.read(cx).content.as_ref() == last.as_str() {
+                    input.update(cx, |t, cx| t.set_text(saved.clone(), true, cx));
+                }
+                *last = saved;
+            }
         }
         // The theme follows the settings live.
         let s = self.values();
@@ -250,22 +274,7 @@ impl Render for Settings {
                             .px(px(10.))
                             .py(px(6.))
                             .child(div().flex_1().truncate().text_color(if vault.is_empty() { theme.quiet } else { theme.fg }).child(if vault.is_empty() { "None chosen".to_owned() } else { vault }))
-                            .child(
-                                div()
-                                    .id("choose-vault")
-                                    .role(Role::Button)
-                                    .aria_label("Choose the vault's folder")
-                                    .tab_index(0)
-                                    .px(px(10.))
-                                    .py(px(3.))
-                                    .rounded(px(6.))
-                                    .border_1()
-                                    .border_color(theme.line)
-                                    .cursor_pointer()
-                                    .focus_visible(|d| d.border_color(theme.fg))
-                                    .on_click(cx.listener(|_, _, window, cx| choose_vault(window, cx)))
-                                    .child("Choose…"),
-                            ),
+                            .child(small_button("choose-vault", "Choose…", &theme, |_, cx| choose_vault(cx)).aria_label("Choose the vault's folder")),
                     )
                     .child(group("Scribe"))
                     .child(choice_row("scribe_model", "Model", vec![("haiku".into(), "Haiku".into()), ("sonnet".into(), "Sonnet".into())], values["scribe_model"].as_str().unwrap_or("haiku"), &theme))
@@ -278,6 +287,7 @@ impl Render for Settings {
                     ));
             }
             "Advanced" => body = switches(body, ADVANCED),
+            "Speech to text" => body = self.speech(body.child(switch_row("stt_enabled", "Use speech to text", on("stt_enabled"), &theme)), &values, &theme, cx),
             "Telegram" => body = self.telegram(body.child(switch_row("telegram_enabled", "Reach your agents from Telegram", on("telegram_enabled"), &theme)), &values, &theme),
             page => body = body.child(div().p(px(10.)).text_color(theme.quiet).child(format!("{page} isn't in the GPUI window yet: change it in the GTK window's settings (Ctrl+,)."))),
         }
@@ -332,13 +342,18 @@ impl Render for Settings {
     }
 }
 
-/// A small button (its `id`, what it says).
-fn small_button(id: &'static str, label: &'static str, theme: &Theme) -> Stateful<Div> {
+/// A small button (its `id`, what it says), pressed by a click, or Enter or Space once focused.
+fn small_button(id: &'static str, label: &'static str, theme: &Theme, press: impl Fn(&mut Window, &mut App) + 'static) -> Stateful<Div> {
+    let press = std::rc::Rc::new(press);
+    let on_key = press.clone();
     div()
         .id(id)
         .role(Role::Button)
         .aria_label(label)
         .tab_index(0)
+        .key_context("Button")
+        .on_action(move |_: &loom_ui::button::Press, window, cx| on_key(window, cx))
+        .on_click(move |_, window, cx| press(window, cx))
         .flex_shrink_0()
         .px(px(10.))
         .py(px(3.))
@@ -357,6 +372,103 @@ fn looks_like_token(text: &str) -> bool {
 }
 
 impl Settings {
+    /// The box of the text setting `name`.
+    fn field(&self, name: &str) -> Entity<TextInput> {
+        self.fields.iter().find(|(n, ..)| *n == name).map(|(_, input, _)| input.clone()).expect("a field made in Settings::new")
+    }
+
+    /// Speech to text: the user's own service (Groq, OpenAI…) or a Whisper server of their
+    /// own; its key pasted, never drawn; a test that sends a second of silence.
+    fn speech(&self, body: Stateful<Div>, values: &Value, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+        let stacked = || div().flex().flex_col().gap(px(4.)).px(px(10.)).py(px(6.));
+        let note = |text: &'static str| div().text_size(px(12.)).text_color(theme.quiet).child(text);
+        let key_set = values["stt_key_set"].as_bool().unwrap_or(false);
+        body.child(div().px(px(10.)).text_size(px(12.)).text_color(theme.quiet).child("The microphone in the message box, and voice messages sent to the Telegram bot. Enter saves what you type."))
+            .child(stacked().child("Address").child(note("An OpenAI-style transcription API: Groq, OpenAI, or a Whisper server of your own (speaches, LocalAI, whisper.cpp).")).child(self.field("stt_url")))
+            .child(
+                stacked().child("API key").child(note("Empty for a local server. Copy it from the service, then paste it here.")).child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(div().text_size(px(12.)).text_color(if key_set { theme.ok } else { theme.quiet }).child(if key_set { "Set" } else { "Not set" }))
+                        .child(small_button("paste-stt-key", "Paste from clipboard", theme, |_, cx| {
+                            let text = cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
+                            let key = text.trim();
+                            // An API key is one word; anything else is not saved (and never echoed).
+                            if !key.is_empty() && key.len() <= 512 && !key.contains(char::is_whitespace) {
+                                Settings::set("stt_key", json!(key));
+                                // Secrets aren't in loomd's feed: this window's copy (the test reads it) taken too.
+                                loom_core::settings::adopt(loom_core::settings::Settings { stt_key: key.to_owned(), ..loom_core::settings::get() });
+                            } else {
+                                conn::tell("The clipboard holds no API key (one word, no spaces).");
+                            }
+                        }))
+                        .when(key_set, |d| d.child(small_button("clear-stt-key", "Clear", theme, |_, _| {
+                            Settings::set("stt_key", json!(""));
+                            loom_core::settings::adopt(loom_core::settings::Settings { stt_key: String::new(), ..loom_core::settings::get() });
+                        }))),
+                ),
+            )
+            .child(stacked().child("Model").child(note("As the service names it (Groq: whisper-large-v3-turbo; OpenAI: whisper-1). A local server may need none.")).child(self.field("stt_model")))
+            .child(stacked().child("Language").child(note("Empty: found from the speech. Or a code: fa, en, it…")).child(self.field("stt_language")))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .px(px(10.))
+                    .py(px(6.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child("Test the service")
+                            .child(note("Sends a second of silence to the address."))
+                            .children(self.stt_test.clone().map(|said| div().id("stt-test").role(Role::Status).aria_label(said.clone()).text_size(px(12.)).child(said))),
+                    )
+                    .child(small_button("stt-test-button", "Test", theme, {
+                        let this = cx.entity().downgrade();
+                        move |_, cx| {
+                            this.update(cx, |s, cx| s.test_speech(cx)).ok();
+                        }
+                    })),
+            )
+            .child(div().px(px(10.)).pt(px(8.)).text_size(px(12.)).text_color(theme.quiet).child("What you record goes to the address above, and nowhere else."))
+    }
+
+    /// The fields as typed saved first (Enter may not have been pressed), then a second of
+    /// silence sent; what came back said beside the button.
+    fn test_speech(&mut self, cx: &mut Context<Self>) {
+        let changes: serde_json::Map<String, Value> = self.fields.iter().map(|(name, input, _)| ((*name).to_owned(), json!(input.read(cx).content.trim()))).collect();
+        self.stt_test = Some("Sending a second of silence…".into());
+        cx.notify();
+        let typed = |name: &str| changes[name].as_str().unwrap_or_default().to_owned();
+        // This window's copy too (the test reads it), before loomd's feed says so.
+        loom_core::settings::adopt(loom_core::settings::Settings { stt_url: typed("stt_url"), stt_model: typed("stt_model"), stt_language: typed("stt_language"), ..loom_core::settings::get() });
+        let (done, answer) = async_channel::bounded::<String>(1);
+        conn::command_then("loom window", "set_settings", json!({ "changes": changes }), move |_| {
+            loom_core::stt::transcribe(loom_core::stt::silence(), "test.wav", "audio/wav", move |result| {
+                let _ = done.try_send(match result {
+                    Ok(_) => "It works.".to_owned(),
+                    Err(why) => format!("It doesn't: {why}"),
+                });
+            });
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(said) = answer.recv().await {
+                this.update(cx, |s, cx| {
+                    s.stt_test = Some(said);
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
     /// The Telegram page: the bot's state (and linking an account by a code), its token and
     /// the one account it answers. The token is never drawn: pasted from the clipboard, or
     /// cleared.
@@ -407,8 +519,8 @@ impl Settings {
                     .text_size(px(13.))
                     .child("Send this code to the bot:")
                     .child(div().font_family(loom_ui::fonts::MONO).font_weight(gpui::FontWeight::BOLD).child(code))
-                    .child(small_button("copy-code", "Copy", theme).on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))))
-                    .child(small_button("open-telegram", "Open in Telegram", theme).on_click(move |_, _, cx| cx.open_url(&opened))),
+                    .child(small_button("copy-code", "Copy", theme, move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))))
+                    .child(small_button("open-telegram", "Open in Telegram", theme, move |_, cx| cx.open_url(&opened))),
             );
         }
         if let Some((id, name)) = candidate {
@@ -419,7 +531,7 @@ impl Settings {
                     .gap(px(10.))
                     .text_size(px(13.))
                     .child(div().flex_1().child(format!("{name} ({id}) sent the code. Link it if this is you.")))
-                    .child(small_button("link-account", "Link this account", theme).on_click(move |_, _, _| Settings::set("telegram_user", json!(id)))),
+                    .child(small_button("link-account", "Link this account", theme, move |_, _| Settings::set("telegram_user", json!(id)))),
             );
         }
         let token_set = values["telegram_token_set"].as_bool().unwrap_or(false);
@@ -430,7 +542,7 @@ impl Settings {
                     .child("Bot token")
                     .child(div().text_size(px(12.)).text_color(theme.quiet).child("Make a bot with @BotFather in Telegram (/newbot), copy the token it gives, then paste it here."))
                     .child(line().px_0().child(div().text_size(px(12.)).text_color(if token_set { theme.ok } else { theme.quiet }).child(if token_set { "Set" } else { "Not set" }))
-                    .child(small_button("paste-token", "Paste from clipboard", theme).on_click(|_, _, cx| {
+                    .child(small_button("paste-token", "Paste from clipboard", theme, |_, cx| {
                         let text = cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
                         let token = text.trim();
                         // Never echoed: what the clipboard holds could be anything of the user's.
@@ -440,8 +552,8 @@ impl Settings {
                             conn::tell("The clipboard holds no bot token (one looks like 123456:ABC…).");
                         }
                     }))
-                    .when(token_set, |d| d.child(small_button("clear-token", "Clear", theme).on_click(|_, _, _| Settings::set("telegram_token", json!("")))))
-                    .child(small_button("botfather", "Open BotFather", theme).on_click(|_, _, cx| cx.open_url("https://t.me/BotFather")))),
+                    .when(token_set, |d| d.child(small_button("clear-token", "Clear", theme, |_, _| Settings::set("telegram_token", json!("")))))
+                    .child(small_button("botfather", "Open BotFather", theme, |_, cx| cx.open_url("https://t.me/BotFather")))),
             )
             .child(
                 stacked()
@@ -465,9 +577,9 @@ mod tests {
 }
 
 /// The vault's folder from the system's dialog, saved.
-fn choose_vault(window: &mut Window, cx: &mut Context<Settings>) {
+fn choose_vault(cx: &mut App) {
     let paths = cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Use it".into()) });
-    cx.spawn_in(window, async move |_, _| {
+    cx.spawn(async move |_| {
         if let Ok(Ok(Some(paths))) = paths.await
             && let Some(folder) = paths.into_iter().next()
         {
