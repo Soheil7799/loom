@@ -307,7 +307,11 @@ impl Agents {
         }
         self.lay_out_split(window, cx);
         let project = self.agents().into_iter().find(|a| a.id == agent).map(|a| (a.project, a.project_name));
-        self.files.update(cx, |f, cx| f.set_agent(Some(agent), cx));
+        let project_dir = self.agents().into_iter().find(|a| a.id == agent).map(|a| a.project);
+        self.files.update(cx, |f, cx| {
+            f.set_agent(Some(agent), cx);
+            f.set_project(project_dir, cx);
+        });
         self.edited = self.agents().into_iter().find(|a| a.id == agent).map_or(0, |a| a.edited);
         self.tray.update(cx, |tray, cx| match project {
             Some((path, name)) => tray.set_project(Some(path), name, cx),

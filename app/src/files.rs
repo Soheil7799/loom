@@ -26,6 +26,11 @@ struct Shown {
 
 pub struct Files {
     agent: Option<u32>,
+    /// The project's folder, its tree's root.
+    project: Option<PathBuf>,
+    /// The folders of the tree opened, and their entries as loomd listed them (name, path, dir).
+    open: std::collections::HashMap<PathBuf, Vec<(String, PathBuf, bool)>>,
+    tree_open: bool,
     /// The agent's changed files (`changes`), as loomd last answered.
     changes: Vec<Value>,
     /// The changed file whose diff is open.
@@ -36,7 +41,7 @@ pub struct Files {
 
 impl Files {
     pub fn new() -> Files {
-        Files { agent: None, changes: Vec::new(), diff_of: None, shown: None, scroll: UniformListScrollHandle::new() }
+        Files { agent: None, project: None, open: std::collections::HashMap::new(), tree_open: true, changes: Vec::new(), diff_of: None, shown: None, scroll: UniformListScrollHandle::new() }
     }
 
     /// The panel follows `agent` from now on (its changes asked for again).
@@ -46,6 +51,57 @@ impl Files {
             self.changes.clear();
             self.diff_of = None;
             self.refresh(cx);
+        }
+    }
+
+    /// The tree shows `project` from now on (closed again).
+    pub fn set_project(&mut self, project: Option<PathBuf>, cx: &mut Context<Self>) {
+        if self.project != project {
+            self.project = project.clone();
+            self.open.clear();
+            // Shown open, as the GTK window's: its first level listed now.
+            if let Some(root) = project.filter(|_| self.tree_open) {
+                self.toggle_dir(root, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    /// Opens folder `dir` in the tree (its entries asked of loomd), or closes it.
+    fn toggle_dir(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
+        if self.open.remove(&dir).is_some() {
+            return cx.notify();
+        }
+        let this = cx.entity().downgrade();
+        let (done, answer) = async_channel::bounded::<Vec<(String, PathBuf, bool)>>(1);
+        conn::command_then("loom window", "files_list", json!({ "folder": dir }), move |result| {
+            let entries = result
+                .and_then(|r| r["entries"].as_array().cloned())
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|e| Some((e["name"].as_str()?.to_owned(), PathBuf::from(e["path"].as_str()?), e["dir"].as_bool().unwrap_or(false))))
+                .collect();
+            let _ = done.try_send(entries);
+        });
+        cx.spawn(async move |_, cx| {
+            if let Ok(entries) = answer.recv().await {
+                this.update(cx, |f, cx| {
+                    f.open.insert(dir, entries);
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// The tree's rows below `dir`, depth first, `depth` deep (opened folders only).
+    fn tree_rows(&self, dir: &Path, depth: usize, out: &mut Vec<(usize, String, PathBuf, bool)>) {
+        for (name, path, is_dir) in self.open.get(dir).into_iter().flatten() {
+            out.push((depth, name.clone(), path.clone(), *is_dir));
+            if *is_dir && out.len() < 2000 {
+                self.tree_rows(path, depth + 1, out);
+            }
         }
     }
 
@@ -138,6 +194,63 @@ impl Render for Files {
             .border_l_1()
             .border_color(theme.line)
             .child(heading(format!("Changes · {}", self.changes.len())));
+        // The project's tree, opened by its heading.
+        if let Some(root) = self.project.clone() {
+            let opened = self.tree_open;
+            panel = panel.child(
+                div()
+                    .id("tree-heading")
+                    .role(Role::Button)
+                    .aria_label("Project files")
+                    .aria_expanded(opened)
+                    .tab_index(0)
+                    .px(px(10.))
+                    .pt(px(8.))
+                    .text_size(px(12.))
+                    .text_color(theme.quiet)
+                    .cursor_pointer()
+                    .focus_visible(|d| d.text_color(theme.fg))
+                    .on_click(cx.listener(move |f, _, _, cx| {
+                        f.tree_open = !f.tree_open;
+                        if f.tree_open && !f.open.contains_key(&root) {
+                            f.toggle_dir(root.clone(), cx);
+                        }
+                        cx.notify();
+                    }))
+                    .child(format!("{} Project files", if opened { "▾" } else { "▸" })),
+            );
+            if opened {
+                let mut rows = Vec::new();
+                if let Some(root) = &self.project {
+                    self.tree_rows(root, 0, &mut rows);
+                }
+                panel = panel.child(div().id("tree").role(Role::Tree).aria_label("Project files").max_h(px(260.)).overflow_y_scroll().children(rows.into_iter().map(|(depth, name, path, is_dir)| {
+                    let open = is_dir && self.open.contains_key(&path);
+                    let (click, key) = (path.clone(), path.clone());
+                    div()
+                        .id(SharedString::from(format!("tree-{}", path.display())))
+                        .role(Role::TreeItem)
+                        .aria_label(name.clone())
+                        .when(is_dir, |d| d.aria_expanded(open))
+                        .tab_index(0)
+                        .pl(px(10. + depth as f32 * 14.))
+                        .py(px(1.))
+                        .text_size(px(12.))
+                        .font(mono.clone())
+                        .cursor_pointer()
+                        .hover(|d| d.bg(theme.pane))
+                        .focus_visible(|d| d.bg(theme.pane))
+                        .on_click(cx.listener(move |f, _, _, cx| if is_dir { f.toggle_dir(click.clone(), cx) } else { f.show(&click, fg, cx) }))
+                        .on_key_down(cx.listener(move |f, e: &gpui::KeyDownEvent, _, cx| {
+                            if matches!(e.keystroke.key.as_str(), "enter" | "space") {
+                                if is_dir { f.toggle_dir(key.clone(), cx) } else { f.show(&key, fg, cx) }
+                                cx.stop_propagation();
+                            }
+                        }))
+                        .child(format!("{}{name}", if is_dir { if open { "▾ " } else { "▸ " } } else { "  " }))
+                })));
+            }
+        }
         let diff_of = self.diff_of.clone();
         panel = panel.child(
             div().id("changes").role(Role::List).aria_label("Changed files").flex().flex_col().max_h(px(220.)).overflow_y_scroll().children(self.changes.iter().map(|file| {
