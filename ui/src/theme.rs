@@ -30,6 +30,12 @@ impl Theme {
     }
 
     fn from_palette(p: &Palette) -> Theme {
+        Theme::from_roles(p)
+    }
+
+    /// A theme from its twelve roles' colours (`#rrggbb`), in the palettes' order: window,
+    /// sidebar, pane, bubble, line, fg, quiet, accent, accent's text, wait, ok, err.
+    pub fn from_roles(p: &[&str; 12]) -> Theme {
         let c = |i: usize| hex(p[i]);
         Theme {
             window: c(0),

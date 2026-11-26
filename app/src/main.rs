@@ -18,6 +18,7 @@ mod picker;
 mod review;
 mod scribe;
 mod settings;
+mod themes;
 
 use gpui::{
     App, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions, actions, prelude::*, px,
@@ -25,7 +26,6 @@ use gpui::{
 };
 use loom_core::api::{remote::Remote, socket};
 use loom_core::window::conn;
-use loom_ui::theme::Theme;
 
 actions!(loom, [Quit]);
 
@@ -83,7 +83,7 @@ fn main() {
 
         loom_ui::fonts::load(cx);
         let settings = loom_core::settings::get();
-        cx.set_global(Theme::named(&settings.theme, settings.theme_mode != "light"));
+        cx.set_global(themes::theme(&settings.theme, settings.theme_mode != "light"));
 
         loom_ui::bind_keys(cx);
         chat::bind_keys(cx);

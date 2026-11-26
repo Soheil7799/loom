@@ -162,7 +162,7 @@ impl Settings {
         }
         // The theme follows the settings live.
         let s = self.values();
-        let theme = Theme::named(s["theme"].as_str().unwrap_or("nocturne"), s["theme_mode"].as_str() != Some("light"));
+        let theme = crate::themes::theme(s["theme"].as_str().unwrap_or("nocturne"), s["theme_mode"].as_str() != Some("light"));
         if theme != Theme::of(cx) {
             cx.set_global(theme);
             cx.refresh_windows();
@@ -265,6 +265,8 @@ impl Render for Settings {
             "Appearance" => {
                 let mut themes = vec![("system".to_owned(), "System (your GTK theme)".to_owned())];
                 themes.extend(THEMES.iter().map(|(id, name, ..)| ((*id).to_owned(), if *id == "nocturne" { "Nocturne (loom's own)".to_owned() } else { (*name).to_owned() })));
+                // The user's own (<config>/loom/themes/*.toml).
+                themes.extend(crate::themes::user_themes().into_iter().map(|t| (t.id, format!("{} (yours)", t.name))));
                 body = body
                     .child(group("Colours"))
                     .child(choice_row("theme", "Theme", themes, values["theme"].as_str().unwrap_or("nocturne"), &theme))
