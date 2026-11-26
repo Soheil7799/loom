@@ -30,7 +30,6 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 /// The close button's cross (24 × 24 strokes, as `icons`).
-const CROSS: &str = "M6 6l12 12M18 6L6 18";
 
 /// The pages, as the GTK window's; those not drawn here yet say where to change them.
 const PAGES: &[&str] = &["General", "Appearance", "Agents", "Claude", "Add-ons", "Notes", "Telegram", "Remote", "Speech to text", "Advanced"];
@@ -494,7 +493,7 @@ impl Render for Settings {
                 .cursor_pointer()
                 .hover(|d| d.bg(theme.fg.opacity(0.08)))
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)))
-                .child(crate::icons::icon(CROSS, theme.quiet, 16.)),
+                .child(crate::icons::icon(crate::icons::CLOSE, theme.quiet, 16.)),
             &theme,
         );
         // The key that closes it, as a keycap beside the cross: loom is run from the keyboard.
@@ -602,12 +601,23 @@ fn mono_families(listed: &str) -> Vec<String> {
         .lines()
         .filter_map(|line| line.split_once(":spacing="))
         .filter(|(_, spacing)| matches!(spacing.trim(), "90" | "100"))
-        .filter_map(|(names, _)| names.split(',').next().map(|n| n.trim().to_owned()))
+        // fc-list escapes - , : and \ in names ("Vazir Code FD\-WOL"): the backslashes go.
+        .filter_map(|(names, _)| names.split(',').next().map(|n| unescape(n.trim())))
         .filter(|name| !name.is_empty() && !name.contains("Emoji") && !name.contains("Symbol"))
         .collect();
     families.sort_by_key(|f| f.to_lowercase());
     families.dedup();
     families
+}
+
+/// A name as fontconfig wrote it, its escaping backslashes taken out.
+fn unescape(name: &str) -> String {
+    let mut out = String::new();
+    let mut chars = name.chars();
+    while let Some(c) = chars.next() {
+        out.extend(if c == '\\' { chars.next() } else { Some(c) });
+    }
+    out
 }
 
 fn str_of_in(v: &Value, key: &str) -> String {
@@ -1233,3 +1243,9 @@ fn choose_vault(cx: &mut App) {
     })
     .detach();
 }
+
+    #[test]
+    fn font_names_lose_fontconfigs_escapes() {
+        assert_eq!(unescape("Vazir Code FD\\-WOL"), "Vazir Code FD-WOL");
+        assert_eq!(unescape("Plain"), "Plain");
+    }

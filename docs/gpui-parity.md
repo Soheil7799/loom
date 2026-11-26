@@ -22,7 +22,7 @@ test app id, `test` a unit or end-to-end test.
 | Ctrl+Tab / Alt+↓ | Next agent | done | 17 | control (`key:`) |
 | Ctrl+Shift+Tab / Alt+↑ | Previous agent | done | 17 | control (`key:`) |
 | Ctrl+1…9 | Agent by its place in the sidebar | done | 17 | control (`key:`) |
-| Ctrl+Shift+1 / 2 / 3 | The view: Workshop, Notes, Overview (the left strip) | done (GPUI only) | — | control (`key:`) |
+| Ctrl+Alt+1 / 2 / 3 | The view: Workshop, Notes, Overview (the left strip) | done (GPUI only) | — | control (`key:`) |
 | Alt+1…4 | The shown view's tool on the right strip; the shown one again hides its panel | done (GPUI only) | — | control (`key:`) |
 | Ctrl+Shift+T | Reopen the last closed agent | done | 17 | control (`key:`) |
 | F2 | Rename the agent (or the project, on its page) | done | 17 | control (`key:`) |

@@ -65,8 +65,10 @@ actions!(
         SwapSides,
         FindFile,
         ToggleNotes,
-        /// The workshop view: the agents (Ctrl+Shift+1).
+        /// The workshop view: the agents (Ctrl+Alt+1).
         ShowWorkshop,
+        /// The Notes view (Ctrl+Alt+2; Ctrl+Shift+M goes there and back).
+        ShowNotes,
         Zoom,
         ToggleSidebar,
         TextBigger,
@@ -159,9 +161,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-p", FindFile, Some("Agents")),
         KeyBinding::new("ctrl-shift-m", ToggleNotes, Some("Agents")),
         // The views (the left strip) and the tools of the shown one (the right strip).
-        KeyBinding::new("ctrl-shift-1", ShowWorkshop, Some("Agents")),
-        KeyBinding::new("ctrl-shift-2", ToggleNotes, Some("Agents")),
-        KeyBinding::new("ctrl-shift-3", ShowOverview, Some("Agents")),
+        // Ctrl+Alt+digit, not Ctrl+Shift: a shifted digit arrives as its symbol (Ctrl+!) on Linux.
+        KeyBinding::new("ctrl-alt-1", ShowWorkshop, Some("Agents")),
+        KeyBinding::new("ctrl-alt-2", ShowNotes, Some("Agents")),
+        KeyBinding::new("ctrl-alt-3", ShowOverview, Some("Agents")),
         KeyBinding::new("alt-1", Tool(0), Some("Agents")),
         KeyBinding::new("alt-2", Tool(1), Some("Agents")),
         KeyBinding::new("alt-3", Tool(2), Some("Agents")),
@@ -203,8 +206,8 @@ const PALETTE: &[(&str, Make)] = &[
     ("Open a project folder (Ctrl+Shift+N)", || Box::new(OpenFolder)),
     ("Go to an agent (Ctrl+K)", || Box::new(GoToAgent)),
     ("Questions from every agent (Ctrl+I)", || Box::new(Inbox)),
-    ("The overview of every agent (Ctrl+Shift+3)", || Box::new(ShowOverview)),
-    ("The workshop: the agents (Ctrl+Shift+1)", || Box::new(ShowWorkshop)),
+    ("The overview of every agent (Ctrl+Alt+3)", || Box::new(ShowOverview)),
+    ("The workshop: the agents (Ctrl+Alt+1)", || Box::new(ShowWorkshop)),
     ("The right strip's first tool, or hide it (Alt+1)", || Box::new(Tool(0))),
     ("The right strip's second tool (Alt+2)", || Box::new(Tool(1))),
     ("The right strip's third tool (Alt+3)", || Box::new(Tool(2))),
@@ -235,7 +238,8 @@ const PALETTE: &[(&str, Make)] = &[
     ("Away mode: agents decide their own questions until…", || Box::new(ChooseAway)),
     ("Find a file in the project (Ctrl+P)", || Box::new(FindFile)),
     ("Find code by meaning (as loom_find does for agents)…", || Box::new(FindByMeaning)),
-    ("The Notes view, and back (Ctrl+Shift+2 or Ctrl+Shift+M)", || Box::new(ToggleNotes)),
+    ("The Notes view (Ctrl+Alt+2)", || Box::new(ShowNotes)),
+    ("The Notes view, and back (Ctrl+Shift+M)", || Box::new(ToggleNotes)),
     ("Run a command in the tray (Ctrl+J)", || Box::new(jobs::RunCommand)),
     ("Peek at the newest job (Ctrl+Shift+J)", || Box::new(jobs::PeekNewest)),
     ("Clear finished jobs (Ctrl+Shift+X)", || Box::new(jobs::ClearFinished)),
@@ -745,6 +749,8 @@ impl Agents {
         self.overview = None;
         self.ensure_overview(window, cx);
         self.view = View::Overview;
+        // A file left open in the workshop isn't the overview's.
+        self.files.update(cx, |f, _| f.drop_file());
         // The view's keys work at once (what had the keyboard may have gone with the old view).
         self.focus_handle.focus(window, cx);
         cx.notify();
@@ -1398,6 +1404,8 @@ impl Agents {
 
     /// `path` opened to edit, in place of the chat (Close, or picking an agent, leaves it).
     pub fn open_editor(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        // The file read beside the chat gives way to its editor.
+        self.files.update(cx, |f, _| f.drop_file());
         let this = cx.entity().downgrade();
         crate::editor::EditorPage::open(path, window, cx, move |page, window, cx| {
             this.update(cx, |a, cx| {
@@ -1958,9 +1966,9 @@ impl Agents {
                     .flex()
                     .flex_col()
                     .gap(px(4.))
-                    .child(view_button("view-workshop", crate::icons::WORKSHOP, "Workshop", "Ctrl+Shift+1", View::Workshop, || Box::new(ShowWorkshop)))
-                    .child(view_button("view-notes", crate::icons::NOTES, "Notes", "Ctrl+Shift+2", View::Notes, || Box::new(ToggleNotes)))
-                    .child(view_button("view-overview", crate::icons::OVERVIEW, "Overview", "Ctrl+Shift+3", View::Overview, || Box::new(ShowOverview))),
+                    .child(view_button("view-workshop", crate::icons::WORKSHOP, "Workshop", "Ctrl+Alt+1", View::Workshop, || Box::new(ShowWorkshop)))
+                    .child(view_button("view-notes", crate::icons::NOTES, "Notes", "Ctrl+Alt+2", View::Notes, || Box::new(ShowNotes)))
+                    .child(view_button("view-overview", crate::icons::OVERVIEW, "Overview", "Ctrl+Alt+3", View::Overview, || Box::new(ShowOverview))),
             )
             .child(div().flex_1())
             .child(foot("strip-settings", crate::icons::GEAR, "Settings", "Ctrl+,", || Box::new(OpenSettings)))
@@ -2130,11 +2138,13 @@ impl Render for Agents {
             _ => self.files_open,
         };
         let room = f32::from(window.viewport_size().width);
-        let files_width = if self.view == View::Notes { self.notes_width } else { self.files.read(cx).width };
+        // A panel never past half the window (a width saved on a bigger screen).
+        let files_width = if self.view == View::Notes { self.notes_width } else { self.files.read(cx).width }.min((room * 0.5).max(300.));
         // The sidebar gives up width before it goes (the chat keeps 400 px): it hides only when
         // even its narrowest doesn't fit.
         let sidebar_width = self.sidebar_width.min(room - 400. - 96. - if files_shown { files_width } else { 0. });
         let fits_sidebar = sidebar_width >= 220.;
+        let sidebar_drawn = fits_sidebar && !self.zoomed && !self.sidebar_hidden;
         // The middle's width (the window less the strips, the sidebar, the panel and gaps).
         let centre_room = room - 96. - if fits_sidebar && !self.zoomed && !self.sidebar_hidden { sidebar_width + 6. } else { 0. } - if files_shown { files_width + 6. } else { 0. } - 8.;
         let synced = self.feeds.agents.as_ref().is_some_and(Feed::synced);
@@ -2340,6 +2350,7 @@ impl Render for Agents {
                 }
             }))
             .on_action(cx.listener(|a, _: &ShowWorkshop, w, cx| a.show_workshop(w, cx)))
+            .on_action(cx.listener(|a, _: &ShowNotes, w, cx| a.show_notes(w, cx)))
             .on_action(cx.listener(|a, Tool(n): &Tool, w, cx| a.pick_tool(*n, w, cx)))
             .on_action(cx.listener(|a, _: &SwapSides, w, cx| a.swap_sides(w, cx)))
             .on_action(cx.listener(|a, _: &Zoom, _, cx| {
@@ -2472,6 +2483,11 @@ impl Render for Agents {
                                     .shadow_md()
                                     .overflow_hidden()
                                     .map(|d| match (self.view, self.page.clone(), self.split.clone()) {
+                                        // The sidebar hidden (narrow, zoomed): the Notes chats beside the chat.
+                                        (View::Notes, ..) if !sidebar_drawn => match self.notes.clone() {
+                                            Some(notes) => d.flex().child(div().w(px(240.)).flex_shrink_0().h_full().py(px(8.)).border_r_1().border_color(theme.line).overflow_hidden().child(notes.update(cx, |n, cx| n.side(cx)))).child(div().flex_1().min_w_0().h_full().child(notes)),
+                                            None => d,
+                                        },
                                         (View::Notes, ..) => d.children(self.notes.clone()),
                                         // Overview has the workshop's tools: a file opened from them reads here.
                                         (View::Overview, ..) => match self.files.update(cx, |f, cx| f.file_reader(&theme, cx)) {
@@ -2490,7 +2506,9 @@ impl Render for Agents {
                                             };
                                             // A file opened to read: beside the chat, half and half (the
                                             // chat keeps 420 px); in a narrow middle, in its place.
-                                            match self.files.update(cx, |f, cx| f.file_reader(&theme, cx)) {
+                                            // A page (the editor, the review…) is the middle's alone.
+                                            let file = if self.page.is_none() { self.files.update(cx, |f, cx| f.file_reader(&theme, cx)) } else { None };
+                                            match file {
                                                 Some(file) if centre_room >= 800. => d.flex().child(div().flex_1().min_w(px(420.)).h_full().child(main)).child(div().w(px(1.)).h_full().bg(theme.line)).child(div().flex_1().min_w_0().h_full().child(file)),
                                                 Some(file) => d.child(file),
                                                 None => d.child(main),
@@ -2543,7 +2561,7 @@ impl Render for Agents {
                     ).when(files_shown, |d| {
                         let panel = match (self.view, self.notes.clone()) {
                             (View::Notes, Some(notes)) => {
-                                let width = self.notes_width;
+                                let width = files_width;
                                 let body = notes.update(cx, |n, cx| n.panel(cx));
                                 div().w(px(width)).h_full().flex_shrink_0().pl(px(2.)).child(div().size_full().rounded(px(12.)).bg(theme.pane).shadow_md().overflow_hidden().child(body)).into_any_element()
                             }

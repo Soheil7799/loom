@@ -295,6 +295,8 @@ impl Files {
     pub fn set_project(&mut self, project: Option<PathBuf>, cx: &mut Context<Self>) {
         if self.project != project {
             self.project = project.clone();
+            // A file read beside the chat was the old project's.
+            self.shown = None;
             self.open.clear();
             self.tree_sel = None;
             self.status.clear();
@@ -661,10 +663,8 @@ impl Files {
     /// Shows `path` read-only, coloured by its extension: read and coloured off the UI
     /// thread, at most MAX_BYTES and MAX_LINES of it.
     pub fn show(&mut self, path: &Path, fg: [u8; 3], cx: &mut Context<Self>) {
-        self.tab = Tab::Files;
+        // It reads beside the chat: the panel keeps its tool, and the diff open in it.
         self.go_to = None;
-        self.commit = None;
-        self.diff_of = None;
         let path = path.to_owned();
         let work = cx.background_executor().spawn({
             let path = path.clone();
@@ -1022,6 +1022,11 @@ impl Files {
             .into_any_element()
     }
 
+    /// The file read dropped (a view or page taking the middle; no focus to give back).
+    pub fn drop_file(&mut self) {
+        self.shown = None;
+    }
+
     /// The file read closed.
     pub fn close_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.shown = None;
@@ -1337,7 +1342,7 @@ fn counts(added: usize, removed: usize, theme: &Theme) -> impl IntoElement + use
 }
 
 impl Render for Files {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx);
         let fg = theme.fg.to_rgb();
         let fg = [fg.r, fg.g, fg.b].map(|c| (c * 255.0).round() as u8);
@@ -1356,7 +1361,8 @@ impl Render for Files {
             .track_focus(&self.focus)
             // Esc in the panel closes the file read beside the chat (else it goes on).
             .on_action(cx.listener(|f, _: &CloseFile, window, cx| if f.shown.is_some() { f.close_file(window, cx) } else { cx.propagate() }))
-            .w(px(self.width))
+            // Never past half the window (a width saved on a bigger screen).
+            .w(px(self.width.min((f32::from(window.viewport_size().width) * 0.5).max(300.))))
             .h_full()
             .flex_shrink_0()
             .pl(px(2.))
