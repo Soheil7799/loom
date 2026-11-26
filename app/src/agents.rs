@@ -2077,6 +2077,12 @@ impl Render for Agents {
         let theme = Theme::of(cx);
         // A narrow window (half a tiling WM's screen): the chat keeps 400 px, and the files
         // panel, opened on purpose, wins over the sidebar (it comes back as the window widens).
+        // No agent open in the workshop: its empty state is the overview (made once, here).
+        if self.view == View::Workshop && self.shown.is_none() && self.page.is_none() && self.overview.is_none() {
+            let overview = cx.new(Overview::new);
+            cx.subscribe_in(&overview, window, |a, _, Open(id), window, cx| a.focus(*id, window, cx)).detach();
+            self.overview = Some(overview);
+        }
         // The right panel of the shown view: the Notes' tools, or the workshop's files panel.
         let files_shown = !self.zoomed && match self.view {
             View::Notes => self.notes_panel_open && self.notes.is_some(),
@@ -2435,7 +2441,11 @@ impl Render for Agents {
                                             let main = match (page, split) {
                                                 (Some(page), _) => page.into_any_element(),
                                                 (None, Some(split)) => split.into_any_element(),
-                                                (None, None) => div().size_full().children(self.shown.clone()).into_any_element(),
+                                                (None, None) => match (self.shown.clone(), self.overview.clone()) {
+                                                    (Some(chat), _) => chat.into_any_element(),
+                                                    // No agent open: the overview is the workshop's empty state.
+                                                    (None, overview) => div().size_full().children(overview).into_any_element(),
+                                                },
                                             };
                                             // A file opened to read: beside the chat, half and half (the
                                             // chat keeps 420 px); in a narrow middle, in its place.
