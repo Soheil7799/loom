@@ -23,6 +23,8 @@
 //!   `SCROLL frames=… p50=…ms over25=…%` (the perf gate: under 1 % of frames over 25 ms)
 //! - `resize:<width>x<height>`: the window resized (narrow windows' layout)
 //! - `findcode:<words>`: meaning search in the focused agent's project, as the palette's
+//! - `drag:<x1>,<y1>,<x2>,<y2>`: the mouse pressed at one point (window pixels), moved to the
+//!   other in steps, and released there (a card dragged to another lane)
 //! - `drop:<path>,<path>…`: files dropped on the shown chat (as from a file manager)
 //! - `awayfor:<seconds>`: away mode on for that long
 //! - `loomdrestart`: loomd restarted as this window's version (the footer's click, unasked)
@@ -66,6 +68,22 @@ fn run(line: &str, any: AnyWindowHandle, cx: &mut AsyncApp) -> Result<(), String
     match command {
         "quit" => cx.update_window(any, |_, window, _| window.remove_window()).map_err(|e| e.to_string()),
         "snap" => snap(Path::new(argument)),
+        "drag" => {
+            let n: Vec<f32> = argument.split(',').filter_map(|v| v.trim().parse().ok()).collect();
+            let [x1, y1, x2, y2] = n[..] else { return Err("drag:<x1>,<y1>,<x2>,<y2>".into()) };
+            cx.update_window(any, |_, window, cx| {
+                use gpui::{MouseButton, PlatformInput, point, px};
+                let at = |x: f32, y: f32| point(px(x), px(y));
+                window.dispatch_event(PlatformInput::MouseDown(gpui::MouseDownEvent { button: MouseButton::Left, position: at(x1, y1), modifiers: Default::default(), click_count: 1, first_mouse: false }), cx);
+                for step in 1..=10 {
+                    let t = step as f32 / 10.0;
+                    let position = at(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t);
+                    window.dispatch_event(PlatformInput::MouseMove(gpui::MouseMoveEvent { position, pressed_button: Some(MouseButton::Left), modifiers: Default::default() }), cx);
+                }
+                window.dispatch_event(PlatformInput::MouseUp(gpui::MouseUpEvent { button: MouseButton::Left, position: at(x2, y2), modifiers: Default::default(), click_count: 1 }), cx);
+            })
+            .map_err(|e| e.to_string())
+        }
         "resize" => {
             let (w, h) = argument.split_once('x').and_then(|(w, h)| Some((w.parse::<f32>().ok()?, h.parse::<f32>().ok()?))).ok_or("resize:<width>x<height>")?;
             cx.update_window(any, |_, window, _| window.resize(gpui::size(gpui::px(w), gpui::px(h)))).map_err(|e| e.to_string())

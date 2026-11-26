@@ -17,6 +17,20 @@ use serde_json::{Value, json};
 
 actions!(board, [CardLeft, CardRight]);
 
+/// A card being dragged to another lane: its id, and its title (drawn under the pointer).
+#[derive(Clone)]
+struct DraggedCard {
+    id: i64,
+    title: String,
+}
+
+impl Render for DraggedCard {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::of(cx);
+        div().w(px(240.)).p(px(8.)).rounded(px(8.)).bg(theme.pane).border_1().border_color(theme.accent).text_color(theme.fg).opacity(0.9).child(self.title.clone())
+    }
+}
+
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([KeyBinding::new("alt-left", CardLeft, Some("Card")), KeyBinding::new("alt-right", CardRight, Some("Card"))]);
 }
@@ -152,6 +166,15 @@ impl Render for Board {
                         .rounded(px(10.))
                         .bg(theme.sidebar)
                         .overflow_y_scroll()
+                        // A card dragged here moves to this lane (shown while it is over it).
+                        .drag_over::<DraggedCard>(move |style, _, _, _| style.bg(theme.bubble))
+                        .on_drop(cx.listener({
+                            let lane = title.clone();
+                            move |b, card: &DraggedCard, _, cx| {
+                                conn::command("loom window", "board_move", json!({ "project": b.project, "card": card.id, "lane": lane }));
+                                b.read(cx);
+                            }
+                        }))
                         .child(div().text_size(px(12.)).text_color(theme.quiet).child(format!("{title} · {}", cards.len())))
                         .children(cards.into_iter().map(|card| {
                             let id = card["id"].as_i64().unwrap_or_default();
@@ -162,7 +185,9 @@ impl Render for Board {
                                 .id(SharedString::from(format!("card-{id}")))
                                 .role(Role::ListItem)
                                 .aria_label(format!("{card_title}{}", if done { ", done" } else { "" }))
-                                .aria_description("Alt+← or Alt+→ moves it to another lane")
+                                .aria_description("Alt+← or Alt+→ moves it to another lane (or drag it)")
+                                .cursor_grab()
+                                .on_drag(DraggedCard { id, title: card_title.clone() }, |card, _, _, cx| cx.new(|_| card.clone()))
                                 .key_context("Card")
                                 .tab_index(0)
                                 .flex()
