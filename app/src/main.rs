@@ -1,6 +1,7 @@
 //! loom's window in GPUI: a client of loomd, as the GTK window is. For now it lists the agents.
 
 mod agents;
+mod board;
 mod chat;
 mod cheatsheet;
 mod devhooks;
@@ -83,6 +84,7 @@ fn main() {
         picker::bind_keys(cx);
         cheatsheet::bind_keys(cx);
         settings::bind_keys(cx);
+        board::bind_keys(cx);
         cx.bind_keys([KeyBinding::new("ctrl-q", Quit, None)]);
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.on_window_closed(|cx, _| {

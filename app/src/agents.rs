@@ -17,6 +17,7 @@ use loom_ui::text_input::{Submit, TextInput};
 use loom_ui::theme::Theme;
 use serde_json::{Value, json};
 
+use crate::board::{Board, Resume};
 use crate::cheatsheet::Cheatsheet;
 use crate::chat::Chat;
 use crate::picker::{Picked, Picker};
@@ -114,6 +115,8 @@ pub struct Agents {
     edited: usize,
     /// The asks already handled.
     asks_done: std::collections::HashSet<String>,
+    /// A project's page (its board, its past conversations), shown in place of the chat.
+    page: Option<Entity<Board>>,
     /// What floats over the window: the cheatsheet, a picker, the about dialog.
     overlay: Option<gpui::AnyView>,
     /// A notice at the bottom (a refusal from loomd).
@@ -167,6 +170,7 @@ impl Agents {
         files_open: false,
         edited: 0,
         asks_done: std::collections::HashSet::new(),
+        page: None,
         overlay: None,
         toast: None,
         feeds, focused: None, running: Vec::new(), chats: HashMap::new(), shown: None, renaming: None, _follow: follow };
@@ -249,6 +253,7 @@ impl Agents {
         self.shown = Some(chat);
         self.focused = Some(agent);
         self.renaming = None;
+        self.page = None;
         let project = self.agents().into_iter().find(|a| a.id == agent).map(|a| (a.project, a.project_name));
         self.files.update(cx, |f, cx| f.set_agent(Some(agent), cx));
         self.edited = self.agents().into_iter().find(|a| a.id == agent).map_or(0, |a| a.edited);
@@ -408,6 +413,18 @@ impl Agents {
             }
         })
         .detach();
+    }
+
+    /// A project's page (its board, its past conversations) in place of the chat.
+    pub fn open_board(&mut self, project: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.projects().into_iter().find(|p| p.path == project).map_or_else(|| project.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), |p| p.name);
+        let board = cx.new(|cx| Board::new(project, name, cx));
+        cx.subscribe_in(&board, window, |a, _, Resume(session, folder, title), window, cx| {
+            a.run_then_focus("resume", json!({ "session": session, "folder": folder, "title": title }), window, cx);
+        })
+        .detach();
+        self.page = Some(board);
+        cx.notify();
     }
 
     /// The about dialog: which loom this is.
@@ -577,13 +594,36 @@ impl Render for Agents {
                 let mine: Vec<&SideAgent> = agents.iter().filter(|a| a.project == path).collect();
                 let fold = if p.collapsed { "▸" } else { "▾" };
                 let (project, collapsed) = (path.to_string_lossy().into_owned(), p.collapsed);
+                let board_of = path.clone();
                 list = list.child(
-                    heading(format!("project-{project}").into(), format!("{fold} {} · {}", p.name, mine.len()))
-                        .cursor_pointer()
-                        .aria_expanded(!collapsed)
-                        .on_click(move |_, _, _| {
-                            conn::command("loom window", "set_collapsed", json!({ "project": project, "collapsed": !collapsed }));
-                        }),
+                    div()
+                        .flex()
+                        .items_center()
+                        .child(
+                            heading(format!("project-{project}").into(), format!("{fold} {} · {}", p.name, mine.len()))
+                                .flex_1()
+                                .cursor_pointer()
+                                .aria_expanded(!collapsed)
+                                .on_click(move |_, _, _| {
+                                    conn::command("loom window", "set_collapsed", json!({ "project": project, "collapsed": !collapsed }));
+                                }),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("board-{}", board_of.display())))
+                                .role(Role::Button)
+                                .aria_label(format!("{}'s board and past conversations", p.name))
+                                .tab_index(0)
+                                .px(px(8.))
+                                .pt(px(12.))
+                                .text_size(px(11.))
+                                .text_color(theme.quiet)
+                                .cursor_pointer()
+                                .hover(|d| d.text_color(theme.fg))
+                                .focus_visible(|d| d.text_color(theme.fg))
+                                .on_click(cx.listener(move |a, _, window, cx| a.open_board(board_of.clone(), window, cx)))
+                                .child("Board"),
+                        ),
                 );
                 if !p.collapsed {
                     for a in mine {
@@ -655,7 +695,14 @@ impl Render for Agents {
                     .border_color(theme.line)
                     .child(list),
             )
-            .child(div().flex_1().min_w_0().h_full().flex().flex_col().child(div().flex_1().min_h_0().children(self.shown.clone())).child(self.tray.clone()))
+            .child(
+                div().flex_1().min_w_0().h_full().flex().flex_col().child(
+                    div().flex_1().min_h_0().map(|d| match self.page.clone() {
+                        Some(page) => d.child(page),
+                        None => d.children(self.shown.clone()),
+                    }),
+                ).child(self.tray.clone()),
+            )
             .when(self.files_open, |d| d.child(self.files.clone()))
             .children(self.overlay.clone().map(|view| {
                 div().id("overlay").absolute().inset_0().flex().justify_center().pt(px(80.)).bg(gpui::hsla(0., 0., 0., 0.3)).occlude().child(view)

@@ -164,7 +164,7 @@ All land in ticket 22 unless noted; checked by hand, and by `control` for what a
 | File editor | todo | 30 | by hand |
 | Scratch terminal | todo | 29 | by hand |
 | Schedules | todo | 18 | control (`schedule`) |
-| Board and history | todo | 23 | control (`board`, `pick`) |
+| Board and history | done (resume from the page not tried: no past conversation in the test) | 23 | control (`board:`, `key:`): a card moved, the file changed |
 | Notes view: vault, history, Notes chat, Scribe's questions | todo | 24 | control (`noteshistory`, `teach`) |
 | Browser view for agents | todo | 25 | by hand |
 | Diagrams (SVG, Mermaid) | done | 26 | control (`fixture:` with an SVG and a Mermaid block, `key:` for the toggle) |
