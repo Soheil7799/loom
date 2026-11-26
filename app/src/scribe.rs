@@ -26,6 +26,8 @@ pub struct ScribePanel {
     /// The boxes typed in, by what they are for and their item's id ("answer:question:3",
     /// "why:teach:2", "rule:teach:2", "fix:change:5"): Enter sends what is in them.
     boxes: HashMap<String, Entity<TextInput>>,
+    /// Itself, for what its buttons ask of it.
+    this: gpui::WeakEntity<ScribePanel>,
     _follow: Task<()>,
 }
 
@@ -46,7 +48,7 @@ impl ScribePanel {
                 }
             }
         });
-        let mut panel = ScribePanel { scribe, topics: Vec::new(), showing_topics: false, boxes: HashMap::new(), _follow: follow };
+        let mut panel = ScribePanel { scribe, topics: Vec::new(), showing_topics: false, boxes: HashMap::new(), this: cx.entity().downgrade(), _follow: follow };
         panel.read_topics(cx);
         panel
     }
@@ -203,6 +205,12 @@ impl ScribePanel {
                 );
             }
         }
+        body = body.child(div().pt(px(10.)).flex().child(small("full-history", "Full history", theme, {
+            let this = self.this.clone();
+            move |_, cx| {
+                this.update(cx, |_, cx| cx.emit(ShowHistory)).ok();
+            }
+        })));
         if !recent.is_empty() {
             body = body.child(heading("Written"));
             for v in recent.iter().take(RECENT) {
@@ -328,5 +336,160 @@ impl Render for ScribePanel {
                     }))),
             )
             .child(div().id("scribe-body").flex_1().min_h_0().overflow_y_scroll().px(px(12.)).pb(px(12.)).child(body))
+    }
+}
+
+/// The panel asked for the full history page.
+pub struct ShowHistory;
+
+impl EventEmitter<ShowHistory> for ScribePanel {}
+
+/// The history page was left.
+pub struct CloseHistory;
+
+/// Everything Scribe wrote or was told no, newest first, by day (`scribe_history`): searched,
+/// filtered by topic, what wasn't written shown or not; each written change to undo.
+pub struct HistoryPage {
+    changes: Vec<Value>,
+    search: Entity<TextInput>,
+    topic: String,
+    dropped: bool,
+}
+
+impl EventEmitter<CloseHistory> for HistoryPage {}
+
+impl HistoryPage {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> HistoryPage {
+        let search = cx.new(|cx| TextInput::new("Search the history", "Search the notes, reasons and lines", cx));
+        cx.observe(&search, |_, _, cx| cx.notify()).detach();
+        search.read(cx).focus_handle.clone().focus(window, cx);
+        let page = HistoryPage { changes: Vec::new(), search, topic: String::new(), dropped: false };
+        page.read(cx);
+        page
+    }
+
+    fn read(&self, cx: &mut Context<Self>) {
+        let (done, answer) = async_channel::bounded::<Vec<Value>>(1);
+        conn::command_then("loom window", "scribe_history", json!({ "limit": loom_core::hub::PAGE }), move |result| {
+            let _ = done.try_send(result.and_then(|r| r["changes"].as_array().cloned()).unwrap_or_default());
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(changes) = answer.recv().await {
+                this.update(cx, |p, cx| {
+                    p.changes = changes;
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+}
+
+impl Render for HistoryPage {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::of(cx);
+        let search = self.search.read(cx).content.to_lowercase();
+        let mut topics: Vec<String> = self.changes.iter().filter_map(|v| v["topic"].as_str().map(str::to_owned)).collect();
+        topics.sort();
+        topics.dedup();
+        let this = cx.entity().downgrade();
+        let chip = |id: SharedString, label: String, on: bool, pick: Box<dyn Fn(&mut HistoryPage)>| {
+            let this = this.clone();
+            small(id, label, &theme, move |_, cx| {
+                this.update(cx, |p, cx| {
+                    pick(p);
+                    cx.notify();
+                })
+                .ok();
+            })
+            .when(on, |d| d.border_color(theme.accent).text_color(theme.accent))
+        };
+        let mut filters = div().flex().flex_wrap().gap(px(6.)).child(chip("topic-all".into(), "All topics".into(), self.topic.is_empty(), Box::new(|p| p.topic.clear())));
+        for (i, t) in topics.iter().enumerate() {
+            let name = t.clone();
+            filters = filters.child(chip(SharedString::from(format!("topic-{i}")), t.clone(), self.topic == *t, Box::new(move |p| p.topic = name.clone())));
+        }
+        filters = filters.child(chip("show-dropped".into(), if self.dropped { "Not written: shown".into() } else { "Not written: hidden".into() }, self.dropped, Box::new(|p| p.dropped = !p.dropped)));
+        let mut list = div().flex().flex_col();
+        let (mut day, mut shown) = (String::new(), 0);
+        for v in &self.changes {
+            let dropped = v["kind"] == "dropped";
+            if (dropped && !self.dropped) || (!self.topic.is_empty() && v["topic"].as_str() != Some(self.topic.as_str())) {
+                continue;
+            }
+            let Some(p) = loom_core::scribe::proposal_from(v) else { continue };
+            if !search.is_empty() && !format!("{} {} {} {}", p.change.note(), p.reason, p.change.diff(), v["title"].as_str().unwrap_or("")).to_lowercase().contains(&search) {
+                continue;
+            }
+            let at = v["at"].as_u64().unwrap_or(0);
+            if loom_core::hub::day_of(at) != day {
+                day = loom_core::hub::day_of(at);
+                list = list.child(div().pt(px(14.)).pb(px(4.)).text_size(px(12.)).text_color(theme.quiet).child(loom_core::hub::day_heading(at)));
+            }
+            let undone = v["undone"] == true;
+            let id = v["id"].as_str().unwrap_or_default().to_owned();
+            let mut said = vec![p.change.summary()];
+            if dropped {
+                said.push("not written".to_owned());
+            } else if undone {
+                said.push("undone".to_owned());
+            }
+            said.push(loom_core::hub::clock(at));
+            let undo = id.clone();
+            list = list.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .py(px(4.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(div().truncate().when(undone || dropped, |d| d.text_color(theme.quiet)).child(format!("{} · {}", v["topic"].as_str().unwrap_or_default(), p.change.note())))
+                            .child(div().text_size(px(12.)).text_color(theme.quiet).child(said.join(" · ")))
+                            .when(!p.reason.is_empty(), |d| d.child(div().text_size(px(12.)).child(p.reason.clone()))),
+                    )
+                    .when(!dropped && !undone && !id.is_empty(), |d| d.child(small(SharedString::from(format!("{id}-history-undo")), "Undo", &theme, move |_, _| scribe("scribe_undo", json!({ "id": undo }))))),
+            );
+            shown += 1;
+        }
+        if shown == 0 {
+            list = list.child(div().pt(px(12.)).text_color(theme.quiet).child(if self.changes.is_empty() { "Nothing written yet." } else { "No change matches." }));
+        }
+        div()
+            .id("notes-history")
+            .role(Role::Region)
+            .aria_label("Scribe's history")
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .p(px(16.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::BOLD).child("Everything Scribe wrote"))
+                    .child(small("history-refresh", "Refresh", &theme, {
+                        let this = cx.entity().downgrade();
+                        move |_, cx| {
+                            this.update(cx, |p, cx| p.read(cx)).ok();
+                        }
+                    }))
+                    .child(small("history-back", "Back to the chat", &theme, {
+                        let this = cx.entity().downgrade();
+                        move |_, cx| {
+                            this.update(cx, |_, cx| cx.emit(CloseHistory)).ok();
+                        }
+                    })),
+            )
+            .child(self.search.clone())
+            .child(filters)
+            .child(div().id("history-list").flex_1().min_h_0().overflow_y_scroll().child(list))
     }
 }

@@ -36,6 +36,8 @@ pub struct Notes {
     /// Scribe and the topics, on the right while shown.
     scribe: Entity<crate::scribe::ScribePanel>,
     scribe_shown: bool,
+    /// Scribe's full history, shown in place of the chat while open.
+    history: Option<Entity<crate::scribe::HistoryPage>>,
     /// The vault's folders opened in the list, each followed (`vault/<folder>`).
     folders: std::collections::HashMap<String, Feed>,
     /// Wakes the view when a followed feed changes.
@@ -68,7 +70,18 @@ impl Notes {
         });
         let scribe = cx.new(crate::scribe::ScribePanel::new);
         cx.subscribe_in(&scribe, window, |n, _, crate::scribe::ChatAbout(topic): &crate::scribe::ChatAbout, window, cx| n.open_with(json!({ "topic": topic }), window, cx)).detach();
-        let notes = Notes { chats, vault, chat: None, note: None, scribe, scribe_shown: true, folders: std::collections::HashMap::new(), wake, _follow: follow };
+        cx.subscribe_in(&scribe, window, |n, _, _: &crate::scribe::ShowHistory, window, cx| {
+            let page = cx.new(|cx| crate::scribe::HistoryPage::new(window, cx));
+            cx.subscribe(&page, |n, _, _: &crate::scribe::CloseHistory, cx| {
+                n.history = None;
+                cx.notify();
+            })
+            .detach();
+            n.history = Some(page);
+            cx.notify();
+        })
+        .detach();
+        let notes = Notes { chats, vault, chat: None, note: None, scribe, scribe_shown: true, history: None, folders: std::collections::HashMap::new(), wake, _follow: follow };
         // The chat open in loomd (the current one), else a new one.
         let current = notes.past().into_iter().find(|c| c["current"].as_bool().unwrap_or(false)).and_then(|c| c["id"].as_str().map(str::to_owned));
         notes.open(current, window, cx);
@@ -101,6 +114,7 @@ impl Notes {
                     let chat = cx.new(|cx| Chat::follow(agent, window, cx));
                     n.chat = Some((agent, chat));
                     n.note = None;
+                    n.history = None;
                     cx.notify();
                 })
                 .ok();
@@ -179,6 +193,7 @@ impl Notes {
         })
         .detach();
         self.note = Some((shown, view));
+        self.history = None;
         cx.notify();
     }
 }
@@ -245,6 +260,7 @@ impl Render for Notes {
                     })
             }));
         let main = match (&self.note, &self.chat) {
+            _ if self.history.is_some() => self.history.clone().expect("checked").into_any_element(),
             (Some((path, view)), _) => div().size_full().flex().flex_col().child(div().px(px(16.)).pt(px(10.)).font_weight(FontWeight::BOLD).child(path.clone())).child(div().flex_1().min_h_0().child(view.clone())).into_any_element(),
             (None, Some((_, chat))) => chat.clone().into_any_element(),
             (None, None) => div().p(px(16.)).text_color(theme.quiet).child("Opening a Notes chat… (Notes must be on, with a vault: Settings → Add-ons)").into_any_element(),

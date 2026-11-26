@@ -166,7 +166,7 @@ All land in ticket 22 unless noted; checked by hand, and by `control` for what a
 | Scratch terminal | todo | 29 | by hand |
 | Schedules | done (made from a card; run now, pause or resume, remove) | 18 | control (`schedule`) |
 | Board and history | done (cards move by Alt+←/→ or by dragging them to a lane; resume from the page not tried: no past conversation in the test) | 23 | control (`board:`, `key:`): a card moved, the file changed |
-| Notes view: vault, history, Notes chat, Scribe's questions | wip (chats, vault top level, a note read, the Notes chat, Scribe's panel: status, questions, changes to OK, written with Undo; topics with a chat about each. Folders open in the vault list. Teach cards (why not, a rule to keep) and comments on a change written, not tried live (Scribe must run). Not yet: the full history page) | 24 | control (`key:`) |
+| Notes view: vault, history, Notes chat, Scribe's questions | wip (chats, vault top level, a note read, the Notes chat, Scribe's panel: status, questions, changes to OK, written with Undo; topics with a chat about each. Folders open in the vault list. Teach cards (why not, a rule to keep) and comments on a change written, not tried live (Scribe must run). And the full history page (searched, by topic, by day; not written shown or hidden)) | 24 | control (`key:`) |
 | Browser view for agents | done (input forwarding written, not tried on a real page) | 25 | control (`browser:`), a real browser started through loomd |
 | Diagrams (SVG, Mermaid) | done | 26 | control (`fixture:` with an SVG and a Mermaid block, `key:` for the toggle) |
 | Themes: Nocturne, Klein, Kingfisher, Emerald, Peony; dark or light | todo | 09 | by hand |
