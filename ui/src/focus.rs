@@ -2,7 +2,9 @@
 //! the `Window` key context (each window's root names it): a binding with no context would
 //! match at the focused element itself and beat every more specific one (a chat's Tab).
 
-use gpui::{App, KeyBinding, Window, actions};
+use gpui::{App, InteractiveElement, KeyBinding, Styled, Window, actions};
+
+use crate::theme::Theme;
 
 actions!(focus, [Next, Previous]);
 
@@ -41,4 +43,11 @@ fn step_within(inside: &gpui::FocusHandle, forward: bool, window: &mut Window, c
             return;
         }
     }
+}
+
+/// A keyboard-focus ring on `el`: a 2 px border, transparent until focus comes by keys, so
+/// nothing moves when it shows. Take 2 px off the element's padding to keep its size.
+pub fn ring<E: InteractiveElement + Styled>(el: E, theme: &Theme) -> E {
+    let ring = theme.accent.opacity(0.7);
+    el.border_2().border_color(gpui::transparent_black()).focus_visible(move |d| d.border_color(ring))
 }
