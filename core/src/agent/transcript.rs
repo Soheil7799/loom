@@ -331,12 +331,16 @@ impl Transcript {
             Some(&i) => i,
             None => {
                 let parent = update["_meta"]["claudeCode"]["parentToolUseId"].as_str();
-                let i = self.push(json!({ "kind": "tool", "id": id, "title": "", "tool": "", "status": "", "parent": parent }));
+                // When it began (ms), for the run time a window shows once it ends.
+                let i = self.push(json!({ "kind": "tool", "id": id, "title": "", "tool": "", "status": "", "parent": parent, "started": now_ms() }));
                 self.tools.insert(id.to_owned(), i);
                 i
             }
         };
         self.change(i, |entry| {
+            if matches!(update["status"].as_str(), Some("completed" | "failed" | "cancelled")) && entry["ended"].is_null() {
+                entry["ended"] = json!(now_ms());
+            }
             for (field, from) in [("title", "title"), ("tool", "kind"), ("status", "status")] {
                 if let Some(value) = update[from].as_str() {
                     // a title for people: "mcp__loom__loom_note_search" as "loom · note search"
@@ -922,6 +926,11 @@ impl Workflow for RecordedWorkflow {
         self.progress.borrow_mut().state = crate::workflow::State::Stopped;
         self.publish();
     }
+}
+
+/// Now, in milliseconds since 1970.
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
 #[cfg(test)]

@@ -67,6 +67,12 @@ pub struct Tool {
     pub detail: Vec<Detail>,
     /// Its detail shown.
     pub open: bool,
+    /// A command's text (Bash), its exit code once it ended, and how long it ran (ms).
+    pub command: Option<String>,
+    pub exit: Option<i64>,
+    pub ran_ms: Option<u64>,
+    /// The file it worked on (to open it).
+    pub path: Option<String>,
 }
 
 /// What a tool call shows when opened.
@@ -93,9 +99,14 @@ pub struct Source {
     pub streaming: bool,
 }
 
-/// Whether the chat draws `item` (not thinking or turn marks).
+/// Whether the chat draws `item`: not turn marks, and thinking only with "Show thinking" on.
 pub fn drawn(item: &Value) -> bool {
-    !matches!(item["kind"].as_str(), Some("thought" | "turn")) && item["id"].is_string()
+    let shown = match item["kind"].as_str() {
+        Some("turn") => false,
+        Some("thought") => loom_core::settings::get().show_thinking,
+        _ => true,
+    };
+    shown && item["id"].is_string()
 }
 
 /// A drawn item's id, kind and text, borrowed.
@@ -125,6 +136,9 @@ impl Source {
         if self.kind == "question" {
             return question(&self.id, &self.text);
         }
+        if self.kind == "thought" {
+            return thought(&self.id, &self.text, self.streaming, toggled);
+        }
         Message { streaming: self.streaming, ..message(&self.kind, &self.text, fg) }
     }
 }
@@ -149,6 +163,11 @@ pub fn sources_from(items: &[Value], start: usize) -> Vec<(Range<usize>, Source)
         if !drawn(item) {
             continue;
         }
+        // Thinking between calls stays in their group, as a row of its own.
+        if item["kind"] == "thought" && !group.is_empty() {
+            group.push(json!({ "id": item["id"], "thought": item["text"], "status": item["status"] }));
+            continue;
+        }
         if item["kind"] == "tool" {
             if group.is_empty() {
                 group_start = ix;
@@ -156,6 +175,7 @@ pub fn sources_from(items: &[Value], start: usize) -> Vec<(Range<usize>, Source)
             group.push(json!({
                 "id": item["id"], "title": item["title"], "status": item["status"],
                 "content": item["content"], "output": tail_lines(item["output"].as_str().unwrap_or_default(), OUTPUT_LINES),
+                "input": item["input"], "locations": item["locations"], "exit": item["exit"], "started": item["started"], "ended": item["ended"],
             }));
             continue;
         }
@@ -242,6 +262,9 @@ fn group(id: &str, text: &str, toggled: &HashSet<String>) -> Message {
         .iter()
         .map(|c| {
             let id = c["id"].as_str().unwrap_or_default().to_owned();
+            if let Some(text) = c["thought"].as_str() {
+                return thought_row(&id, text, c["status"] == "streaming", toggled);
+            }
             let mut detail = Vec::new();
             for content in c["content"].as_array().into_iter().flatten() {
                 match content["type"].as_str() {
@@ -262,12 +285,48 @@ fn group(id: &str, text: &str, toggled: &HashSet<String>) -> Message {
             }
             let diff_lines: usize = detail.iter().map(|d| if let Detail::Diff { lines, .. } = d { lines.len() } else { 0 }).sum();
             let small_diff = diff_lines > 0 && diff_lines <= SMALL_DIFF;
-            Tool { open: small_diff != toggled.contains(&id), id, title: c["title"].as_str().unwrap_or_default().to_owned(), status: c["status"].as_str().unwrap_or_default().to_owned(), detail }
+            let ran_ms = c["ended"].as_u64().zip(c["started"].as_u64()).map(|(end, start)| end.saturating_sub(start));
+            let path = c["locations"][0]["path"].as_str().or(c["input"]["file_path"].as_str()).or(c["input"]["notebook_path"].as_str()).map(str::to_owned);
+            Tool {
+                open: small_diff != toggled.contains(&id),
+                id,
+                title: c["title"].as_str().unwrap_or_default().to_owned(),
+                status: c["status"].as_str().unwrap_or_default().to_owned(),
+                detail,
+                command: c["input"]["command"].as_str().map(str::to_owned),
+                exit: c["exit"].as_i64(),
+                ran_ms,
+                path,
+            }
         })
         .collect();
     let edits = tools.iter().any(|t| t.detail.iter().any(|d| matches!(d, Detail::Diff { .. })));
-    let quiet = tools.len() >= 3 && !edits && tools.iter().all(|t| t.status == "done");
+    let calls = tools.iter().filter(|t| t.status != "thought").count();
+    let quiet = calls >= 3 && !edits && tools.iter().all(|t| matches!(t.status.as_str(), "done" | "thought"));
     Message { role: Role::Tool, blocks: Vec::new(), folded: quiet != toggled.contains(id), id: id.to_owned(), tools, question: None, streaming: false }
+}
+
+/// Thinking as a call-like row: "Thinking…" open while it streams, "Thought" folded after
+/// (a click opens or closes it, as a call's).
+fn thought(id: &str, text: &str, streaming: bool, toggled: &HashSet<String>) -> Message {
+    let tool = thought_row(id, text, streaming, toggled);
+    Message { role: Role::Tool, blocks: Vec::new(), folded: false, id: format!("thought-{id}"), tools: vec![tool], question: None, streaming }
+}
+
+/// Thinking's row, on its own or among calls.
+fn thought_row(id: &str, text: &str, streaming: bool, toggled: &HashSet<String>) -> Tool {
+    let words = text.split_whitespace().count();
+    Tool {
+        id: id.to_owned(),
+        title: if streaming { "Thinking…".to_owned() } else { format!("Thought · {words} words") },
+        status: "thought".into(),
+        detail: vec![Detail::Text(text.trim().to_owned())],
+        open: streaming != toggled.contains(id),
+        command: None,
+        exit: None,
+        ran_ms: None,
+        path: None,
+    }
 }
 
 /// A tool message's line for row `row`: the group folded, one of its calls, or a plain line.
@@ -284,16 +343,33 @@ pub fn tool_line(m: &Message, row: usize) -> String {
             .join(" ");
     }
     if m.folded {
-        return format!("✓ {} tool calls", m.tools.len());
+        return format!("✓ {} tool calls", m.tools.iter().filter(|t| t.status != "thought").count());
     }
     let tool = &m.tools[row.min(m.tools.len() - 1)];
     let mark = match tool.status.as_str() {
         "done" => "✓",
         "failed" | "cancelled" => "✗",
         "awaiting_user" => "?",
+        "thought" => "·",
         _ => "…",
     };
-    format!("{mark} {}", tool.title)
+    let mut line = format!("{mark} {}", tool.title);
+    // A failed command says how; one that took a while, how long (read-back ones took none).
+    if let Some(code) = tool.exit.filter(|c| *c != 0) {
+        line.push_str(&format!(" · exit {code}"));
+    }
+    if let Some(ms) = tool.ran_ms.filter(|ms| *ms >= 1000) {
+        line.push_str(&format!(" · {}", ran(ms)));
+    }
+    line
+}
+
+/// "4.2 s", "3 min 05 s": how long a call ran.
+pub fn ran(ms: u64) -> String {
+    match ms / 1000 {
+        s if s < 60 => format!("{:.1} s", ms as f64 / 1000.0),
+        s => format!("{} min {:02} s", s / 60, s % 60),
+    }
 }
 
 /// The lines between what the old and new text share at either end, as removed and added
@@ -338,7 +414,9 @@ mod tests {
         assert_eq!(m.role, Role::Tool);
         let Block::Text(lines) = &m.blocks[0] else { panic!("{m:?}") };
         assert_eq!(lines[0].spans[0].text, "Read <a.rs>", "markup escaped, then read back as text");
-        assert!(!drawn(&json!({"id": "e3", "kind": "thought", "text": "hmm"})));
+        // Thinking is drawn with "Show thinking" on (the default), turn marks never.
+        assert!(drawn(&json!({"id": "e3", "kind": "thought", "text": "hmm"})));
+        assert!(!drawn(&json!({"id": "e4", "kind": "turn"})));
     }
 
     fn call(id: &str, status: &str) -> Value {
@@ -360,7 +438,8 @@ mod tests {
         assert_eq!(ranges, [(0..1, "user"), (1..5, "tools"), (5..6, "agent")]);
         let none = HashSet::new();
         let m = sources[1].1.message([255; 3], &none);
-        assert_eq!((m.tools.len(), m.folded), (3, true));
+        // The thought between the calls is a row of the group; the group still folds as three calls.
+        assert_eq!((m.tools.len(), m.folded, tool_line(&m, 0).as_str()), (4, true, "✓ 3 tool calls"));
         let opened = HashSet::from(["group-e2".to_owned()]);
         let m = sources[1].1.message([255; 3], &opened);
         assert!(!m.folded, "a click opens it");

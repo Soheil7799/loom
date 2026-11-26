@@ -97,6 +97,11 @@ pub struct OpenSubagent(pub u32, pub String, pub String);
 
 impl gpui::EventEmitter<OpenSubagent> for Chat {}
 
+/// A file asked to be shown (a call worked on it): its path.
+pub struct OpenFile(pub String);
+
+impl gpui::EventEmitter<OpenFile> for Chat {}
+
 pub struct Chat {
     /// loomd's items, while the chat follows an agent (none for a fixture).
     feed: Option<Feed>,
@@ -534,6 +539,7 @@ impl Chat {
                 self.redraw_question(&entry, cx);
             }
             Act::Send { entry, skip } => self.send_form(&entry, skip),
+            Act::OpenFile(path) => cx.emit(OpenFile(path)),
         }
     }
 

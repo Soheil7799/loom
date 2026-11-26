@@ -818,6 +818,16 @@ impl Agents {
             return chat.clone();
         }
         let chat = cx.new(|cx| Chat::follow(agent, window, cx));
+        // A file a call worked on: shown in the files panel.
+        cx.subscribe(&chat, |a, _, crate::chat::OpenFile(path): &crate::chat::OpenFile, cx| {
+            let fg = Theme::of(cx).fg.to_rgb();
+            let fg = [fg.r, fg.g, fg.b].map(|c| (c * 255.0).round() as u8);
+            let path = PathBuf::from(path);
+            a.files.update(cx, |f, cx| f.show(&path, fg, cx));
+            a.files_open = true;
+            cx.notify();
+        })
+        .detach();
         // A subagent's conversation, opened from the crew strip: shown in place of the chat.
         cx.subscribe(&chat, |a, _, crate::chat::OpenSubagent(agent, id, _name): &crate::chat::OpenSubagent, cx| {
             let reading = cx.new(|cx| Chat::reading(&format!("subagent/{agent}/{id}"), cx));

@@ -435,6 +435,8 @@ pub enum Act {
     Pick { entry: String, field: usize, option: usize },
     /// Send form question `entry` as filled in, or skip it.
     Send { entry: String, skip: bool },
+    /// Show file `path` (a call worked on it) in the files panel.
+    OpenFile(String),
 }
 
 /// How a row reaches the chat.
@@ -532,14 +534,52 @@ fn tool_row(m: &Message, part: &Part, segs: &mut Segs, act: &Do) -> AnyElement {
         .cursor_pointer()
         .on_click(move |_, window, cx| on_click(Act::Toggle(click_id.clone()), window, cx))
         .child(line);
-    let tool = if m.folded { None } else { m.tools.get(part.block).filter(|t| t.open) };
-    div().flex().flex_col().child(button).children(tool.map(detail_view)).into_any_element()
+    let call = if m.folded { None } else { m.tools.get(part.block) };
+    // The file a call worked on: opened in the files panel.
+    let open_file = call.and_then(|t| t.path.clone()).map(|path| {
+        let (on_open, name) = (act.clone(), path.rsplit('/').next().unwrap_or(&path).to_owned());
+        div()
+            .id(SharedString::from(format!("open-{id}")))
+            .role(A11yRole::Button)
+            .aria_label(format!("Open {name}"))
+            .tab_index(0)
+            .flex_shrink_0()
+            .px(px(6.0))
+            .rounded(px(4.0))
+            .text_size(px(font_px() * 0.8))
+            .text_color(quiet())
+            .cursor_pointer()
+            .hover(|s| s.text_color(fg(1.0)).bg(fg(0.06)))
+            .focus_visible(|s| s.text_color(fg(1.0)))
+            .on_click(move |_, window, cx| on_open(Act::OpenFile(path.clone()), window, cx))
+            .child("Open ↗")
+    });
+    let tool = call.filter(|t| t.open);
+    div()
+        .flex()
+        .flex_col()
+        .child(div().flex().items_center().gap(px(4.0)).child(button.flex_1().min_w_0()).children(open_file))
+        .children(tool.map(detail_view))
+        .into_any_element()
 }
 
 /// An open call's detail: its diffs (removed and added lines) and what it printed or said.
 fn detail_view(tool: &Tool) -> AnyElement {
     let mono = |text: String, color: Hsla| div().font_family(MONO).text_size(px(font_px() * 0.85)).text_color(color).child(text);
     let mut out = div().flex().flex_col().gap(px(4.0)).ml(px(18.0)).mb(px(6.0)).px(px(10.0)).py(px(6.0)).rounded(px(6.0)).bg(fg(CODE_BG_ALPHA));
+    // A command: what ran, and how it ended.
+    if let Some(command) = &tool.command {
+        let mut end = Vec::new();
+        if let Some(code) = tool.exit {
+            end.push(format!("exit {code}"));
+        }
+        if let Some(ms) = tool.ran_ms.filter(|ms| *ms >= 1000) {
+            end.push(super::model::ran(ms));
+        }
+        out = out.child(mono(format!("$ {command}"), fg(1.0))).when(!end.is_empty(), |d| {
+            d.child(mono(end.join(" · "), if tool.exit.is_some_and(|c| c != 0) { theme().err } else { quiet() }))
+        });
+    }
     for d in &tool.detail {
         out = out.child(match d {
             Detail::Diff { path, lines } => div()
