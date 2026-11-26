@@ -90,7 +90,8 @@ pub fn small(id: impl Into<ElementId>, label: impl Into<SharedString>, theme: &T
         .border_1()
         .border_color(theme.line)
         .cursor_pointer()
-        .hover(|d| d.bg(theme.pane))
+        // A step lighter than whatever it sits on (most often the pane colour itself).
+        .hover(|d| d.bg(theme.fg.opacity(0.06)))
         .focus_visible(|d| d.border_color(theme.accent.opacity(0.7)))
         .child(label)
 }
