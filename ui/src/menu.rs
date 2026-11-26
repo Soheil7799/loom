@@ -65,12 +65,15 @@ pub fn on<T: 'static>(this: &gpui::WeakEntity<T>, f: impl Fn(&mut T, &mut Window
     }
 }
 
-/// One command: its label, its key (shown on the right), whether it can run now, whether it
-/// destroys something (drawn in the error colour), and whether a line goes above it.
+/// One command: its label, its key (shown on the right), a line saying more under it, whether
+/// it is a choice and the one made, whether it can run now, whether it destroys something
+/// (drawn in the error colour), and whether a line goes above it.
 struct Item {
     label: SharedString,
     command: Command,
     hint: Option<SharedString>,
+    detail: Option<SharedString>,
+    chosen: Option<bool>,
     enabled: bool,
     danger: bool,
     after_line: bool,
@@ -82,6 +85,8 @@ pub struct Menu {
     /// The next item starts a new section (a line above it).
     section: bool,
     selected: usize,
+    min_width: gpui::Pixels,
+    scroll: gpui::ScrollHandle,
     focus_handle: FocusHandle,
 }
 
@@ -101,13 +106,13 @@ impl Menu {
         // Opened from a press on something focusable (a chip): that press focuses it after
         // this; the menu takes the keys back once the press is handled.
         cx.defer_in(window, |m: &mut Menu, window, cx| m.focus_handle.focus(window, cx));
-        Menu { label: label.into(), items: Vec::new(), section: false, selected: 0, focus_handle }
+        Menu { label: label.into(), items: Vec::new(), section: false, selected: 0, min_width: px(220.), scroll: gpui::ScrollHandle::new(), focus_handle }
     }
 
     /// Adds a command reading `label`.
     pub fn item(mut self, label: impl Into<SharedString>, run: impl Fn(&mut Window, &mut App) + 'static) -> Menu {
         let after_line = std::mem::take(&mut self.section) && !self.items.is_empty();
-        self.items.push(Item { label: label.into(), command: Rc::new(run), hint: None, enabled: true, danger: false, after_line });
+        self.items.push(Item { label: label.into(), command: Rc::new(run), hint: None, detail: None, chosen: None, enabled: true, danger: false, after_line });
         self
     }
 
@@ -116,6 +121,33 @@ impl Menu {
         if let Some(item) = self.items.last_mut() {
             item.hint = Some(key.into());
         }
+        self
+    }
+
+    /// A line under the last item, saying what it does.
+    pub fn detail(mut self, text: impl Into<SharedString>) -> Menu {
+        if let Some(item) = self.items.last_mut() {
+            item.detail = Some(text.into());
+        }
+        self
+    }
+
+    /// The last item is one of a choice (a dropdown's), and whether it is the one made: that
+    /// one is marked, and the menu opens on it.
+    pub fn chosen(mut self, chosen: bool) -> Menu {
+        if let Some(item) = self.items.last_mut() {
+            item.chosen = Some(chosen);
+        }
+        if chosen {
+            self.selected = self.items.len() - 1;
+            self.scroll.scroll_to_item(self.selected);
+        }
+        self
+    }
+
+    /// At least `width` wide (a dropdown's menu as wide as the dropdown).
+    pub fn min_width(mut self, width: gpui::Pixels) -> Menu {
+        self.min_width = width;
         self
     }
 
@@ -143,6 +175,7 @@ impl Menu {
 
     fn select(&mut self, at: usize, cx: &mut Context<Self>) {
         self.selected = at.min(self.items.len().saturating_sub(1));
+        self.scroll.scroll_to_item(self.selected);
         cx.notify();
     }
 
@@ -201,7 +234,11 @@ impl Render for Menu {
             .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)))
             .flex()
             .flex_col()
-            .min_w(px(220.))
+            .min_w(self.min_width)
+            // A long one (fonts) scrolls, the selected item kept in view.
+            .max_h(px(360.))
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .p(px(4.))
             .rounded(px(8.))
             .border_1()
@@ -212,8 +249,10 @@ impl Render for Menu {
             .children(self.items.iter().enumerate().map(|(i, item)| {
                 let row = div()
                     .id(i)
-                    .role(Role::MenuItem)
+                    .role(if item.chosen.is_some() { Role::MenuItemRadio } else { Role::MenuItem })
                     .aria_label(item.label.clone())
+                    .when_some(item.chosen, |d, chosen| d.aria_toggled(if chosen { gpui::Toggled::True } else { gpui::Toggled::False }))
+                    .when_some(item.detail.clone(), |d, text| d.aria_description(text))
                     .when_some(item.hint.clone(), |d, k| d.aria_keyshortcuts(k))
                     .aria_selected(i == self.selected)
                     .aria_position_in_set(i + 1)
@@ -225,7 +264,14 @@ impl Render for Menu {
                     .py(px(8.))
                     .rounded(px(4.))
                     .when(item.danger, |d| d.text_color(theme.err))
-                    .child(div().flex_1().child(item.label.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .child(div().when(item.chosen == Some(true), |d| d.text_color(theme.accent).font_weight(gpui::FontWeight::MEDIUM)).child(item.label.clone()))
+                            .children(item.detail.clone().map(|text| div().text_size(px(12.)).text_color(theme.quiet).child(text))),
+                    )
                     .children(item.hint.clone().map(|k| div().text_size(px(12.)).text_color(theme.quiet).child(k)));
                 let row = if item.enabled {
                     row.cursor_pointer()
