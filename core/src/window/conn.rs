@@ -161,3 +161,66 @@ fn spawn_loomd(program: &Path, log: &Path) -> Result<(), String> {
     std::thread::spawn(move || child.wait());
     Ok(())
 }
+
+/// loomd process `pid` (one older than `loomd_stop`) told to stop, as SIGTERM does: only if
+/// it is a loomd (the socket's other end could be loom's own window, which isn't stopped so).
+pub fn stop_old_loomd(pid: u32) -> Result<(), String> {
+    let exe = std::fs::read_link(format!("/proc/{pid}/exe")).map_err(|e| format!("loomd's process: {e}"))?;
+    if !exe.file_name().is_some_and(|n| n.to_string_lossy().starts_with("loomd")) {
+        return Err(format!("{} answers there, not loomd: close it first", exe.display()));
+    }
+    // SAFETY: a signal to a process of this user's, checked above to be loomd.
+    if unsafe { libc::kill(pid as i32, libc::SIGTERM) } != 0 {
+        return Err(format!("loomd ({pid}) couldn't be stopped: {}", std::io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
+/// A newer loom installed over the one running (the program's file replaced since it started:
+/// the kernel shows its path "(deleted)").
+pub fn update_installed() -> bool {
+    std::fs::read_link("/proc/self/exe").is_ok_and(|p| p.to_string_lossy().ends_with(" (deleted)"))
+}
+
+/// loomd's `hello` against this window (version `mine`): None if they match; else how many of
+/// the commands this window uses loomd lacks (0: only the version differs).
+pub fn loomd_differs(hello: &Value, mine: &str) -> Option<usize> {
+    let has: Vec<&str> = hello["capabilities"]["commands"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let missing = crate::api::spec::COMMANDS.iter().filter(|c| !has.contains(&c.name)).count();
+    (hello["server"]["version"].as_str() != Some(mine) || missing > 0).then_some(missing)
+}
+
+/// loomd at `socket` (already asked to stop with `loomd_stop` when `asked`; else, one older
+/// than that command, sent SIGTERM) waited out, then started again as this window's version.
+/// Blocks: call off the UI thread.
+pub fn restart_loomd(socket: &Path, app_id: &str, asked: bool) -> Result<(), String> {
+    if !asked
+        && let Some(pid) = crate::api::socket::server_pid(socket)
+    {
+        stop_old_loomd(pid)?;
+    }
+    // The old one gone first (it saves the workspace as it goes).
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while crate::api::socket::running(socket).is_some() {
+        if Instant::now() > deadline {
+            return Err("the old loomd didn't stop".to_owned());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    start_loomd(socket, app_id)
+}
+
+#[cfg(test)]
+mod loomd_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn an_older_or_newer_loomd_is_told_apart() {
+        let all: Vec<&str> = crate::api::spec::COMMANDS.iter().map(|c| c.name).collect();
+        let hello = |version: &str, commands: &[&str]| json!({ "server": { "version": version }, "capabilities": { "commands": commands } });
+        assert_eq!(loomd_differs(&hello("0.5.0", &all), "0.5.0"), None);
+        assert_eq!(loomd_differs(&hello("0.4.0", &all), "0.5.0"), Some(0), "another version");
+        assert_eq!(loomd_differs(&hello("0.5.0", &all[1..]), "0.5.0"), Some(1), "the same version, a command short");
+    }
+}

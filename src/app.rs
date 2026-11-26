@@ -219,7 +219,7 @@ fn stop_loomd_now(socket: &Path) -> Result<(), String> {
         return connection.command(&loom_core::rt::uuid(), "loomd_stop", json!({})).map(|_| ()).map_err(|e| e.message);
     }
     let pid = loom_core::api::socket::server_pid(socket).ok_or("loomd's process not found")?;
-    stop_old_loomd(pid)
+    crate::conn::stop_old_loomd(pid)
 }
 
 /// An option's button in the inbox: a long one ("Yes, and don't ask again for …") cut, whole
@@ -227,34 +227,6 @@ fn stop_loomd_now(socket: &Path) -> Result<(), String> {
 fn inbox_option(name: &str) -> gtk::Button {
     let label = gtk::Label::builder().label(name).ellipsize(pango::EllipsizeMode::End).max_width_chars(28).build();
     gtk::Button::builder().child(&label).tooltip_text(name).build()
-}
-
-/// loomd process `pid` (one older than `loomd_stop`) told to stop, as SIGTERM does: only if
-/// it is a loomd (the socket's other end could be loom's own window, which isn't stopped so).
-fn stop_old_loomd(pid: u32) -> Result<(), String> {
-    let exe = std::fs::read_link(format!("/proc/{pid}/exe")).map_err(|e| format!("loomd's process: {e}"))?;
-    if !exe.file_name().is_some_and(|n| n.to_string_lossy().starts_with("loomd")) {
-        return Err(format!("{} answers there, not loomd: close it first", exe.display()));
-    }
-    // SAFETY: a signal to a process of this user's, checked above to be loomd.
-    if unsafe { libc::kill(pid as i32, libc::SIGTERM) } != 0 {
-        return Err(format!("loomd ({pid}) couldn't be stopped: {}", std::io::Error::last_os_error()));
-    }
-    Ok(())
-}
-
-/// loomd's `hello` against this window (version `mine`): None if they match; else how many of
-/// the commands this window uses loomd lacks (0: only the version differs).
-/// A newer loom installed over the one running (the program's file replaced since it started:
-/// the kernel shows its path "(deleted)").
-fn update_installed() -> bool {
-    std::fs::read_link("/proc/self/exe").is_ok_and(|p| p.to_string_lossy().ends_with(" (deleted)"))
-}
-
-fn loomd_differs(hello: &Value, mine: &str) -> Option<usize> {
-    let has: Vec<&str> = hello["capabilities"]["commands"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-    let missing = loom_core::api::spec::COMMANDS.iter().filter(|c| !has.contains(&c.name)).count();
-    (hello["server"]["version"].as_str() != Some(mine) || missing > 0).then_some(missing)
 }
 
 impl App {
@@ -2287,11 +2259,11 @@ impl App {
             };
         }
         let version = hello["server"]["version"].as_str().unwrap_or("?");
-        if let Some(missing) = loomd_differs(&hello, mine) {
+        if let Some(missing) = crate::conn::loomd_differs(&hello, mine) {
             let lacks = if missing > 0 { format!(", and lacks {missing} of the commands this window uses") } else { String::new() };
             return ("blocked", format!("loomd {version}"), format!("loomd is {version}, this window {mine}{lacks}. Click to restart it as this window's version."));
         }
-        if update_installed() {
+        if crate::conn::update_installed() {
             return ("blocked", "loom updated".to_owned(), "A newer loom is installed than the one running. Click to restart into it: now, or once no agent works.".to_owned());
         }
         let closing = if settings::get().keep_working {
@@ -2324,7 +2296,7 @@ impl App {
     /// The sign clicked: an older or newer loomd restarted as this window's version (after
     /// asking: its working agents stop), a refusing one explained, a gone one started again.
     fn loomd_clicked(self: &Rc<Self>) {
-        if update_installed() {
+        if crate::conn::update_installed() {
             return self.ask_relaunch();
         }
         let (class, _, tip) = self.loomd_state();
@@ -2424,22 +2396,7 @@ impl App {
         let (socket, app_id) = (loom_core::api::socket::socket_path(&self.app_id), self.app_id.clone());
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            let started = gio::spawn_blocking(move || {
-                if !asks
-                    && let Some(pid) = loom_core::api::socket::server_pid(&socket)
-                {
-                    stop_old_loomd(pid)?;
-                }
-                // The old one gone first (it saves the workspace as it goes).
-                let deadline = std::time::Instant::now() + Duration::from_secs(20);
-                while loom_core::api::socket::running(&socket).is_some() {
-                    if std::time::Instant::now() > deadline {
-                        return Err("the old loomd didn't stop".to_owned());
-                    }
-                    std::thread::sleep(Duration::from_millis(200));
-                }
-                crate::conn::start_loomd(&socket, &app_id)
-            })
+            let started = gio::spawn_blocking(move || crate::conn::restart_loomd(&socket, &app_id, asks))
             .await
             .unwrap_or_else(|_| Err("restarting loomd failed".to_owned()));
             let Some(app) = weak.upgrade() else { return };
@@ -5157,16 +5114,3 @@ fn window_state(app_id: &str) -> Value {
     std::fs::read_to_string(window_state_path(app_id)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null)
 }
 
-#[cfg(test)]
-mod loomd_tests {
-    use super::*;
-
-    #[test]
-    fn an_older_or_newer_loomd_is_told_apart() {
-        let all: Vec<&str> = loom_core::api::spec::COMMANDS.iter().map(|c| c.name).collect();
-        let hello = |version: &str, commands: &[&str]| json!({ "server": { "version": version }, "capabilities": { "commands": commands } });
-        assert_eq!(loomd_differs(&hello("0.5.0", &all), "0.5.0"), None);
-        assert_eq!(loomd_differs(&hello("0.4.0", &all), "0.5.0"), Some(0), "another version");
-        assert_eq!(loomd_differs(&hello("0.5.0", &all[1..]), "0.5.0"), Some(1), "the same version, a command short");
-    }
-}

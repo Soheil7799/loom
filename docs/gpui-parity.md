@@ -148,7 +148,7 @@ All land in ticket 22 unless noted; checked by hand, and by `control` for what a
 
 | Feature | Status | Ticket | Check |
 |---|---|---|---|
-| A client of loomd; starts it when needed; reconnects | todo | 07 | test |
+| A client of loomd; starts it when needed; reconnects | done (the footer shows its state; a click restarts an older or newer one, or starts a gone one) | 07 | test |
 | Agents with a status (working, needs you, done, idle); suspended agents wake on open | wip (dots live; waking on open is loomd's) | 17 | by hand |
 | Sidebar of projects with a Running list; drag to reorder; the cup keeps one awake | wip (Running list, projects fold, ☕ shown, keyboard reorder; drag and the cup's menu: 18) | 17 | control (`key:`), by hand |
 | Overview of every agent, with scheduled prompts | wip (cards sorted by what needs you, questions answerable on them; schedules not yet) | 18 | control (`overview`) |

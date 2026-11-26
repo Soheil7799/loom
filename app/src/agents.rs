@@ -72,6 +72,24 @@ pub struct TextScale(pub f32);
 
 impl gpui::Global for TextScale {}
 
+/// loomd and this window stopped, and the newly installed window started (it starts its
+/// loomd): a moment after this one is gone, as there is one window per app id.
+fn relaunch(cx: &mut App) {
+    let Some(program) = loom_core::paths::loom_program() else { return };
+    let spawned = std::process::Command::new("sh")
+        .args(["-c", "sleep 3; exec \"$0\""])
+        .arg(&program)
+        .env("LOOM_APP_ID", Agents::app_id())
+        .stdin(std::process::Stdio::null())
+        .spawn();
+    if let Err(err) = spawned {
+        conn::tell(&format!("loom couldn't restart: {err}"));
+        return;
+    }
+    conn::command("loom window", "loomd_stop", json!({}));
+    cx.quit();
+}
+
 /// Ctrl+= / Ctrl+- / Ctrl+0: the text zoom one step up, down (70 % to 160 %), or back.
 fn zoom_text(step: f64, current: f64) {
     let scale = if step == 0.0 { 1.0 } else { ((current + step) * 10.0).round().clamp(7.0, 16.0) / 10.0 };
@@ -207,6 +225,10 @@ pub struct Agents {
     edited: usize,
     /// The page shown is the Notes view.
     notes_shown: bool,
+    /// The footer's sign of loomd (its state, words, tip), checked every second; and whether
+    /// a restart is under way (it says so until that is over).
+    loomd_sign: (&'static str, String, String),
+    restarting: bool,
     /// Ctrl+B z: the sidebar and the files panel hidden; Ctrl+B b: the sidebar alone.
     zoomed: bool,
     sidebar_hidden: bool,
@@ -276,11 +298,29 @@ impl Agents {
         notes_shown: false,
         zoomed: false,
         sidebar_hidden: false,
+        loomd_sign: ("suspended", "loomd…".to_owned(), "Connecting to loomd…".to_owned()),
+        restarting: false,
         page: None,
         overlay: None,
         toast: None,
         feeds, focused: None, running: Vec::new(), chats: HashMap::new(), shown: None, renaming: None, _follow: follow };
         agents.update(cx);
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+                let alive = this.update(cx, |a, cx| {
+                    let sign = a.loomd_state();
+                    if !a.restarting && sign != a.loomd_sign {
+                        a.loomd_sign = sign;
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         agents
     }
 
@@ -610,6 +650,102 @@ impl Agents {
             cx.set_global(TextScale(scale));
             cx.refresh_windows();
         }
+    }
+
+    /// What loomd is to this window: connected as the same version, older or newer (its
+    /// version, or commands this window uses that it lacks), refusing it, or not reachable.
+    fn loomd_state(&self) -> (&'static str, String, String) {
+        let mine = env!("CARGO_PKG_VERSION");
+        let Some(remote) = conn::loomd() else { return ("suspended", "loomd…".to_owned(), "Connecting to loomd…".to_owned()) };
+        let hello = remote.hello();
+        if hello.is_null() {
+            return match remote.refused() {
+                Some(why) => ("failed", "loomd: refused".to_owned(), format!("loomd refused this window ({why}). Stop it and open loom again: this window starts its own version.")),
+                None => ("suspended", "loomd…".to_owned(), "loomd isn't reachable now; the window tries again every second. Click to start it if it stopped. Your agents run in loomd.".to_owned()),
+            };
+        }
+        let version = hello["server"]["version"].as_str().unwrap_or("?");
+        if let Some(missing) = conn::loomd_differs(&hello, mine) {
+            let lacks = if missing > 0 { format!(", and lacks {missing} of the commands this window uses") } else { String::new() };
+            return ("blocked", format!("loomd {version}"), format!("loomd is {version}, this window {mine}{lacks}. Click to restart it as this window's version."));
+        }
+        if conn::update_installed() {
+            return ("blocked", "loom updated".to_owned(), "A newer loom is installed than the one running. Click to restart into it.".to_owned());
+        }
+        let closing = if self.settings()["keep_working"].as_bool().unwrap_or(false) {
+            "Closing this window leaves them working."
+        } else if !conn::started_loomd() {
+            "It ran before this window (a service, or another window): closing this one leaves it running."
+        } else {
+            "Closing this window stops it (Settings → General: keep agents working)."
+        };
+        ("done", "loomd".to_owned(), format!("loomd {version} runs your agents, jobs and bridges. {closing}"))
+    }
+
+    fn app_id() -> String {
+        std::env::var("LOOM_APP_ID").unwrap_or_else(|_| crate::APP_ID.to_owned())
+    }
+
+    /// The footer clicked: an older or newer loomd restarted as this window's version (after
+    /// asking: its working agents stop), a newer loom installed restarted into, a refusing one
+    /// explained, a gone one started again.
+    fn loomd_clicked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.restarting {
+            return;
+        }
+        let (state, _, tip) = self.loomd_state();
+        let socket = loom_core::api::socket::socket_path(&Self::app_id());
+        let busy: Vec<String> = self.agents().iter().filter(|a| a.status == Status::Working).map(|a| a.title.clone()).collect();
+        let stops = if busy.is_empty() { String::new() } else { format!(" Working now, they stop (their conversations are kept and go on): {}.", busy.join(", ")) };
+        let this = cx.entity().downgrade();
+        let dialog = match state {
+            // Not reachable: none answers, so one is started (nothing runs to stop).
+            "suspended" if loom_core::api::socket::running(&socket).is_none() => return self.restart_loomd(cx),
+            "blocked" if conn::update_installed() => cx.new(|cx| {
+                // shortcut: restarts now only; the GTK window also offers "when quiet" (once no agent works).
+                loom_ui::dialog::Dialog::new("Restart into the new loom?", format!("Restarting stops loomd and this window and starts the new ones; conversations are kept.{stops}"), cx)
+                    .button("Later", |_, _| {}, cx)
+                    .button("Restart now", move |_, cx| relaunch(cx), cx)
+            }),
+            "blocked" => cx.new(|cx| {
+                loom_ui::dialog::Dialog::new("Restart loomd?", format!("{tip}{stops}"), cx).button("Cancel", |_, _| {}, cx).button("Restart", move |_, cx| {
+                    this.update(cx, |a, cx| a.restart_loomd(cx)).ok();
+                }, cx)
+            }),
+            "failed" => cx.new(|cx| loom_ui::dialog::Dialog::new("loomd refuses this window", tip, cx).button("Close", |_, _| {}, cx)),
+            _ => return,
+        };
+        dialog.update(cx, |d, cx| d.focus_first(window, cx));
+        self.show_overlay(dialog, window, cx);
+    }
+
+    /// loomd stopped, then started again as this window's version; the connection follows.
+    pub fn restart_loomd(&mut self, cx: &mut Context<Self>) {
+        self.restarting = true;
+        self.loomd_sign = ("suspended", "loomd…".to_owned(), "loomd is starting as this window's version.".to_owned());
+        cx.notify();
+        // Asked to stop; one older than loomd_stop is sent SIGTERM (as `systemctl stop` would).
+        let hello = conn::loomd().map(|r| r.hello()).unwrap_or_default();
+        let asked = hello["capabilities"]["commands"].as_array().is_some_and(|c| c.iter().any(|c| c == "loomd_stop"));
+        if asked {
+            conn::command("loom window", "loomd_stop", json!({}));
+        }
+        let app_id = Self::app_id();
+        let socket = loom_core::api::socket::socket_path(&app_id);
+        let work = cx.background_executor().spawn(async move { conn::restart_loomd(&socket, &app_id, asked) });
+        cx.spawn(async move |this, cx| {
+            let started = work.await;
+            this.update(cx, |a, cx| {
+                a.restarting = false;
+                a.loomd_sign = match started {
+                    Ok(()) => a.loomd_state(),
+                    Err(err) => ("failed", "loomd: failed".to_owned(), err),
+                };
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Unix seconds now.
@@ -965,6 +1101,34 @@ impl Render for Agents {
                 }
             }
         }
+        // The footer: loomd's state (a dot, a word; the whole story in its tooltip and label).
+        let (state, words, tip) = self.loomd_sign.clone();
+        let footer = div()
+            .id("loomd")
+            .role(Role::Button)
+            .aria_label(if tip.is_empty() { words.clone() } else { tip.clone() })
+            .tab_index(0)
+            .tooltip(loom_ui::tooltip::text(tip))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .px(px(16.))
+            .py(px(8.))
+            .border_t_1()
+            .border_color(theme.line)
+            .text_size(px(12.))
+            .text_color(theme.quiet)
+            .cursor_pointer()
+            .hover(|d| d.text_color(theme.fg))
+            .focus_visible(|d| d.text_color(theme.fg))
+            .on_click(cx.listener(|a, _, window, cx| a.loomd_clicked(window, cx)))
+            .child(div().size(px(8.)).rounded_full().bg(match state {
+                "done" => theme.ok,
+                "failed" => theme.err,
+                "blocked" => theme.wait,
+                _ => theme.quiet,
+            }))
+            .child(words);
         // Away mode on: said at the top of the sidebar, a click ends it.
         let away_until = self.settings()["away_until"].as_u64().unwrap_or(0);
         let away_banner = (away_until > Self::now()).then(|| {
@@ -1067,17 +1231,16 @@ impl Render for Agents {
             .text_size(px(14.))
             .when(!self.zoomed && !self.sidebar_hidden, |d| d.child(
                 div()
-                    .id("sidebar")
                     .w(px(300.))
                     .flex_shrink_0()
                     .h_full()
-                    .p(px(8.))
-                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
                     .bg(theme.sidebar)
                     .border_r_1()
                     .border_color(theme.line)
-                    .children(away_banner)
-                    .child(list),
+                    .child(div().id("sidebar").flex_1().min_h_0().p(px(8.)).overflow_y_scroll().children(away_banner).child(list))
+                    .child(footer),
             ))
             .child(
                 div().flex_1().min_w_0().h_full().flex().flex_col().child(
