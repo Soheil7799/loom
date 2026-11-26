@@ -2,8 +2,11 @@
 //! kept by Ghostty's libghostty-vt and drawn as a grid of cells. Every libghostty call sits in
 //! `Screen` (the one place to change if the engine ever is alacritty_terminal instead).
 //!
-//! shortcut: no mouse selection or copy yet, and a wide character takes one cell's width
-//! when drawn (CJK reads cramped); add both from libghostty's selection API and cell widths.
+//! Dragging selects cells; Ctrl+Shift+C copies them (the whole screen when none are).
+//!
+//! shortcut: the selection is in the view's cells, so output that scrolls the screen leaves
+//! it over other text, and a wide character takes one cell's width when drawn (CJK reads
+//! cramped); move both to libghostty's selection API and cell widths when either bites.
 
 use std::io::{Read, Write};
 use std::path::Path;
@@ -17,12 +20,12 @@ use loom_ui::fonts::MONO;
 use loom_ui::theme::Theme;
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 
-actions!(terminal, [Paste, CopyAll]);
+actions!(terminal, [Paste, Copy]);
 
 /// The terminal's keys: paste, and the window's keys it must not take (they go to the shell).
 pub fn bind_keys(cx: &mut App) {
     let c = Some("Terminal");
-    cx.bind_keys([KeyBinding::new("ctrl-shift-v", Paste, c), KeyBinding::new("ctrl-shift-c", CopyAll, c)]);
+    cx.bind_keys([KeyBinding::new("ctrl-shift-v", Paste, c), KeyBinding::new("ctrl-shift-c", Copy, c)]);
     // A shell reads these itself (Ctrl+W deletes a word, Tab completes…): the window's own
     // bindings for them are switched off inside the terminal.
     let shells: [&'static str; 30] = [
@@ -207,8 +210,11 @@ pub struct Terminal {
     child: Box<dyn portable_pty::Child + Send + Sync>,
     pub title: String,
     pub exited: bool,
-    /// A cell's size as last measured.
+    /// A cell's size as last measured, and where the grid's first cell was drawn.
     cell: (Pixels, Pixels),
+    origin: Point<Pixels>,
+    /// The cells selected by dragging: where the drag began and where it is (column, row).
+    selection: Option<((u16, u16), (u16, u16))>,
     _read: Task<()>,
 }
 
@@ -301,6 +307,8 @@ impl Terminal {
             title: String::new(),
             exited: false,
             cell: (px(FONT_SIZE * 0.6), px(FONT_SIZE * 1.35)),
+            origin: Point::default(),
+            selection: None,
             _read: read,
         }
     }
@@ -318,6 +326,7 @@ impl Terminal {
 
     fn write(&mut self, bytes: Vec<u8>) {
         let _ = self.to_shell.send(bytes);
+        self.selection = None;
         // Typing brings the view back to the prompt.
         self.screen.vt.scroll_viewport(ghostty_vt::terminal::ScrollViewport::Bottom);
     }
@@ -348,11 +357,19 @@ impl Terminal {
         self.write(bytes.into_bytes());
     }
 
-    /// Ctrl+Shift+C: what the screen shows now, copied (until mouse selection comes).
-    fn copy_all(&mut self, _: &CopyAll, _: &mut Window, cx: &mut Context<Self>) {
+    /// Ctrl+Shift+C: the selected cells copied, or the whole screen when none are.
+    fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
         let (rows, _, _) = self.screen.snapshot(gpui::white());
-        let text: Vec<String> = rows.iter().map(|r| r.iter().map(|run| run.text.as_str()).collect::<String>().trim_end().to_owned()).collect();
-        cx.write_to_clipboard(ClipboardItem::new_string(text.join("\n").trim_end().to_owned()));
+        let rows: Vec<Vec<char>> = rows.iter().map(|r| r.iter().flat_map(|run| run.text.chars()).collect()).collect();
+        cx.write_to_clipboard(ClipboardItem::new_string(selected_text(&rows, self.selection)));
+    }
+
+    /// The cell under a point of the window (clamped to the grid).
+    fn cell_at(&self, at: Point<Pixels>) -> (u16, u16) {
+        let (cols, rows) = self.screen.size();
+        let x = (f32::from(at.x - self.origin.x) / f32::from(self.cell.0)).floor().clamp(0., f32::from(cols - 1));
+        let y = (f32::from(at.y - self.origin.y) / f32::from(self.cell.1)).floor().clamp(0., f32::from(rows - 1));
+        (x as u16, y as u16)
     }
 
     fn on_scroll(&mut self, e: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -375,9 +392,29 @@ impl Render for Terminal {
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key))
             .on_action(cx.listener(Self::paste))
-            .on_action(cx.listener(Self::copy_all))
+            .on_action(cx.listener(Self::copy))
             .on_scroll(cx.listener(Self::on_scroll))
-            .on_mouse_down(gpui::MouseButton::Left, cx.listener(|t, _, window, cx| t.focus_handle.focus(window, cx)))
+            .on_mouse_down(gpui::MouseButton::Left, cx.listener(|t, e: &gpui::MouseDownEvent, window, cx| {
+                t.focus_handle.focus(window, cx);
+                let at = t.cell_at(e.position);
+                t.selection = Some((at, at));
+                cx.notify();
+            }))
+            .on_mouse_move(cx.listener(|t, e: &gpui::MouseMoveEvent, _, cx| {
+                if e.pressed_button == Some(gpui::MouseButton::Left)
+                    && let Some((from, _)) = t.selection
+                {
+                    t.selection = Some((from, t.cell_at(e.position)));
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(gpui::MouseButton::Left, cx.listener(|t, _, _, cx| {
+                // A click without a drag selects nothing.
+                if t.selection.is_some_and(|(a, b)| a == b) {
+                    t.selection = None;
+                    cx.notify();
+                }
+            }))
             .size_full()
             .bg(theme.window)
             .p(px(6.))
@@ -394,6 +431,29 @@ struct Painted {
     lines: Vec<(Point<Pixels>, ShapedLine)>,
     backgrounds: Vec<(Bounds<Pixels>, Hsla)>,
     cursor: Option<Bounds<Pixels>>,
+    selected: Vec<Bounds<Pixels>>,
+}
+
+/// A selection's ends in reading order: first cell, last cell (column, row).
+fn ordered(((ac, ar), (bc, br)): ((u16, u16), (u16, u16))) -> ((u16, u16), (u16, u16)) {
+    if (ar, ac) <= (br, bc) { ((ac, ar), (bc, br)) } else { ((bc, br), (ac, ar)) }
+}
+
+/// The selected columns of each row, in reading order: (row, first column, last column).
+fn spans(selection: ((u16, u16), (u16, u16)), cols: u16) -> Vec<(u16, u16, u16)> {
+    let ((c0, r0), (c1, r1)) = ordered(selection);
+    (r0..=r1).map(|r| (r, if r == r0 { c0 } else { 0 }, if r == r1 { c1 } else { cols.saturating_sub(1) })).collect()
+}
+
+/// The text of the selected cells (rows of cells; each row's end trimmed), or of all of them.
+fn selected_text(rows: &[Vec<char>], selection: Option<((u16, u16), (u16, u16))>) -> String {
+    let cols = rows.iter().map(Vec::len).max().unwrap_or(0) as u16;
+    let spans = selection.map_or_else(|| (0..rows.len() as u16).map(|r| (r, 0, cols.saturating_sub(1))).collect(), |s| spans(s, cols));
+    let lines: Vec<String> = spans
+        .iter()
+        .map(|&(r, c0, c1)| rows.get(usize::from(r)).map_or_else(String::new, |row| row.iter().skip(usize::from(c0)).take(usize::from(c1 - c0) + 1).collect::<String>().trim_end().to_owned()))
+        .collect();
+    lines.join("\n").trim_end().to_owned()
 }
 
 impl Element for Grid {
@@ -425,11 +485,15 @@ impl Element for Grid {
         let cell_h = px(FONT_SIZE * 1.35);
         let cols = (f32::from(bounds.size.width) / f32::from(cell_w)).floor().max(2.) as u16;
         let rows = (f32::from(bounds.size.height) / f32::from(cell_h)).floor().max(2.) as u16;
-        let (lines, cursor) = self.term.update(cx, |t, _| {
+        let (lines, cursor, selection) = self.term.update(cx, |t, _| {
             t.fit(cols, rows, (cell_w, cell_h));
+            t.origin = bounds.origin;
             let (lines, cursor, _) = t.screen.snapshot(theme.fg);
-            (lines, cursor)
+            (lines, cursor, t.selection)
         });
+        let selected = selection
+            .map(|s| spans(s, cols).into_iter().map(|(r, c0, c1)| Bounds::new(point(bounds.origin.x + cell_w * f32::from(c0), bounds.origin.y + cell_h * f32::from(r)), size(cell_w * f32::from(c1 - c0 + 1), cell_h))).collect())
+            .unwrap_or_default();
         let mut shaped = Vec::new();
         let mut backgrounds = Vec::new();
         for (y, runs) in lines.iter().enumerate() {
@@ -461,13 +525,16 @@ impl Element for Grid {
             shaped.push((point(bounds.origin.x, top), line));
         }
         let cursor = cursor.map(|(x, y)| Bounds::new(point(bounds.origin.x + cell_w * x as f32, bounds.origin.y + cell_h * y as f32), size(cell_w, cell_h)));
-        Painted { lines: shaped, backgrounds, cursor }
+        Painted { lines: shaped, backgrounds, cursor, selected }
     }
 
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&gpui::InspectorElementId>, _: Bounds<Pixels>, _: &mut (), p: &mut Painted, window: &mut Window, cx: &mut App) {
         let theme = Theme::of(cx);
         for (b, colour) in &p.backgrounds {
             window.paint_quad(fill(*b, *colour));
+        }
+        for b in &p.selected {
+            window.paint_quad(fill(*b, theme.accent.opacity(0.35)));
         }
         let cell_h = px(FONT_SIZE * 1.35);
         for (at, line) in &p.lines {
@@ -482,5 +549,23 @@ impl Element for Grid {
                 window.paint_quad(gpui::outline(c, theme.accent, gpui::BorderStyle::Solid));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rows(lines: &[&str]) -> Vec<Vec<char>> {
+        lines.iter().map(|l| l.chars().collect()).collect()
+    }
+
+    #[test]
+    fn selection_reads_in_order_either_way() {
+        let r = rows(&["hello world  ", "second line  ", "third        "]);
+        assert_eq!(selected_text(&r, Some(((6, 0), (5, 1)))), "world\nsecond");
+        assert_eq!(selected_text(&r, Some(((5, 1), (6, 0)))), "world\nsecond");
+        assert_eq!(selected_text(&r, Some(((0, 2), (2, 2)))), "thi");
+        assert_eq!(selected_text(&r, None), "hello world\nsecond line\nthird");
     }
 }
