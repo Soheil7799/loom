@@ -226,14 +226,13 @@ fn new_file_diff(text: &str) -> String {
 }
 
 // The panel, for the test hook's `fakechanges` (debug builds only).
-#[cfg(debug_assertions)]
 thread_local! {
     static PANEL: std::cell::RefCell<Option<gpui::WeakEntity<Files>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// The panel lists `files` (as loomd's `changes` gives them) as the agent's changes (debug:
-/// the test hook's way to show changes no agent made).
-#[cfg(debug_assertions)]
+/// the test hook's way to show changes no agent made; the hooks themselves only run in debug
+/// builds, so a release build never calls it).
 pub fn fake_changes(files: Vec<Value>, cx: &mut App) {
     if let Some(panel) = PANEL.with(|p| p.borrow().clone()) {
         panel
@@ -297,7 +296,6 @@ pub struct Files {
 
 impl Files {
     pub fn new(cx: &mut Context<Self>) -> Files {
-        #[cfg(debug_assertions)]
         PANEL.with(|p| *p.borrow_mut() = Some(cx.weak_entity()));
         let tab_focus = std::array::from_fn(|_| cx.focus_handle());
         Files { menu: None, tree_focus: cx.focus_handle(), tree_sel: None, status: std::collections::HashMap::new(), naming: None, agent: None, project: None, open: std::collections::HashMap::new(), tab: Tab::Agent, tab_focus, focus: cx.focus_handle(), graph: None, diff_hunks: None, commit: None, changes: std::rc::Rc::default(), repo_changes: std::rc::Rc::default(), repo_more: 0, _status: None, _changes: None, scribe: cx.new(|cx| {
