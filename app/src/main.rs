@@ -129,7 +129,16 @@ fn main() {
 /// Opens this launch's `folders`, then each later launch's, bringing the window forward.
 fn follow_launches(window: gpui::WindowHandle<agents::Agents>, socket: &std::path::Path, folders: Vec<String>, cx: &mut App) {
     let launches = match instance::listen(socket) {
-        Ok(launches) => Some(launches),
+        Ok(launches) => {
+            // The socket goes with the window (a later launch would replace it, but tidier).
+            let socket = socket.to_owned();
+            cx.on_app_quit(move |_| {
+                let _ = std::fs::remove_file(&socket);
+                async {}
+            })
+            .detach();
+            Some(launches)
+        }
         Err(err) => {
             eprintln!("loom: a second launch can't reach this window: {err}");
             None
