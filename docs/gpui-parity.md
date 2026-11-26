@@ -137,12 +137,12 @@ All land in ticket 22 unless noted; checked by hand, and by `control` for what a
 | Appearance | Colours (theme, dark or light); Text size; Terminal font | wip (switches and choices save at once; not every row yet) | 22 | control (`key:`), read back from loomd |
 | Agents | Defaults (permission mode, tool servers); Conversation (thinking, suggestions, compact reminder); Background (suspend, schedules) | wip (switches and choices save at once; not every row yet) | 22 | control (`key:`), read back from loomd |
 | Claude | loom's Claude folder: skills, agents, commands, hooks on and off | todo | 22 | by hand |
-| Add-ons | Notes, Telegram, Remote, Speech to text switches | todo | 22 | by hand |
+| Add-ons | Notes, Telegram, Remote, Speech to text switches | wip (its switches; setup pages and the debug log folder not yet) | 22 | code; switches checked on General |
 | Notes | Vault folder; Scribe model, effort, daily limit | todo | 22, 24 | by hand |
 | Telegram | Bot token, linking the account | todo | 22 | by hand |
 | Remote | Devices (pair by QR, confirm, remove); Connection (relay) | todo | 22 | by hand |
 | Speech to text | Service address, key, model, language, test | todo | 22 | by hand |
-| Advanced | Meaning search; Agent tools (browser, strict sandbox); Troubleshooting (debug log) | todo | 22 | by hand |
+| Advanced | Meaning search; Agent tools (browser, strict sandbox); Troubleshooting (debug log) | wip (its switches; setup pages and the debug log folder not yet) | 22 | code; switches checked on General |
 
 ## Features (from the README)
 

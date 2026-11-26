@@ -30,7 +30,20 @@ const GENERAL: &[(&str, &[Switch])] = &[
     ("Editor and terminal", &[("scratch_autohide", "Hide the scratch terminal when it loses focus")]),
 ];
 
-const AGENTS: &[(&str, &[Switch])] = &[("Conversation", &[("show_thinking", "Show thinking"), ("suggest_prompts", "Suggest your next message")])];
+const AGENTS: &[(&str, &[Switch])] = &[
+    ("Defaults", &[("mcp_on_demand", "Your tool servers on demand")]),
+    ("Conversation", &[("show_thinking", "Show thinking"), ("suggest_prompts", "Suggest your next message"), ("compact_alert", "Remind me to compact")]),
+    ("Background", &[("rest_compact", "Compact before suspending")]),
+];
+
+/// Each add-on off until switched on here (setting them up: their own pages).
+const ADDONS: &[(&str, &[Switch])] = &[("Add-ons", &[("notes_enabled", "Notes"), ("telegram_enabled", "Telegram"), ("remote_enabled", "Remote"), ("stt_enabled", "Speech to text")])];
+
+const ADVANCED: &[(&str, &[Switch])] = &[
+    ("Meaning search", &[("embed_code", "Search code by meaning"), ("embed_notes", "Search notes by meaning")]),
+    ("Agent tools", &[("browser_devtools", "Use Chrome DevTools MCP"), ("strict_sandbox", "Strict sandbox")]),
+    ("Troubleshooting", &[("debug_log", "Debug log")]),
+];
 
 pub struct Settings {
     feed: Option<Feed>,
@@ -193,9 +206,11 @@ impl Render for Settings {
             }
             "Agents" => {
                 let modes = ["default", "acceptEdits", "plan", "auto", "bypassPermissions"].map(|m| (m.to_owned(), m.to_owned())).to_vec();
-                body = body.child(group("Defaults")).child(choice_row("default_mode", "Permission mode", modes, values["default_mode"].as_str().unwrap_or("default"), &theme));
+                body = body.child(group("Permission mode")).child(choice_row("default_mode", "Permission mode", modes, values["default_mode"].as_str().unwrap_or("default"), &theme));
                 body = switches(body, AGENTS);
             }
+            "Add-ons" => body = switches(body, ADDONS),
+            "Advanced" => body = switches(body, ADVANCED),
             page => body = body.child(div().p(px(10.)).text_color(theme.quiet).child(format!("{page} isn't in the GPUI window yet: change it in the GTK window's settings (Ctrl+,)."))),
         }
         div()
