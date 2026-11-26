@@ -78,14 +78,16 @@ pub struct Tool {
 /// What a tool call shows when opened.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Detail {
-    /// A file's changed lines: '-' removed, '+' added.
-    Diff { path: String, lines: Vec<(char, String)> },
+    /// A file's changes: hunks of numbered, coloured lines.
+    Diff { path: String, hunks: Vec<loom_proto::diff::Hunk> },
     /// Text: what it printed (its last lines), or what it said.
     Text(String),
 }
 
 /// Diffs this small open by themselves (as the GTK window's).
 const SMALL_DIFF: usize = 40;
+/// A diff's lines drawn in the chat at most (whole hunks).
+const DIFF_LINES: usize = 400;
 /// A call's printed output: its last lines shown.
 const OUTPUT_LINES: usize = 60;
 
@@ -131,7 +133,7 @@ impl Source {
     /// the groups and calls the user opened or closed against how they start.
     pub fn message(&self, fg: [u8; 3], toggled: &HashSet<String>) -> Message {
         if self.kind == "tools" {
-            return group(&self.id, &self.text, toggled);
+            return group(&self.id, &self.text, toggled, fg);
         }
         if self.kind == "question" {
             return question(&self.id, &self.text);
@@ -256,7 +258,7 @@ fn tail_lines(text: &str, n: usize) -> &str {
 }
 
 /// A group's message from its source text (the calls as `sources_from` wrote them).
-fn group(id: &str, text: &str, toggled: &HashSet<String>) -> Message {
+fn group(id: &str, text: &str, toggled: &HashSet<String>, fg: [u8; 3]) -> Message {
     let calls: Vec<Value> = serde_json::from_str(text).unwrap_or_default();
     let tools: Vec<Tool> = calls
         .iter()
@@ -268,14 +270,19 @@ fn group(id: &str, text: &str, toggled: &HashSet<String>) -> Message {
             let mut detail = Vec::new();
             for content in c["content"].as_array().into_iter().flatten() {
                 match content["type"].as_str() {
-                    Some("diff") => detail.push(Detail::Diff {
-                        path: content["path"].as_str().unwrap_or_default().to_owned(),
-                        lines: changed_lines(content["oldText"].as_str().unwrap_or_default(), content["newText"].as_str().unwrap_or_default())
-                            .into_iter()
-                            .take(300)
-                            .map(|(sign, line)| (sign, line.to_owned()))
-                            .collect(),
-                    }),
+                    Some("diff") => {
+                        let path = content["path"].as_str().unwrap_or_default().to_owned();
+                        let mut hunks = loom_proto::diff::hunks(content["oldText"].as_str().unwrap_or_default(), content["newText"].as_str().unwrap_or_default(), loom_proto::diff::CONTEXT);
+                        // A huge rewrite: its first hunks only (the files panel shows it whole).
+                        let mut shown = 0;
+                        hunks.retain(|h| {
+                            shown += h.lines.len();
+                            shown <= DIFF_LINES || shown == h.lines.len()
+                        });
+                        let lang = std::path::Path::new(&path).extension().and_then(|e| e.to_str()).unwrap_or_default().to_owned();
+                        loom_proto::diff::colour(&mut hunks, &lang, fg);
+                        detail.push(Detail::Diff { path, hunks });
+                    }
                     Some("content") => detail.extend(content["content"]["text"].as_str().map(|t| Detail::Text(t.to_owned()))),
                     _ => {}
                 }
@@ -283,7 +290,7 @@ fn group(id: &str, text: &str, toggled: &HashSet<String>) -> Message {
             if let Some(output) = c["output"].as_str().filter(|o| !o.trim().is_empty()) {
                 detail.push(Detail::Text(output.to_owned()));
             }
-            let diff_lines: usize = detail.iter().map(|d| if let Detail::Diff { lines, .. } = d { lines.len() } else { 0 }).sum();
+            let diff_lines: usize = detail.iter().map(|d| if let Detail::Diff { hunks, .. } = d { let (added, removed) = loom_proto::diff::counts(hunks); added + removed } else { 0 }).sum();
             let small_diff = diff_lines > 0 && diff_lines <= SMALL_DIFF;
             let ran_ms = c["ended"].as_u64().zip(c["started"].as_u64()).map(|(end, start)| end.saturating_sub(start));
             let path = c["locations"][0]["path"].as_str().or(c["input"]["file_path"].as_str()).or(c["input"]["notebook_path"].as_str()).map(str::to_owned);
@@ -370,18 +377,6 @@ pub fn ran(ms: u64) -> String {
         s if s < 60 => format!("{:.1} s", ms as f64 / 1000.0),
         s => format!("{} min {:02} s", s / 60, s % 60),
     }
-}
-
-/// The lines between what the old and new text share at either end, as removed and added
-/// (the GTK window's diff).
-pub fn changed_lines<'a>(old: &'a str, new: &'a str) -> Vec<(char, &'a str)> {
-    let old: Vec<&str> = old.lines().collect();
-    let new: Vec<&str> = new.lines().collect();
-    let prefix = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
-    let suffix = old[prefix..].iter().rev().zip(new[prefix..].iter().rev()).take_while(|(a, b)| a == b).count();
-    let removed = old[prefix..old.len() - suffix].iter().map(|l| ('-', *l));
-    let added = new[prefix..new.len() - suffix].iter().map(|l| ('+', *l));
-    removed.chain(added).collect()
 }
 
 /// A message of `kind` ("user", "agent", anything else: one line) saying `text`.
@@ -506,7 +501,9 @@ mod tests {
         let m = sources_from(&items, 0)[0].1.message([255; 3], &HashSet::new());
         assert!(!m.folded);
         assert!(m.tools[1].open);
-        assert_eq!(m.tools[1].detail, [Detail::Diff { path: "a.rs".into(), lines: vec![('-', "b".into()), ('+', "B".into())] }]);
+        let Detail::Diff { path, hunks } = &m.tools[1].detail[0] else { panic!("a diff") };
+        let signs: Vec<(char, &str)> = hunks[0].lines.iter().map(|l| (l.sign, l.text.as_str())).collect();
+        assert_eq!((path.as_str(), signs), ("a.rs", vec![(' ', "a"), ('-', "b"), ('+', "B"), (' ', "c")]));
         assert_eq!(tail_lines("1\n2\n3\n", 2), "2\n3\n");
     }
 }

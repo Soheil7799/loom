@@ -582,15 +582,16 @@ fn detail_view(tool: &Tool) -> AnyElement {
     }
     for d in &tool.detail {
         out = out.child(match d {
-            Detail::Diff { path, lines } => div()
-                .flex()
-                .flex_col()
-                .child(mono(path.clone(), quiet()))
-                .children(lines.iter().map(|(sign, line)| {
-                    let color = if *sign == '+' { theme().ok } else { theme().err };
-                    mono(format!("{sign} {line}"), color).bg(color.opacity(0.08))
-                }))
-                .into_any_element(),
+            Detail::Diff { path, hunks } => {
+                let (added, removed) = loom_proto::diff::counts(hunks);
+                let theme = theme();
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(mono(format!("{path}  +{added} −{removed}"), quiet()))
+                    .children(crate::diffview::rows(hunks).into_iter().map(|(h, l)| crate::diffview::row(&hunks[h], l, &theme, font_px() * 0.85)))
+                    .into_any_element()
+            }
             Detail::Text(text) => mono(text.trim_end().to_owned(), fg(TOOL_ALPHA)).into_any_element(),
         });
     }

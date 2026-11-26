@@ -56,6 +56,9 @@ pub struct Files {
     /// them (with the remotes, for the badges), or why it couldn't.
     graph: Option<Result<(Vec<loom_core::lanes::GraphCommit>, Vec<String>), String>>,
     graph_open: bool,
+    /// The open diff as hunks, coloured once: for which file and diff text (its length and
+    /// first bytes tell a new one), the hunks.
+    diff_hunks: Option<((String, usize), std::rc::Rc<Vec<loom_proto::diff::Hunk>>)>,
     /// A commit opened from the graph: its hash, and what `git show` says of it.
     commit: Option<(String, String)>,
     /// The agent's changed files (`changes`), as loomd last answered.
@@ -74,7 +77,7 @@ pub struct Files {
 
 impl Files {
     pub fn new() -> Files {
-        Files { agent: None, project: None, open: std::collections::HashMap::new(), tree_open: true, graph: None, graph_open: false, commit: None, changes: Vec::new(), diff_of: None, shown: None, scroll: UniformListScrollHandle::new(), go_to: None, reading: None, confirming: None }
+        Files { agent: None, project: None, open: std::collections::HashMap::new(), tree_open: true, graph: None, graph_open: false, diff_hunks: None, commit: None, changes: Vec::new(), diff_of: None, shown: None, scroll: UniformListScrollHandle::new(), go_to: None, reading: None, confirming: None }
     }
 
     /// The panel follows `agent` from now on (its changes asked for again).
@@ -564,18 +567,24 @@ impl Render for Files {
                             .child("Revert file"),
                     ),
             );
+            // Parsed and coloured when the diff is new, not on every frame.
+            let key = (path.clone(), diff.len());
+            if self.diff_hunks.as_ref().map(|(k, _)| k) != Some(&key) {
+                let mut hunks = loom_proto::diff::parse_unified(&diff);
+                loom_proto::diff::colour(&mut hunks, &crate::diffview::lang_of(&path), fg);
+                self.diff_hunks = Some((key, std::rc::Rc::new(hunks)));
+            }
+            let hunks = self.diff_hunks.as_ref().map(|(_, h)| h.clone()).unwrap_or_default();
+            let rows = crate::diffview::rows(&hunks);
             panel = panel.child(
-                div()
-                    .id("diff")
-                    .role(Role::Document)
-                    .aria_label(format!("Diff of {path}"))
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px(px(10.))
-                    .font(mono.clone())
-                    .text_size(px(12.))
-                    .children(diff.lines().take(MAX_LINES).map(|line| div().whitespace_nowrap().text_color(diff_color(line, &theme)).child(line.to_owned())).collect::<Vec<_>>()),
+                div().id("diff").role(Role::Document).aria_label(format!("Diff of {path}")).flex_1().min_h_0().px(px(10.)).child(
+                    // Only the rows in view are drawn: a diff of any length.
+                    uniform_list("diff-rows", rows.len(), move |range, _, cx| {
+                        let theme = Theme::of(cx);
+                        range.map(|i| crate::diffview::row(&hunks[rows[i].0], rows[i].1, &theme, 12.)).collect()
+                    })
+                    .size_full(),
+                ),
             );
         } else if let Some((hash, said)) = &self.commit {
             panel = panel.child(heading(format!("Commit {hash}"))).child(

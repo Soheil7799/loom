@@ -3,6 +3,7 @@
 //! messages loomd's API sends.
 
 pub mod blocks;
+pub mod diff;
 pub mod markdown;
 pub mod palette;
 pub mod shortcuts;
