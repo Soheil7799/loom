@@ -10,14 +10,17 @@ use gpui::{
 };
 use loom_ui::text_input::{Submit, TextInput};
 
-actions!(file_tree, [TreeUp, TreeDown, TreeIn, TreeOut, TreeOpen, TreeRename, TreeTrash, TreeCancel]);
+actions!(file_tree, [TreeUp, TreeDown, TreeIn, TreeOut, TreeOpen, TreeRename, TreeTrash, TreeCancel, CloseFile]);
 
 /// The tree's keys, once it has focus (a row clicked, or Tab to it). The panel's tools are
 /// picked from the window's right strip (Alt+1 to 4).
 pub fn bind_keys(cx: &mut App) {
     let c = Some("FileTree");
     cx.bind_keys([
-        KeyBinding::new("escape", TreeCancel, Some("FilePane")),
+        // The file read beside the chat closes on Esc from it or from the panel (not the tree's
+        // naming box, which takes its own Esc).
+        KeyBinding::new("escape", CloseFile, Some("FilePane")),
+        KeyBinding::new("escape", CloseFile, Some("Files")),
         KeyBinding::new("up", TreeUp, c),
         KeyBinding::new("down", TreeDown, c),
         KeyBinding::new("right", TreeIn, c),
@@ -233,6 +236,9 @@ pub struct Files {
     /// The tree's own focus (its keys), the row selected in it, each changed file's git
     /// status (and its folders', 'M'), and a name being typed (new file or folder, rename).
     tree_focus: FocusHandle,
+    /// The file pane's own focus (its Esc), and the Changes scope switch's.
+    pane_focus: FocusHandle,
+    scope_focus: FocusHandle,
     tree_sel: Option<PathBuf>,
     status: std::collections::HashMap<PathBuf, char>,
     naming: Option<(Naming, Entity<TextInput>)>,
@@ -272,7 +278,7 @@ pub struct Files {
 impl Files {
     pub fn new(cx: &mut Context<Self>) -> Files {
         PANEL.with(|p| *p.borrow_mut() = Some(cx.weak_entity()));
-        Files { width: PANEL_WIDTH, menu: None, tree_focus: cx.focus_handle(), tree_sel: None, status: std::collections::HashMap::new(), naming: None, agent: None, project: None, open: std::collections::HashMap::new(), tab: Tab::Changes, repo_scope: false, focus: cx.focus_handle(), graph: None, diff_hunks: None, commit: None, changes: std::rc::Rc::default(), repo_changes: std::rc::Rc::default(), repo_more: 0, _status: None, _changes: None, diff_of: None, shown: None, scroll: UniformListScrollHandle::new(), go_to: None, reading: None, confirming: None }
+        Files { width: PANEL_WIDTH, menu: None, tree_focus: cx.focus_handle(), pane_focus: cx.focus_handle(), scope_focus: cx.focus_handle(), tree_sel: None, status: std::collections::HashMap::new(), naming: None, agent: None, project: None, open: std::collections::HashMap::new(), tab: Tab::Changes, repo_scope: false, focus: cx.focus_handle(), graph: None, diff_hunks: None, commit: None, changes: std::rc::Rc::default(), repo_changes: std::rc::Rc::default(), repo_more: 0, _status: None, _changes: None, diff_of: None, shown: None, scroll: UniformListScrollHandle::new(), go_to: None, reading: None, confirming: None }
     }
 
     /// The panel follows `agent` from now on (its changes asked for again).
@@ -633,8 +639,7 @@ impl Files {
         }));
     }
 
-    /// The shown tab takes the keyboard (Ctrl+E opening the panel): Ctrl+1 to 6 and the
-    /// arrows work at once.
+    /// The panel takes the keyboard (Ctrl+E or a tool opening it): its tool's keys work at once.
     pub fn focus_panel(&self, window: &mut Window, cx: &mut App) {
         self.focus.focus(window, cx);
     }
@@ -848,29 +853,8 @@ fn reader(theme: &Theme) -> gpui::Div {
 
 impl Files {
     /// The tool's heading: its name, and for Changes the scope (this agent's or the repo's).
-    fn heading(&self, label: &'static str, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let segment = |id: &'static str, text: &'static str, on: bool, repo: bool| {
-            loom_ui::focus::ring(div(), theme)
-                .id(id)
-                .role(Role::RadioButton)
-                .aria_label(text)
-                .aria_selected(on)
-                .tab_index(0)
-                .px(px(10.))
-                .py(px(1.))
-                .rounded(px(6.))
-                .text_size(px(12.))
-                .cursor_pointer()
-                .text_color(if on { theme.fg } else { theme.quiet })
-                .when(on, |d| d.bg(theme.selected()))
-                .when(!on, |d| d.hover(|d| d.bg(theme.fg.opacity(0.06))))
-                .on_click(cx.listener(move |f, _, _, cx| {
-                    f.repo_scope = repo;
-                    f.diff_of = None;
-                    cx.notify();
-                }))
-                .child(text)
-        };
+    fn heading(&self, label: &'static str, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let this = cx.entity().downgrade();
         div()
             .flex()
             .flex_shrink_0()
@@ -881,21 +865,17 @@ impl Files {
             .pb(px(6.))
             .child(div().flex_1().font_weight(FontWeight::MEDIUM).child(label))
             .when(self.tab == Tab::Changes, |d| {
-                d.child(
-                    div()
-                        .id("changes-scope")
-                        .role(Role::RadioGroup)
-                        .aria_label("Whose changes")
-                        .flex()
-                        .gap(px(2.))
-                        .p(px(2.))
-                        .rounded(px(8.))
-                        .bg(theme.fg.opacity(0.05))
-                        .child(segment("scope-agent", "This agent", !self.repo_scope, false))
-                        .child(segment("scope-repo", "Repo", self.repo_scope, true)),
-                )
+                d.child(loom_ui::choice::Segmented::new("changes-scope", "Whose changes", &self.scope_focus, vec!["This agent".into(), "Repo".into()], usize::from(self.repo_scope), move |at, _, cx| {
+                    this.update(cx, |f, cx| {
+                        f.repo_scope = at == 1;
+                        f.diff_of = None;
+                        cx.notify();
+                    })
+                    .ok();
+                }))
             })
     }
+
 
     /// The project's tree, its New file and New folder buttons over it; a file opened from it
     /// read below.
@@ -916,8 +896,6 @@ impl Files {
         let (sel, status, open_dirs) = (self.tree_sel.clone(), self.status.clone(), self.open.keys().cloned().collect::<std::collections::HashSet<_>>());
         const ROW: f32 = 24.;
         let count = rows.len();
-        // The file opened reads beside the chat now: the tree keeps the whole tool.
-        let reading = false;
         let drop_bg = theme.accent.opacity(0.14);
         let tree = loom_ui::focus::ring(div(), theme)
             .id("tree")
@@ -960,8 +938,8 @@ impl Files {
             .on_drop(cx.listener(move |f, paths: &gpui::ExternalPaths, _, cx| f.drop_into(root.clone(), paths.paths().to_vec(), cx)))
             .mx(px(4.))
             .rounded(px(8.))
-            // With a file read below, the tree takes what it needs, up to 240 px; alone, all of it.
-            .map(|d| if reading { d.h(px((count.max(1) as f32 * ROW + 4.).min(240.))).flex_shrink_0() } else { d.flex_1().min_h_0() })
+            .flex_1()
+            .min_h_0()
             .child(
                 // Only the rows in view are drawn: a tree of any size.
                 uniform_list("tree-rows", count, move |range, _, cx| {
@@ -1045,8 +1023,10 @@ impl Files {
     }
 
     /// The file read closed.
-    pub fn close_file(&mut self, cx: &mut Context<Self>) {
+    pub fn close_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.shown = None;
+        // The keys go back to the tree it came from (the close button they were on is gone).
+        self.tree_focus.focus(window, cx);
         cx.notify();
     }
 
@@ -1077,7 +1057,7 @@ impl Files {
                     .cursor_pointer()
                     .hover(|d| d.bg(theme.fg.opacity(0.08)))
                     .tooltip(loom_ui::tooltip::text("Close  Esc"))
-                    .on_click(cx.listener(|f, _, _, cx| f.close_file(cx)))
+                    .on_click(cx.listener(|f, _, window, cx| f.close_file(window, cx)))
                     .child(crate::icons::icon(crate::icons::CLOSE, theme.quiet, 14.)),
             );
         let body = if let Some(picture) = shown.picture.clone() {
@@ -1119,7 +1099,9 @@ impl Files {
                 .role(Role::Document)
                 .aria_label(format!("{name}, read-only"))
                 .key_context("FilePane")
-                .on_action(cx.listener(|f, _: &TreeCancel, _, cx| f.close_file(cx)))
+                .track_focus(&self.pane_focus)
+                .on_mouse_down(gpui::MouseButton::Left, cx.listener(|f, _, window, cx| f.pane_focus.focus(window, cx)))
+                .on_action(cx.listener(|f, _: &CloseFile, window, cx| f.close_file(window, cx)))
                 .size_full()
                 .flex()
                 .flex_col()
@@ -1372,6 +1354,8 @@ impl Render for Files {
             .aria_label("Files panel")
             .key_context("Files")
             .track_focus(&self.focus)
+            // Esc in the panel closes the file read beside the chat (else it goes on).
+            .on_action(cx.listener(|f, _: &CloseFile, window, cx| if f.shown.is_some() { f.close_file(window, cx) } else { cx.propagate() }))
             .w(px(self.width))
             .h_full()
             .flex_shrink_0()
@@ -1386,7 +1370,7 @@ impl Render for Files {
                     .bg(theme.pane)
                     .shadow_md()
                     .overflow_hidden()
-                    .child(self.heading(label, &theme, cx))
+                    .child(self.heading(label, cx))
                     .child(div().id("files-tab-panel").role(Role::TabPanel).aria_label(label).flex_1().min_h_0().flex().flex_col().child(body)),
             )
             .children(self.confirming.clone())

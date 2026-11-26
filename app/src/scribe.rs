@@ -40,11 +40,6 @@ fn scribe(method: &str, params: Value) {
 }
 
 impl ScribePanel {
-    /// Whether the topics show (not Scribe's own items).
-    pub fn showing(&self) -> bool {
-        self.showing_topics
-    }
-
     /// Scribe's own items, or the vault's topics (read again when they show).
     pub fn show_topics(&mut self, on: bool, cx: &mut Context<Self>) {
         if on && !self.showing_topics {

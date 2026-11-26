@@ -99,6 +99,8 @@ impl ClaudePage {
 }
 
 pub struct Settings {
+    /// The user's own themes, read once as the page opens (not on every frame).
+    user_themes: Vec<crate::themes::UserTheme>,
     feed: Option<Feed>,
     /// The bridges' states (`bridges`: Telegram's link, Remote's node), and pairing's ticket.
     bridges: Option<Feed>,
@@ -188,7 +190,7 @@ impl Settings {
         })
         .detach();
         let controls = CONTROLS.iter().map(|name| (*name, cx.focus_handle().tab_stop(true))).collect();
-        Settings { feed, bridges, pairing, claude: None, new_names, telegram_user, telegram_user_saved: String::new(), fields, stt_test: None, controls, menu: None, menu_of: "", fonts: Vec::new(), page: 0, tabs: PAGES.iter().map(|_| cx.focus_handle().tab_stop(true)).collect(), focus_handle, _follow: follow }
+        Settings { user_themes: crate::themes::user_themes(), feed, bridges, pairing, claude: None, new_names, telegram_user, telegram_user_saved: String::new(), fields, stt_test: None, controls, menu: None, menu_of: "", fonts: Vec::new(), page: 0, tabs: PAGES.iter().map(|_| cx.focus_handle().tab_stop(true)).collect(), focus_handle, _follow: follow }
     }
 
     fn update(&mut self, cx: &mut Context<Self>) {
@@ -354,13 +356,11 @@ impl Render for Settings {
             "General" => body = switches(body, GENERAL),
             "Appearance" => {
                 let dark = values["theme_mode"].as_str() != Some("light");
-                let mut themes: Vec<(String, String, Theme)> = vec![("system".to_owned(), "System (GTK)".to_owned(), crate::themes::theme("system", dark))];
+                // "system" is no palette of loom's: drawn as Nocturne until GPUI reads GTK's colours.
+                let mut themes: Vec<(String, String, Theme)> = vec![("system".to_owned(), "System (GTK)".to_owned(), Theme::named("system", dark))];
                 themes.extend(THEMES.iter().map(|(id, name, ..)| ((*id).to_owned(), (*name).to_owned(), Theme::named(id, dark))));
                 // The user's own (<config>/loom/themes/*.toml).
-                themes.extend(crate::themes::user_themes().into_iter().map(|t| {
-                    let colours = t.theme(dark);
-                    (t.id, format!("{} (yours)", t.name), colours)
-                }));
+                themes.extend(self.user_themes.iter().map(|t| (t.id.clone(), format!("{} (yours)", t.name), t.theme(dark))));
                 let scale = values["text_scale"].as_f64().unwrap_or(1.0);
                 // The stop nearest the size (Ctrl+= may have set one between them).
                 let stop = (0..SCALES.len()).min_by(|a, b| (SCALES[*a] - scale).abs().total_cmp(&(SCALES[*b] - scale).abs())).unwrap_or(1);
@@ -381,7 +381,7 @@ impl Render for Settings {
                     .child(control_row(
                         "Conversation text size",
                         "Ctrl+= and Ctrl+- change it too.",
-                        Slider::new("text_scale", "Conversation text size", self.control("text_scale"), SCALES.len(), stop, |i, _, _| Settings::set("text_scale", json!(SCALES[i]))).value(scale, format!("{:.0}%", scale * 100.)),
+                        Slider::new("text_scale", "Conversation text size", self.control("text_scale"), SCALES.len(), stop, |i, _, _| Settings::set("text_scale", json!(SCALES[i]))).value(scale, format!("{:.0}%", scale * 100.)).range(SCALES[0], SCALES[SCALES.len() - 1]),
                         &theme,
                     ))
                     .child(control_row("Terminal font", "The scratch terminal and the tray's terminals.", self.dropdown("terminal_font", "Terminal font", fonts, &font, Some(first), &theme, cx), &theme));

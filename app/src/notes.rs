@@ -34,6 +34,8 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 pub struct Notes {
+    /// The view's own focus (its keys: Ctrl+N a new chat, Alt+↑/↓ the chats).
+    pub focus_handle: gpui::FocusHandle,
     chats: Option<Feed>,
     vault: Option<Feed>,
     /// The Notes chat open (its agent), or a note being read (its path and conversation-like
@@ -86,12 +88,8 @@ impl Notes {
         });
         cx.subscribe_in(&scribe, window, |n, _, crate::scribe::ChatAbout(topic): &crate::scribe::ChatAbout, window, cx| n.open_with(json!({ "topic": topic }), window, cx)).detach();
         // Its Full history button: the History tool.
-        cx.subscribe(&scribe, |n, _, _: &crate::scribe::ShowHistory, cx| {
-            n.tool = Tool::History;
-            cx.notify();
-        })
-        .detach();
-        let notes = Notes { chats, vault, chat: None, note: None, scribe, tool: Tool::Scribe, history: None, folders: std::collections::HashMap::new(), wake, _follow: follow };
+        cx.subscribe_in(&scribe, window, |n, _, _: &crate::scribe::ShowHistory, window, cx| n.pick(Tool::History, window, cx)).detach();
+        let notes = Notes { focus_handle: cx.focus_handle(), chats, vault, chat: None, note: None, scribe, tool: Tool::Scribe, history: None, folders: std::collections::HashMap::new(), wake, _follow: follow };
         // The chat open in loomd (the current one), else a new one.
         let current = notes.past().into_iter().find(|c| c["current"].as_bool().unwrap_or(false)).and_then(|c| c["id"].as_str().map(str::to_owned));
         notes.open(current, window, cx);
@@ -227,12 +225,42 @@ impl Notes {
             .child(label)
     }
 
+    /// Tool `tool` shown on the right: the topics asked for again, the history read anew (it
+    /// is made each time it opens, and dropped when it closes).
+    pub fn pick(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
+        self.tool = tool;
+        if matches!(tool, Tool::Scribe | Tool::Topics) {
+            let topics = tool == Tool::Topics;
+            self.scribe.update(cx, |p, cx| p.show_topics(topics, cx));
+        }
+        self.history = (tool == Tool::History).then(|| {
+            let page = cx.new(|cx| crate::scribe::HistoryPage::new(window, cx));
+            // Its Close: back to Scribe.
+            cx.subscribe(&page, |n, _, _: &crate::scribe::CloseHistory, cx| {
+                n.tool = Tool::Scribe;
+                n.history = None;
+                cx.notify();
+            })
+            .detach();
+            page
+        });
+        cx.notify();
+    }
+
+    /// The view's keys on an element of the window's (the left sidebar's chats list): the
+    /// same as on the view itself.
+    fn keys(el: gpui::Stateful<gpui::Div>, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        el.key_context("Notes")
+            .on_action(cx.listener(|n, _: &NewChat, window, cx| n.open(None, window, cx)))
+            .on_action(cx.listener(|n, _: &PreviousChat, window, cx| n.step(-1, window, cx)))
+            .on_action(cx.listener(|n, _: &NextChat, window, cx| n.step(1, window, cx)))
+    }
+
     /// The window's left sidebar in the Notes view: a new chat, and the chats.
     pub fn side(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let theme = Theme::of(cx);
         let past = self.past();
-        div()
-            .id("notes-side")
+        Self::keys(div().id("notes-side"), cx)
             .role(Role::List)
             .aria_label("Notes chats")
             .flex()
@@ -257,31 +285,14 @@ impl Notes {
     }
 
     /// The Notes view's tool on the right: Scribe, the vault, the topics, or the history.
-    pub fn panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+    pub fn panel(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let theme = Theme::of(cx);
         match self.tool {
-            Tool::Scribe | Tool::Topics => {
-                let topics = self.tool == Tool::Topics;
-                self.scribe.update(cx, |p, cx| if p.showing() != topics { p.show_topics(topics, cx) });
-                self.scribe.clone().into_any_element()
-            }
-            Tool::History => {
-                let page = match &self.history {
-                    Some(page) => page.clone(),
-                    None => {
-                        let page = cx.new(|cx| crate::scribe::HistoryPage::new(window, cx));
-                        // Its Close: back to Scribe.
-                        cx.subscribe(&page, |n, _, _: &crate::scribe::CloseHistory, cx| {
-                            n.tool = Tool::Scribe;
-                            cx.notify();
-                        })
-                        .detach();
-                        self.history = Some(page.clone());
-                        page
-                    }
-                };
-                page.into_any_element()
-            }
+            Tool::Scribe | Tool::Topics => self.scribe.clone().into_any_element(),
+            Tool::History => match &self.history {
+                Some(page) => page.clone().into_any_element(),
+                None => div().p(px(12.)).text_color(theme.quiet).child("Opening the history…").into_any_element(),
+            },
             Tool::Vault => {
                 let vault = self.vault_rows();
                 let reading = self.note.as_ref().map(|(p, _)| p.clone());
@@ -332,14 +343,10 @@ impl Render for Notes {
             (None, Some((_, chat))) => chat.clone().into_any_element(),
             (None, None) => div().p(px(16.)).text_color(theme.quiet).child("Opening a Notes chat… (Notes must be on, with a vault: Settings → Add-ons)").into_any_element(),
         };
-        div()
-            .id("notes")
+        Self::keys(div().id("notes"), cx)
             .role(Role::Region)
             .aria_label("Notes")
-            .key_context("Notes")
-            .on_action(cx.listener(|n, _: &NewChat, window, cx| n.open(None, window, cx)))
-            .on_action(cx.listener(|n, _: &PreviousChat, window, cx| n.step(-1, window, cx)))
-            .on_action(cx.listener(|n, _: &NextChat, window, cx| n.step(1, window, cx)))
+            .track_focus(&self.focus_handle)
             .size_full()
             .child(main)
     }

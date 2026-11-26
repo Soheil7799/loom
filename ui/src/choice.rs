@@ -126,18 +126,26 @@ pub struct Slider {
     /// The value as a number (for screen readers) and as read (`100%`).
     value: f64,
     readout: SharedString,
+    /// The value's lowest and highest (screen readers say where it sits between them).
+    range: (f64, f64),
     pick: OnPick,
 }
 
 impl Slider {
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>, focus: &FocusHandle, stops: usize, at: usize, pick: impl Fn(usize, &mut Window, &mut App) + 'static) -> Slider {
-        Slider { id: id.into(), label: label.into(), focus: focus.clone(), stops, at, value: at as f64, readout: SharedString::default(), pick: Rc::new(pick) }
+        Slider { id: id.into(), label: label.into(), focus: focus.clone(), stops, at, value: at as f64, readout: SharedString::default(), range: (0., stops.saturating_sub(1) as f64), pick: Rc::new(pick) }
     }
 
     /// The value it stands for, as a number and as read beside it.
     pub fn value(mut self, value: f64, readout: impl Into<SharedString>) -> Slider {
         self.value = value;
         self.readout = readout.into();
+        self
+    }
+
+    /// The value's lowest and highest, in the unit `value` is in.
+    pub fn range(mut self, low: f64, high: f64) -> Slider {
+        self.range = (low, high);
         self
     }
 }
@@ -157,6 +165,8 @@ impl RenderOnce for Slider {
             .role(Role::Slider)
             .aria_label(self.label)
             .aria_numeric_value(self.value)
+            .aria_min_numeric_value(self.range.0)
+            .aria_max_numeric_value(self.range.1)
             .aria_value(self.readout.clone())
             .track_focus(&self.focus);
         keys(el, self.at, self.stops, -1, &self.pick)
