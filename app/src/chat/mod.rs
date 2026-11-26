@@ -1742,10 +1742,11 @@ impl Render for Chat {
                 }
             }))
             .on_action(cx.listener(|c, AltPick(n): &AltPick, window, cx| {
-                if c.finding_focused(window, cx) {
-                    return cx.propagate();
+                // Alt+n answers option n of a waiting question; with none, it goes on (the
+                // window's tools, Alt+1 to 4).
+                if c.finding_focused(window, cx) || !c.pick(*n, cx) {
+                    cx.propagate();
                 }
-                c.pick(*n, cx);
             }))
             .on_action(cx.listener(Self::stop))
             .on_action(cx.listener(Self::send_now))

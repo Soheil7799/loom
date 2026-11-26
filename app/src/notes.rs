@@ -14,15 +14,22 @@ use serde_json::{Value, json};
 
 use crate::chat::Chat;
 
-actions!(notes, [NewChat, PreviousChat, NextChat, ToggleScribe]);
+actions!(notes, [NewChat, PreviousChat, NextChat]);
+
+/// The Notes view's tools on the right, picked from the window's strip.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Tool {
+    Scribe,
+    Vault,
+    Topics,
+    History,
+}
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("ctrl-n", NewChat, Some("Notes")),
         KeyBinding::new("alt-up", PreviousChat, Some("Notes")),
         KeyBinding::new("alt-down", NextChat, Some("Notes")),
-        // Here, ahead of the shell's files panel.
-        KeyBinding::new("ctrl-e", ToggleScribe, Some("Notes")),
     ]);
 }
 
@@ -35,8 +42,9 @@ pub struct Notes {
     note: Option<(String, Entity<Chat>)>,
     /// Scribe and the topics, on the right while shown.
     scribe: Entity<crate::scribe::ScribePanel>,
-    scribe_shown: bool,
-    /// Scribe's full history, shown in place of the chat while open.
+    /// The tool shown on the right (the window's strip picks it).
+    pub tool: Tool,
+    /// Scribe's full history (the History tool), made the first time it shows.
     history: Option<Entity<crate::scribe::HistoryPage>>,
     /// The vault's folders opened in the list, each followed (`vault/<folder>`).
     folders: std::collections::HashMap<String, Feed>,
@@ -71,20 +79,19 @@ impl Notes {
                 }
             }
         });
-        let scribe = cx.new(crate::scribe::ScribePanel::new);
+        let scribe = cx.new(|cx| {
+            let mut panel = crate::scribe::ScribePanel::new(cx);
+            (panel.fill, panel.tabs) = (true, false);
+            panel
+        });
         cx.subscribe_in(&scribe, window, |n, _, crate::scribe::ChatAbout(topic): &crate::scribe::ChatAbout, window, cx| n.open_with(json!({ "topic": topic }), window, cx)).detach();
-        cx.subscribe_in(&scribe, window, |n, _, _: &crate::scribe::ShowHistory, window, cx| {
-            let page = cx.new(|cx| crate::scribe::HistoryPage::new(window, cx));
-            cx.subscribe(&page, |n, _, _: &crate::scribe::CloseHistory, cx| {
-                n.history = None;
-                cx.notify();
-            })
-            .detach();
-            n.history = Some(page);
+        // Its Full history button: the History tool.
+        cx.subscribe(&scribe, |n, _, _: &crate::scribe::ShowHistory, cx| {
+            n.tool = Tool::History;
             cx.notify();
         })
         .detach();
-        let notes = Notes { chats, vault, chat: None, note: None, scribe, scribe_shown: true, history: None, folders: std::collections::HashMap::new(), wake, _follow: follow };
+        let notes = Notes { chats, vault, chat: None, note: None, scribe, tool: Tool::Scribe, history: None, folders: std::collections::HashMap::new(), wake, _follow: follow };
         // The chat open in loomd (the current one), else a new one.
         let current = notes.past().into_iter().find(|c| c["current"].as_bool().unwrap_or(false)).and_then(|c| c["id"].as_str().map(str::to_owned));
         notes.open(current, window, cx);
@@ -117,7 +124,6 @@ impl Notes {
                     let chat = cx.new(|cx| Chat::follow(agent, window, cx));
                     n.chat = Some((agent, chat));
                     n.note = None;
-                    n.history = None;
                     cx.notify();
                 })
                 .ok();
@@ -196,75 +202,133 @@ impl Notes {
         })
         .detach();
         self.note = Some((shown, view));
-        self.history = None;
         cx.notify();
+    }
+}
+
+impl Notes {
+    fn row(id: SharedString, label: String, selected: bool, theme: &Theme) -> gpui::Stateful<gpui::Div> {
+        div()
+            .id(id)
+            .role(Role::ListItem)
+            .aria_label(label.clone())
+            .aria_selected(selected)
+            .tab_index(0)
+            .mx(px(8.))
+            .px(px(10.))
+            .py(px(5.))
+            .rounded(px(6.))
+            .truncate()
+            .cursor_pointer()
+            .when(selected, |d| d.bg(theme.selected()))
+            .when(!selected, |d| d.hover(|d| d.bg(theme.fg.opacity(0.05))))
+            .active(|d| d.bg(theme.fg.opacity(0.1)))
+            .focus_visible(|d| d.bg(theme.fg.opacity(0.06)))
+            .child(label)
+    }
+
+    /// The window's left sidebar in the Notes view: a new chat, and the chats.
+    pub fn side(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let theme = Theme::of(cx);
+        let past = self.past();
+        div()
+            .id("notes-side")
+            .role(Role::List)
+            .aria_label("Notes chats")
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .child(
+                Self::row("new-chat".into(), "New chat".into(), false, &theme)
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(div().flex_1())
+                    .child(div().text_size(px(12.)).text_color(theme.quiet).child("Ctrl+N"))
+                    .on_click(cx.listener(|n, _, window, cx| n.open(None, window, cx))),
+            )
+            .child(div().mx(px(18.)).pt(px(12.)).pb(px(4.)).text_size(px(12.)).text_color(theme.quiet).child(format!("Chats · {}", past.len())))
+            .children(past.iter().take(80).enumerate().map(|(i, c)| {
+                let session = c["id"].as_str().map(str::to_owned);
+                let title = c["title"].as_str().unwrap_or("A Notes chat").to_owned();
+                Self::row(SharedString::from(format!("notes-chat-{i}")), title, c["current"].as_bool().unwrap_or(false), &theme).on_click(cx.listener(move |n, _, window, cx| n.open(session.clone(), window, cx)))
+            }))
+            .into_any_element()
+    }
+
+    /// The Notes view's tool on the right: Scribe, the vault, the topics, or the history.
+    pub fn panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let theme = Theme::of(cx);
+        match self.tool {
+            Tool::Scribe | Tool::Topics => {
+                let topics = self.tool == Tool::Topics;
+                self.scribe.update(cx, |p, cx| if p.showing() != topics { p.show_topics(topics, cx) });
+                self.scribe.clone().into_any_element()
+            }
+            Tool::History => {
+                let page = match &self.history {
+                    Some(page) => page.clone(),
+                    None => {
+                        let page = cx.new(|cx| crate::scribe::HistoryPage::new(window, cx));
+                        // Its Close: back to Scribe.
+                        cx.subscribe(&page, |n, _, _: &crate::scribe::CloseHistory, cx| {
+                            n.tool = Tool::Scribe;
+                            cx.notify();
+                        })
+                        .detach();
+                        self.history = Some(page.clone());
+                        page
+                    }
+                };
+                page.into_any_element()
+            }
+            Tool::Vault => {
+                let vault = self.vault_rows();
+                let reading = self.note.as_ref().map(|(p, _)| p.clone());
+                div()
+                    .id("vault")
+                    .role(Role::Tree)
+                    .aria_label("The vault")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .py(px(4.))
+                    .when(vault.is_empty(), |d| d.child(div().p(px(12.)).text_color(theme.quiet).child("No vault: Settings → Add-ons → Notes picks one.")))
+                    .children(vault.iter().take(600).enumerate().map(|(i, (depth, e))| {
+                        let path = e["path"].as_str().unwrap_or_default().to_owned();
+                        let (is_note, is_folder) = (e["kind"] == "note", e["kind"] == "folder");
+                        let opened = self.folders.contains_key(&path);
+                        let name = if is_folder { e["name"].as_str() } else { e["title"].as_str().or(e["name"].as_str()) }.unwrap_or_default().to_owned();
+                        let open = path.clone();
+                        Self::row(SharedString::from(format!("vault-{i}")), String::new(), reading.as_deref() == Some(path.as_str()), &theme)
+                            .role(Role::TreeItem)
+                            .aria_label(name.clone())
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .pl(px(10. + 14. * *depth as f32))
+                            .child(if is_folder {
+                                crate::icons::icon(if opened { crate::icons::CHEVRON_DOWN } else { crate::icons::CHEVRON_RIGHT }, theme.quiet, 12.).into_any_element()
+                            } else {
+                                div().w(px(12.)).into_any_element()
+                            })
+                            .child(div().truncate().child(name))
+                            .when(is_folder, |d| d.aria_expanded(opened).on_click(cx.listener(move |n, _, _, cx| n.toggle_folder(open.clone(), cx))))
+                            .when(is_note, |d| {
+                                let open = path.clone();
+                                d.on_click(cx.listener(move |n, _, _, cx| n.read(open.clone(), cx)))
+                            })
+                    }))
+                    .into_any_element()
+            }
+        }
     }
 }
 
 impl Render for Notes {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx);
-        let heading = |text: String| div().px(px(10.)).pt(px(10.)).pb(px(4.)).text_size(px(12.)).text_color(theme.quiet).child(text);
-        let row = |id: SharedString, label: String, selected: bool| {
-            div()
-                .id(id)
-                .role(Role::ListItem)
-                .aria_label(label.clone())
-                .aria_selected(selected)
-                .tab_index(0)
-                .px(px(10.))
-                .py(px(4.))
-                .rounded(px(6.))
-                .truncate()
-                .cursor_pointer()
-                .when(selected, |d| d.bg(theme.bubble))
-                .hover(|d| d.bg(theme.pane))
-                .focus_visible(|d| d.bg(theme.pane))
-                .child(label)
-        };
-        let past = self.past();
-        let vault = self.vault_rows();
-        let reading = self.note.as_ref().map(|(p, _)| p.clone());
-        let side = div()
-            .id("notes-side")
-            .w(px(260.))
-            .flex_shrink_0()
-            .h_full()
-            .overflow_y_scroll()
-            .p(px(6.))
-            .bg(theme.sidebar)
-            .border_r_1()
-            .border_color(theme.line)
-            .child(row("new-chat".into(), "+ New chat (Ctrl+N)".into(), false).on_click(cx.listener(|n, _, window, cx| n.open(None, window, cx))))
-            .child(heading(format!("Chats · {}", past.len())))
-            .children(past.iter().take(60).enumerate().map(|(i, c)| {
-                let session = c["id"].as_str().map(str::to_owned);
-                let title = c["title"].as_str().unwrap_or("A Notes chat").to_owned();
-                row(SharedString::from(format!("notes-chat-{i}")), title, c["current"].as_bool().unwrap_or(false))
-                    .on_click(cx.listener(move |n, _, window, cx| n.open(session.clone(), window, cx)))
-            }))
-            .child(heading(format!("Vault · {}", self.vault.as_ref().map_or(0, |f| f.items().len()))))
-            .children(vault.iter().take(400).enumerate().map(|(i, (depth, e))| {
-                let path = e["path"].as_str().unwrap_or_default().to_owned();
-                let (is_note, is_folder) = (e["kind"] == "note", e["kind"] == "folder");
-                let opened = self.folders.contains_key(&path);
-                let label = if is_folder {
-                    format!("{} {}", if opened { "▾" } else { "▸" }, e["name"].as_str().unwrap_or_default())
-                } else {
-                    e["title"].as_str().or(e["name"].as_str()).unwrap_or_default().to_owned()
-                };
-                let open = path.clone();
-                row(SharedString::from(format!("vault-{i}")), label, reading.as_deref() == Some(path.as_str()))
-                    .pl(px(10. + 14. * *depth as f32))
-                    .when(is_folder, |d| d.aria_expanded(opened).on_click(cx.listener(move |n, _, _, cx| n.toggle_folder(open.clone(), cx))))
-                    .when(is_note, |d| {
-                        let open = path.clone();
-                        d.on_click(cx.listener(move |n, _, _, cx| n.read(open.clone(), cx)))
-                    })
-            }));
         let main = match (&self.note, &self.chat) {
-            _ if self.history.is_some() => self.history.clone().expect("checked").into_any_element(),
-            (Some((path, view)), _) => div().size_full().flex().flex_col().child(div().px(px(16.)).pt(px(10.)).font_weight(FontWeight::BOLD).child(path.clone())).child(div().flex_1().min_h_0().child(view.clone())).into_any_element(),
+            (Some((path, view)), _) => div().size_full().flex().flex_col().child(div().px(px(20.)).py(px(12.)).border_b_1().border_color(theme.line).font_weight(FontWeight::MEDIUM).child(path.clone())).child(div().flex_1().min_h_0().child(view.clone())).into_any_element(),
             (None, Some((_, chat))) => chat.clone().into_any_element(),
             (None, None) => div().p(px(16.)).text_color(theme.quiet).child("Opening a Notes chat… (Notes must be on, with a vault: Settings → Add-ons)").into_any_element(),
         };
@@ -276,14 +340,7 @@ impl Render for Notes {
             .on_action(cx.listener(|n, _: &NewChat, window, cx| n.open(None, window, cx)))
             .on_action(cx.listener(|n, _: &PreviousChat, window, cx| n.step(-1, window, cx)))
             .on_action(cx.listener(|n, _: &NextChat, window, cx| n.step(1, window, cx)))
-            .on_action(cx.listener(|n, _: &ToggleScribe, _, cx| {
-                n.scribe_shown = !n.scribe_shown;
-                cx.notify();
-            }))
             .size_full()
-            .flex()
-            .child(side)
-            .child(div().flex_1().min_w_0().h_full().child(main))
-            .when(self.scribe_shown, |d| d.child(self.scribe.clone()))
+            .child(main)
     }
 }

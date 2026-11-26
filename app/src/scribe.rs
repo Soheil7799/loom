@@ -25,6 +25,8 @@ pub struct ScribePanel {
     /// The vault's topics (`topics`), as last asked.
     topics: Vec<Value>,
     showing_topics: bool,
+    /// Its own Scribe / Topics tabs drawn (off when the window's strip picks them).
+    pub tabs: bool,
     /// The boxes typed in, by what they are for and their item's id ("answer:question:3",
     /// "why:teach:2", "rule:teach:2", "fix:change:5"): Enter sends what is in them.
     boxes: HashMap<String, Entity<TextInput>>,
@@ -38,6 +40,20 @@ fn scribe(method: &str, params: Value) {
 }
 
 impl ScribePanel {
+    /// Whether the topics show (not Scribe's own items).
+    pub fn showing(&self) -> bool {
+        self.showing_topics
+    }
+
+    /// Scribe's own items, or the vault's topics (read again when they show).
+    pub fn show_topics(&mut self, on: bool, cx: &mut Context<Self>) {
+        if on && !self.showing_topics {
+            self.read_topics(cx);
+        }
+        self.showing_topics = on;
+        cx.notify();
+    }
+
     pub fn new(cx: &mut Context<Self>) -> ScribePanel {
         let (wake, woken) = async_channel::bounded::<()>(1);
         let scribe = Feed::new("scribe", move || {
@@ -50,7 +66,7 @@ impl ScribePanel {
                 }
             }
         });
-        let mut panel = ScribePanel { fill: false, scribe, topics: Vec::new(), showing_topics: false, boxes: HashMap::new(), this: cx.entity().downgrade(), _follow: follow };
+        let mut panel = ScribePanel { fill: false, tabs: true, scribe, topics: Vec::new(), showing_topics: false, boxes: HashMap::new(), this: cx.entity().downgrade(), _follow: follow };
         panel.read_topics(cx);
         panel
     }
@@ -317,7 +333,7 @@ impl Render for ScribePanel {
             .h_full()
             .flex()
             .flex_col()
-            .child(
+            .when(self.tabs, |d| d.child(
                 div()
                     .id("scribe-tabs")
                     .role(Role::TabList)
@@ -333,8 +349,8 @@ impl Render for ScribePanel {
                         p.read_topics(cx);
                         cx.notify();
                     }))),
-            )
-            .child(div().id("scribe-body").flex_1().min_h_0().overflow_y_scroll().px(px(12.)).pb(px(12.)).child(body))
+            ))
+            .child(div().id("scribe-body").flex_1().min_h_0().overflow_y_scroll().px(px(12.)).pb(px(12.)).when(!self.tabs, |d| d.pt(px(12.))).child(body))
     }
 }
 

@@ -59,6 +59,11 @@ actions!(
         SwapSides,
         FindFile,
         ToggleNotes,
+        ShowWorkshop,
+        Tool1,
+        Tool2,
+        Tool3,
+        Tool4,
         Zoom,
         ToggleSidebar,
         TextBigger,
@@ -150,6 +155,14 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-\\", ToggleSplit, Some("Agents")),
         KeyBinding::new("ctrl-p", FindFile, Some("Agents")),
         KeyBinding::new("ctrl-shift-m", ToggleNotes, Some("Agents")),
+        // The views (the left strip) and the tools of the shown one (the right strip).
+        KeyBinding::new("ctrl-shift-1", ShowWorkshop, Some("Agents")),
+        KeyBinding::new("ctrl-shift-2", ToggleNotes, Some("Agents")),
+        KeyBinding::new("ctrl-shift-3", ShowOverview, Some("Agents")),
+        KeyBinding::new("alt-1", Tool1, Some("Agents")),
+        KeyBinding::new("alt-2", Tool2, Some("Agents")),
+        KeyBinding::new("alt-3", Tool3, Some("Agents")),
+        KeyBinding::new("alt-4", Tool4, Some("Agents")),
         KeyBinding::new("alt-left", SwapSides, Some("Agents")),
         KeyBinding::new("alt-right", SwapSides, Some("Agents")),
         // The Ctrl+B prefix, as the GTK window's.
@@ -268,7 +281,13 @@ pub struct Agents {
     /// again when it moves).
     edited: usize,
     /// The page shown is the Notes view.
-    notes_shown: bool,
+    /// The view shown (the left strip): the agents' workshop, the Notes, or the overview.
+    view: View,
+    /// The Notes view (made the first time it shows) and the overview (made each time).
+    notes: Option<Entity<crate::notes::Notes>>,
+    overview: Option<Entity<Overview>>,
+    /// The Notes view's tools on the right shown.
+    notes_panel_open: bool,
     /// The footer's sign of loomd (its state, words, tip), checked every second; and whether
     /// a restart is under way (it says so until that is over).
     loomd_sign: (&'static str, String, String),
@@ -357,24 +376,6 @@ impl Agents {
             let files = cx.new(Files::new);
             // The viewer's Edit: the file opened to edit in place of the chat.
             cx.subscribe_in(&files, window, |a, _, crate::files::EditFile(path): &crate::files::EditFile, window, cx| a.open_editor(path.clone(), window, cx)).detach();
-            // The Notes tab's Scribe: a chat about one of its items opens in the Notes view.
-            let scribe = files.read(cx).scribe.clone();
-            cx.subscribe_in(&scribe, window, |a, _, crate::scribe::ChatAbout(topic): &crate::scribe::ChatAbout, window, cx| {
-                let notes = cx.new(|cx| crate::notes::Notes::new(window, cx));
-                notes.update(cx, |n, cx| n.open_with(json!({ "topic": topic }), window, cx));
-                a.page = Some(notes.into());
-                a.notes_shown = true;
-                cx.notify();
-            })
-            .detach();
-            // shortcut: its history opens the Notes view, not straight on its history page.
-            cx.subscribe_in(&scribe, window, |a, _, _: &crate::scribe::ShowHistory, window, cx| {
-                let notes = cx.new(|cx| crate::notes::Notes::new(window, cx));
-                a.page = Some(notes.into());
-                a.notes_shown = true;
-                cx.notify();
-            })
-            .detach();
             // The Changes tab's Review all: every change, in one view.
             cx.subscribe_in(&files, window, |a, _, _: &crate::files::ReviewAll, window, cx| a.open_review(window, cx)).detach();
             // "Mention in the chat": the file's path, as `@path`, into the shown chat's message box.
@@ -393,7 +394,10 @@ impl Agents {
         edited: 0,
         asks_done: std::collections::HashSet::new(),
         pending_folders: Vec::new(),
-        notes_shown: false,
+        view: View::Workshop,
+        notes: None,
+        overview: None,
+        notes_panel_open: true,
         zoomed: false,
         terminals: HashMap::new(),
         terminal_shown: false,
@@ -534,7 +538,7 @@ impl Agents {
         self.focused = Some(agent);
         self.renaming = None;
         self.page = None;
-        self.notes_shown = false;
+        self.view = View::Workshop;
         if self.beside == Some(agent) {
             self.beside = self.previous;
         }
@@ -725,7 +729,70 @@ impl Agents {
     pub fn open_overview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let overview = cx.new(Overview::new);
         cx.subscribe_in(&overview, window, |a, _, Open(id), window, cx| a.focus(*id, window, cx)).detach();
-        self.page = Some(overview.into());
+        self.overview = Some(overview);
+        self.view = View::Overview;
+        // The view's keys work at once (what had the keyboard may have gone with the old view).
+        self.focus_handle.focus(window, cx);
+        cx.notify();
+    }
+
+    /// The workshop: the agents' sidebar and the shown chat, which takes the keyboard.
+    fn show_workshop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.view = View::Workshop;
+        match self.shown.clone() {
+            Some(chat) if self.page.is_none() => chat.update(cx, |c, cx| c.focus(window, cx)),
+            _ => self.focus_handle.focus(window, cx),
+        }
+        cx.notify();
+    }
+
+    /// The Notes view: its chats on the left, the chat, its tools on the right.
+    fn show_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.notes.is_none() {
+            let notes = cx.new(|cx| crate::notes::Notes::new(window, cx));
+            cx.observe(&notes, |_, _, cx| cx.notify()).detach();
+            self.notes = Some(notes);
+        }
+        self.view = View::Notes;
+        self.focus_handle.focus(window, cx);
+        cx.notify();
+    }
+
+    /// Tool `n` (from 0) of the shown view's right strip shown; the shown one again hides the
+    /// panel.
+    fn pick_tool(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
+        match self.view {
+            View::Notes => {
+                let Some(notes) = self.notes.clone() else { return };
+                let Some(&tool) = NOTES_TOOLS.get(n) else { return };
+                let same = notes.read(cx).tool == tool;
+                if same && self.notes_panel_open {
+                    self.notes_panel_open = false;
+                } else {
+                    notes.update(cx, |n, cx| {
+                        n.tool = tool;
+                        cx.notify();
+                    });
+                    self.notes_panel_open = true;
+                }
+            }
+            View::Workshop | View::Overview => {
+                let Some(&(tab, ..)) = WORKSHOP_TOOLS.get(n) else { return };
+                let same = self.files.read(cx).tab == tab;
+                if same && self.files_open {
+                    self.files_open = false;
+                } else {
+                    let opening = !self.files_open;
+                    self.files.update(cx, |f, cx| f.pick_tab(tab, cx));
+                    self.files_open = true;
+                    if opening {
+                        self.files.update(cx, |f, cx| f.refresh(cx));
+                        let files = self.files.clone();
+                        files.update(cx, |f, cx| f.focus_panel(window, cx));
+                    }
+                }
+            }
+        }
         cx.notify();
     }
 
@@ -926,7 +993,7 @@ impl Agents {
         cx.subscribe(&chat, |a, _, crate::chat::OpenSubagent(agent, id, _name): &crate::chat::OpenSubagent, cx| {
             let reading = cx.new(|cx| Chat::reading(&format!("subagent/{agent}/{id}"), cx));
             a.page = Some(reading.into());
-            a.notes_shown = false;
+            a.view = View::Workshop;
             cx.notify();
         })
         .detach();
@@ -1268,7 +1335,7 @@ impl Agents {
         })
         .detach();
         self.page = Some(page.into());
-        self.notes_shown = false;
+        self.view = View::Workshop;
         cx.notify();
     }
 
@@ -1292,7 +1359,7 @@ impl Agents {
                 })
                 .detach();
                 a.page = Some(page.into());
-                a.notes_shown = false;
+                a.view = View::Workshop;
                 cx.notify();
             })
             .ok();
@@ -1335,7 +1402,7 @@ impl Agents {
     pub fn show_browser(&mut self, port: u16, window: &mut Window, cx: &mut Context<Self>) {
         let view = cx.new(|cx| crate::browser::BrowserView::new(port, window, cx));
         self.page = Some(view.into());
-        self.notes_shown = false;
+        self.view = View::Workshop;
         cx.notify();
     }
 
@@ -1746,6 +1813,126 @@ impl Agents {
     }
 }
 
+/// The window's views, switched from the left strip.
+#[derive(Clone, Copy, PartialEq)]
+enum View {
+    Workshop,
+    Notes,
+    Overview,
+}
+
+/// The workshop's tools on the right strip: the panel's tab, its icon and name.
+const WORKSHOP_TOOLS: [(crate::files::Tab, &str, &str); 4] = [
+    (crate::files::Tab::Changes, crate::icons::CHANGES, "Changes"),
+    (crate::files::Tab::Files, crate::icons::FILES, "Files"),
+    (crate::files::Tab::Graph, crate::icons::GRAPH, "Graph"),
+    (crate::files::Tab::Widgets, crate::icons::WIDGETS, "Widgets"),
+];
+
+/// The Notes view's tools on the right strip.
+const NOTES_TOOLS: [crate::notes::Tool; 4] = [crate::notes::Tool::Scribe, crate::notes::Tool::Vault, crate::notes::Tool::Topics, crate::notes::Tool::History];
+const NOTES_TOOL_LOOKS: [(&str, &str); 4] = [(crate::icons::SCRIBE, "Scribe"), (crate::icons::VAULT, "Vault"), (crate::icons::TOPICS, "Topics"), (crate::icons::HISTORY, "History")];
+
+/// A strip's button: its icon, shown (a fill, and an accent bar on the window's edge side), a
+/// count on its corner when given; its name and key in its tooltip.
+fn strip_button(id: SharedString, icon: &'static str, label: String, on: bool, bar_left: bool, badge: Option<usize>, theme: &Theme) -> gpui::Stateful<gpui::Div> {
+    let accent = theme.accent;
+    loom_ui::focus::ring(div(), theme)
+        .id(id)
+        .role(Role::Tab)
+        .aria_label(label.clone())
+        .aria_selected(on)
+        .tab_index(0)
+        .relative()
+        .size(px(36.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(8.))
+        .cursor_pointer()
+        .when(on, |d| d.bg(theme.selected()))
+        .when(!on, |d| d.hover(|d| d.bg(theme.fg.opacity(0.06))))
+        .active(|d| d.bg(theme.fg.opacity(0.12)))
+        .tooltip(loom_ui::tooltip::text(label))
+        .child(crate::icons::icon(icon, if on { theme.fg } else { theme.quiet }, 18.))
+        .when(on, |d| {
+            let bar = div().absolute().top(px(8.)).bottom(px(8.)).w(px(2.)).rounded_full().bg(accent);
+            d.child(if bar_left { bar.left(px(-4.)) } else { bar.right(px(-4.)) })
+        })
+        .children(badge.filter(|n| *n > 0).map(|n| {
+            div().absolute().right(px(1.)).bottom(px(1.)).px(px(3.)).rounded(px(6.)).bg(theme.sidebar).text_size(px(10.)).text_color(theme.fg.opacity(0.85)).child(if n > 99 { "99+".to_owned() } else { n.to_string() })
+        }))
+}
+
+impl Agents {
+    /// The left strip: the views (the workshop, the Notes, the overview); settings and every key
+    /// at its foot.
+    fn left_strip(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let view_button = |id: &'static str, icon: &'static str, label: &str, keys: &str, view: View, action: fn() -> Box<dyn gpui::Action>| {
+            strip_button(id.into(), icon, format!("{label}  {keys}"), self.view == view, true, None, theme).on_click(move |_, window, cx| window.dispatch_action(action(), cx))
+        };
+        let foot = |id: &'static str, icon: &'static str, label: &str, action: fn() -> Box<dyn gpui::Action>| {
+            strip_button(id.into(), icon, label.to_owned(), false, true, None, theme).role(Role::Button).on_click(move |_, window, cx| window.dispatch_action(action(), cx))
+        };
+        let _ = cx;
+        div()
+            .id("views")
+            .role(Role::TabList)
+            .aria_label("Views")
+            .w(px(48.))
+            .flex_shrink_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(4.))
+            .pt(px(10.))
+            .pb(px(8.))
+            .child(view_button("view-workshop", crate::icons::WORKSHOP, "Workshop", "Ctrl+Shift+1", View::Workshop, || Box::new(ShowWorkshop)))
+            .child(view_button("view-notes", crate::icons::NOTES, "Notes", "Ctrl+Shift+2", View::Notes, || Box::new(ToggleNotes)))
+            .child(view_button("view-overview", crate::icons::OVERVIEW, "Overview", "Ctrl+Shift+3", View::Overview, || Box::new(ShowOverview)))
+            .child(div().flex_1())
+            .child(foot("strip-settings", crate::icons::GEAR, "Settings  Ctrl+,", || Box::new(OpenSettings)))
+            .child(foot("strip-help", crate::icons::HELP, "Every key  Ctrl+/", || Box::new(ShowCheatsheet)))
+    }
+
+    /// The right strip: the shown view's tools (Alt+1 to 4); the shown one again hides the
+    /// panel.
+    fn right_strip(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let mut strip = div()
+            .id("tools")
+            .role(Role::TabList)
+            .aria_label("Tools")
+            .w(px(48.))
+            .flex_shrink_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(4.))
+            .pt(px(10.));
+        match (self.view, self.notes.clone()) {
+            (View::Notes, Some(notes)) => {
+                let tool = notes.read(cx).tool;
+                for (i, (&t, &(icon, name))) in NOTES_TOOLS.iter().zip(NOTES_TOOL_LOOKS.iter()).enumerate() {
+                    let on = self.notes_panel_open && tool == t;
+                    strip = strip.child(strip_button(SharedString::from(format!("tool-{i}")), icon, format!("{name}  Alt+{}", i + 1), on, false, None, theme).on_click(cx.listener(move |a, _, w, cx| a.pick_tool(i, w, cx))));
+                }
+            }
+            _ => {
+                let files = self.files.read(cx);
+                let (tab, count) = (files.tab, files.change_count());
+                for (i, &(t, icon, name)) in WORKSHOP_TOOLS.iter().enumerate() {
+                    let on = self.files_open && tab == t;
+                    let badge = (t == crate::files::Tab::Changes).then_some(count);
+                    strip = strip.child(strip_button(SharedString::from(format!("tool-{i}")), icon, format!("{name}  Alt+{}", i + 1), on, false, badge, theme).on_click(cx.listener(move |a, _, w, cx| a.pick_tool(i, w, cx))));
+                }
+            }
+        }
+        strip
+    }
+}
+
 /// The sidebar's width at first, and after a double click on its edge.
 const SIDEBAR_WIDTH: f32 = 300.;
 
@@ -1847,12 +2034,16 @@ impl Render for Agents {
         let theme = Theme::of(cx);
         // A narrow window (half a tiling WM's screen): the chat keeps 400 px, and the files
         // panel, opened on purpose, wins over the sidebar (it comes back as the window widens).
-        let files_shown = self.files_open && !self.zoomed;
+        // The right panel of the shown view: the Notes' tools, or the workshop's files panel.
+        let files_shown = !self.zoomed && match self.view {
+            View::Notes => self.notes_panel_open && self.notes.is_some(),
+            _ => self.files_open,
+        };
         let room = f32::from(window.viewport_size().width);
         let files_width = self.files.read(cx).width;
         // The sidebar gives up width before it goes (the chat keeps 400 px): it hides only when
         // even its narrowest doesn't fit.
-        let sidebar_width = self.sidebar_width.min(room - 400. - if files_shown { files_width } else { 0. });
+        let sidebar_width = self.sidebar_width.min(room - 400. - 96. - if files_shown { files_width } else { 0. });
         let fits_sidebar = sidebar_width >= 220.;
         let synced = self.feeds.agents.as_ref().is_some_and(Feed::synced);
         let agents = self.agents();
@@ -1962,9 +2153,7 @@ impl Render for Agents {
                     }))
                     .child(words),
             )
-            .child(div().flex_1())
-            .child(icon_button("footer-settings", "Settings (Ctrl+,)", crate::icons::GEAR, Box::new(|| Box::new(OpenSettings))))
-            .child(icon_button("footer-help", "Every key (Ctrl+/)", crate::icons::HELP, Box::new(|| Box::new(ShowCheatsheet))));
+;
         // The brand, and the overview of every agent.
         let brand = div()
             .flex()
@@ -1980,39 +2169,6 @@ impl Render for Agents {
                     .child(div().text_size(px(12.)).text_color(theme.quiet).child("by shirvani.dev")),
             )
             .child(div().flex_1());
-        // Above the agents: the places that aren't one agent (the overview, the Notes).
-        let notes_shown = self.notes_shown;
-        let nav_row = |id: &'static str, label: &'static str, keys: &'static str, path: &'static str, on: bool, action: Box<dyn Fn() -> Box<dyn gpui::Action>>| {
-            div()
-                .id(id)
-                .role(Role::Button)
-                .aria_label(format!("{label}: {keys}"))
-                .aria_selected(on)
-                .tab_index(0)
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .mx(px(8.))
-                .px(px(10.))
-                .py(px(6.))
-                .rounded(px(8.))
-                .cursor_pointer()
-                .when(on, |d| d.bg(theme.selected()))
-                .when(!on, |d| d.hover(|d| d.bg(theme.fg.opacity(0.06))))
-                .focus_visible(|d| d.bg(theme.fg.opacity(0.06)))
-                .tooltip(loom_ui::tooltip::text(keys))
-                .active(|d| d.bg(theme.fg.opacity(0.12)))
-                .on_click(move |_, window, cx| window.dispatch_action(action(), cx))
-                .child(crate::icons::icon(path, if on { theme.accent } else { theme.fg.opacity(0.8) }, 16.))
-                .child(div().flex_1().text_color(if on { theme.fg } else { theme.fg.opacity(0.85) }).child(label))
-        };
-        let nav = div()
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .pb(px(4.))
-            .child(nav_row("overview-button", "Overview", "every agent at a glance", crate::icons::GRID, false, Box::new(|| Box::new(ShowOverview))))
-            .child(nav_row("notes-button", "Notes", "Ctrl+Shift+M", crate::icons::NOTES, notes_shown, Box::new(|| Box::new(ToggleNotes))));
         // Away mode on: said at the top of the sidebar, a click ends it.
         let away_until = self.settings()["away_until"].as_u64().unwrap_or(0);
         let away_banner = (away_until > Self::now()).then(|| {
@@ -2058,6 +2214,10 @@ impl Render for Agents {
             .on_action(cx.listener(|a, _: &jobs::ClearFinished, _, cx| a.tray.update(cx, |t, _| t.clear_finished())))
             .on_action(cx.listener(|a, _: &ShowCheatsheet, w, cx| a.cheatsheet(w, cx)))
             .on_action(cx.listener(|a, _: &ToggleFiles, window, cx| {
+                if a.view == View::Notes {
+                    a.notes_panel_open = !a.notes_panel_open;
+                    return cx.notify();
+                }
                 a.files_open = !a.files_open;
                 if a.files_open {
                     a.files.update(cx, |f, cx| f.refresh(cx));
@@ -2081,17 +2241,18 @@ impl Render for Agents {
             .on_action(cx.listener(|a, _: &ToggleSplit, w, cx| a.toggle_split(w, cx)))
             .on_action(cx.listener(|a, _: &FindFile, w, cx| a.find_file(w, cx)))
             .on_action(cx.listener(|a, _: &ToggleNotes, w, cx| {
-                // The Notes view in place of the chat, or back to the agents.
-                if a.notes_shown {
-                    a.page = None;
-                    a.notes_shown = false;
+                // The Notes view, or back to the workshop.
+                if a.view == View::Notes {
+                    a.show_workshop(w, cx);
                 } else {
-                    let notes = cx.new(|cx| crate::notes::Notes::new(w, cx));
-                    a.page = Some(notes.into());
-                    a.notes_shown = true;
+                    a.show_notes(w, cx);
                 }
-                cx.notify();
             }))
+            .on_action(cx.listener(|a, _: &ShowWorkshop, w, cx| a.show_workshop(w, cx)))
+            .on_action(cx.listener(|a, _: &Tool1, w, cx| a.pick_tool(0, w, cx)))
+            .on_action(cx.listener(|a, _: &Tool2, w, cx| a.pick_tool(1, w, cx)))
+            .on_action(cx.listener(|a, _: &Tool3, w, cx| a.pick_tool(2, w, cx)))
+            .on_action(cx.listener(|a, _: &Tool4, w, cx| a.pick_tool(3, w, cx)))
             .on_action(cx.listener(|a, _: &SwapSides, w, cx| a.swap_sides(w, cx)))
             .on_action(cx.listener(|a, _: &Zoom, _, cx| {
                 a.zoomed = !a.zoomed;
@@ -2170,6 +2331,7 @@ impl Render for Agents {
             .text_color(theme.fg)
             .font(fonts::font(fonts::SANS, FontWeight::NORMAL))
             .text_size(px(14.))
+            .child(self.left_strip(&theme, cx))
             .when(!self.zoomed && !self.sidebar_hidden && fits_sidebar, |d| d.child(
                 div()
                     .w(px(sidebar_width))
@@ -2179,7 +2341,6 @@ impl Render for Agents {
                     .flex_col()
                     .bg(theme.sidebar)
                     .child(brand)
-                    .child(nav)
                     .child(
                         div()
                             .id("sidebar")
@@ -2189,7 +2350,10 @@ impl Render for Agents {
                             .overflow_y_scroll()
                             .on_mouse_down(gpui::MouseButton::Right, cx.listener(|a, e: &gpui::MouseDownEvent, window, cx| a.sidebar_menu(e.position, window, cx)))
                             .children(away_banner)
-                            .child(list),
+                            .map(|d| match (self.view, self.notes.clone()) {
+                                (View::Notes, Some(notes)) => d.child(notes.update(cx, |n, cx| n.side(cx))),
+                                _ => d.child(list),
+                            }),
                     )
                     .child(footer),
             ).child(self.edge(Resize::Sidebar, &theme, cx)))
@@ -2218,10 +2382,12 @@ impl Render for Agents {
                                     .bg(theme.pane)
                                     .shadow_md()
                                     .overflow_hidden()
-                                    .map(|d| match (self.page.clone(), self.split.clone()) {
-                                        (Some(page), _) => d.child(page),
-                                        (None, Some(split)) => d.child(split),
-                                        (None, None) => d.children(self.shown.clone()),
+                                    .map(|d| match (self.view, self.page.clone(), self.split.clone()) {
+                                        (View::Notes, ..) => d.children(self.notes.clone()),
+                                        (View::Overview, ..) => d.children(self.overview.clone()),
+                                        (_, Some(page), _) => d.child(page),
+                                        (_, None, Some(split)) => d.child(split),
+                                        (_, None, None) => d.children(self.shown.clone()),
                                     }),
                             )
                             // The scratch terminal slides down over the island's top-right
@@ -2266,9 +2432,20 @@ impl Render for Agents {
                                     -8.,
                                 )
                             })),
-                    ).when(files_shown, |d| d.child(self.edge(Resize::Files, &theme, cx)).child(self.files.clone())))
+                    ).when(files_shown, |d| {
+                        let panel = match (self.view, self.notes.clone()) {
+                            (View::Notes, Some(notes)) => {
+                                let width = self.files.read(cx).width;
+                                let body = notes.update(cx, |n, cx| n.panel(window, cx));
+                                div().w(px(width)).h_full().flex_shrink_0().pl(px(2.)).child(div().size_full().rounded(px(12.)).bg(theme.pane).shadow_md().overflow_hidden().child(body)).into_any_element()
+                            }
+                            _ => self.files.clone().into_any_element(),
+                        };
+                        d.child(self.edge(Resize::Files, &theme, cx)).child(panel)
+                    }))
                     .child(self.dock(cx)),
             )
+            .child(self.right_strip(&theme, cx))
             .children(self.overlay.clone().map(|view| {
                 loom_ui::motion::fade_in(div().id("overlay").absolute().inset_0().flex().justify_center().pt(px(80.)).bg(gpui::hsla(0., 0., 0., 0.3)).occlude().child(view), "overlay-in", 150)
             }))

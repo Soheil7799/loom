@@ -32,10 +32,8 @@ icons! {
     VAULT = "library",
     TOPICS = "tags",
     HISTORY = "history",
-    CLOSE = "x",
     CHEVRON_DOWN = "chevron-down",
     CHEVRON_RIGHT = "chevron-right",
-    CHEVRON_UP = "chevron-up",
     UP = "arrow-up",
     CUP = "coffee",
 }
