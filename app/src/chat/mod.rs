@@ -890,9 +890,12 @@ impl Chat {
         )
     }
 
-    /// Gives the chat the keyboard focus (a fixed one, which has no composer).
+    /// Gives the chat the keyboard focus: its composer's, or its own (a fixed one has none).
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
-        self.focus_handle.focus(window, cx);
+        match &self.composer {
+            Some(composer) => composer.read(cx).focus_handle.clone().focus(window, cx),
+            None => self.focus_handle.focus(window, cx),
+        }
     }
 
     /// The list, to scroll it from outside (debug: the scroll test).

@@ -53,7 +53,9 @@ actions!(
         OpenSettings,
         Inbox,
         Palette,
-        ShowOverview
+        ShowOverview,
+        ToggleSplit,
+        SwapSides
     ]
 );
 
@@ -87,6 +89,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-,", OpenSettings, None),
         KeyBinding::new("ctrl-i", Inbox, None),
         KeyBinding::new("ctrl-shift-p", Palette, None),
+        KeyBinding::new("ctrl-\\", ToggleSplit, None),
+        KeyBinding::new("alt-left", SwapSides, None),
+        KeyBinding::new("alt-right", SwapSides, None),
     ]);
 }
 
@@ -98,6 +103,8 @@ const PALETTE: &[(&str, Make)] = &[
     ("Go to an agent (Ctrl+K)", || Box::new(GoToAgent)),
     ("Questions from every agent (Ctrl+I)", || Box::new(Inbox)),
     ("The overview of every agent", || Box::new(ShowOverview)),
+    ("The previous agent beside this one (Ctrl+\\)", || Box::new(ToggleSplit)),
+    ("Swap the two sides (Alt+← / Alt+→)", || Box::new(SwapSides)),
     ("Next agent (Ctrl+Tab)", || Box::new(NextAgent)),
     ("Previous agent (Ctrl+Shift+Tab)", || Box::new(PreviousAgent)),
     ("Reopen the last closed agent (Ctrl+Shift+T)", || Box::new(ReopenClosed)),
@@ -126,8 +133,12 @@ pub struct Agents {
     /// The window's own focus: the shell's keys work while nothing inside has focus.
     focus_handle: FocusHandle,
     feeds: Feeds,
-    /// The agent in focus (its id).
+    /// The agent in focus (its id), and the one focused before it.
     focused: Option<u32>,
+    previous: Option<u32>,
+    /// Split view (Ctrl+\\): the agent shown beside the focused one, and the two sides.
+    beside: Option<u32>,
+    split: Option<Entity<loom_ui::split::Split>>,
     /// The Running list's order: agents as they started running, kept while they run.
     running: Vec<u32>,
     /// Each opened agent's conversation, kept while the agent lives (switching back is
@@ -194,7 +205,7 @@ impl Agents {
         .detach();
         let tray = cx.new(Tray::new);
         tray.update(cx, |t, _| t.return_focus_to(focus_handle.clone()));
-        let mut agents = Agents { focus_handle,
+        let mut agents = Agents { previous: None, beside: None, split: None, focus_handle,
         tray,
         files: cx.new(|_| Files::new()),
         files_open: false,
@@ -280,10 +291,18 @@ impl Agents {
                 chat
             }
         };
+        chat.update(cx, |chat, cx| chat.focus(window, cx));
         self.shown = Some(chat);
+        if self.focused != Some(agent) {
+            self.previous = self.focused;
+        }
         self.focused = Some(agent);
         self.renaming = None;
         self.page = None;
+        if self.beside == Some(agent) {
+            self.beside = self.previous;
+        }
+        self.lay_out_split(window, cx);
         let project = self.agents().into_iter().find(|a| a.id == agent).map(|a| (a.project, a.project_name));
         self.files.update(cx, |f, cx| f.set_agent(Some(agent), cx));
         self.edited = self.agents().into_iter().find(|a| a.id == agent).map_or(0, |a| a.edited);
@@ -503,6 +522,42 @@ impl Agents {
         })
         .detach();
         self.show_overlay(picker, window, cx);
+    }
+
+    /// The chat of `agent`, made if it isn't yet.
+    fn chat_of(&mut self, agent: u32, window: &mut Window, cx: &mut Context<Self>) -> Entity<Chat> {
+        if let Some(chat) = self.chats.get(&agent) {
+            return chat.clone();
+        }
+        let chat = cx.new(|cx| Chat::follow(agent, window, cx));
+        self.chats.insert(agent, chat.clone());
+        chat
+    }
+
+    /// The two sides drawn again for the agents they show now (none when not split).
+    fn lay_out_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.split = match (self.focused, self.beside) {
+            (Some(focused), Some(beside)) if focused != beside && self.agents().iter().any(|a| a.id == beside) => {
+                let (left, right) = (self.chat_of(focused, window, cx), self.chat_of(beside, window, cx));
+                Some(cx.new(|_| loom_ui::split::Split::new(left.into(), right.into())))
+            }
+            _ => None,
+        };
+        cx.notify();
+    }
+
+    /// Ctrl+\\: the previous agent beside this one, or back to one.
+    fn toggle_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.beside = if self.split.is_some() { None } else { self.previous };
+        self.lay_out_split(window, cx);
+    }
+
+    /// Alt+← / Alt+→: the two sides change places (the other one focused).
+    fn swap_sides(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let (Some(focused), Some(beside)) = (self.focused, self.beside) {
+            self.beside = Some(focused);
+            self.focus(beside, window, cx);
+        }
     }
 
     /// The about dialog: which loom this is.
@@ -755,6 +810,8 @@ impl Render for Agents {
             .on_action(cx.listener(|a, _: &Inbox, w, cx| a.inbox(w, cx)))
             .on_action(cx.listener(|a, _: &Palette, w, cx| a.palette(w, cx)))
             .on_action(cx.listener(|a, _: &ShowOverview, w, cx| a.open_overview(w, cx)))
+            .on_action(cx.listener(|a, _: &ToggleSplit, w, cx| a.toggle_split(w, cx)))
+            .on_action(cx.listener(|a, _: &SwapSides, w, cx| a.swap_sides(w, cx)))
             .on_action(cx.listener(|a, _: &OpenSettings, w, cx| {
                 let settings = cx.new(|cx| crate::settings::Settings::new(w, cx));
                 a.show_overlay(settings, w, cx);
@@ -794,9 +851,10 @@ impl Render for Agents {
             )
             .child(
                 div().flex_1().min_w_0().h_full().flex().flex_col().child(
-                    div().flex_1().min_h_0().map(|d| match self.page.clone() {
-                        Some(page) => d.child(page),
-                        None => d.children(self.shown.clone()),
+                    div().flex_1().min_h_0().map(|d| match (self.page.clone(), self.split.clone()) {
+                        (Some(page), _) => d.child(page),
+                        (None, Some(split)) => d.child(split),
+                        (None, None) => d.children(self.shown.clone()),
                     }),
                 ).child(self.tray.clone()),
             )

@@ -74,8 +74,8 @@ test app id, `test` a unit or end-to-end test.
 
 | Keys | What | Status | Ticket | Check |
 |---|---|---|---|---|
-| Ctrl+\\ | The previous agent beside this one | todo | 18 | control (`key`) |
-| Alt+← / Alt+→ | Swap the two sides | todo | 18 | control (`key`) |
+| Ctrl+\\ | The previous agent beside this one | done | 18 | control (`key:`) |
+| Alt+← / Alt+→ | Swap the two sides | done | 18 | control (`key:`) |
 
 ### Tray and terminals
 
