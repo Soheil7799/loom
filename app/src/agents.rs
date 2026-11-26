@@ -319,7 +319,12 @@ impl Agents {
         cx.subscribe_in(&cx.entity(), window, |a, _, _: &FoldersReady, window, cx| a.open_pending_folders(window, cx)).detach();
         let mut agents = Agents { previous: None, beside: None, split: None, focus_handle,
         tray,
-        files: cx.new(|_| Files::new()),
+        files: {
+            let files = cx.new(|_| Files::new());
+            // The viewer's Edit: the file opened to edit in place of the chat.
+            cx.subscribe_in(&files, window, |a, _, crate::files::EditFile(path): &crate::files::EditFile, window, cx| a.open_editor(path.clone(), window, cx)).detach();
+            files
+        },
         files_open: false,
         edited: 0,
         asks_done: std::collections::HashSet::new(),
@@ -979,6 +984,33 @@ impl Agents {
             }
         })
         .detach();
+    }
+
+    /// `path` opened to edit, in place of the chat (Close, or picking an agent, leaves it).
+    pub fn open_editor(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        crate::editor::EditorPage::open(path, window, cx, move |page, window, cx| {
+            this.update(cx, |a, cx| {
+                cx.subscribe_in(&page, window, |a, _, _: &crate::editor::Close, window, cx| {
+                    a.page = None;
+                    a.close_overlay(window, cx);
+                })
+                .detach();
+                cx.subscribe(&page, |a, _, crate::editor::Saved(path): &crate::editor::Saved, cx| {
+                    if a.files.read(cx).shown_path().as_ref() == Some(path) {
+                        let fg = Theme::of(cx).fg.to_rgb();
+                        let fg = [fg.r, fg.g, fg.b].map(|c| (c * 255.0).round() as u8);
+                        let path = path.clone();
+                        a.files.update(cx, |f, cx| f.show(&path, fg, cx));
+                    }
+                })
+                .detach();
+                a.page = Some(page.into());
+                a.notes_shown = false;
+                cx.notify();
+            })
+            .ok();
+        });
     }
 
     /// Ctrl+O: a file picked in the system's dialog, shown in the files panel.

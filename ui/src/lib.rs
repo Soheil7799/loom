@@ -4,6 +4,7 @@
 pub mod bidi;
 pub mod button;
 pub mod chip;
+pub mod code_editor;
 pub mod dialog;
 pub mod focus;
 pub mod fonts;
@@ -20,6 +21,7 @@ pub mod theme;
 /// Binds every widget's keys (once, at start).
 pub fn bind_keys(cx: &mut gpui::App) {
     button::bind_keys(cx);
+    code_editor::bind_keys(cx);
     dialog::bind_keys(cx);
     menu::bind_keys(cx);
     focus::bind_keys(cx);

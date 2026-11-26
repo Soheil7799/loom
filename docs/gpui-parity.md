@@ -94,8 +94,8 @@ test app id, `test` a unit or end-to-end test.
 | Ctrl+P | Find a file in the project | done | 21 | control (`key:`, `type:`) on a real project |
 | Ctrl+E | Files panel | done | 21 | control (`key:`), a real turn |
 | Ctrl+O | Open a file | done (into the files panel's viewer) | 21 | control (`key`) |
-| Ctrl+S | Save (in the editor) | todo | 30 | control (`key`) |
-| Ctrl+F (in the editor) | Find in the file | todo | 30 | control (`key`) |
+| Ctrl+S | Save (in the editor) | done (a change on disk since it was read: asked once, a second Ctrl+S overwrites) | 30 | control (`key`) |
+| Ctrl+F (in the editor) | Find in the file | done (Enter next, Shift+Enter before, wrapping) | 30 | control (`key`) |
 | Ctrl+Shift+O | Open the file in another editor (Settings → Advanced) | done (loomd's edit_file) | 21 | control (`key`) |
 
 ### Ctrl+B, then (herdr's letters)
@@ -162,7 +162,7 @@ All land in ticket 22 unless noted; checked by hand, and by `control` for what a
 | Job tray; `!command` in the chat | done (output read-only, no colours yet; pin and terminal input later) | 20 | control (`key:`), a real job |
 | Narrow windows: the chat keeps its room, the sidebar steps aside first | done | 18 | control (`resize:`) |
 | Files: project tree, images, git graph, drag and drop | wip (tree, changes with diffs and Revert, read-only viewer, pictures, loom_open, Ctrl+P, files dropped on the chat or the tree (copied in, or moved within the project), board cards dragged, the commit graph done; a real drop from a file manager not tried (synthetic platform drops do not reach on_drop); a commit opened from the graph done) | 21 | a real turn; the tree by screenshot |
-| File editor | todo | 30 | by hand |
+| File editor | done (loom-ui's code_editor: lines in view drawn, syntax colour, grouped undo, IME; opened from the viewer's Edit, in place of the chat; no multi-caret, folding or LSP) | 30 | by hand |
 | Scratch terminal | todo | 29 | by hand |
 | Schedules | done (made from a card; run now, pause or resume, remove) | 18 | control (`schedule`) |
 | Board and history | done (cards move by Alt+←/→ or by dragging them to a lane; resume from the page not tried: no past conversation in the test) | 23 | control (`board:`, `key:`): a card moved, the file changed |

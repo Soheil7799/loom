@@ -5,6 +5,7 @@ mod board;
 mod browser;
 mod chat;
 mod diffview;
+mod editor;
 mod cheatsheet;
 mod devhooks;
 mod files;
@@ -93,6 +94,7 @@ fn main() {
         settings::bind_keys(cx);
         board::bind_keys(cx);
         notes::bind_keys(cx);
+        editor::bind_keys(cx);
         cx.bind_keys([KeyBinding::new("ctrl-q", Quit, None)]);
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.on_window_closed(|cx, _| {

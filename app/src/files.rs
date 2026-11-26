@@ -45,6 +45,11 @@ pub fn picture_format(path: &Path) -> Option<gpui::ImageFormat> {
     }
 }
 
+/// A file asked to be edited (the viewer's Edit): its path.
+pub struct EditFile(pub PathBuf);
+
+impl gpui::EventEmitter<EditFile> for Files {}
+
 pub struct Files {
     agent: Option<u32>,
     /// The project's folder, its tree's root.
@@ -624,8 +629,24 @@ impl Render for Files {
             );
         } else if let Some(shown) = &self.shown {
             let lines = shown.lines.clone();
+            let edit = (!shown.cut).then(|| shown.path.clone());
+            let this = cx.entity().downgrade();
             panel = panel
-                .child(heading(format!("{}{}", shown.path.display(), if shown.cut { " (cut: too long)" } else { "" })))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .pr(px(10.))
+                        .child(div().flex_1().min_w_0().child(heading(format!("{}{}", shown.path.display(), if shown.cut { " (cut: too long to edit)" } else { "" }))))
+                        // The file opened to edit, in place of the chat (a cut one is not: it would lose its end).
+                        .children(edit.map(|path| {
+                            loom_ui::button::small("edit-file", "Edit", &theme, move |_, cx| {
+                                this.update(cx, |_, cx| cx.emit(EditFile(path.clone()))).ok();
+                            })
+                            .mt(px(6.))
+                        })),
+                )
                 .child(
                     uniform_list("file", lines.len(), move |range, _, _| {
                         range
