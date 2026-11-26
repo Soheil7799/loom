@@ -179,6 +179,8 @@ pub struct Chat {
     /// and how much has come; the task revealing more each frame.
     pace: Option<Pace>,
     _pacer: Option<Task<()>>,
+    /// Messages that came while the chat was shown (index, when): they fade in, once.
+    fresh: Rc<RefCell<std::collections::HashMap<usize, std::time::Instant>>>,
 }
 
 impl Chat {
@@ -378,7 +380,7 @@ impl Chat {
         // reply streams in, until the user scrolls up (and again once they scroll back down).
         let list = ListState::new(0, ListAlignment::Bottom, px(1000.));
         list.set_follow_mode(FollowMode::Tail);
-        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, scale: 1.0, sel: SharedSel::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, agent: None, forms: Rc::default(), diagrams: Rc::default(), plan: None, crew: None, usage: None, draft_seen: String::new(), inputs: None, agents: None, history_at: None, history_draft: String::new(), completion: None, completing: None, option_menu: None, images: Vec::new(), finding: None, found: Vec::new(), found_at: 0, found_query: String::new(), _follow: None, pace: None, _pacer: None }
+        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, scale: 1.0, sel: SharedSel::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, agent: None, forms: Rc::default(), diagrams: Rc::default(), plan: None, crew: None, usage: None, draft_seen: String::new(), inputs: None, agents: None, history_at: None, history_draft: String::new(), completion: None, completing: None, option_menu: None, images: Vec::new(), finding: None, found: Vec::new(), found_at: 0, found_query: String::new(), _follow: None, pace: None, _pacer: None, fresh: Rc::default() }
     }
 
     /// Applies what loomd sent: compared from the first message it changed.
@@ -473,7 +475,14 @@ impl Chat {
             messages[same] = new;
             self.list.splice(rows, added);
         } else if same == old_count {
-            // Messages added at the end; the old last row loses its bottom padding.
+            // Messages added at the end; the old last row loses its bottom padding. New ones
+            // (not the conversation loading) fade in.
+            if old_count > 0 {
+                let now = std::time::Instant::now();
+                let mut fresh = self.fresh.borrow_mut();
+                fresh.retain(|_, at| now.duration_since(*at).as_millis() < 1000);
+                fresh.extend((old_count..old_count + sources.len()).map(|m| (m, now)));
+            }
             for source in &sources {
                 let message = source.message(fg, &self.toggled);
                 index.push(&message);
@@ -1665,6 +1674,7 @@ impl Render for Chat {
         let diagrams = self.diagrams.clone();
         let toggled = self.toggled.clone();
         let editable = self.agent.is_some();
+        let fresh = self.fresh.clone();
         let rows = list(self.list.clone(), move |ix, _window, _cx| {
             let index = index.borrow();
             let (msg, part) = &index.rows[ix];
@@ -1676,7 +1686,9 @@ impl Render for Chat {
             let (role, level, label) = render::row_a11y(&messages[*msg], part, ix == mine.start);
             let on_menu = act.clone();
             let msg_ix = *msg;
-            div()
+            // Came a moment ago: it fades in (only then; a scroll back later draws it plain).
+            let new = fresh.borrow().get(&msg_ix).is_some_and(|at| at.elapsed().as_millis() < 400);
+            let row = div()
                 .id(ix)
                 .group("chat-row")
                 .on_mouse_down(gpui::MouseButton::Right, move |e: &gpui::MouseDownEvent, window, cx| on_menu(render::Act::Menu(msg_ix, e.position), window, cx))
@@ -1703,8 +1715,8 @@ impl Render for Chat {
                         .when(message_end && messages[*msg].role == model::Role::Agent && !messages[*msg].streaming, |d| d.child(render::copy_button(*msg, &act)))
                         // One of the user's messages, of an agent (not a read-only one): edit from there.
                         .when(message_end && messages[*msg].role == model::Role::User && editable, |d| d.child(render::rewind_button(*msg, &act))),
-                )
-                .into_any_element()
+                );
+            if new { loom_ui::motion::fade_in(row, ("msg-in", ix), 200).into_any_element() } else { row.into_any_element() }
         })
         .flex_1();
         div()
