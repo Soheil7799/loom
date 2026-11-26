@@ -455,6 +455,15 @@ impl Agents {
                 self.running.push(id);
             }
         }
+        // A project taken out of the sidebar: its scratch shell ends with it (once the project
+        // list is known, never on an empty first answer).
+        if self.feeds.projects.as_ref().is_some_and(Feed::synced) {
+            let projects: Vec<PathBuf> = self.projects().into_iter().map(|p| p.path).collect();
+            self.terminals.retain(|folder, _| projects.contains(folder));
+            if self.terminal_folder.as_ref().is_some_and(|f| !projects.contains(f)) {
+                self.terminal_shown = false;
+            }
+        }
         // Chats of agents gone go; the focused one stays (just made, it may not be listed yet).
         let focused = self.focused;
         self.chats.retain(|id, _| Some(*id) == focused || agents.iter().any(|a| a.id == *id));
@@ -1083,18 +1092,9 @@ impl Agents {
 
     /// `menu` shown at `at` until it is dismissed (then the window has the keys again).
     fn open_menu(&mut self, menu: Entity<loom_ui::menu::Menu>, at: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        // Only this menu's closing counts (a right click elsewhere may have opened the next).
-        cx.subscribe_in(&menu, window, |a, closed, _: &gpui::DismissEvent, window, cx| {
-            if a.menu.as_ref().is_none_or(|(m, _)| m != closed) {
-                return;
-            }
-            a.menu = None;
-            a.focus_handle.focus(window, cx);
-            cx.notify();
-        })
-        .detach();
-        self.menu = Some((menu, at));
-        cx.notify();
+        loom_ui::menu::show(self, |v| &mut v.menu, menu, at, window, cx, |v, window, cx| {
+            v.focus_handle.focus(window, cx);
+        });
     }
 
     /// An agent's right-click menu, as the GTK sidebar's.

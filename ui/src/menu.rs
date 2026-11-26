@@ -28,6 +28,35 @@ pub fn bind_keys(cx: &mut App) {
 
 type Command = Rc<dyn Fn(&mut Window, &mut App)>;
 
+/// Where a view keeps its open menu: the menu, and where it shows.
+pub type Open = Option<(gpui::Entity<Menu>, gpui::Point<gpui::Pixels>)>;
+
+/// `menu` shown at `at`, kept in the owner's `slot` until it closes; then `closed` runs (the
+/// focus put back). Only this menu's own closing counts: a right click elsewhere may already
+/// have opened the next one in its place.
+pub fn show<V: 'static>(
+    owner: &mut V,
+    slot: fn(&mut V) -> &mut Open,
+    menu: gpui::Entity<Menu>,
+    at: gpui::Point<gpui::Pixels>,
+    window: &mut Window,
+    cx: &mut Context<V>,
+    closed: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
+) {
+    cx.subscribe_in(&menu, window, move |v, done, _: &DismissEvent, window, cx| {
+        let open = slot(v);
+        if open.as_ref().is_none_or(|(m, _)| m != done) {
+            return;
+        }
+        *open = None;
+        closed(v, window, cx);
+        cx.notify();
+    })
+    .detach();
+    *slot(owner) = Some((menu, at));
+    cx.notify();
+}
+
 /// A menu command running `f` on the entity behind `this` (if it is still there).
 pub fn on<T: 'static>(this: &gpui::WeakEntity<T>, f: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static) -> impl Fn(&mut Window, &mut App) + 'static {
     let this = this.clone();

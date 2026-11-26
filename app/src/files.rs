@@ -598,18 +598,9 @@ impl Files {
                 .hint("Delete")
                 .danger()
         });
-        // Only this menu's closing counts (a right click elsewhere may have opened the next).
-        cx.subscribe_in(&menu, window, |f, closed, _: &gpui::DismissEvent, window, cx| {
-            if f.menu.as_ref().is_none_or(|(m, _)| m != closed) {
-                return;
-            }
-            f.menu = None;
-            f.tree_focus.focus(window, cx);
-            cx.notify();
-        })
-        .detach();
-        self.menu = Some((menu, at));
-        cx.notify();
+        loom_ui::menu::show(self, |v| &mut v.menu, menu, at, window, cx, |v, window, cx| {
+            v.tree_focus.focus(window, cx);
+        });
     }
 
     /// The selected entry to the desktop's trash, asked first.

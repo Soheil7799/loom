@@ -51,18 +51,28 @@ thread_local! {
 }
 
 thread_local! {
-    /// What was just copied (a reply's `reply:n`, or a code box's text): its Copy reads
-    /// Copied for a moment.
-    static COPIED: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    /// What was just copied, in which chat (a reply's `reply:n`, or a code box's text): its
+    /// Copy reads Copied for a moment; and the chat whose rows are being drawn.
+    static COPIED: std::cell::RefCell<Option<(gpui::EntityId, String)>> = const { std::cell::RefCell::new(None) };
+    static DRAWING: Cell<Option<gpui::EntityId>> = const { Cell::new(None) };
 }
 
-/// `key` was just copied (None: the moment is over).
-pub fn set_copied(key: Option<String>) {
-    COPIED.with_borrow_mut(|c| *c = key);
+/// `key` was just copied in `chat`, or the moment is over (`chat`'s own only).
+pub fn set_copied(chat: gpui::EntityId, key: Option<String>) {
+    COPIED.with_borrow_mut(|c| match key {
+        Some(key) => *c = Some((chat, key)),
+        None if c.as_ref().is_some_and(|(id, _)| *id == chat) => *c = None,
+        None => {}
+    });
+}
+
+/// The rows drawn from now on are `chat`'s (each row says so as it is drawn).
+pub fn drawing(chat: gpui::EntityId) {
+    DRAWING.set(Some(chat));
 }
 
 fn copied(key: &str) -> bool {
-    COPIED.with_borrow(|c| c.as_deref() == Some(key))
+    COPIED.with_borrow(|c| c.as_ref().is_some_and(|(chat, k)| Some(*chat) == DRAWING.get() && k == key))
 }
 
 pub fn set_scale(scale: f32) {

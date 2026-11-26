@@ -686,12 +686,12 @@ impl Chat {
 
     /// The Copy that copied `key` reads Copied for a moment (1.2 s), then Copy again.
     fn show_copied(&mut self, key: String, cx: &mut Context<Self>) {
-        render::set_copied(Some(key.clone()));
+        render::set_copied(cx.entity_id(), Some(key.clone()));
         cx.notify();
         self._copied = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(1200)).await;
             this.update(cx, |_, cx| {
-                render::set_copied(None);
+                render::set_copied(cx.entity_id(), None);
                 cx.notify();
             })
             .ok();
@@ -729,18 +729,9 @@ impl Chat {
                 })
                 .enabled(self.composer.is_some())
         });
-        // Only this menu's closing counts (a right click elsewhere may have opened the next).
-        cx.subscribe_in(&menu, window, |chat, closed, _: &gpui::DismissEvent, window, cx| {
-            if chat.option_menu.as_ref().is_none_or(|(m, _)| m != closed) {
-                return;
-            }
-            chat.option_menu = None;
-            chat.focus(window, cx);
-            cx.notify();
-        })
-        .detach();
-        self.option_menu = Some((menu, at));
-        cx.notify();
+        loom_ui::menu::show(self, |v| &mut v.option_menu, menu, at, window, cx, |v, window, cx| {
+            v.focus(window, cx);
+        });
     }
 
     /// `@path` at the end of the message box, which takes the focus.
@@ -970,18 +961,9 @@ impl Chat {
                 })
             })
         });
-        // Only this menu's closing counts (a right click elsewhere may have opened the next).
-        cx.subscribe_in(&menu, window, |chat, closed, _: &gpui::DismissEvent, window, cx| {
-            if chat.option_menu.as_ref().is_none_or(|(m, _)| m != closed) {
-                return;
-            }
-            chat.option_menu = None;
-            chat.focus(window, cx);
-            cx.notify();
-        })
-        .detach();
-        self.option_menu = Some((menu, at));
-        cx.notify();
+        loom_ui::menu::show(self, |v| &mut v.option_menu, menu, at, window, cx, |v, window, cx| {
+            v.focus(window, cx);
+        });
     }
 
     /// Above the composer: the messages queued for when the turn ends (× takes one back), the
@@ -1686,7 +1668,9 @@ impl Render for Chat {
         let toggled = self.toggled.clone();
         let editable = self.agent.is_some();
         let fresh = self.fresh.clone();
+        let chat_id = cx.entity_id();
         let rows = list(self.list.clone(), move |ix, _window, _cx| {
+            render::drawing(chat_id);
             let index = index.borrow();
             let (msg, part) = &index.rows[ix];
             let mine = index.rows_of(*msg);

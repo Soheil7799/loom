@@ -266,21 +266,12 @@ impl Tray {
                 .enabled(!running)
                 .danger()
         });
-        // Only this menu's closing counts (a right click elsewhere may have opened the next).
-        cx.subscribe_in(&menu, window, |t, closed, _: &gpui::DismissEvent, window, cx| {
-            if t.menu.as_ref().is_none_or(|(m, _)| m != closed) {
-                return;
-            }
-            t.menu = None;
+        loom_ui::menu::show(self, |v| &mut v.menu, menu, at, window, cx, |v, window, cx| {
             // The keys go back where they were before the menu (the shell's, the chat's).
-            if let Some(handle) = &t.return_focus {
+            if let Some(handle) = &v.return_focus {
                 handle.focus(window, cx);
             }
-            cx.notify();
-        })
-        .detach();
-        self.menu = Some((menu, at));
-        cx.notify();
+        });
     }
 
     /// What came for the peeked terminal, fed to it: a screen (it starts over), or the bytes it
