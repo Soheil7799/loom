@@ -10,6 +10,7 @@ mod cheatsheet;
 mod devhooks;
 mod files;
 mod gallery;
+mod icons;
 mod instance;
 mod jobs;
 mod notes;

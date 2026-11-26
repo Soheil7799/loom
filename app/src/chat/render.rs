@@ -631,8 +631,11 @@ fn under_button(msg: usize, label: &'static str, spoken: &'static str, what: fn(
                 .text_size(px(font_px() * 0.8))
                 .text_color(quiet())
                 .cursor_pointer()
+                // Shown while the pointer is over its row (or it has the keyboard), as GTK's.
+                .opacity(0.)
+                .group_hover("chat-row", |s| s.opacity(1.))
                 .hover(|s| s.text_color(fg(1.0)).bg(fg(0.06)))
-                .focus_visible(|s| s.text_color(fg(1.0)))
+                .focus_visible(|s| s.text_color(fg(1.0)).opacity(1.))
                 .on_click(move |_, window, cx| on_click(what(msg), window, cx))
                 .child(label),
         )

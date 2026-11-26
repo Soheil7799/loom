@@ -1,0 +1,41 @@
+//! loom's few drawn icons (24 × 24 strokes, as the GTK window's symbolic ones), in any colour.
+
+use std::sync::Arc;
+
+use gpui::{Hsla, Image, ImageFormat, Img, img, prelude::*, px};
+
+/// An icon's strokes (SVG path data, 24 × 24 box).
+pub const PLUS: &str = "M12 5v14M5 12h14";
+pub const TERMINAL: &str = "M4 5h16v14H4zM8 10l3 2.5L8 15M13 15h3";
+pub const RUN: &str = "M8 5.5v13l10-6.5z";
+pub const GEAR: &str = "M12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1";
+pub const HELP: &str = "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18M9.2 9.2a2.9 2.9 0 0 1 5.6 1c0 1.9-2.8 2.4-2.8 4M12 17.2v.3";
+pub const GRID: &str = "M4 4h6.5v6.5H4zM13.5 4H20v6.5h-6.5zM4 13.5h6.5V20H4zM13.5 13.5H20V20h-6.5z";
+pub const CHEVRON_DOWN: &str = "M6 9l6 6 6-6";
+pub const CHEVRON_RIGHT: &str = "M9 6l6 6-6 6";
+pub const UP: &str = "M6 15l6-6 6 6";
+pub const DOWN: &str = "M6 9l6 6 6-6";
+
+/// `#rrggbb` of a colour (its alpha as the stroke's opacity).
+fn hex(c: Hsla) -> (String, f32) {
+    let rgb = c.to_rgb();
+    let b = |v: f32| (v * 255.0).round().clamp(0.0, 255.0) as u8;
+    (format!("#{:02x}{:02x}{:02x}", b(rgb.r), b(rgb.g), b(rgb.b)), c.a)
+}
+
+/// The icon of strokes `path` in `colour`, `size` pixels square.
+pub fn icon(path: &str, colour: Hsla, size: f32) -> Img {
+    let (fill, alpha) = hex(colour);
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="48" height="48"><path d="{path}" fill="none" stroke="{fill}" stroke-opacity="{alpha}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>"#
+    );
+    img(Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes()))).size(px(size)).flex_shrink_0()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn colours_become_hex() {
+        assert_eq!(super::hex(gpui::rgb(0x75c8fc).into()).0, "#75c8fc");
+    }
+}

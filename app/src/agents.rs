@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use gpui::{
-    App, Context, Entity, FocusHandle, FontWeight, Hsla, KeyBinding, Pixels, Role, SharedString, Task,
+    App, Context, Entity, FocusHandle, FontWeight, KeyBinding, Pixels, Role, SharedString, Task,
     Window, actions, div, prelude::*, px,
 };
 use loom_core::agent::Status;
@@ -279,6 +279,12 @@ pub struct Agents {
     terminal_shown: bool,
     /// The folder whose terminal shows (the focused project's, or one picked from its menu).
     terminal_folder: Option<PathBuf>,
+    /// Each project's icon file (None: its logo still looked for), and whether a look again
+    /// is due; the sidebar's two sections folded.
+    project_icons: HashMap<PathBuf, Option<PathBuf>>,
+    icons_asked: bool,
+    running_folded: bool,
+    projects_folded: bool,
     /// A right-click menu open, and where (window pixels).
     menu: Option<(Entity<loom_ui::menu::Menu>, gpui::Point<Pixels>)>,
     /// After a rewind: the agents there were then; the first new one is opened when it shows.
@@ -371,6 +377,10 @@ impl Agents {
         terminal_shown: false,
         terminal_folder: None,
         menu: None,
+        project_icons: HashMap::new(),
+        icons_asked: false,
+        running_folded: false,
+        projects_folded: false,
         open_next_new: None,
         sidebar_hidden: false,
         loomd_sign: ("suspended", "loomd…".to_owned(), "Connecting to loomd…".to_owned()),
@@ -1449,11 +1459,243 @@ impl Agents {
         }
     }
 
-    fn row(&self, a: &SideAgent, number: Option<usize>, focused: bool, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// A section's heading (Running, Projects): its chevron, name and count, folding it; the
+    /// Projects one also moves the focused agent's project up and down.
+    fn section_head(&self, id: &'static str, name: &str, count: usize, folded: bool, moves: Option<()>, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let quiet = theme.quiet;
+        div()
+            .flex()
+            .items_center()
+            .mx(px(8.))
+            .mt(px(10.))
+            .mb(px(4.))
+            .child(
+                div()
+                    .id(id)
+                    .role(Role::Button)
+                    .aria_label(format!("{name}, {count}"))
+                    .aria_expanded(!folded)
+                    .tab_index(0)
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(4.))
+                    .py(px(4.))
+                    .rounded(px(6.))
+                    .text_size(px(12.))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(theme.fg.opacity(0.05)))
+                    .on_click(cx.listener(move |a, _, _, cx| {
+                        if id == "running" { a.running_folded = !a.running_folded } else { a.projects_folded = !a.projects_folded }
+                        cx.notify();
+                    }))
+                    .child(crate::icons::icon(if folded { crate::icons::CHEVRON_RIGHT } else { crate::icons::CHEVRON_DOWN }, quiet, 12.))
+                    .child(div().text_color(theme.fg.opacity(0.75)).child(format!("{name} ·")))
+                    .child(div().font_weight(FontWeight::MEDIUM).child(count.to_string())),
+            )
+            .child(div().flex_1())
+            .when(moves.is_some(), |d| {
+                let button = |id: &'static str, label: &'static str, path: &'static str, by: i64| {
+                    div()
+                        .id(id)
+                        .role(Role::Button)
+                        .aria_label(label)
+                        .tab_index(0)
+                        .p(px(4.))
+                        .rounded(px(6.))
+                        .opacity(0.6)
+                        .cursor_pointer()
+                        .hover(|d| d.opacity(1.).bg(theme.fg.opacity(0.05)))
+                        .tooltip(loom_ui::tooltip::text(label))
+                        .on_click(cx.listener(move |a, _, _, _| a.move_project(by)))
+                        .child(crate::icons::icon(path, quiet, 14.))
+                };
+                d.child(button("project-up", "Move the focused agent's project up", crate::icons::UP, -1)).child(button("project-down", "Move it down", crate::icons::DOWN, 1))
+            })
+    }
+
+    /// The focused agent's project moved `by` places in the sidebar.
+    fn move_project(&mut self, by: i64) {
+        let Some(project) = self.focused().and_then(|id| self.agents().into_iter().find(|a| a.id == id)).map(|a| a.project) else { return };
+        conn::command("loom window", "move_project", json!({ "project": project.to_string_lossy(), "by": by }));
+    }
+
+    /// A project's icon (its file, or its first letter on a tile while it is looked for), with
+    /// the agent's state as a bead on its corner when `bead` is given.
+    fn project_icon(name: &str, icon: Option<PathBuf>, size: f32, bead: Option<gpui::AnyElement>, theme: &Theme) -> impl IntoElement + use<> {
+        let face = match icon {
+            Some(path) => gpui::img(path).size(px(size)).rounded(px(6.)).into_any_element(),
+            None => div()
+                .size(px(size))
+                .rounded(px(6.))
+                .bg(theme.bubble)
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(size * 0.5))
+                .child(name.chars().find(|c| c.is_alphanumeric()).unwrap_or('·').to_uppercase().to_string())
+                .into_any_element(),
+        };
+        div().relative().flex_shrink_0().size(px(size)).child(face).children(bead.map(|colour| {
+            div().absolute().right(px(-3.)).bottom(px(-3.)).p(px(2.)).rounded_full().bg(theme.sidebar).child(colour)
+        }))
+    }
+
+    /// What an agent is doing, in a few words (the Running list's second line).
+    fn doing(a: &SideAgent) -> String {
+        match a.status {
+            Status::Working => "Working…".into(),
+            Status::Starting => "Starting…".into(),
+            Status::Blocked => "Waiting for you".into(),
+            Status::Failed if !a.failed.is_empty() => a.failed.clone(),
+            Status::Failed => "Failed".into(),
+            Status::Suspended => "Resting".into(),
+            Status::Idle if a.used > 0 => format!("Done · {}", loom_core::paths::ago(Self::now().saturating_sub(a.used))),
+            Status::Idle => "Done".into(),
+        }
+    }
+
+    /// An agent of the Running list: its project's icon (its state on it), its title and
+    /// project, what it does, and its number (Alt+n).
+    fn running_row(&self, a: &SideAgent, number: Option<usize>, focused: bool, icon: Option<PathBuf>, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let id = a.id;
+        let doing = Self::doing(a);
+        div()
+            .id(("running", a.id as usize))
+            .role(Role::ListItem)
+            .aria_label(format!("{}, {}, {doing}", a.title, a.project_name))
+            .aria_selected(focused)
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .mx(px(8.))
+            .px(px(8.))
+            .py(px(6.))
+            .rounded(px(8.))
+            .when(focused, |d| d.bg(theme.accent.opacity(0.18)).shadow_sm())
+            .hover(|d| d.bg(theme.fg.opacity(0.05)))
+            .cursor_pointer()
+            .on_click(cx.listener(move |agents, _, window, cx| agents.focus(id, window, cx)))
+            .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |agents, e: &gpui::MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                agents.agent_menu(id, e.position, window, cx);
+            }))
+            .child(Self::project_icon(&a.project_name, icon, 28., Some(status_mark(a.status, theme).into_any_element()), theme))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(a.title.clone()))
+                            .child(div().flex_shrink_0().px(px(6.)).rounded(px(4.)).bg(theme.fg.opacity(0.08)).text_size(px(12.)).text_color(theme.fg.opacity(0.75)).child(a.project_name.clone())),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .text_size(px(12.))
+                            .child(div().flex_1().min_w_0().truncate().text_color(if a.status == Status::Blocked { theme.wait } else { theme.quiet }).child(doing))
+                            .children(number.map(|n| div().font(fonts::font(fonts::MONO, FontWeight::NORMAL)).text_color(theme.quiet).child(n.to_string()))),
+                    ),
+            )
+            .when(a.awake, |row| row.child(div().text_color(theme.wait).child("☕")))
+    }
+
+    /// A project's card: its icon and name over its agents' cards.
+    fn project_card(&self, p: &SideProject, mine: &[&SideAgent], focused: Option<u32>, icon: Option<PathBuf>, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (path, collapsed) = (p.path.clone(), p.collapsed);
+        let project = path.to_string_lossy().into_owned();
+        let (menu_path, board_of, new_in) = (path.clone(), path.clone(), project.clone());
+        let many = mine.len() > 1;
+        let head = div()
+            .id(SharedString::from(format!("project-{project}")))
+            .role(Role::Heading)
+            .aria_label(format!("{}, {} agents", p.name, mine.len()))
+            .aria_expanded(!collapsed)
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .px(px(8.))
+            .py(px(6.))
+            .rounded(px(6.))
+            .cursor_pointer()
+            .hover(|d| d.bg(theme.fg.opacity(0.03)))
+            .on_click(move |_, _, _| conn::command("loom window", "set_collapsed", json!({ "project": project, "collapsed": !collapsed })))
+            .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |a, e: &gpui::MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                a.project_menu(menu_path.clone(), e.position, window, cx);
+            }))
+            .child(Self::project_icon(&p.name, icon, 24., None, theme))
+            .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(p.name.clone()))
+            .child(div().text_size(px(12.)).text_color(theme.quiet).child(if collapsed { format!("{} hidden", mine.len()) } else { mine.len().to_string() }))
+            .child(
+                div()
+                    .id(SharedString::from(format!("board-{}", board_of.display())))
+                    .role(Role::Button)
+                    .aria_label(format!("{}'s board and past conversations", p.name))
+                    .tab_index(0)
+                    .p(px(3.))
+                    .rounded(px(6.))
+                    .opacity(0.6)
+                    .hover(|d| d.opacity(1.).bg(theme.fg.opacity(0.08)))
+                    .tooltip(loom_ui::tooltip::text("Board and conversations"))
+                    .on_click(cx.listener(move |a, _, window, cx| {
+                        cx.stop_propagation();
+                        a.open_board(board_of.clone(), window, cx);
+                    }))
+                    .child(crate::icons::icon(crate::icons::GRID, theme.quiet, 14.)),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("new-in-{new_in}")))
+                    .role(Role::Button)
+                    .aria_label(format!("New agent in {}", p.name))
+                    .tab_index(0)
+                    .p(px(3.))
+                    .rounded(px(6.))
+                    .opacity(0.6)
+                    .hover(|d| d.opacity(1.).bg(theme.fg.opacity(0.08)))
+                    .tooltip(loom_ui::tooltip::text("New agent here"))
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        conn::command("loom window", "new_agent", json!({ "folder": new_in }));
+                    })
+                    .child(crate::icons::icon(crate::icons::PLUS, theme.quiet, 14.)),
+            );
+        div()
+            .mx(px(8.))
+            .mt(px(8.))
+            .p(px(4.))
+            .rounded(px(10.))
+            .bg(theme.fg.opacity(0.05))
+            .shadow_sm()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(head)
+            .when(!collapsed, |d| d.children(mine.iter().map(|a| self.row(a, many, focused == Some(a.id), theme, cx))))
+    }
+
+    fn row(&self, a: &SideAgent, show_used: bool, focused: bool, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let id = a.id;
         let label: SharedString = format!("{}, {}, {}{}", a.title, a.project_name, a.status.css(), if a.unseen { ", new" } else { "" }).into();
         let renaming = self.renaming.as_ref().filter(|(r, _)| *r == id).map(|(_, input)| input.clone());
-        let title = div().flex_1().min_w_0().truncate().when(a.unseen, |t| t.font_weight(FontWeight::BOLD)).child(a.title.clone());
+        let resting = a.status == Status::Suspended;
+        let title = div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .min_w_0()
+            .child(div().min_w_0().truncate().font_weight(if a.unseen { FontWeight::BOLD } else { FontWeight::MEDIUM }).when(resting && !focused, |t| t.opacity(0.6)).child(a.title.clone()))
+            .when(show_used && a.used > 0, |t| t.child(div().flex_shrink_0().text_size(px(12.)).text_color(theme.quiet).child(format!("· {}", loom_core::paths::ago(Self::now().saturating_sub(a.used))))));
+        let title = div().flex_1().min_w_0().flex().flex_col().child(title).when(!a.place.is_empty(), |d| d.child(div().truncate().text_size(px(12.)).text_color(theme.quiet).child(a.place.clone())));
         div()
             .id(("agent", a.id as usize))
             .role(Role::ListItem)
@@ -1461,12 +1703,18 @@ impl Agents {
             .aria_selected(focused)
             .flex()
             .items_center()
-            .gap(px(8.))
-            .px(px(10.))
-            .py(px(6.))
-            .rounded(px(8.))
-            .when(focused, |row| row.bg(theme.bubble))
-            .hover(|s| s.bg(theme.pane))
+            .gap(px(10.))
+            .px(px(12.))
+            .py(px(8.))
+            .rounded(px(6.))
+            .bg(match a.status {
+                Status::Blocked => theme.wait.opacity(0.26),
+                Status::Failed => theme.err.opacity(0.16),
+                Status::Suspended => theme.fg.opacity(0.03),
+                _ => theme.fg.opacity(0.07),
+            })
+            .when(focused, |row| row.bg(theme.accent.opacity(0.28)).shadow_md())
+            .hover(|s| s.bg(theme.fg.opacity(0.12)))
             .cursor_pointer()
             .on_click(cx.listener(move |agents, _, window, cx| agents.focus(id, window, cx)))
             .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |agents, e: &gpui::MouseDownEvent, window, cx| {
@@ -1480,8 +1728,7 @@ impl Agents {
                 move |style, dragged: &DraggedAgent, _, _| if dragged.project == project { style.border_t_2().border_color(accent) } else { style }
             })
             .on_drop(cx.listener(move |agents, dragged: &DraggedAgent, _, _| agents.drop_agent(dragged, id)))
-            .children(number.map(|n| div().w(px(12.)).text_size(px(11.)).text_color(theme.quiet).child(n.to_string())))
-            .child(div().size(px(8.)).flex_shrink_0().rounded_full().bg(dot(a.status, theme)))
+            .child(status_mark(a.status, theme))
             .child(match renaming {
                 Some(input) => div().flex_1().key_context("Rename").child(input).into_any_element(),
                 None => title.into_any_element(),
@@ -1506,16 +1753,44 @@ impl Render for DraggedAgent {
     }
 }
 
-/// The colour of `status`'s dot, as the GTK sidebar's.
-fn dot(status: Status, theme: &Theme) -> Hsla {
-    match status {
-        Status::Working | Status::Starting => theme.accent,
-        Status::Blocked => theme.wait,
-        Status::Failed => theme.err,
-        Status::Idle => theme.ok,
-        Status::Suspended => theme.quiet,
+impl Agents {
+    /// The dock under the island: the scratch terminal (a fixed height: the chat above keeps
+    /// its place as it opens and closes), the job tray, and the keys for them.
+    fn dock(&self, terminal: Option<Entity<crate::terminal::Terminal>>, theme: &Theme, _cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        div()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .children(terminal.map(|t| div().mt(px(8.)).h(px(280.)).rounded(px(12.)).overflow_hidden().bg(theme.pane).shadow_md().child(t)))
+            .child(self.tray.clone())
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .px(px(8.))
+                    .py(px(4.))
+                    .text_size(px(12.))
+                    .text_color(theme.quiet)
+                    .child("Ctrl+J run · Ctrl+Shift+J peek · Ctrl+` scratch"),
+            )
     }
 }
+
+/// `status` as the GTK sidebar draws it: a ring while starting, working or resting (in the
+/// accent while it works), a small dot when done, a diamond while it waits for you, a square
+/// when it failed.
+fn status_mark(status: Status, theme: &Theme) -> gpui::Div {
+    let base = div().flex_shrink_0().size(px(9.)).flex().items_center().justify_center();
+    match status {
+        Status::Working | Status::Starting => base.child(div().size(px(9.)).rounded_full().border_2().border_color(theme.accent)),
+        Status::Suspended => base.child(div().size(px(9.)).rounded_full().border_1().border_color(theme.fg.opacity(0.45))),
+        Status::Idle => base.child(div().size(px(6.)).rounded_full().bg(theme.ok)),
+        // shortcut: a square, not GTK's 45° diamond (GPUI turns no boxes); the colour tells it.
+        Status::Blocked => base.child(div().size(px(8.)).rounded(px(2.)).bg(theme.wait)),
+        Status::Failed => base.child(div().size(px(8.)).rounded(px(1.)).bg(theme.err)),
+    }
+}
+
 
 impl Render for Agents {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1528,116 +1803,129 @@ impl Render for Agents {
         let synced = self.feeds.agents.as_ref().is_some_and(Feed::synced);
         let agents = self.agents();
         let focused = self.focused();
-        let heading = |id: SharedString, text: String| {
-            div().id(id).role(Role::Heading).px(px(10.)).pt(px(12.)).pb(px(4.)).text_size(px(12.)).text_color(theme.quiet).child(text)
-        };
-        let mut list = div().id("agents").role(Role::List).aria_label("Agents").flex().flex_col().gap(px(2.)).child(
-            div()
-                .id("overview-button")
-                .role(Role::Button)
-                .aria_label("The overview of every agent")
-                .tab_index(0)
-                .px(px(10.))
-                .py(px(4.))
-                .rounded(px(6.))
-                .text_size(px(12.))
-                .text_color(theme.quiet)
-                .cursor_pointer()
-                .hover(|d| d.bg(theme.pane).text_color(theme.fg))
-                .focus_visible(|d| d.bg(theme.pane))
-                .on_click(cx.listener(|a, _, window, cx| a.open_overview(window, cx)))
-                .child("Overview"),
-        );
-        if agents.is_empty() {
-            let note = if synced { "No agents yet" } else { "Connecting to loomd…" };
-            list = list.child(div().p(px(12.)).text_color(theme.quiet).child(note));
-        } else {
-            let running: Vec<&SideAgent> = self.running.iter().filter_map(|id| agents.iter().find(|a| a.id == *id)).collect();
-            if !running.is_empty() {
-                list = list.child(heading("running".into(), format!("Running · {}", running.len())));
-                for (i, a) in running.iter().enumerate() {
-                    list = list.child(self.row(a, (i < 9).then_some(i + 1), focused == Some(a.id), &theme, cx));
-                }
+        let dark = theme.window.l < 0.5;
+        let all_projects = self.projects();
+        let paths: Vec<PathBuf> = all_projects.iter().map(|p| p.path.clone()).collect();
+        let mut icons = HashMap::new();
+        for p in &paths {
+            let icon = self.project_icons.entry(p.clone()).or_insert_with(|| loom_core::project_icon::ready(p, &paths, dark)).clone();
+            if icon.is_none() && !self.icons_asked {
+                // Its logo is still looked for: asked again in a moment.
+                self.icons_asked = true;
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+                    this.update(cx, |a, cx| {
+                        a.project_icons.retain(|_, icon| icon.is_some());
+                        a.icons_asked = false;
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .detach();
             }
-            for p in self.projects() {
-                let path: PathBuf = p.path.clone();
-                let mine: Vec<&SideAgent> = agents.iter().filter(|a| a.project == path).collect();
-                let fold = if p.collapsed { "▸" } else { "▾" };
-                let (project, collapsed) = (path.to_string_lossy().into_owned(), p.collapsed);
-                let board_of = path.clone();
-                list = list.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .child(
-                            heading(format!("project-{project}").into(), format!("{fold} {} · {}", p.name, mine.len()))
-                                .flex_1()
-                                .cursor_pointer()
-                                .aria_expanded(!collapsed)
-                                .on_mouse_down(gpui::MouseButton::Right, {
-                                    let path = path.clone();
-                                    cx.listener(move |a, e: &gpui::MouseDownEvent, window, cx| {
-                                        cx.stop_propagation();
-                                        a.project_menu(path.clone(), e.position, window, cx);
-                                    })
-                                })
-                                .on_click(move |_, _, _| {
-                                    conn::command("loom window", "set_collapsed", json!({ "project": project, "collapsed": !collapsed }));
-                                }),
-                        )
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("board-{}", board_of.display())))
-                                .role(Role::Button)
-                                .aria_label(format!("{}'s board and past conversations", p.name))
-                                .tab_index(0)
-                                .px(px(8.))
-                                .pt(px(12.))
-                                .text_size(px(11.))
-                                .text_color(theme.quiet)
-                                .cursor_pointer()
-                                .hover(|d| d.text_color(theme.fg))
-                                .focus_visible(|d| d.text_color(theme.fg))
-                                .on_click(cx.listener(move |a, _, window, cx| a.open_board(board_of.clone(), window, cx)))
-                                .child("Board"),
-                        ),
-                );
-                if !p.collapsed {
-                    for a in mine {
-                        list = list.child(self.row(a, None, focused == Some(a.id), &theme, cx));
-                    }
-                }
+            icons.insert(p.clone(), icon);
+        }
+        let mut list = div().id("agents").role(Role::List).aria_label("Agents").flex().flex_col();
+        if agents.is_empty() && !synced {
+            list = list.child(div().p(px(16.)).text_color(theme.quiet).child("Connecting to loomd…"));
+        }
+        // Running: what works or waits, numbered for Alt+1…9.
+        let running: Vec<&SideAgent> = self.running.iter().filter_map(|id| agents.iter().find(|a| a.id == *id)).collect();
+        list = list.child(self.section_head("running", "Running", running.len(), self.running_folded, None, &theme, cx));
+        if !self.running_folded {
+            if running.is_empty() {
+                list = list.child(div().px(px(24.)).pb(px(8.)).text_color(theme.quiet).child("Nothing running"));
+            }
+            for (i, a) in running.iter().enumerate() {
+                let icon = icons.get(&a.project).cloned().flatten();
+                list = list.child(self.running_row(a, (i < 9).then_some(i + 1), focused == Some(a.id), icon, &theme, cx));
+            }
+        }
+        list = list.child(self.section_head("projects", "Projects", all_projects.len(), self.projects_folded, Some(()), &theme, cx));
+        if !self.projects_folded {
+            if all_projects.is_empty() && synced {
+                list = list.child(div().px(px(24.)).py(px(8.)).text_color(theme.quiet).child("No projects yet: Ctrl+Shift+N opens a folder"));
+            }
+            for p in &all_projects {
+                let mine: Vec<&SideAgent> = agents.iter().filter(|a| a.project == p.path).collect();
+                let icon = icons.get(&p.path).cloned().flatten();
+                list = list.child(self.project_card(p, &mine, focused, icon, &theme, cx));
             }
         }
         let terminal = self.terminal_shown.then(|| self.terminal_folder.clone()).flatten().and_then(|f| self.terminals.get(&f).cloned());
         // The footer: loomd's state (a dot, a word; the whole story in its tooltip and label).
         let (state, words, tip) = self.loomd_sign.clone();
+        let icon_button = |id: &'static str, label: &'static str, path: &'static str, action: Box<dyn Fn() -> Box<dyn gpui::Action>>| {
+            div()
+                .id(id)
+                .role(Role::Button)
+                .aria_label(label)
+                .tab_index(0)
+                .p(px(4.))
+                .rounded(px(6.))
+                .cursor_pointer()
+                .hover(|d| d.bg(theme.fg.opacity(0.08)))
+                .focus_visible(|d| d.bg(theme.fg.opacity(0.08)))
+                .tooltip(loom_ui::tooltip::text(label))
+                .on_click(move |_, window, cx| window.dispatch_action(action(), cx))
+                .child(crate::icons::icon(path, theme.fg.opacity(0.8), 16.))
+        };
         let footer = div()
-            .id("loomd")
-            .role(Role::Button)
-            .aria_label(if tip.is_empty() { words.clone() } else { tip.clone() })
-            .tab_index(0)
-            .tooltip(loom_ui::tooltip::text(tip))
             .flex()
             .items_center()
-            .gap(px(8.))
+            .gap(px(2.))
+            .px(px(8.))
+            .py(px(6.))
+            .child(icon_button("footer-new", "New agent (Ctrl+N)", crate::icons::PLUS, Box::new(|| Box::new(NewAgent))))
+            .child(icon_button("footer-terminal", "Scratch terminal (Ctrl+`)", crate::icons::TERMINAL, Box::new(|| Box::new(ToggleTerminal))))
+            .child(icon_button("footer-run", "Run a command (Ctrl+J)", crate::icons::RUN, Box::new(|| Box::new(jobs::RunCommand))))
+            .child(
+                div()
+                    .id("loomd")
+                    .role(Role::Button)
+                    .aria_label(if tip.is_empty() { words.clone() } else { tip.clone() })
+                    .tab_index(0)
+                    .tooltip(loom_ui::tooltip::text(tip))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .ml(px(6.))
+                    .px(px(6.))
+                    .py(px(3.))
+                    .rounded(px(6.))
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .cursor_pointer()
+                    .hover(|d| d.bg(theme.fg.opacity(0.08)))
+                    .focus_visible(|d| d.bg(theme.fg.opacity(0.08)))
+                    .on_click(cx.listener(|a, _, window, cx| a.loomd_clicked(window, cx)))
+                    .child(div().size(px(8.)).rounded_full().bg(match state {
+                        "done" => theme.ok,
+                        "failed" => theme.err,
+                        "blocked" => theme.wait,
+                        _ => theme.quiet,
+                    }))
+                    .child(words),
+            )
+            .child(div().flex_1())
+            .child(icon_button("footer-settings", "Settings (Ctrl+,)", crate::icons::GEAR, Box::new(|| Box::new(OpenSettings))))
+            .child(icon_button("footer-help", "Every key (Ctrl+/)", crate::icons::HELP, Box::new(|| Box::new(ShowCheatsheet))));
+        // The brand, and the overview of every agent.
+        let brand = div()
+            .flex()
+            .items_center()
             .px(px(16.))
-            .py(px(8.))
-            .border_t_1()
-            .border_color(theme.line)
-            .text_size(px(12.))
-            .text_color(theme.quiet)
-            .cursor_pointer()
-            .hover(|d| d.text_color(theme.fg))
-            .focus_visible(|d| d.text_color(theme.fg))
-            .on_click(cx.listener(|a, _, window, cx| a.loomd_clicked(window, cx)))
-            .child(div().size(px(8.)).rounded_full().bg(match state {
-                "done" => theme.ok,
-                "failed" => theme.err,
-                "blocked" => theme.wait,
-                _ => theme.quiet,
-            }))
-            .child(words);
+            .pt(px(14.))
+            .pb(px(6.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(gpui::img(wordmark(dark)).h(px(30.)).w(px(92.)).object_fit(gpui::ObjectFit::Contain))
+                    .child(div().text_size(px(12.)).text_color(theme.quiet).child("by shirvani.dev")),
+            )
+            .child(div().flex_1())
+            .child(icon_button("overview-button", "The overview of every agent", crate::icons::GRID, Box::new(|| Box::new(ShowOverview))));
         // Away mode on: said at the top of the sidebar, a click ends it.
         let away_until = self.settings()["away_until"].as_u64().unwrap_or(0);
         let away_banner = (away_until > Self::now()).then(|| {
@@ -1769,7 +2057,7 @@ impl Render for Agents {
             .on_action(cx.listener(|a, _: &Agent9, w, cx| a.running_nth(8, w, cx)))
             .size_full()
             .flex()
-            .bg(theme.window)
+            .bg(theme.sidebar)
             .text_color(theme.fg)
             .font(fonts::font(fonts::SANS, FontWeight::NORMAL))
             .text_size(px(14.))
@@ -1781,14 +2069,13 @@ impl Render for Agents {
                     .flex()
                     .flex_col()
                     .bg(theme.sidebar)
-                    .border_r_1()
-                    .border_color(theme.line)
+                    .child(brand)
                     .child(
                         div()
                             .id("sidebar")
                             .flex_1()
                             .min_h_0()
-                            .p(px(8.))
+                            .pb(px(8.))
                             .overflow_y_scroll()
                             .on_mouse_down(gpui::MouseButton::Right, cx.listener(|a, e: &gpui::MouseDownEvent, window, cx| a.sidebar_menu(e.position, window, cx)))
                             .children(away_banner)
@@ -1797,16 +2084,31 @@ impl Render for Agents {
                     .child(footer),
             ))
             .child(
-                div().flex_1().min_w_0().h_full().flex().flex_col().child(
-                    div().flex_1().min_h_0().map(|d| match (self.page.clone(), self.split.clone()) {
-                        (Some(page), _) => d.child(page),
-                        (None, Some(split)) => d.child(split),
-                        (None, None) => d.children(self.shown.clone()),
-                    }),
-                )
-                // The project's scratch terminal, under the chat (Ctrl+` hides it).
-                .children(terminal.map(|t| div().h(gpui::relative(0.4)).flex_shrink_0().border_t_1().border_color(theme.line).child(t)))
-                .child(self.tray.clone()),
+                // The island (GTK's): the page or chat on a raised card over the sidebar's
+                // colour; under it the dock, the scratch terminal and the job tray.
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .pt(px(8.))
+                    .pr(px(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .rounded(px(12.))
+                            .bg(theme.pane)
+                            .shadow_md()
+                            .overflow_hidden()
+                            .map(|d| match (self.page.clone(), self.split.clone()) {
+                                (Some(page), _) => d.child(page),
+                                (None, Some(split)) => d.child(split),
+                                (None, None) => d.children(self.shown.clone()),
+                            }),
+                    )
+                    .child(self.dock(terminal, &theme, cx)),
             )
             .when(files_shown, |d| d.child(self.files.clone()))
             .children(self.overlay.clone().map(|view| {
@@ -1815,4 +2117,12 @@ impl Render for Agents {
             .children(self.toast.clone())
             .children(self.menu.as_ref().map(|(menu, at)| loom_ui::popover::at(*at, menu.clone())))
     }
+}
+
+/// loom's wordmark for a dark or light window (decoded once).
+fn wordmark(dark: bool) -> std::sync::Arc<gpui::Image> {
+    static DARK: std::sync::OnceLock<std::sync::Arc<gpui::Image>> = std::sync::OnceLock::new();
+    static LIGHT: std::sync::OnceLock<std::sync::Arc<gpui::Image>> = std::sync::OnceLock::new();
+    let (cell, bytes): (_, &'static [u8]) = if dark { (&DARK, include_bytes!("../../data/logo/wordmark-dark.png")) } else { (&LIGHT, include_bytes!("../../data/logo/wordmark-light.png")) };
+    cell.get_or_init(|| std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes.to_vec()))).clone()
 }

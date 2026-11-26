@@ -511,7 +511,6 @@ impl Terminal {
 
 impl Render for Terminal {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = Theme::of(cx);
         div()
             .id("terminal")
             .role(Role::Terminal)
@@ -554,7 +553,6 @@ impl Render for Terminal {
                 }
             }))
             .size_full()
-            .bg(theme.window)
             .p(px(6.))
             .child(Grid { term: cx.entity() })
     }

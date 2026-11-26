@@ -62,6 +62,8 @@ pub struct TextInput {
     /// Scroll so the caret shows on the next layout (it moved, or text changed).
     pub keep_caret_visible: bool,
     pub is_selecting: bool,
+    /// Drawn without its own box (its owner draws one around it and more).
+    pub bare: bool,
 }
 
 /// Enter was pressed with this text (the box empties itself).
@@ -130,6 +132,7 @@ impl TextInput {
             scroll: px(0.),
             keep_caret_visible: true,
             is_selecting: false,
+            bare: false,
         }
     }
 
@@ -969,10 +972,7 @@ impl Render for TextInput {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .bg(theme.pane)
-            .rounded(px(8.))
-            .border_1()
-            .border_color(if focused { theme.accent } else { theme.line })
+            .when(!self.bare, |d| d.bg(theme.fg.opacity(0.04)).rounded(px(8.)).border_1().border_color(if focused { theme.accent } else { theme.line }))
             .text_color(theme.fg)
             .line_height(px(LINE_HEIGHT))
             .text_size(px(14.67))

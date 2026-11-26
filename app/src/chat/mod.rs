@@ -195,7 +195,11 @@ pub struct Chat {
 impl Chat {
     /// Agent `agent`'s conversation, kept up to date as loomd sends it.
     pub fn follow(agent: u32, window: &mut Window, cx: &mut Context<Self>) -> Chat {
-        let composer = cx.new(|cx| TextInput::new("Message", "Message the agent…", cx));
+        let composer = cx.new(|cx| {
+            let mut input = TextInput::new("Message", "Ask Claude   @ file · / commands · ! run", cx);
+            input.bare = true;
+            input
+        });
         cx.observe(&composer, |chat, composer, cx| chat.complete(&composer, cx)).detach();
         cx.subscribe(&composer, move |chat, _, Submit(text), cx| {
             let pictures = std::mem::take(&mut chat.images);
@@ -952,11 +956,7 @@ impl Chat {
         let me = self.mine(&self.agents);
         let queued: Vec<String> = input.as_ref().and_then(|i| i["queued"].as_array().cloned()).unwrap_or_default().iter().map(|q| q.as_str().or(q["text"].as_str()).unwrap_or_default().to_owned()).collect();
         let suggestion = input.as_ref().and_then(|i| i["suggestion"].as_str().map(str::to_owned)).filter(|s| !s.is_empty());
-        let mode = me.as_ref().and_then(|m| m["mode"].as_str().map(str::to_owned));
         let busy = me.as_ref().is_some_and(|m| m["busy"].as_bool().unwrap_or(false));
-        // The session's settings with values to pick (the mode has its own chip).
-        let options: Vec<Value> = me.as_ref().and_then(|m| m["options"].as_array().cloned()).unwrap_or_default().into_iter().filter(|o| o["id"] != "mode" && !Self::option_values(o).is_empty()).collect();
-        let this = cx.entity().downgrade();
         Some(
             div().w_full().flex().justify_center().px(px(CHAT_PADDING[1])).pb(px(6.)).child(
                 div()
@@ -999,29 +999,102 @@ impl Chat {
                             .gap(px(8.))
                             .items_center()
                             .text_color(theme.quiet)
-                            .children(mode.map(|mode| {
-                                let this = this.clone();
-                                loom_ui::chip::Chip::new("mode", mode).on_click(move |window, cx| {
-                                    this.update(cx, |c, cx| c.next_mode(&NextMode, window, cx)).ok();
-                                })
-                            }))
-                            .children(options.into_iter().enumerate().map(|(i, option)| {
-                                let current = option["currentValue"].as_str().unwrap_or_default().to_owned();
-                                let shown = Self::option_values(&option).into_iter().find(|(v, _)| *v == current).map_or(current, |(_, n)| n);
-                                let name = option["name"].as_str().unwrap_or_default().trim_end_matches(" mode").to_owned();
-                                let this = this.clone();
-                                loom_ui::chip::Chip::new(("option", i), format!("{name} · {shown}")).on_click(move |window, cx| {
-                                    let at = window.mouse_position();
-                                    let option = option.clone();
-                                    this.update(cx, |c, cx| c.open_option_menu(option, at, window, cx)).ok();
-                                })
-                            }))
-                            .children(self.usage_chip(theme))
                             .when(busy, |d| d.child("Working · Esc stops · Ctrl+Enter sends now"))
                             .children(suggestion.map(|s| div().truncate().child(format!("Tab: {s}")))),
                     ),
             ),
         )
+    }
+
+    /// The composer's own controls, as the GTK window's: the permission mode (a click: the
+    /// next one), the session's settings (each a menu of its values), and Send.
+    fn composer_controls(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let me = self.mine(&self.agents);
+        let mode = me.as_ref().and_then(|m| m["mode"].as_str().map(str::to_owned));
+        let busy = me.as_ref().is_some_and(|m| m["busy"].as_bool().unwrap_or(false));
+        let options: Vec<Value> = me.as_ref().and_then(|m| m["options"].as_array().cloned()).unwrap_or_default().into_iter().filter(|o| o["id"] != "mode" && !Self::option_values(o).is_empty()).collect();
+        let this = cx.entity().downgrade();
+        let pill = |id: gpui::ElementId, name: String, value: String, strong: bool| {
+            div()
+                .id(id)
+                .role(A11yRole::Button)
+                .aria_label(format!("{name}: {value}"))
+                .tab_index(0)
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .px(px(10.))
+                .py(px(4.))
+                .rounded(px(6.))
+                .text_size(px(13.))
+                .cursor_pointer()
+                .when(strong, |d| d.bg(theme.accent.opacity(0.16)))
+                .hover(|d| d.bg(theme.fg.opacity(0.08)))
+                .focus_visible(|d| d.bg(theme.fg.opacity(0.08)))
+                .child(div().text_color(if strong { theme.accent } else { theme.quiet }).child(name))
+                .child(div().font_weight(gpui::FontWeight::SEMIBOLD).text_color(if strong { theme.accent } else { theme.fg }).child(value))
+                .child(crate::icons::icon(crate::icons::CHEVRON_DOWN, theme.quiet, 12.))
+        };
+        let send_this = this.clone();
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .px(px(8.))
+            .pb(px(8.))
+            .children(mode.map(|mode| {
+                let this = this.clone();
+                let shown = mode[..1].to_uppercase() + &mode[1..];
+                pill("mode".into(), "Permissions".into(), shown, true).on_click(move |_, window, cx| {
+                    this.update(cx, |c, cx| c.next_mode(&NextMode, window, cx)).ok();
+                })
+            }))
+            .children(options.into_iter().enumerate().map(|(i, option)| {
+                let current = option["currentValue"].as_str().unwrap_or_default().to_owned();
+                let shown = Self::option_values(&option).into_iter().find(|(v, _)| *v == current).map_or(current, |(_, n)| n);
+                // "Default (recommended)" reads long in a row of controls: its first word.
+                let shown = shown.split(" (").next().unwrap_or_default().to_owned();
+                let name = option["name"].as_str().unwrap_or_default().trim_end_matches(" mode").to_owned();
+                let this = this.clone();
+                pill(("option", i).into(), name, shown, false).on_click(move |_, window, cx| {
+                    let at = window.mouse_position();
+                    let option = option.clone();
+                    this.update(cx, |c, cx| c.open_option_menu(option, at, window, cx)).ok();
+                })
+            }))
+            .child(div().flex_1())
+            .child(
+                div()
+                    .id("send")
+                    .role(A11yRole::Button)
+                    .aria_label(if busy { "Stop the turn (Esc)" } else { "Send (Enter)" })
+                    .tab_index(0)
+                    .size(px(32.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(if busy { theme.fg.opacity(0.12) } else { theme.accent.opacity(0.85) })
+                    .cursor_pointer()
+                    .hover(|d| d.opacity(0.85))
+                    .tooltip(loom_ui::tooltip::text(if busy { "Stop the turn (Esc)" } else { "Send (Enter)" }))
+                    .on_click(move |_, window, cx| {
+                        send_this
+                            .update(cx, |c, cx| {
+                                if busy {
+                                    c.stop(&Stop, window, cx)
+                                } else if let Some(composer) = c.composer.clone() {
+                                    composer.update(cx, |input, cx| input.send(window, cx));
+                                }
+                            })
+                            .ok();
+                    })
+                    .child(if busy {
+                        div().size(px(10.)).rounded(px(2.)).bg(theme.fg).into_any_element()
+                    } else {
+                        crate::icons::icon(crate::icons::UP, theme.on_accent, 16.).into_any_element()
+                    }),
+            )
     }
 
     /// The files the agent changed, with their lines added and removed (loomd's `changes`).
@@ -1117,6 +1190,37 @@ impl Chat {
 
     /// The agent's context, as a chip: used of its size and how full, warning from 80 % (or
     /// near where it compacts); what fills it, its cost and the account's limits in its tip.
+    /// The chat's header, as the GTK window's: project / where it works › title, and its
+    /// context and cost on the right.
+    fn header(&self, theme: &Theme) -> Option<impl IntoElement + use<>> {
+        let me = self.mine(&self.agents)?;
+        let (project, place, title) = (me["project"].as_str().unwrap_or_default().to_owned(), me["place"].as_str().unwrap_or_default().to_owned(), me["title"].as_str().unwrap_or_default().to_owned());
+        let crumb = if place.is_empty() { project } else { format!("{project} / {place}") };
+        let colour = match me["status"].as_str().unwrap_or_default() {
+            "working" | "starting" => theme.accent,
+            "asking" | "blocked" => theme.wait,
+            "failed" => theme.err,
+            "suspended" => theme.fg.opacity(0.35),
+            _ => theme.ok,
+        };
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .px(px(20.))
+                .py(px(12.))
+                .border_b_1()
+                .border_color(theme.line)
+                .text_size(px(16.))
+                .child(div().flex_shrink_0().text_color(theme.fg.opacity(0.68)).child(crumb))
+                .child(div().text_color(theme.quiet).child("›"))
+                .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(colour))
+                .child(div().flex_1().min_w_0().truncate().child(title))
+                .children(self.usage_chip(theme).map(|c| div().text_size(px(13.)).child(c))),
+        )
+    }
+
     fn usage_chip(&self, theme: &Theme) -> Option<impl IntoElement + use<>> {
         let me = self.mine(&self.usage)?;
         let (used, size) = (me["used"].as_u64()?, me["size"].as_u64().filter(|s| *s > 0)?);
@@ -1608,7 +1712,7 @@ fn autoscroll(list: ListState, sel: SharedSel, p: Point<Pixels>, window: &mut Wi
 }
 
 impl Render for Chat {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx);
         render::set_theme(theme);
         let scale = cx.try_global::<crate::agents::TextScale>().map_or(1.0, |s| s.0);
@@ -1647,6 +1751,7 @@ impl Render for Chat {
             let msg_ix = *msg;
             div()
                 .id(ix)
+                .group("chat-row")
                 .on_mouse_down(gpui::MouseButton::Right, move |e: &gpui::MouseDownEvent, window, cx| on_menu(render::Act::Menu(msg_ix, e.position), window, cx))
                 .when_some(role, |d, role| d.role(role).aria_label(label))
                 .when_some(level, |d, level| d.aria_level(level))
@@ -1748,11 +1853,11 @@ impl Render for Chat {
             .size_full()
             .flex()
             .flex_col()
-            .bg(theme.window)
             .font(fonts::font(fonts::SANS, gpui::FontWeight::NORMAL))
             .text_size(px(render::font_px()))
             .line_height(relative(LINE_HEIGHT))
             .text_color(theme.fg)
+            .children(self.header(&theme))
             .children(self.finding.clone().map(|input| {
                 let count = if self.found.is_empty() { "No matches".to_owned() } else { format!("{} of {}", self.found_at + 1, self.found.len()) };
                 div()
@@ -1786,13 +1891,27 @@ impl Render for Chat {
             })
             .children(self.composer.clone().map(|composer| {
                 let completing = self.completion.is_some();
+                let focused = composer.read(cx).focus_handle.is_focused(window);
+                let controls = self.agent.map(|_| self.composer_controls(&theme, cx));
                 div()
                     .w_full()
                     .flex()
                     .justify_center()
                     .px(px(CHAT_PADDING[1]))
                     .pb(px(16.))
-                    .child(div().w_full().max_w(px(COLUMN_MAX)).when(completing, |d| d.key_context("Completing")).child(composer))
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(px(COLUMN_MAX))
+                            .flex()
+                            .flex_col()
+                            .rounded(px(12.))
+                            .border_1()
+                            .border_color(if focused { theme.accent } else { theme.line })
+                            .bg(theme.fg.opacity(0.04))
+                            .child(div().min_h(px(52.)).pt(px(4.)).when(completing, |d| d.key_context("Completing")).child(composer))
+                            .children(controls),
+                    )
             }))
             .child(
                 canvas(|_, _, _| {}, move |_, _, window, _| {
