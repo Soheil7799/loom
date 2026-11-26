@@ -346,12 +346,12 @@ fn thought_row(id: &str, text: &str, streaming: bool, toggled: &HashSet<String>)
     }
 }
 
-/// A tool message's line for row `row`: the group folded, one of its calls, or a plain line.
 /// Whether a call's status says it is still under way.
 fn running(status: &str) -> bool {
     matches!(status, "pending" | "streaming" | "in_progress")
 }
 
+/// A tool message's line for row `row`: the group folded, one of its calls, or a plain line.
 pub fn tool_line(m: &Message, row: usize) -> String {
     if m.tools.is_empty() {
         return m

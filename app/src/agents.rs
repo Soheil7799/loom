@@ -1083,7 +1083,11 @@ impl Agents {
 
     /// `menu` shown at `at` until it is dismissed (then the window has the keys again).
     fn open_menu(&mut self, menu: Entity<loom_ui::menu::Menu>, at: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        cx.subscribe_in(&menu, window, |a, _, _: &gpui::DismissEvent, window, cx| {
+        // Only this menu's closing counts (a right click elsewhere may have opened the next).
+        cx.subscribe_in(&menu, window, |a, closed, _: &gpui::DismissEvent, window, cx| {
+            if a.menu.as_ref().is_none_or(|(m, _)| m != closed) {
+                return;
+            }
             a.menu = None;
             a.focus_handle.focus(window, cx);
             cx.notify();
@@ -2003,10 +2007,11 @@ impl Render for Agents {
                     let files = a.files.clone();
                     files.update(cx, |f, cx| f.focus_panel(window, cx));
                 } else {
-                    // Closed: the keyboard goes back to the agent's chat (or the window).
-                    match a.focused {
-                        Some(id) => a.focus(id, window, cx),
-                        None => a.focus_handle.focus(window, cx),
+                    // Closed: only the keyboard moves (an open page, an editor with edits, stays):
+                    // to the shown chat, else the window.
+                    match (a.page.is_none(), a.shown.clone()) {
+                        (true, Some(chat)) => chat.update(cx, |c, cx| c.focus(window, cx)),
+                        _ => a.focus_handle.focus(window, cx),
                     }
                 }
                 cx.notify();

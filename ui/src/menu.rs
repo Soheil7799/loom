@@ -95,9 +95,6 @@ impl Menu {
         if let Some(item) = self.items.last_mut() {
             item.enabled = on;
         }
-        if !on && self.items.get(self.selected).is_some_and(|i| !i.enabled) {
-            self.selected = self.items.iter().position(|i| i.enabled).unwrap_or(0);
-        }
         self
     }
 
@@ -140,12 +137,18 @@ impl Menu {
         let Some(item) = self.items.get(at).filter(|i| i.enabled) else { return };
         let command = item.command.clone();
         cx.emit(DismissEvent);
-        command(window, cx);
+        // After the menu's owner has handled its closing (and put the focus back): a command
+        // that moves the focus (Rename's box, a dialog) keeps it.
+        window.defer(cx, move |window, cx| command(window, cx));
     }
 }
 
 impl Render for Menu {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Opened on an item that can't run (the first one disabled): the first that can.
+        if self.items.get(self.selected).is_some_and(|i| !i.enabled) {
+            self.selected = self.items.iter().position(|i| i.enabled).unwrap_or(0);
+        }
         let theme = Theme::of(cx);
         let count = self.items.len();
         crate::motion::enter(div()

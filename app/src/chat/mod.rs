@@ -729,7 +729,11 @@ impl Chat {
                 })
                 .enabled(self.composer.is_some())
         });
-        cx.subscribe_in(&menu, window, |chat, _, _: &gpui::DismissEvent, window, cx| {
+        // Only this menu's closing counts (a right click elsewhere may have opened the next).
+        cx.subscribe_in(&menu, window, |chat, closed, _: &gpui::DismissEvent, window, cx| {
+            if chat.option_menu.as_ref().is_none_or(|(m, _)| m != closed) {
+                return;
+            }
             chat.option_menu = None;
             chat.focus(window, cx);
             cx.notify();
@@ -966,7 +970,11 @@ impl Chat {
                 })
             })
         });
-        cx.subscribe_in(&menu, window, |chat, _, _: &gpui::DismissEvent, window, cx| {
+        // Only this menu's closing counts (a right click elsewhere may have opened the next).
+        cx.subscribe_in(&menu, window, |chat, closed, _: &gpui::DismissEvent, window, cx| {
+            if chat.option_menu.as_ref().is_none_or(|(m, _)| m != closed) {
+                return;
+            }
             chat.option_menu = None;
             chat.focus(window, cx);
             cx.notify();
@@ -1069,7 +1077,8 @@ impl Chat {
             .pb(px(8.))
             .children(mode.map(|mode| {
                 let this = this.clone();
-                let shown = mode[..1].to_uppercase() + &mode[1..];
+                let mut letters = mode.chars();
+                let shown = letters.next().map(|c| c.to_uppercase().chain(letters).collect::<String>()).unwrap_or_default();
                 pill("mode".into(), "Permissions".into(), shown, true).on_click(move |_, window, cx| {
                     this.update(cx, |c, cx| c.next_mode(&NextMode, window, cx)).ok();
                 })

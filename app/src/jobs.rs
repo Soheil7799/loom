@@ -266,7 +266,11 @@ impl Tray {
                 .enabled(!running)
                 .danger()
         });
-        cx.subscribe_in(&menu, window, |t, _, _: &gpui::DismissEvent, window, cx| {
+        // Only this menu's closing counts (a right click elsewhere may have opened the next).
+        cx.subscribe_in(&menu, window, |t, closed, _: &gpui::DismissEvent, window, cx| {
+            if t.menu.as_ref().is_none_or(|(m, _)| m != closed) {
+                return;
+            }
             t.menu = None;
             // The keys go back where they were before the menu (the shell's, the chat's).
             if let Some(handle) = &t.return_focus {
@@ -465,12 +469,11 @@ impl Render for Tray {
                     .items_center()
                     .gap(px(6.))
                     .px(px(8.))
-                    .children(chips)
-                    .children(self.browser_chip(&theme, cx))
-                    .child(div().flex_1())
+                    // Many jobs: the chips scroll sideways, none out of reach.
+                    .child(div().id("tray-chips").flex_1().min_w_0().h_full().flex().items_center().gap(px(6.)).overflow_x_scroll().children(chips).children(self.browser_chip(&theme, cx)))
                     // Over the messages, clear of the composer (about 110 px above the bar), so
                     // typing goes on while the output shows.
-                    .children(floating.map(|f| loom_ui::motion::enter(div().absolute().bottom(px(150.)).left(px(8.)).w(px(620.)).max_w(gpui::relative(0.9)).child(f), "peek-in", 160, 8.))),
+                    .children(floating.map(|f| loom_ui::motion::enter(div().absolute().bottom(px(150.)).left(px(8.)).w(px(620.)).max_w(gpui::relative(0.9)).occlude().child(f), "peek-in", 160, 8.))),
             )
             .children(self.menu.as_ref().map(|(menu, at)| loom_ui::popover::at(*at, menu.clone())))
     }

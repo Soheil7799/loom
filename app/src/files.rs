@@ -142,12 +142,16 @@ fn split_diff(whole: &str, root: &Path) -> std::collections::HashMap<PathBuf, St
     let mut out = std::collections::HashMap::new();
     let mut current: Option<(PathBuf, String)> = None;
     for line in whole.split_inclusive('\n') {
-        if let Some(rest) = line.strip_prefix("diff --git a/") {
+        if let Some(rest) = line.strip_prefix("diff --git ") {
             if let Some((path, diff)) = current.take() {
                 out.insert(path, diff);
             }
-            // "a/x b/x": the new name, after " b/".
-            let name = rest.rsplit_once(" b/").map_or(rest, |(_, b)| b).trim_end();
+            // `a/x b/x`, or `"a/x" "b/x"` for a name git quotes (a tab, a quote): the new name.
+            let rest = rest.trim_end();
+            let name = match rest.rsplit_once(" \"b/") {
+                Some((_, b)) => b.strip_suffix('"').unwrap_or(b),
+                None => rest.rsplit_once(" b/").map_or(rest, |(_, b)| b),
+            };
             current = Some((root.join(name), String::new()));
         }
         if let Some((_, diff)) = current.as_mut() {
@@ -274,8 +278,9 @@ pub struct Files {
     repo_changes: std::rc::Rc<Vec<Change>>,
     /// Changed files past the cap, not listed (a churned lockfile, an unignored build).
     repo_more: usize,
-    /// The git status read under way (a newer one drops it).
+    /// The git status read under way, and the agent's changes asked for (a newer one drops each).
     _status: Option<Task<()>>,
+    _changes: Option<Task<()>>,
     /// Scribe's panel (the Notes tab).
     pub scribe: Entity<crate::scribe::ScribePanel>,
     /// The changed file whose diff is open.
@@ -295,7 +300,7 @@ impl Files {
         #[cfg(debug_assertions)]
         PANEL.with(|p| *p.borrow_mut() = Some(cx.weak_entity()));
         let tab_focus = std::array::from_fn(|_| cx.focus_handle());
-        Files { menu: None, tree_focus: cx.focus_handle(), tree_sel: None, status: std::collections::HashMap::new(), naming: None, agent: None, project: None, open: std::collections::HashMap::new(), tab: Tab::Agent, tab_focus, focus: cx.focus_handle(), graph: None, diff_hunks: None, commit: None, changes: std::rc::Rc::default(), repo_changes: std::rc::Rc::default(), repo_more: 0, _status: None, scribe: cx.new(|cx| {
+        Files { menu: None, tree_focus: cx.focus_handle(), tree_sel: None, status: std::collections::HashMap::new(), naming: None, agent: None, project: None, open: std::collections::HashMap::new(), tab: Tab::Agent, tab_focus, focus: cx.focus_handle(), graph: None, diff_hunks: None, commit: None, changes: std::rc::Rc::default(), repo_changes: std::rc::Rc::default(), repo_more: 0, _status: None, _changes: None, scribe: cx.new(|cx| {
             let mut panel = crate::scribe::ScribePanel::new(cx);
             panel.fill = true;
             panel
@@ -446,8 +451,11 @@ impl Files {
                 files.truncate(MAX_REPO_CHANGES);
                 // One `git diff HEAD` for the repository, cut per file (not a process per file);
                 // git failing reads as no diffs, its files still listed.
-                let whole = loom_core::files::git(&root, &["diff", "HEAD", "--no-color"]).unwrap_or_default();
-                let diffs = split_diff(&whole, &root);
+                // Names as they are (Persian ones not quoted), joined to the repository's top
+                // (git prints them from there, the project may be a folder inside it).
+                let whole = loom_core::files::git(&root, &["-c", "core.quotePath=false", "diff", "HEAD", "--no-color"]).unwrap_or_default();
+                let top = loom_core::files::git(&root, &["rev-parse", "--show-toplevel"]).map(|t| PathBuf::from(t.trim())).unwrap_or_else(|_| root.clone());
+                let diffs = split_diff(&whole, &top);
                 // As loomd's `changes` gives an agent's ({path, repo, diff}): the Changes tab
                 // lists them as the Agent tab does; a new file's text is its diff.
                 let listed: Vec<Value> = files
@@ -590,7 +598,11 @@ impl Files {
                 .hint("Delete")
                 .danger()
         });
-        cx.subscribe_in(&menu, window, |f, _, _: &gpui::DismissEvent, window, cx| {
+        // Only this menu's closing counts (a right click elsewhere may have opened the next).
+        cx.subscribe_in(&menu, window, |f, closed, _: &gpui::DismissEvent, window, cx| {
+            if f.menu.as_ref().is_none_or(|(m, _)| m != closed) {
+                return;
+            }
             f.menu = None;
             f.tree_focus.focus(window, cx);
             cx.notify();
@@ -645,7 +657,8 @@ impl Files {
             let _ = done.try_send(files);
         });
         let project = self.project.clone();
-        cx.spawn(async move |_, cx| {
+        // The newest ask replaces an older one still reading (its slower answer can't land last).
+        self._changes = Some(cx.spawn(async move |_, cx| {
             let Ok(files) = answer.recv().await else { return };
             // New files are read (their text is their diff): off the window's thread.
             let changes = cx.background_executor().spawn(async move { changes_of(&files, project.as_deref()) }).await;
@@ -658,8 +671,7 @@ impl Files {
                 }
             })
             .ok();
-        })
-        .detach();
+        }));
     }
 
     /// The shown tab takes the keyboard (Ctrl+E opening the panel): Ctrl+1 to 6 and the
@@ -1246,15 +1258,18 @@ impl Files {
             .flex_col()
             .child(header)
             .child(list)
-            .children(self.diff_reader(theme, fg, cx))
+            .children(self.diff_reader(git, theme, fg, cx))
             .into_any_element()
     }
 
     /// The opened change's diff, with Revert.
-    fn diff_reader(&mut self, theme: &Theme, fg: [u8; 3], cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+    fn diff_reader(&mut self, git: bool, theme: &Theme, fg: [u8; 3], cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let path = self.diff_of.clone()?;
-        let mine = self.changes.iter().any(|c| c.path == path);
-        let change = self.changes.iter().chain(self.repo_changes.iter()).find(|c| c.path == path)?;
+        // Each tab reads its own list: the Agent tab's diff (and its Revert) never shows under
+        // Changes, nor git's under Agent.
+        let mine = !git;
+        let list = if git { self.repo_changes.clone() } else { self.changes.clone() };
+        let change = list.iter().find(|c| c.path == path)?;
         let (name, diff) = (change.name.clone(), change.diff.clone());
         let revert = path.clone();
         let err = theme.err;
@@ -1529,6 +1544,8 @@ mod tests {
         assert!(parts[Path::new("/r/a.rs")].ends_with("+y\n"));
         assert!(parts[Path::new("/r/d/b.md")].starts_with("diff --git a/d/b.md"));
         assert!(split_diff("", Path::new("/r")).is_empty());
+        let quoted = split_diff("diff --git \"a/x y\" \"b/x y\"\n+z\n", Path::new("/r"));
+        assert!(quoted.contains_key(Path::new("/r/x y")));
     }
 
     #[test]
