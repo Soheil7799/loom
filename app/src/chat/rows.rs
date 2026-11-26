@@ -101,7 +101,9 @@ pub fn part_texts(m: &Message, p: &Part, out: &mut Vec<String>) {
         return;
     }
     let spans = |s: &[loom_proto::blocks::Span]| s.iter().map(|s| s.text.as_str()).collect();
-    match &m.blocks[p.block] {
+    // A message with no text yet (a reply just begun) has one empty row: no texts.
+    let Some(block) = m.blocks.get(p.block) else { return };
+    match block {
         Block::Text(lines) => out.extend(lines[p.range.clone()].iter().map(|l| match l.kind {
             LineKind::Blank => String::new(),
             _ => spans(&l.spans),
@@ -217,6 +219,16 @@ mod tests {
     use super::*;
     use loom_proto::blocks::{Line, Run, Span, Style};
     use crate::chat::model::{Message, Role};
+
+    #[test]
+    fn a_reply_with_no_text_yet_has_one_empty_row() {
+        let m = Message::new(Role::Agent, Vec::new());
+        let p = parts(&m);
+        assert_eq!(p.len(), 1);
+        let mut texts = Vec::new();
+        part_texts(&m, &p[0], &mut texts);
+        assert!(texts.is_empty());
+    }
 
     fn text_line(t: &str) -> Line {
         Line {

@@ -235,6 +235,13 @@ pub fn first_changed(item_ix: &[Range<usize>], sources: &[Source], changed: usiz
     if from == sources.len() && sources.last().is_some_and(|s| s.kind == "tools") { from - 1 } else { from }
 }
 
+/// How many more bytes of a streaming reply a frame reveals, `behind` bytes behind what came:
+/// a quarter of it (a burst shows within ~0.35 s), at least 8 (~500 a second: a trickle
+/// keeps up with the model).
+pub fn pace_step(behind: usize) -> usize {
+    (behind / 4).max(8).min(behind)
+}
+
 /// The messages from `from` on, from the items as they are now: how many messages stay as
 /// they were (counted from the start), and the new tail from `from` (the items each covers,
 /// its source).
@@ -423,6 +430,20 @@ pub fn markdown(sources: &[Source]) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn pacing_catches_up_and_never_overshoots() {
+        assert_eq!(pace_step(800), 200);
+        assert_eq!(pace_step(10), 8);
+        assert_eq!(pace_step(2), 2);
+        // A 4000-byte burst shows within ~0.4 s of frames (16 ms each).
+        let (mut behind, mut frames) = (4000usize, 0);
+        while behind > 0 {
+            behind -= pace_step(behind);
+            frames += 1;
+        }
+        assert!(frames <= 24, "{frames} frames");
+    }
 
     #[test]
     fn items_become_messages_by_kind() {

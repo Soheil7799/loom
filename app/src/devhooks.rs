@@ -301,7 +301,7 @@ fn stream_frame(chat: Entity<Chat>, text: String, shown: usize, mut frames: (Vec
         end += 1;
     }
     let started = Instant::now();
-    chat.update(cx, |chat, cx| chat.stream_fake(&text[..end], cx));
+    chat.update(cx, |chat, cx| chat.stream_fake(&text[..end], end == text.len(), cx));
     frames.1.push(started.elapsed().as_secs_f64() * 1000.0);
     window.refresh();
     window.on_next_frame(move |window, cx| stream_frame(chat, text, end, frames, Some(now), window, cx));
