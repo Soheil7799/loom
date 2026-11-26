@@ -21,6 +21,7 @@
 //!   frame presented (the gate: p50 ≤ 40 ms)
 //! - `scrolltest`: scroll the shown chat from its end to its top, 50 px a frame, then print
 //!   `SCROLL frames=… p50=…ms over25=…%` (the perf gate: under 1 % of frames over 25 ms)
+//! - `awayfor:<seconds>`: away mode on for that long
 //! - `snap:<file.png>`: a picture of the window. Needs headless gamescope (run under
 //!   `gamescope --backend headless --expose-wayland -- loom-gpui`): GPUI can't render a window
 //!   offscreen on Linux, and a window on an unseen workspace can't be captured.
@@ -104,6 +105,12 @@ fn run_agents(command: &str, argument: &str, window: WindowHandle<Agents>, cx: &
         }
         "overview" => window.update(cx, |agents, window, cx| agents.open_overview(window, cx)).map_err(|e| e.to_string()),
         "about" => window.update(cx, |agents, window, cx| agents.about(window, cx)).map_err(|e| e.to_string()),
+        "awayfor" => {
+            let seconds: u64 = argument.parse().map_err(|_| "awayfor:<seconds>")?;
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            loom_core::window::conn::command("loom window", "set_settings", serde_json::json!({ "changes": { "away_until": now + seconds } }));
+            Ok(())
+        }
         "toast" => window.update(cx, |agents, _, cx| agents.show_toast(argument.to_owned(), cx)).map_err(|e| e.to_string()),
         "agent" => {
             let n: usize = argument.parse().map_err(|_| "agent:<n>")?;

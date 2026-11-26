@@ -25,7 +25,7 @@ use loom_ui::theme::Theme;
 use serde_json::{Value, json};
 
 use model::{Message, Source};
-use render::{CHAT_PADDING, COLUMN_MAX, FONT_PX, LINE_HEIGHT, MESSAGE_GAP, Segs};
+use render::{CHAT_PADDING, COLUMN_MAX, LINE_HEIGHT, MESSAGE_GAP, Segs};
 use rows::RowIndex;
 use select::{Pos, Selection, SharedSel};
 
@@ -105,6 +105,8 @@ pub struct Chat {
     /// The list's rows, finer than messages (rows.rs).
     index: Shared<RowIndex>,
     list: ListState,
+    /// The text zoom the rows were measured at.
+    scale: f32,
     sel: SharedSel,
     /// A fixed conversation's items (debug).
     fixed: Vec<Value>,
@@ -255,7 +257,7 @@ impl Chat {
         // reply streams in, until the user scrolls up (and again once they scroll back down).
         let list = ListState::new(0, ListAlignment::Bottom, px(1000.));
         list.set_follow_mode(FollowMode::Tail);
-        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, sel: SharedSel::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, agent: None, forms: Rc::default(), diagrams: Rc::default(), plan: None, inputs: None, agents: None, history_at: None, history_draft: String::new(), completion: None, completing: None, option_menu: None, images: Vec::new(), finding: None, found: Vec::new(), found_at: 0, found_query: String::new(), _follow: None }
+        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, scale: 1.0, sel: SharedSel::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, agent: None, forms: Rc::default(), diagrams: Rc::default(), plan: None, inputs: None, agents: None, history_at: None, history_draft: String::new(), completion: None, completing: None, option_menu: None, images: Vec::new(), finding: None, found: Vec::new(), found_at: 0, found_query: String::new(), _follow: None }
     }
 
     /// Applies what loomd sent: compared from the first message it changed.
@@ -1145,6 +1147,13 @@ impl Render for Chat {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx);
         render::set_theme(theme);
+        let scale = cx.try_global::<crate::agents::TextScale>().map_or(1.0, |s| s.0);
+        if scale != self.scale {
+            // Rows measured at the old size: measured again.
+            self.scale = scale;
+            self.list.remeasure();
+        }
+        render::set_scale(scale);
         // Segments re-register as they paint this frame.
         self.sel.borrow_mut().painted.clear();
         let listeners = (self.list.clone(), self.sel.clone());
@@ -1257,7 +1266,7 @@ impl Render for Chat {
             .flex_col()
             .bg(theme.window)
             .font(fonts::font(fonts::SANS, gpui::FontWeight::NORMAL))
-            .text_size(px(FONT_PX))
+            .text_size(px(render::font_px()))
             .line_height(relative(LINE_HEIGHT))
             .text_color(theme.fg)
             .children(self.finding.clone().map(|input| {

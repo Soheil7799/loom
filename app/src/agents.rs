@@ -57,9 +57,26 @@ actions!(
         ToggleSplit,
         SwapSides,
         FindFile,
-        ToggleNotes
+        ToggleNotes,
+        Zoom,
+        ToggleSidebar,
+        TextBigger,
+        TextSmaller,
+        TextReset,
+        ChooseAway
     ]
 );
+
+/// The text zoom (the `text_scale` setting), for the chats to draw with.
+pub struct TextScale(pub f32);
+
+impl gpui::Global for TextScale {}
+
+/// Ctrl+= / Ctrl+- / Ctrl+0: the text zoom one step up, down (70 % to 160 %), or back.
+fn zoom_text(step: f64, current: f64) {
+    let scale = if step == 0.0 { 1.0 } else { ((current + step) * 10.0).round().clamp(7.0, 16.0) / 10.0 };
+    conn::command("loom window", "set_settings", json!({ "changes": { "text_scale": scale } }));
+}
 
 /// The sidebar's keys, as the GTK window's (its cheatsheet's Agents section).
 pub fn bind_keys(cx: &mut App) {
@@ -98,6 +115,20 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-m", ToggleNotes, Some("Agents")),
         KeyBinding::new("alt-left", SwapSides, Some("Agents")),
         KeyBinding::new("alt-right", SwapSides, Some("Agents")),
+        // The Ctrl+B prefix, as the GTK window's.
+        KeyBinding::new("ctrl-b z", Zoom, Some("Agents")),
+        KeyBinding::new("ctrl-b b", ToggleSidebar, Some("Agents")),
+        KeyBinding::new("ctrl-b v", ToggleSplit, Some("Agents")),
+        KeyBinding::new("ctrl-b h", SwapSides, Some("Agents")),
+        KeyBinding::new("ctrl-b l", SwapSides, Some("Agents")),
+        KeyBinding::new("ctrl-b j", NextAgent, Some("Agents")),
+        KeyBinding::new("ctrl-b k", PreviousAgent, Some("Agents")),
+        KeyBinding::new("ctrl-b c", NewAgent, Some("Agents")),
+        KeyBinding::new("ctrl-b x", CloseAgent, Some("Agents")),
+        KeyBinding::new("ctrl-=", TextBigger, Some("Agents")),
+        KeyBinding::new("ctrl-+", TextBigger, Some("Agents")),
+        KeyBinding::new("ctrl--", TextSmaller, Some("Agents")),
+        KeyBinding::new("ctrl-0", TextReset, Some("Agents")),
     ]);
 }
 
@@ -119,6 +150,12 @@ const PALETTE: &[(&str, Make)] = &[
     ("Move the agent up (Alt+Shift+↑)", || Box::new(MoveUp)),
     ("Move the agent down (Alt+Shift+↓)", || Box::new(MoveDown)),
     ("Files panel (Ctrl+E)", || Box::new(ToggleFiles)),
+    ("Zoom: hide the side panels, and back (Ctrl+B z)", || Box::new(Zoom)),
+    ("Sidebar, hidden or shown (Ctrl+B b)", || Box::new(ToggleSidebar)),
+    ("Bigger text (Ctrl+=)", || Box::new(TextBigger)),
+    ("Smaller text (Ctrl+-)", || Box::new(TextSmaller)),
+    ("Text at its normal size (Ctrl+0)", || Box::new(TextReset)),
+    ("Away mode: agents decide their own questions until…", || Box::new(ChooseAway)),
     ("Find a file in the project (Ctrl+P)", || Box::new(FindFile)),
     ("The Notes view, and back (Ctrl+Shift+M)", || Box::new(ToggleNotes)),
     ("Run a command in the tray (Ctrl+J)", || Box::new(jobs::RunCommand)),
@@ -140,6 +177,8 @@ struct Feeds {
     closed: Option<Feed>,
     /// What agents ask of the user beyond the chat (`loom_open`: a file to see).
     asks: Option<Feed>,
+    /// loomd's settings: the theme, the text zoom and away mode follow them live.
+    settings: Option<Feed>,
 }
 
 pub struct Agents {
@@ -168,6 +207,9 @@ pub struct Agents {
     edited: usize,
     /// The page shown is the Notes view.
     notes_shown: bool,
+    /// Ctrl+B z: the sidebar and the files panel hidden; Ctrl+B b: the sidebar alone.
+    zoomed: bool,
+    sidebar_hidden: bool,
     /// Folders launches asked to open before loomd's agents were known (handled once they are).
     pending_folders: Vec<PathBuf>,
     /// The asks already handled.
@@ -196,7 +238,7 @@ impl Agents {
                 let _ = wake.try_send(());
             })
         };
-        let feeds = Feeds { agents: feed("agents"), projects: feed("projects"), closed: feed("closed"), asks: feed("asks") };
+        let feeds = Feeds { agents: feed("agents"), projects: feed("projects"), closed: feed("closed"), asks: feed("asks"), settings: feed("settings") };
         let follow = cx.spawn(async move |this, cx| {
             while woken.recv().await.is_ok() {
                 if this.update(cx, |agents, cx| agents.update(cx)).is_err() {
@@ -232,6 +274,8 @@ impl Agents {
         asks_done: std::collections::HashSet::new(),
         pending_folders: Vec::new(),
         notes_shown: false,
+        zoomed: false,
+        sidebar_hidden: false,
         page: None,
         overlay: None,
         toast: None,
@@ -242,9 +286,10 @@ impl Agents {
 
     /// Applies what loomd sent: the Running list follows the agents, closed agents' chats go.
     fn update(&mut self, cx: &mut Context<Self>) {
-        for feed in [&self.feeds.agents, &self.feeds.projects, &self.feeds.closed, &self.feeds.asks].into_iter().flatten() {
+        for feed in [&self.feeds.agents, &self.feeds.projects, &self.feeds.closed, &self.feeds.asks, &self.feeds.settings].into_iter().flatten() {
             feed.update();
         }
+        self.apply_settings(cx);
         self.handle_asks(cx);
         let agents = self.agents();
         if let Some(edited) = self.focused.and_then(|id| agents.iter().find(|a| a.id == id)).map(|a| a.edited)
@@ -540,6 +585,57 @@ impl Agents {
             a.close_overlay(window, cx);
             if let Ok(id) = id.parse() {
                 a.focus(id, window, cx);
+            }
+        })
+        .detach();
+        self.show_overlay(picker, window, cx);
+    }
+
+    /// loomd's settings, as last said (empty before the feed syncs).
+    fn settings(&self) -> Value {
+        self.feeds.settings.as_ref().and_then(|f| f.items().first().cloned()).unwrap_or_default()
+    }
+
+    /// The theme and the text zoom follow the settings, whoever changed them.
+    fn apply_settings(&mut self, cx: &mut Context<Self>) {
+        let s = self.settings();
+        if s.is_null() {
+            return;
+        }
+        let theme = Theme::named(s["theme"].as_str().unwrap_or("nocturne"), s["theme_mode"].as_str() != Some("light"));
+        let scale = s["text_scale"].as_f64().unwrap_or(1.0) as f32;
+        let old = cx.try_global::<TextScale>().map_or(1.0, |t| t.0);
+        if theme != Theme::of(cx) || scale != old {
+            cx.set_global(theme);
+            cx.set_global(TextScale(scale));
+            cx.refresh_windows();
+        }
+    }
+
+    /// Unix seconds now.
+    fn now() -> u64 {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+    }
+
+    /// Away mode: for how long (or ended). While on, Claude's own questions are answered
+    /// "decide yourself, note it on the board"; permissions still wait.
+    fn choose_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = Self::now();
+        let mut choices: Vec<(u64, String)> = vec![(now + 3600, "For 1 hour".into()), (now + 3 * 3600, "For 3 hours".into())];
+        for hour in [7, 9] {
+            if let Some(at) = loom_core::settings::next_clock(hour) {
+                choices.push((at, format!("Until {hour}:00")));
+            }
+        }
+        if self.settings()["away_until"].as_u64().unwrap_or(0) > now {
+            choices.insert(0, (0, "I'm back: end away mode".into()));
+        }
+        let items = choices.into_iter().map(|(until, label)| (until.to_string(), label)).collect();
+        let picker = cx.new(|cx| Picker::new("Away: agents decide their own questions (permissions still wait). Until…", items, window, cx));
+        cx.subscribe_in(&picker, window, |a, _, Picked(until): &Picked, window, cx| {
+            a.close_overlay(window, cx);
+            if let Ok(until) = until.parse::<u64>() {
+                conn::command("loom window", "set_settings", json!({ "changes": { "away_until": until } }));
             }
         })
         .detach();
@@ -869,6 +965,25 @@ impl Render for Agents {
                 }
             }
         }
+        // Away mode on: said at the top of the sidebar, a click ends it.
+        let away_until = self.settings()["away_until"].as_u64().unwrap_or(0);
+        let away_banner = (away_until > Self::now()).then(|| {
+            div()
+                .id("away")
+                .role(Role::Button)
+                .aria_label("Away: Claude decides its own questions and notes them on the board; permissions still wait for you. Click to end.")
+                .tab_index(0)
+                .mb(px(6.))
+                .px(px(10.))
+                .py(px(6.))
+                .rounded(px(6.))
+                .bg(theme.wait.opacity(0.18))
+                .text_size(px(12.))
+                .cursor_pointer()
+                .focus_visible(|d| d.border_1().border_color(theme.fg))
+                .on_click(|_, _, _| conn::command("loom window", "set_settings", json!({ "changes": { "away_until": 0 } })))
+                .child(format!("Away until {}: agents decide · End", loom_core::settings::clock(away_until)))
+        });
         div()
             .id("loom")
             .relative()
@@ -913,6 +1028,19 @@ impl Render for Agents {
                 cx.notify();
             }))
             .on_action(cx.listener(|a, _: &SwapSides, w, cx| a.swap_sides(w, cx)))
+            .on_action(cx.listener(|a, _: &Zoom, _, cx| {
+                a.zoomed = !a.zoomed;
+                a.sidebar_hidden = false;
+                cx.notify();
+            }))
+            .on_action(cx.listener(|a, _: &ToggleSidebar, _, cx| {
+                a.sidebar_hidden = !a.sidebar_hidden;
+                cx.notify();
+            }))
+            .on_action(cx.listener(|a, _: &TextBigger, _, _| zoom_text(0.1, a.settings()["text_scale"].as_f64().unwrap_or(1.0))))
+            .on_action(cx.listener(|a, _: &TextSmaller, _, _| zoom_text(-0.1, a.settings()["text_scale"].as_f64().unwrap_or(1.0))))
+            .on_action(cx.listener(|_, _: &TextReset, _, _| zoom_text(0.0, 1.0)))
+            .on_action(cx.listener(|a, _: &ChooseAway, w, cx| a.choose_away(w, cx)))
             .on_action(cx.listener(|a, _: &OpenSettings, w, cx| {
                 let settings = cx.new(|cx| crate::settings::Settings::new(w, cx));
                 a.show_overlay(settings, w, cx);
@@ -937,7 +1065,7 @@ impl Render for Agents {
             .text_color(theme.fg)
             .font(fonts::font(fonts::SANS, FontWeight::NORMAL))
             .text_size(px(14.))
-            .child(
+            .when(!self.zoomed && !self.sidebar_hidden, |d| d.child(
                 div()
                     .id("sidebar")
                     .w(px(300.))
@@ -948,8 +1076,9 @@ impl Render for Agents {
                     .bg(theme.sidebar)
                     .border_r_1()
                     .border_color(theme.line)
+                    .children(away_banner)
                     .child(list),
-            )
+            ))
             .child(
                 div().flex_1().min_w_0().h_full().flex().flex_col().child(
                     div().flex_1().min_h_0().map(|d| match (self.page.clone(), self.split.clone()) {
@@ -959,7 +1088,7 @@ impl Render for Agents {
                     }),
                 ).child(self.tray.clone()),
             )
-            .when(self.files_open, |d| d.child(self.files.clone()))
+            .when(self.files_open && !self.zoomed, |d| d.child(self.files.clone()))
             .children(self.overlay.clone().map(|view| {
                 div().id("overlay").absolute().inset_0().flex().justify_center().pt(px(80.)).bg(gpui::hsla(0., 0., 0., 0.3)).occlude().child(view)
             }))

@@ -102,13 +102,13 @@ test app id, `test` a unit or end-to-end test.
 
 | Keys | What | Status | Ticket | Check |
 |---|---|---|---|---|
-| V | Split | todo | 18 | control (`key`) |
-| H / L | Swap sides | todo | 18 | control (`key`) |
-| J / K | Next / previous agent | todo | 18 | control (`key`) |
-| C | New agent | todo | 18 | control (`key`) |
-| X | Close the agent | todo | 18 | control (`key`) |
-| Z | Zoom | todo | 18 | control (`key`) |
-| B | Sidebar | todo | 18 | control (`key`) |
+| V | Split | done | 18 | control (`key`) |
+| H / L | Swap sides | done | 18 | control (`key`) |
+| J / K | Next / previous agent | done | 18 | control (`key`) |
+| C | New agent | done | 18 | control (`key`) |
+| X | Close the agent | done | 18 | control (`key`) |
+| Z | Zoom | done | 18 | control (`key`) |
+| B | Sidebar | done | 18 | control (`key`) |
 | D | Send what runs to the background | todo | 18 | control (`key`) |
 | F | Files | todo | 18 | control (`key`) |
 | T | Scratch terminal | todo | 18 | control (`key`) |
@@ -124,8 +124,8 @@ test app id, `test` a unit or end-to-end test.
 |---|---|---|---|---|
 | Ctrl+, | Settings | done | 22 | control (`key:`) |
 | Ctrl+/ | This cheatsheet | done | 18 | control (`key:`) |
-| Ctrl+= / Ctrl+- | Bigger / smaller text | todo | 18 | control (`key`) |
-| Ctrl+0 | Normal text size | todo | 18 | control (`key`) |
+| Ctrl+= / Ctrl+- | Bigger / smaller text | done (the chat's text; the composer keeps its size) | 18 | control (`key`) |
+| Ctrl+0 | Normal text size | done | 18 | control (`key`) |
 
 ## Settings pages (Ctrl+,)
 
@@ -160,7 +160,7 @@ All land in ticket 22 unless noted; checked by hand, and by `control` for what a
 | Questions and permission requests answered from the keyboard | done (a real permission question not seen yet: the test agent wasn't asked) | 14 | control (`fixture:`, `key:`) |
 | Suggestions (Tab fills in) | wip (Tab takes `inputs.suggestion`; not seen live) | 16 | by hand |
 | Job tray; `!command` in the chat | done (output read-only, no colours yet; pin and terminal input later) | 20 | control (`key:`), a real job |
-| Files: project tree, images, git graph, drag and drop | wip (tree, changes with diffs and Revert, read-only viewer, loom_open, Ctrl+P done; images, git graph, drag and drop left) | 21 | a real turn; the tree by screenshot |
+| Files: project tree, images, git graph, drag and drop | wip (tree, changes with diffs and Revert, read-only viewer, pictures, loom_open, Ctrl+P done; git graph, drag and drop left) | 21 | a real turn; the tree by screenshot |
 | File editor | todo | 30 | by hand |
 | Scratch terminal | todo | 29 | by hand |
 | Schedules | todo | 18 | control (`schedule`) |
@@ -241,7 +241,7 @@ GTK-only ones (widget snapshots, GTK sizes) get a GPUI equivalent or are dropped
 | `sendto` | todo | 08 |
 | `pickerfirst` | todo | 08 |
 | `findcode` | todo | 08 |
-| `awayfor` | todo | 08 |
+| `awayfor` | done | 08 |
 | `row` | todo | 08 |
 | `agent` | done | 08 |
 | `new` | todo | 08 |

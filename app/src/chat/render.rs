@@ -47,6 +47,20 @@ pub fn set_theme(theme: Theme) {
     THEME.set(Some(theme));
 }
 
+thread_local! {
+    /// The text zoom (Ctrl+= / Ctrl+-, the `text_scale` setting), set as the theme is.
+    static SCALE: Cell<f32> = const { Cell::new(1.0) };
+}
+
+pub fn set_scale(scale: f32) {
+    SCALE.set(scale);
+}
+
+/// The text's size, zoomed.
+pub fn font_px() -> f32 {
+    FONT_PX * SCALE.get()
+}
+
 fn theme() -> Theme {
     THEME.get().expect("chat::render::set_theme before drawing rows")
 }
@@ -153,7 +167,7 @@ pub fn segment_texts(m: &Message) -> Vec<String> {
 
 
 fn text_line(line: &Line, text_color: Hsla, segs: &mut Segs) -> AnyElement {
-    let base = FONT_PX;
+    let base = font_px();
     let row = div().w_full();
     let row = if line.rtl { row.text_right() } else { row };
     match &line.kind {
@@ -262,7 +276,7 @@ fn code_block(
                     .flex_row()
                     .justify_between()
                     .pb(px(4.0))
-                    .text_size(px(FONT_PX * 0.85))
+                    .text_size(px(font_px() * 0.85))
                     .text_color(quiet)
                     .child(lang.to_owned())
                     .child("Copy"),
@@ -277,7 +291,7 @@ fn code_block(
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .font_family(MONO)
-                .text_size(px(FONT_PX * 0.92))
+                .text_size(px(font_px() * 0.92))
                 .line_height(relative(CODE_LINE_HEIGHT))
                 .child(segs.text((text.into(), runs))),
         )
@@ -324,7 +338,7 @@ fn table(
         if head {
             r = r
                 .bg(fg(TABLE_HEAD_ALPHA))
-                .text_size(px(FONT_PX * 0.9))
+                .text_size(px(font_px() * 0.9))
                 .font_weight(FontWeight::BOLD);
         } else {
             r = r.border_t_1().border_color(fg(TABLE_ROW_LINE_ALPHA));
@@ -459,7 +473,7 @@ fn diagram_row(lang: &str, code: &str, lines: &[Vec<loom_proto::blocks::Run>], p
         .tab_index(0)
         .px(px(8.0))
         .rounded(px(6.0))
-        .text_size(px(FONT_PX * 0.85))
+        .text_size(px(font_px() * 0.85))
         .text_color(quiet())
         .cursor_pointer()
         .hover(|s| s.text_color(fg(1.0)))
@@ -476,7 +490,7 @@ fn diagram_row(lang: &str, code: &str, lines: &[Vec<loom_proto::blocks::Run>], p
         // The code box has its own header (language, Copy): only the switch above it.
         return div().flex().flex_col().child(div().flex().justify_end().child(switch)).child(code_block(lang, lines, part, segs)).into_any_element();
     }
-    let head = div().flex().justify_between().items_center().pb(px(4.0)).text_size(px(FONT_PX * 0.85)).text_color(quiet()).child(lang.to_owned()).child(switch);
+    let head = div().flex().justify_between().items_center().pb(px(4.0)).text_size(px(font_px() * 0.85)).text_color(quiet()).child(lang.to_owned()).child(switch);
     segs.skip();
     let body = match diagrams.borrow().get(&key) {
         Some(Diagram::Ready(image)) => div()
@@ -501,7 +515,7 @@ fn tool_row(m: &Message, part: &Part, segs: &mut Segs, act: &Do) -> AnyElement {
     let text = tool_line(m, part.block);
     let runs = vec![TextRun { len: text.len(), font: font_for(MONO, false, false), color: fg(TOOL_ALPHA), background_color: None, underline: None, strikethrough: None }];
     segs.next = part.seg0;
-    let line = div().px(px(8.0)).py(px(2.0)).font_family(MONO).text_size(px(FONT_PX * 0.92)).text_color(fg(TOOL_ALPHA)).truncate().child(segs.text((text.clone().into(), runs)));
+    let line = div().px(px(8.0)).py(px(2.0)).font_family(MONO).text_size(px(font_px() * 0.92)).text_color(fg(TOOL_ALPHA)).truncate().child(segs.text((text.clone().into(), runs)));
     let (id, open) = match (m.folded, m.tools.get(part.block)) {
         _ if m.tools.is_empty() => return line.into_any_element(),
         (true, _) => (m.id.clone(), false),
@@ -536,7 +550,7 @@ fn tool_row(m: &Message, part: &Part, segs: &mut Segs, act: &Do) -> AnyElement {
 
 /// An open call's detail: its diffs (removed and added lines) and what it printed or said.
 fn detail_view(tool: &Tool) -> AnyElement {
-    let mono = |text: String, color: Hsla| div().font_family(MONO).text_size(px(FONT_PX * 0.85)).text_color(color).child(text);
+    let mono = |text: String, color: Hsla| div().font_family(MONO).text_size(px(font_px() * 0.85)).text_color(color).child(text);
     let mut out = div().flex().flex_col().gap(px(4.0)).ml(px(18.0)).mb(px(6.0)).px(px(10.0)).py(px(6.0)).rounded(px(6.0)).bg(fg(CODE_BG_ALPHA));
     for d in &tool.detail {
         out = out.child(match d {
@@ -590,7 +604,7 @@ fn card_button(id: SharedString, label: String, selected: bool, act: &Do, what: 
 /// A question's row: waiting, its card (options, or the form's choices); answered, one line.
 fn question_row(q: &Question, act: &Do, forms: &Forms) -> AnyElement {
     if !q.waiting {
-        return div().px(px(8.0)).py(px(2.0)).font_family(MONO).text_size(px(FONT_PX * 0.92)).text_color(fg(TOOL_ALPHA)).child(question_line(q)).into_any_element();
+        return div().px(px(8.0)).py(px(2.0)).font_family(MONO).text_size(px(font_px() * 0.92)).text_color(fg(TOOL_ALPHA)).child(question_line(q)).into_any_element();
     }
     let mut card = div()
         .id(SharedString::from(format!("question-{}", q.entry)))
