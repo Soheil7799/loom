@@ -1,9 +1,10 @@
 //! Settings (Ctrl+,): loomd's `settings`, page by page, each change saved at once
-//! (`set_settings`). Esc closes. The theme follows a change live.
+//! (`set_settings`). Esc closes. The theme follows a change live. A sheet over the dimmed
+//! window: the pages on the left (↑/↓ move between them), the page on the right.
 
 use gpui::{
-    App, ClipboardItem, Context, DismissEvent, Div, Entity, EventEmitter, FocusHandle, KeyBinding,
-    Role, SharedString, Stateful, Task, Window, actions, div, prelude::*, px,
+    App, ClipboardItem, Context, DismissEvent, Div, Entity, EventEmitter, FocusHandle, FontWeight,
+    KeyBinding, Role, SharedString, Stateful, Task, Window, actions, div, prelude::*, px,
 };
 use loom_core::bridges::Link;
 use loom_core::plugin::{Item, Kind};
@@ -11,15 +12,23 @@ use loom_core::window::conn;
 use loom_core::window::feed::Feed;
 use loom_proto::palette::THEMES;
 use loom_ui::button::small;
+use loom_ui::focus;
 use loom_ui::text_input::{Submit, TextInput};
 use loom_ui::theme::Theme;
 use serde_json::{Value, json};
 
-actions!(settings, [Close]);
+actions!(settings, [Close, PreviousPage, NextPage]);
 
 pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("escape", Close, Some("Settings"))]);
+    cx.bind_keys([
+        KeyBinding::new("escape", Close, Some("Settings")),
+        KeyBinding::new("up", PreviousPage, Some("SettingsPages")),
+        KeyBinding::new("down", NextPage, Some("SettingsPages")),
+    ]);
 }
+
+/// The close button's cross (24 × 24 strokes, as `icons`).
+const CROSS: &str = "M6 6l12 12M18 6L6 18";
 
 /// The pages, as the GTK window's; those not drawn here yet say where to change them.
 const PAGES: &[&str] = &["General", "Appearance", "Agents", "Claude", "Add-ons", "Notes", "Telegram", "Remote", "Speech to text", "Advanced"];
@@ -82,6 +91,8 @@ pub struct Settings {
     /// Its "New skill / agent / command" names (Enter makes one).
     new_names: Vec<(Kind, Entity<TextInput>)>,
     page: usize,
+    /// Each page's name in the list on the left, a tab stop (↑/↓ move focus with the page).
+    tabs: Vec<FocusHandle>,
     focus_handle: FocusHandle,
     _follow: Task<()>,
 }
@@ -134,7 +145,7 @@ impl Settings {
                 (kind, input)
             })
             .collect();
-        Settings { feed, bridges, pairing, claude: None, new_names, telegram_user, telegram_user_saved: String::new(), fields, stt_test: None, page: 0, focus_handle, _follow: follow }
+        Settings { feed, bridges, pairing, claude: None, new_names, telegram_user, telegram_user_saved: String::new(), fields, stt_test: None, page: 0, tabs: PAGES.iter().map(|_| cx.focus_handle().tab_stop(true)).collect(), focus_handle, _follow: follow }
     }
 
     fn update(&mut self, cx: &mut Context<Self>) {
@@ -180,9 +191,15 @@ impl Settings {
     }
 }
 
+/// A section's heading: readable, quiet, with room above it to part it from the last one.
+fn group(title: impl Into<SharedString>, theme: &Theme) -> Stateful<Div> {
+    let title = title.into();
+    div().id(title.clone()).role(Role::Heading).aria_level(3).px(px(10.)).pt(px(24.)).pb(px(4.)).text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme.quiet).child(title)
+}
+
 /// A row with a switch for setting `name`.
 fn switch_row(name: &'static str, label: &'static str, on: bool, theme: &Theme) -> impl IntoElement {
-    div()
+    let row = div()
         .id(name)
         .role(Role::Switch)
         .aria_label(label)
@@ -191,25 +208,27 @@ fn switch_row(name: &'static str, label: &'static str, on: bool, theme: &Theme) 
         .flex()
         .items_center()
         .gap(px(12.))
-        .px(px(10.))
-        .py(px(6.))
+        .min_h(px(40.))
+        .px(px(8.))
+        .py(px(4.))
         .rounded(px(8.))
         .cursor_pointer()
-        .hover(|d| d.bg(theme.pane))
-        .focus_visible(|d| d.bg(theme.pane))
+        .hover(|d| d.bg(theme.fg.opacity(0.04)))
         .on_click(move |_, _, _| Settings::set(name, json!(!on)))
         .child(div().flex_1().child(label))
         .child(
             div()
                 .w(px(34.))
                 .h(px(18.))
+                .flex_shrink_0()
                 .rounded_full()
                 .p(px(2.))
                 .flex()
                 .when(on, |d| d.justify_end())
-                .bg(if on { theme.accent } else { theme.line })
+                .bg(if on { theme.accent } else { theme.fg.opacity(0.16) })
                 .child(div().size(px(14.)).rounded_full().bg(if on { theme.on_accent } else { theme.quiet })),
-        )
+        );
+    focus::ring(row, theme)
 }
 
 /// A row of choices for setting `name`: (value, label) each, the current one marked.
@@ -217,39 +236,41 @@ fn choice_row(name: &'static str, label: &'static str, choices: Vec<(String, Str
     div()
         .flex()
         .flex_col()
-        .gap(px(6.))
+        .gap(px(8.))
         .px(px(10.))
-        .py(px(6.))
+        .py(px(8.))
         .child(label)
         .child(div().id(name).role(Role::RadioGroup).aria_label(label).flex().flex_wrap().gap(px(6.)).children(choices.into_iter().enumerate().map(|(i, (value, text))| {
             let chosen = value == current;
             let click = value;
-            div()
+            let choice = div()
                 .id(SharedString::from(format!("{name}-{i}")))
                 .role(Role::RadioButton)
                 .aria_label(text.clone())
                 .aria_toggled(if chosen { gpui::Toggled::True } else { gpui::Toggled::False })
                 .tab_index(0)
                 .px(px(10.))
-                .py(px(3.))
-                .rounded_full()
-                .border_1()
-                .border_color(if chosen { theme.accent } else { theme.line })
+                .py(px(2.))
+                .rounded(px(8.))
+                .bg(if chosen { theme.accent.opacity(0.14) } else { theme.fg.opacity(0.05) })
                 .text_color(if chosen { theme.accent } else { theme.fg })
+                .when(chosen, |d| d.font_weight(FontWeight::MEDIUM))
                 .cursor_pointer()
-                .focus_visible(|d| d.border_color(theme.accent.opacity(0.7)))
+                .when(!chosen, |d| d.hover(|d| d.bg(theme.fg.opacity(0.09))))
                 .on_click(move |_, _, _| Settings::set(name, json!(click)))
-                .child(text)
+                .child(text);
+            focus::ring(choice, theme)
         })))
 }
 
 impl Render for Settings {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx);
         let values = self.values();
         let on = |name: &str| values[name].as_bool().unwrap_or(false);
-        let group = |title: &'static str| div().px(px(10.)).pt(px(14.)).pb(px(2.)).text_size(px(12.)).text_color(theme.quiet).child(title);
-        let mut body = div().id("settings-page").flex_1().min_w_0().h_full().overflow_y_scroll().p(px(14.)).flex().flex_col();
+        let group = |title: &'static str| group(title, &theme);
+        // One column, as wide as reads well: the switches line up at its right edge.
+        let mut body = div().id("settings-column").w_full().max_w(px(640.)).flex().flex_col();
         let switches = |body: gpui::Stateful<gpui::Div>, groups: &[(&'static str, &[Switch])]| {
             let mut body = body;
             for (title, rows) in groups {
@@ -280,8 +301,12 @@ impl Render for Settings {
             }
             "Agents" => {
                 let modes = ["default", "acceptEdits", "plan", "auto", "bypassPermissions"].map(|m| (m.to_owned(), m.to_owned())).to_vec();
-                body = body.child(group("Permission mode")).child(choice_row("default_mode", "Permission mode", modes, values["default_mode"].as_str().unwrap_or("default"), &theme));
-                body = switches(body, AGENTS);
+                // The mode joins the first group (Defaults) rather than a heading of its own.
+                body = body.child(group(AGENTS[0].0)).child(choice_row("default_mode", "Permission mode", modes, values["default_mode"].as_str().unwrap_or("default"), &theme));
+                for (name, label) in AGENTS[0].1 {
+                    body = body.child(switch_row(name, label, on(name), &theme));
+                }
+                body = switches(body, &AGENTS[1..]);
             }
             "Add-ons" => body = switches(body, ADDONS),
             "Notes" => {
@@ -342,51 +367,128 @@ impl Render for Settings {
                     );
                 }
             }
-            "Speech to text" => body = self.speech(body.child(switch_row("stt_enabled", "Use speech to text", on("stt_enabled"), &theme)), &values, &theme, cx),
+            "Speech to text" => body = self.speech(body.child(div().pt(px(12.))).child(switch_row("stt_enabled", "Use speech to text", on("stt_enabled"), &theme)), &values, &theme, cx),
             "Claude" => body = self.claude_page(body, &theme, cx),
-            "Remote" => body = self.remote(body.child(switch_row("remote_enabled", "Reach your agents from your other devices", on("remote_enabled"), &theme)), &values, &theme),
-            "Telegram" => body = self.telegram(body.child(switch_row("telegram_enabled", "Reach your agents from Telegram", on("telegram_enabled"), &theme)), &values, &theme),
+            "Remote" => body = self.remote(body.child(div().pt(px(12.))).child(switch_row("remote_enabled", "Reach your agents from your other devices", on("remote_enabled"), &theme)), &values, &theme),
+            "Telegram" => body = self.telegram(body.child(div().pt(px(12.))).child(switch_row("telegram_enabled", "Reach your agents from Telegram", on("telegram_enabled"), &theme)), &values, &theme),
             page => body = body.child(div().p(px(10.)).text_color(theme.quiet).child(format!("{page} isn't in the GPUI window yet: change it in the GTK window's settings (Ctrl+,)."))),
         }
-        div()
-            .id("settings")
-            .role(Role::Dialog)
-            .aria_label("Settings")
-            .key_context("Settings")
-            .track_focus(&self.focus_handle)
-            .on_action(cx.listener(|_, _: &Close, _, cx| cx.emit(DismissEvent)))
-            // A modal: Tab stays inside it.
-            .on_action(cx.listener(|s, _: &loom_ui::focus::Next, window, cx| loom_ui::focus::next_within(&s.focus_handle, window, cx)))
-            .on_action(cx.listener(|s, _: &loom_ui::focus::Previous, window, cx| loom_ui::focus::previous_within(&s.focus_handle, window, cx)))
-            .w(px(820.))
-            .h(px(600.))
-            .flex()
-            .rounded(px(12.))
-            .bg(theme.window)
-            .border_1()
-            .border_color(theme.line)
-            .shadow_lg()
-            .overflow_hidden()
-            .child(
-                div().id("settings-pages").role(Role::TabList).aria_label("Pages").w(px(180.)).h_full().p(px(8.)).bg(theme.sidebar).flex().flex_col().gap(px(2.)).children(PAGES.iter().enumerate().map(|(i, page)| {
+        let viewport = window.viewport_size();
+        let page = self.page;
+        let tab = |i: usize, name: &'static str| {
+            let selected = i == page;
+            let row = div()
+                .id(("page", i))
+                .role(Role::Tab)
+                .aria_label(name)
+                .aria_selected(selected)
+                .track_focus(&self.tabs[i])
+                .px(px(8.))
+                .py(px(4.))
+                .rounded(px(8.))
+                .cursor_pointer()
+                .text_color(if selected { theme.fg } else { theme.quiet })
+                .when(selected, |d| d.bg(theme.accent.opacity(0.14)).font_weight(FontWeight::MEDIUM))
+                .when(!selected, |d| d.hover(|d| d.bg(theme.fg.opacity(0.06)).text_color(theme.fg)))
+                .on_click(cx.listener(move |s, _, _, cx| s.show_page(i, cx)))
+                .child(name);
+            focus::ring(row, &theme)
+        };
+        let close = focus::ring(
+            div()
+                .id("settings-close")
+                .role(Role::Button)
+                .aria_label("Close settings (Esc)")
+                .tab_index(0)
+                .size(px(32.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(8.))
+                .cursor_pointer()
+                .hover(|d| d.bg(theme.fg.opacity(0.08)))
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)))
+                .child(crate::icons::icon(CROSS, theme.quiet, 16.)),
+            &theme,
+        );
+        // The key that closes it, as a keycap beside the cross: loom is run from the keyboard.
+        let esc = div().px(px(6.)).rounded(px(4.)).border_1().border_color(theme.fg.opacity(0.12)).font_family(loom_ui::fonts::MONO).text_size(px(11.)).text_color(theme.quiet).child("Esc");
+        // The window's overlay holds this: fill it, dim the window a little more, and centre
+        // the sheet in what is left.
+        div().absolute().inset_0().flex().items_center().justify_center().bg(gpui::hsla(0., 0., 0., 0.25)).child(
+            div()
+                .id("settings")
+                .role(Role::Dialog)
+                .aria_label("Settings")
+                .key_context("Settings")
+                .track_focus(&self.focus_handle)
+                .on_action(cx.listener(|_, _: &Close, _, cx| cx.emit(DismissEvent)))
+                // A modal: Tab stays inside it.
+                .on_action(cx.listener(|s, _: &focus::Next, window, cx| focus::next_within(&s.focus_handle, window, cx)))
+                .on_action(cx.listener(|s, _: &focus::Previous, window, cx| focus::previous_within(&s.focus_handle, window, cx)))
+                .w((viewport.width - px(64.)).min(px(960.)))
+                .h((viewport.height - px(64.)).min(px(720.)))
+                .flex()
+                .rounded(px(12.))
+                .bg(theme.pane)
+                .border_1()
+                .border_color(theme.fg.opacity(0.12))
+                .shadow_lg()
+                .overflow_hidden()
+                .child(
                     div()
-                        .id(("page", i))
-                        .role(Role::Tab)
-                        .aria_label(*page)
-                        .aria_selected(i == self.page)
-                        .tab_index(0)
-                        .px(px(10.))
-                        .py(px(5.))
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .when(i == self.page, |d| d.bg(theme.bubble))
-                        .hover(|d| d.bg(theme.pane))
-                        .focus_visible(|d| d.bg(theme.pane))
-                        .on_click(cx.listener(move |s, _, _, cx| s.show_page(i, cx)))
-                        .child(*page)
-                })),
-            )
-            .child(body)
+                        .w(px(208.))
+                        .flex_shrink_0()
+                        .h_full()
+                        // The sheet's clip is square: the list keeps its rounded corners itself.
+                        .rounded_l(px(11.))
+                        .bg(theme.sidebar)
+                        .px(px(12.))
+                        .pt(px(20.))
+                        .flex()
+                        .flex_col()
+                        .child(div().id("settings-title").role(Role::Heading).aria_level(1).px(px(10.)).pb(px(16.)).text_size(px(17.)).font_weight(FontWeight::MEDIUM).child("Settings"))
+                        .child(
+                            div()
+                                .id("settings-pages")
+                                .role(Role::TabList)
+                                .aria_label("Pages")
+                                .key_context("SettingsPages")
+                                .on_action(cx.listener(|s, _: &PreviousPage, window, cx| s.step_page(-1, window, cx)))
+                                .on_action(cx.listener(|s, _: &NextPage, window, cx| s.step_page(1, window, cx)))
+                                .flex_1()
+                                .min_h_0()
+                                .overflow_y_scroll()
+                                .pb(px(12.))
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .children(PAGES.iter().enumerate().map(|(i, name)| tab(i, name))),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.))
+                                .pl(px(32.))
+                                .pr(px(12.))
+                                .pt(px(12.))
+                                .child(div().id("settings-page-title").flex_1().min_w_0().pt(px(8.)).role(Role::Heading).aria_level(2).text_size(px(17.)).font_weight(FontWeight::MEDIUM).child(PAGES[page]))
+                                .child(esc)
+                                .child(close),
+                        )
+                        // Its own scroll place per page: another page starts at its top.
+                        .child(div().id(("settings-page", page)).flex_1().min_h_0().overflow_y_scroll().px(px(22.)).pb(px(32.)).child(body)),
+                ),
+        )
     }
 }
 
@@ -424,6 +526,13 @@ fn looks_like_token(text: &str) -> bool {
 }
 
 impl Settings {
+    /// ↑/↓ in the list of pages: the one before or after shown, and focused.
+    fn step_page(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let page = self.page.saturating_add_signed(by).min(PAGES.len() - 1);
+        self.show_page(page, cx);
+        self.tabs[page].focus(window, cx);
+    }
+
     fn show_page(&mut self, page: usize, cx: &mut Context<Self>) {
         self.page = page;
         // Read when shown: the folder may have changed since (an editor, another window).
@@ -466,7 +575,7 @@ impl Settings {
             })
             .ok();
         };
-        let group = |title: String| div().px(px(10.)).pt(px(14.)).pb(px(2.)).text_size(px(12.)).text_color(theme.quiet).child(title);
+        let group = |title: String| group(title, theme);
         let note = |text: String| div().text_size(px(12.)).text_color(theme.quiet).child(text);
         let row = |id: gpui::ElementId, title: String, detail: String| div().id(id).flex().items_center().gap(px(10.)).px(px(10.)).py(px(6.)).child(div().flex_1().min_w_0().flex().flex_col().child(title).when(!detail.is_empty(), |d| d.child(note(detail))));
         let folder = loom_core::plugin::dir();
@@ -549,10 +658,10 @@ impl Settings {
     /// Speech to text: the user's own service (Groq, OpenAI…) or a Whisper server of their
     /// own; its key pasted, never drawn; a test that sends a second of silence.
     fn speech(&self, body: Stateful<Div>, values: &Value, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
-        let stacked = || div().flex().flex_col().gap(px(4.)).px(px(10.)).py(px(6.));
+        let stacked = || div().flex().flex_col().gap(px(4.)).px(px(10.)).py(px(10.));
         let note = |text: &'static str| div().text_size(px(12.)).text_color(theme.quiet).child(text);
         let key_set = values["stt_key_set"].as_bool().unwrap_or(false);
-        body.child(div().px(px(10.)).text_size(px(12.)).text_color(theme.quiet).child("The microphone in the message box, and voice messages sent to the Telegram bot. Enter saves what you type."))
+        body.child(div().px(px(10.)).pb(px(8.)).text_size(px(12.)).text_color(theme.quiet).child("The microphone in the message box, and voice messages sent to the Telegram bot. Enter saves what you type."))
             .child(stacked().child("Address").child(note("An OpenAI-style transcription API: Groq, OpenAI, or a Whisper server of your own (speaches, LocalAI, whisper.cpp).")).child(self.field("stt_url")))
             .child(
                 stacked().child("API key").child(note("Empty for a local server. Copy it from the service, then paste it here.")).child(
@@ -670,7 +779,9 @@ impl Settings {
             .m(px(10.))
             .p(px(12.))
             .rounded(px(10.))
-            .bg(theme.pane)
+            .bg(theme.fg.opacity(0.04))
+            .border_1()
+            .border_color(theme.fg.opacity(0.08))
             .flex()
             .flex_col()
             .gap(px(10.))
@@ -727,7 +838,7 @@ impl Settings {
         let devices: Vec<(String, String)> = values["remote_devices"].as_array().into_iter().flatten().map(|d| (str_of_in(d, "id"), str_of_in(d, "name"))).collect();
         // A ticket without the relay would be good on this network only.
         let can_pair = up && (!state["relay"].is_null() || !state["problem"].is_null());
-        let group = |title: &'static str| div().px(px(10.)).pt(px(14.)).pb(px(2.)).text_size(px(12.)).text_color(theme.quiet).child(title);
+        let group = |title: &'static str| group(title, theme);
         let mut body = body.child(card).child(group("Devices"));
         for (i, (id, name)) in devices.iter().enumerate() {
             let short: String = id.chars().take(10).collect();
@@ -790,7 +901,7 @@ impl Settings {
             Link::Failed(why) => (theme.err, "Can't connect".to_owned(), why.clone(), None, None, String::new()),
         };
         let line = || div().flex().items_center().gap(px(10.)).px(px(10.)).py(px(6.));
-        let stacked = || div().flex().flex_col().gap(px(4.)).px(px(10.)).py(px(6.));
+        let stacked = || div().flex().flex_col().gap(px(4.)).px(px(10.)).py(px(10.));
         let mut card = div()
             .id("telegram-state")
             .role(Role::Status)
@@ -798,7 +909,9 @@ impl Settings {
             .m(px(10.))
             .p(px(12.))
             .rounded(px(10.))
-            .bg(theme.pane)
+            .bg(theme.fg.opacity(0.04))
+            .border_1()
+            .border_color(theme.fg.opacity(0.08))
             .flex()
             .flex_col()
             .gap(px(8.))
@@ -837,7 +950,7 @@ impl Settings {
         }
         let token_set = values["telegram_token_set"].as_bool().unwrap_or(false);
         body.child(card)
-            .child(div().px(px(10.)).pt(px(14.)).pb(px(2.)).text_size(px(12.)).text_color(theme.quiet).child("Setup"))
+            .child(group("Setup", theme))
             .child(
                 stacked()
                     .child("Bot token")
