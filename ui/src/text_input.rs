@@ -687,6 +687,9 @@ impl EntityInputHandler for TextInput {
 
 struct TextElement {
     input: Entity<TextInput>,
+    /// Its text, for screen readers: a text run under the field's node, so it is read (and
+    /// reviewed) as text, not only as the field's value.
+    text: SharedString,
 }
 
 struct PrepaintState {
@@ -741,7 +744,17 @@ impl Element for TextElement {
     type PrepaintState = PrepaintState;
 
     fn id(&self) -> Option<ElementId> {
-        None
+        // (needed to be in the accessibility tree)
+        Some("text".into())
+    }
+
+    fn a11y_role(&self) -> Option<gpui::Role> {
+        Some(gpui::Role::TextRun)
+    }
+
+    fn write_a11y_info(&self, node: &mut gpui::accesskit::Node) {
+        node.set_value(self.text.to_string());
+        node.set_character_lengths(self.text.chars().map(|c| c.len_utf8() as u8).collect::<Vec<_>>());
     }
 
     fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
@@ -965,7 +978,7 @@ impl Render for TextInput {
             .text_size(px(14.67))
             .px(px(12.))
             .py(px(8.))
-            .child(div().w_full().child(TextElement { input: cx.entity() }))
+            .child(div().w_full().child(TextElement { input: cx.entity(), text: self.content.clone() }))
     }
 }
 

@@ -107,7 +107,18 @@ impl Element for SelText {
     type PrepaintState = ();
 
     fn id(&self) -> Option<ElementId> {
-        None
+        // (needed to be in the accessibility tree; one per segment of its row)
+        Some(ElementId::Integer(self.key.1 as u64))
+    }
+
+    /// A text run: its row's node (a paragraph, a heading, a code block) reads as text.
+    fn a11y_role(&self) -> Option<gpui::Role> {
+        Some(gpui::Role::TextRun)
+    }
+
+    fn write_a11y_info(&self, node: &mut gpui::accesskit::Node) {
+        node.set_value(self.string.to_string());
+        node.set_character_lengths(self.string.chars().map(|c| c.len_utf8() as u8).collect::<Vec<_>>());
     }
 
     fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {

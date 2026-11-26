@@ -1220,7 +1220,9 @@ impl Render for Chat {
         .flex_1();
         div()
             .id("conversation")
-            .role(A11yRole::Feed)
+            // A document: the rows' text runs read as its text (AccessKit gives text to a
+            // document, a label or a text field only, not to a paragraph).
+            .role(A11yRole::Document)
             .aria_label("Conversation")
             .key_context("Chat")
             .track_focus(&self.focus_handle)

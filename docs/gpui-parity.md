@@ -171,7 +171,7 @@ All land in ticket 22 unless noted; checked by hand, and by `control` for what a
 | Diagrams (SVG, Mermaid) | done | 26 | control (`fixture:` with an SVG and a Mermaid block, `key:` for the toggle) |
 | Themes: Nocturne, Klein, Kingfisher, Emerald, Peony; dark or light | todo | 09 | by hand |
 | The GTK theme's colours (Appearance → System), read from the GTK theme's CSS as the GTK window does | todo | 22 | by hand |
-| Screen reader: every control labelled | todo | 27 | AT-SPI tree check |
+| Screen reader: every control labelled | wip (AT-SPI: no unnamed control on the chat or settings pages checked; the conversation is a document whose text is the rows' text, text fields read as text; an Orca listen still to do: does a row's name and its text read twice?) | 27 | AT-SPI tree check |
 | About window | done | 18 | control (`about`) |
 | Desktop notifications | wip (jobs: written, not seen; agents: 18) | 18, 20 | by hand |
 | Web page (`loom api web --open`) | done | 01 | served by loomd, not the window |
