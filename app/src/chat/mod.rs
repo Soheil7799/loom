@@ -102,6 +102,8 @@ pub struct Chat {
     sel: SharedSel,
     /// A fixed conversation's items (debug).
     fixed: Vec<Value>,
+    /// The chat's own focus: its keys work while nothing inside it (the composer) has focus.
+    focus_handle: gpui::FocusHandle,
     /// Where the user writes to the agent (none for a fixture).
     composer: Option<Entity<TextInput>>,
     /// The agent followed (none for a fixture: answers are printed instead).
@@ -158,7 +160,7 @@ impl Chat {
                 }
             }
         });
-        let mut chat = Chat::empty(feed);
+        let mut chat = Chat::empty(feed, cx);
         chat.composer = Some(composer);
         chat.agent = Some(agent);
         chat.plan = plan;
@@ -176,7 +178,7 @@ impl Chat {
     /// A fixed conversation (debug: a chat fixture, `fixture:` in devhooks), of items as loomd
     /// sends them.
     pub fn fixed(items: Vec<Value>, cx: &mut Context<Self>) -> Chat {
-        let mut chat = Chat::empty(None);
+        let mut chat = Chat::empty(None, cx);
         chat.apply(&items, 0, cx);
         chat.fixed = items;
         chat
@@ -196,12 +198,12 @@ impl Chat {
         self.fixed = items;
     }
 
-    fn empty(feed: Option<Feed>) -> Chat {
+    fn empty(feed: Option<Feed>, cx: &mut Context<Self>) -> Chat {
         // Bottom alignment, following the end: the list opens there and stays there while a
         // reply streams in, until the user scrolls up (and again once they scroll back down).
         let list = ListState::new(0, ListAlignment::Bottom, px(1000.));
         list.set_follow_mode(FollowMode::Tail);
-        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, sel: SharedSel::default(), fixed: Vec::new(), composer: None, agent: None, forms: Rc::default(), plan: None, inputs: None, agents: None, history_at: None, history_draft: String::new(), finding: None, found: Vec::new(), found_at: 0, _follow: None }
+        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, sel: SharedSel::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, agent: None, forms: Rc::default(), plan: None, inputs: None, agents: None, history_at: None, history_draft: String::new(), finding: None, found: Vec::new(), found_at: 0, _follow: None }
     }
 
     /// Applies what loomd sent: compared from the first message it changed.
@@ -708,6 +710,11 @@ impl Chat {
         )
     }
 
+    /// Gives the chat the keyboard focus (a fixed one, which has no composer).
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        self.focus_handle.focus(window, cx);
+    }
+
     /// The list, to scroll it from outside (debug: the scroll test).
     pub fn list(&self) -> ListState {
         self.list.clone()
@@ -875,6 +882,7 @@ impl Render for Chat {
             .role(A11yRole::Feed)
             .aria_label("Conversation")
             .key_context("Chat")
+            .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(|c, _: &loom_ui::text_input::Copy, w, cx| c.copy(&CopySelection, w, cx)))
             .on_action(cx.listener(|c, _: &Allow, _, _| c.allow(true)))

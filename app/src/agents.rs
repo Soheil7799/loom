@@ -215,9 +215,10 @@ impl Agents {
 
     /// Shows a fixed conversation instead of an agent's (debug: a fixture).
     pub fn show_chat(&mut self, items: Vec<serde_json::Value>, window: &mut Window, cx: &mut Context<Self>) {
-        self.shown = Some(cx.new(|cx| Chat::fixed(items, cx)));
-        // What had the focus may have gone with the chat shown before.
-        self.focus_handle.focus(window, cx);
+        let chat = cx.new(|cx| Chat::fixed(items, cx));
+        // What had the focus went with the chat shown before: the new one takes it.
+        chat.update(cx, |chat, cx| chat.focus(window, cx));
+        self.shown = Some(chat);
         cx.notify();
     }
 
