@@ -1043,6 +1043,17 @@ impl Agents {
         cx.notify();
     }
 
+    /// `dragged` dropped on agent `onto`: moved to its place, if both are of one project.
+    fn drop_agent(&mut self, dragged: &DraggedAgent, onto: u32) {
+        let mine: Vec<u32> = self.agents().iter().filter(|a| a.project == dragged.project).map(|a| a.id).collect();
+        if let (Some(from), Some(to)) = (mine.iter().position(|a| *a == dragged.id), mine.iter().position(|a| *a == onto)) {
+            let by = to as i64 - from as i64;
+            if by != 0 {
+                conn::command("loom window", "move_agent", json!({ "agent": dragged.id.to_string(), "by": by }));
+            }
+        }
+    }
+
     fn move_by(&mut self, by: i64) {
         if let Some(agent) = self.focused() {
             conn::command("loom window", "move_agent", json!({ "agent": agent.to_string(), "by": by }));
@@ -1069,6 +1080,13 @@ impl Agents {
             .hover(|s| s.bg(theme.pane))
             .cursor_pointer()
             .on_click(cx.listener(move |agents, _, window, cx| agents.focus(id, window, cx)))
+            // Dragged onto another agent of its project: it takes that one's place.
+            .on_drag(DraggedAgent { id, project: a.project.clone(), title: a.title.clone() }, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+            .drag_over::<DraggedAgent>({
+                let (project, accent) = (a.project.clone(), theme.accent);
+                move |style, dragged: &DraggedAgent, _, _| if dragged.project == project { style.border_t_2().border_color(accent) } else { style }
+            })
+            .on_drop(cx.listener(move |agents, dragged: &DraggedAgent, _, _| agents.drop_agent(dragged, id)))
             .children(number.map(|n| div().w(px(12.)).text_size(px(11.)).text_color(theme.quiet).child(n.to_string())))
             .child(div().size(px(8.)).flex_shrink_0().rounded_full().bg(dot(a.status, theme)))
             .child(match renaming {
@@ -1076,6 +1094,22 @@ impl Agents {
                 None => title.into_any_element(),
             })
             .when(a.awake, |row| row.child(div().text_color(theme.wait).child("☕")))
+    }
+}
+
+/// An agent being dragged to another place in its project: its id, its project, and its title
+/// (drawn under the pointer).
+#[derive(Clone)]
+struct DraggedAgent {
+    id: u32,
+    project: PathBuf,
+    title: String,
+}
+
+impl Render for DraggedAgent {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::of(cx);
+        div().w(px(260.)).px(px(10.)).py(px(6.)).rounded(px(8.)).bg(theme.bubble).border_1().border_color(theme.accent).text_color(theme.fg).opacity(0.9).child(self.title.clone())
     }
 }
 
