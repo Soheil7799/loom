@@ -13,6 +13,7 @@ mod jobs;
 mod notes;
 mod overview;
 mod picker;
+mod scribe;
 mod settings;
 
 use gpui::{

@@ -10,6 +10,7 @@ use loom_core::plugin::{Item, Kind};
 use loom_core::window::conn;
 use loom_core::window::feed::Feed;
 use loom_proto::palette::THEMES;
+use loom_ui::button::small;
 use loom_ui::text_input::{Submit, TextInput};
 use loom_ui::theme::Theme;
 use serde_json::{Value, json};
@@ -293,7 +294,7 @@ impl Render for Settings {
                             .px(px(10.))
                             .py(px(6.))
                             .child(div().flex_1().truncate().text_color(if vault.is_empty() { theme.quiet } else { theme.fg }).child(if vault.is_empty() { "None chosen".to_owned() } else { vault }))
-                            .child(small_button("choose-vault", "Choose…", &theme, |_, cx| choose_vault(cx)).aria_label("Choose the vault's folder")),
+                            .child(small("choose-vault", "Choose…", &theme, |_, cx| choose_vault(cx)).aria_label("Choose the vault's folder")),
                     )
                     .child(group("Scribe"))
                     .child(choice_row("scribe_model", "Model", vec![("haiku".into(), "Haiku".into()), ("sonnet".into(), "Sonnet".into())], values["scribe_model"].as_str().unwrap_or("haiku"), &theme))
@@ -352,30 +353,6 @@ impl Render for Settings {
             )
             .child(body)
     }
-}
-
-/// A small button (its `id`, what it says), pressed by a click, or Enter or Space once focused.
-fn small_button(id: impl Into<gpui::ElementId>, label: &'static str, theme: &Theme, press: impl Fn(&mut Window, &mut App) + 'static) -> Stateful<Div> {
-    let press = std::rc::Rc::new(press);
-    let on_key = press.clone();
-    div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(label)
-        .tab_index(0)
-        .key_context("Button")
-        .on_action(move |_: &loom_ui::button::Press, window, cx| on_key(window, cx))
-        .on_click(move |_, window, cx| press(window, cx))
-        .flex_shrink_0()
-        .px(px(10.))
-        .py(px(3.))
-        .rounded(px(6.))
-        .border_1()
-        .border_color(theme.line)
-        .cursor_pointer()
-        .hover(|d| d.bg(theme.pane))
-        .focus_visible(|d| d.border_color(theme.fg))
-        .child(label)
 }
 
 fn str_of_in(v: &Value, key: &str) -> String {
@@ -460,8 +437,8 @@ impl Settings {
         let folder = loom_core::plugin::dir();
         let mut body = body
             .child(group("Folder".into()))
-            .child(row("claude-folder".into(), folder.display().to_string(), "Skills, agents, commands and hooks only loom's agents use; claude in a terminal doesn't load them.".into()).child(small_button("open-claude-folder", "Open folder", theme, move |_, cx| cx.open_with_system(&folder))))
-            .child(row("claude-hooks".into(), "Hooks".into(), "Commands run on Claude Code's events (a tool used, a turn ended).".into()).child(small_button("edit-hooks", "Edit", theme, |_, cx| cx.open_with_system(&loom_core::plugin::hooks_file()))))
+            .child(row("claude-folder".into(), folder.display().to_string(), "Skills, agents, commands and hooks only loom's agents use; claude in a terminal doesn't load them.".into()).child(small("open-claude-folder", "Open folder", theme, move |_, cx| cx.open_with_system(&folder))))
+            .child(row("claude-hooks".into(), "Hooks".into(), "Commands run on Claude Code's events (a tool used, a turn ended).".into()).child(small("edit-hooks", "Edit", theme, |_, cx| cx.open_with_system(&loom_core::plugin::hooks_file()))))
             .child(div().px(px(10.)).child(note("Changes reach agents started or woken from now on.".into())))
             .child(group("Allowed without asking".into()));
         if page.rules.is_empty() {
@@ -470,7 +447,7 @@ impl Settings {
         for (i, (file, place, rule)) in page.rules.iter().enumerate() {
             let (file, gone, reread) = (file.clone(), rule.clone(), reread.clone());
             body = body.child(row(("rule", i).into(), rule.clone(), place.clone()).child(
-                small_button(("remove-rule", i), "Remove", theme, move |_, cx| match loom_core::plugin::remove_allow_rule(&file, &gone) {
+                small(("remove-rule", i), "Remove", theme, move |_, cx| match loom_core::plugin::remove_allow_rule(&file, &gone) {
                     Ok(()) => reread(cx),
                     Err(why) => conn::tell(&format!("The rule stays: {why}")),
                 })
@@ -484,7 +461,7 @@ impl Settings {
                 let mut line = row(SharedString::from(format!("item-{key}")).into(), item.name.clone(), loom_core::plugin::short(&item.description));
                 if item.shipped {
                     let (name, reread) = (item.name.clone(), reread.clone());
-                    line = line.child(small_button(SharedString::from(format!("restore-{key}")), "Restore", theme, move |_, cx| match loom_core::plugin::restore(&name) {
+                    line = line.child(small(SharedString::from(format!("restore-{key}")), "Restore", theme, move |_, cx| match loom_core::plugin::restore(&name) {
                         Ok(()) => {
                             loom_core::plugin::changed();
                             reread(cx);
@@ -494,11 +471,11 @@ impl Settings {
                 }
                 if item.enabled {
                     let file = item.file.clone();
-                    line = line.child(small_button(SharedString::from(format!("edit-{key}")), "Edit", theme, move |_, cx| cx.open_with_system(&file)).aria_label(format!("Edit {}", item.name)));
+                    line = line.child(small(SharedString::from(format!("edit-{key}")), "Edit", theme, move |_, cx| cx.open_with_system(&file)).aria_label(format!("Edit {}", item.name)));
                 }
                 let (switched, reread) = (item.clone(), reread.clone());
                 line = line.child(
-                    small_button(SharedString::from(format!("switch-{key}")), if item.enabled { "On" } else { "Off" }, theme, move |_, cx| match loom_core::plugin::set_enabled(&switched, !switched.enabled) {
+                    small(SharedString::from(format!("switch-{key}")), if item.enabled { "On" } else { "Off" }, theme, move |_, cx| match loom_core::plugin::set_enabled(&switched, !switched.enabled) {
                         Ok(()) => {
                             loom_core::plugin::changed();
                             reread(cx);
@@ -549,7 +526,7 @@ impl Settings {
                         .items_center()
                         .gap(px(10.))
                         .child(div().text_size(px(12.)).text_color(if key_set { theme.ok } else { theme.quiet }).child(if key_set { "Set" } else { "Not set" }))
-                        .child(small_button("paste-stt-key", "Paste from clipboard", theme, |_, cx| {
+                        .child(small("paste-stt-key", "Paste from clipboard", theme, |_, cx| {
                             let text = cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
                             let key = text.trim();
                             // An API key is one word; anything else is not saved (and never echoed).
@@ -561,7 +538,7 @@ impl Settings {
                                 conn::tell("The clipboard holds no API key (one word, no spaces).");
                             }
                         }))
-                        .when(key_set, |d| d.child(small_button("clear-stt-key", "Clear", theme, |_, _| {
+                        .when(key_set, |d| d.child(small("clear-stt-key", "Clear", theme, |_, _| {
                             Settings::set("stt_key", json!(""));
                             loom_core::settings::adopt(loom_core::settings::Settings { stt_key: String::new(), ..loom_core::settings::get() });
                         }))),
@@ -586,7 +563,7 @@ impl Settings {
                             .child(note("Sends a second of silence to the address."))
                             .children(self.stt_test.clone().map(|said| div().id("stt-test").role(Role::Status).aria_label(said.clone()).text_size(px(12.)).child(said))),
                     )
-                    .child(small_button("stt-test-button", "Test", theme, {
+                    .child(small("stt-test-button", "Test", theme, {
                         let this = cx.entity().downgrade();
                         move |_, cx| {
                             this.update(cx, |s, cx| s.test_speech(cx)).ok();
@@ -691,8 +668,8 @@ impl Settings {
                                 div()
                                     .flex()
                                     .gap(px(8.))
-                                    .child(small_button("copy-ticket", "Copy ticket", theme, move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))))
-                                    .child(small_button("cancel-pairing", "Cancel", theme, |_, _| conn::command("loom window", "pairing", json!({ "open": false })))),
+                                    .child(small("copy-ticket", "Copy ticket", theme, move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))))
+                                    .child(small("cancel-pairing", "Cancel", theme, |_, _| conn::command("loom window", "pairing", json!({ "open": false })))),
                             ),
                     ),
             );
@@ -707,8 +684,8 @@ impl Settings {
                     .gap(px(10.))
                     .text_size(px(13.))
                     .child(div().flex_1().child(format!("“{name}” ({short}…) used the code. Pair it if it is yours.")))
-                    .child(small_button("pair-it", "Pair it", theme, move |_, _| conn::command("loom window", "pair_confirm", json!({ "id": id }))))
-                    .child(small_button("refuse-device", "Refuse", theme, |_, _| conn::command("loom window", "pairing", json!({ "open": false })))),
+                    .child(small("pair-it", "Pair it", theme, move |_, _| conn::command("loom window", "pair_confirm", json!({ "id": id }))))
+                    .child(small("refuse-device", "Refuse", theme, |_, _| conn::command("loom window", "pairing", json!({ "open": false })))),
             );
         }
         let online: Vec<String> = state["online"].as_array().into_iter().flatten().filter_map(|i| i.as_str().map(str::to_owned)).collect();
@@ -729,7 +706,7 @@ impl Settings {
                     .px(px(10.))
                     .py(px(6.))
                     .child(div().flex_1().flex().flex_col().child(name.clone()).child(note(format!("{short}…{}", if online.contains(id) { " · connected now" } else { "" }))))
-                    .child(small_button(("remove-device", i), "Remove", theme, move |_, _| Settings::set("remote_devices", json!(kept))).aria_label(format!("Remove {name}"))),
+                    .child(small(("remove-device", i), "Remove", theme, move |_, _| Settings::set("remote_devices", json!(kept))).aria_label(format!("Remove {name}"))),
             );
         }
         body.child(
@@ -740,7 +717,7 @@ impl Settings {
                 .px(px(10.))
                 .py(px(6.))
                 .child(div().flex_1().flex().flex_col().child("Pair a device").child(note(if can_pair { "The code works for ten minutes.".into() } else { "Once Remote is online, with a relay.".into() })))
-                .when(can_pair, |d| d.child(small_button("show-code", "Show code", theme, |_, _| conn::command("loom window", "pairing", json!({ "open": true }))))),
+                .when(can_pair, |d| d.child(small("show-code", "Show code", theme, |_, _| conn::command("loom window", "pairing", json!({ "open": true }))))),
         )
         .child(div().px(px(10.)).text_size(px(12.)).text_color(theme.quiet).child("A paired device can do what the Telegram bot can: read replies, send messages, answer questions. “Always allow” and ! commands stay in loom."))
         .child(group("Connection"))
@@ -808,8 +785,8 @@ impl Settings {
                     .text_size(px(13.))
                     .child("Send this code to the bot:")
                     .child(div().font_family(loom_ui::fonts::MONO).font_weight(gpui::FontWeight::BOLD).child(code))
-                    .child(small_button("copy-code", "Copy", theme, move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))))
-                    .child(small_button("open-telegram", "Open in Telegram", theme, move |_, cx| cx.open_url(&opened))),
+                    .child(small("copy-code", "Copy", theme, move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))))
+                    .child(small("open-telegram", "Open in Telegram", theme, move |_, cx| cx.open_url(&opened))),
             );
         }
         if let Some((id, name)) = candidate {
@@ -820,7 +797,7 @@ impl Settings {
                     .gap(px(10.))
                     .text_size(px(13.))
                     .child(div().flex_1().child(format!("{name} ({id}) sent the code. Link it if this is you.")))
-                    .child(small_button("link-account", "Link this account", theme, move |_, _| Settings::set("telegram_user", json!(id)))),
+                    .child(small("link-account", "Link this account", theme, move |_, _| Settings::set("telegram_user", json!(id)))),
             );
         }
         let token_set = values["telegram_token_set"].as_bool().unwrap_or(false);
@@ -831,7 +808,7 @@ impl Settings {
                     .child("Bot token")
                     .child(div().text_size(px(12.)).text_color(theme.quiet).child("Make a bot with @BotFather in Telegram (/newbot), copy the token it gives, then paste it here."))
                     .child(line().px_0().child(div().text_size(px(12.)).text_color(if token_set { theme.ok } else { theme.quiet }).child(if token_set { "Set" } else { "Not set" }))
-                    .child(small_button("paste-token", "Paste from clipboard", theme, |_, cx| {
+                    .child(small("paste-token", "Paste from clipboard", theme, |_, cx| {
                         let text = cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
                         let token = text.trim();
                         // Never echoed: what the clipboard holds could be anything of the user's.
@@ -841,8 +818,8 @@ impl Settings {
                             conn::tell("The clipboard holds no bot token (one looks like 123456:ABC…).");
                         }
                     }))
-                    .when(token_set, |d| d.child(small_button("clear-token", "Clear", theme, |_, _| Settings::set("telegram_token", json!("")))))
-                    .child(small_button("botfather", "Open BotFather", theme, |_, cx| cx.open_url("https://t.me/BotFather")))),
+                    .when(token_set, |d| d.child(small("clear-token", "Clear", theme, |_, _| Settings::set("telegram_token", json!("")))))
+                    .child(small("botfather", "Open BotFather", theme, |_, cx| cx.open_url("https://t.me/BotFather")))),
             )
             .child(
                 stacked()

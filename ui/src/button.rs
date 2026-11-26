@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use gpui::{App, ElementId, FocusHandle, KeyBinding, Role, SharedString, Window, actions, div, prelude::*, px};
+use gpui::{App, Div, ElementId, FocusHandle, KeyBinding, Role, SharedString, Stateful, Window, actions, div, prelude::*, px};
 
 use crate::theme::Theme;
 
@@ -67,4 +67,30 @@ impl RenderOnce for Button {
             .focus_visible(move |s| s.border_color(theme.fg))
             .child(self.label)
     }
+}
+
+/// A small outlined button with no focus handle of its own to keep (lists, settings rows):
+/// its `id`, what it says, and what a click, Enter or Space does.
+pub fn small(id: impl Into<ElementId>, label: impl Into<SharedString>, theme: &Theme, press: impl Fn(&mut Window, &mut App) + 'static) -> Stateful<Div> {
+    let label = label.into();
+    let press = Rc::new(press);
+    let on_key = press.clone();
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .tab_index(0)
+        .key_context("Button")
+        .on_action(move |_: &Press, window, cx| on_key(window, cx))
+        .on_click(move |_, window, cx| press(window, cx))
+        .flex_shrink_0()
+        .px(px(10.))
+        .py(px(3.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(theme.line)
+        .cursor_pointer()
+        .hover(|d| d.bg(theme.pane))
+        .focus_visible(|d| d.border_color(theme.fg))
+        .child(label)
 }

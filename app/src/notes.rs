@@ -1,6 +1,7 @@
 //! The Notes view (Ctrl+Shift+M, while Notes is on): the Notes chats (each an agent working in
 //! the vault, drawn with the agents' chat), the past ones to open again, and the vault's notes
-//! to read. Ctrl+N starts a new chat here; Alt+↑/↓ step through the chats.
+//! to read, with Scribe and the topics on the right (Ctrl+E hides or shows them). Ctrl+N starts
+//! a new chat here; Alt+↑/↓ step through the chats.
 
 use gpui::{
     App, Context, Entity, FontWeight, KeyBinding, Role, SharedString, Task, Window, actions, div,
@@ -13,13 +14,15 @@ use serde_json::{Value, json};
 
 use crate::chat::Chat;
 
-actions!(notes, [NewChat, PreviousChat, NextChat]);
+actions!(notes, [NewChat, PreviousChat, NextChat, ToggleScribe]);
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("ctrl-n", NewChat, Some("Notes")),
         KeyBinding::new("alt-up", PreviousChat, Some("Notes")),
         KeyBinding::new("alt-down", NextChat, Some("Notes")),
+        // Here, ahead of the shell's files panel.
+        KeyBinding::new("ctrl-e", ToggleScribe, Some("Notes")),
     ]);
 }
 
@@ -30,6 +33,9 @@ pub struct Notes {
     /// view of its text).
     chat: Option<(u32, Entity<Chat>)>,
     note: Option<(String, Entity<Chat>)>,
+    /// Scribe and the topics, on the right while shown.
+    scribe: Entity<crate::scribe::ScribePanel>,
+    scribe_shown: bool,
     _follow: Task<()>,
 }
 
@@ -56,7 +62,9 @@ impl Notes {
                 }
             }
         });
-        let notes = Notes { chats, vault, chat: None, note: None, _follow: follow };
+        let scribe = cx.new(crate::scribe::ScribePanel::new);
+        cx.subscribe_in(&scribe, window, |n, _, crate::scribe::ChatAbout(topic): &crate::scribe::ChatAbout, window, cx| n.open_with(json!({ "topic": topic }), window, cx)).detach();
+        let notes = Notes { chats, vault, chat: None, note: None, scribe, scribe_shown: true, _follow: follow };
         // The chat open in loomd (the current one), else a new one.
         let current = notes.past().into_iter().find(|c| c["current"].as_bool().unwrap_or(false)).and_then(|c| c["id"].as_str().map(str::to_owned));
         notes.open(current, window, cx);
@@ -73,6 +81,12 @@ impl Notes {
             Some(session) => json!({ "session": session }),
             None => json!({}),
         };
+        self.open_with(params, window, cx);
+    }
+
+    /// `notes_open` with `params` (a past chat's session, a topic to talk about, or neither:
+    /// a new chat), and the chat it opens shown.
+    fn open_with(&self, params: Value, window: &mut Window, cx: &mut Context<Self>) {
         let (done, answer) = async_channel::bounded::<Option<u32>>(1);
         conn::command_then("loom window", "notes_open", params, move |result| {
             let _ = done.try_send(result.and_then(|r| r["agent"].as_str().and_then(|a| a.parse().ok())));
@@ -199,9 +213,14 @@ impl Render for Notes {
             .on_action(cx.listener(|n, _: &NewChat, window, cx| n.open(None, window, cx)))
             .on_action(cx.listener(|n, _: &PreviousChat, window, cx| n.step(-1, window, cx)))
             .on_action(cx.listener(|n, _: &NextChat, window, cx| n.step(1, window, cx)))
+            .on_action(cx.listener(|n, _: &ToggleScribe, _, cx| {
+                n.scribe_shown = !n.scribe_shown;
+                cx.notify();
+            }))
             .size_full()
             .flex()
             .child(side)
             .child(div().flex_1().min_w_0().h_full().child(main))
+            .when(self.scribe_shown, |d| d.child(self.scribe.clone()))
     }
 }

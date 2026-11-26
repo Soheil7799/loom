@@ -34,7 +34,7 @@ test app id, `test` a unit or end-to-end test.
 | Ctrl+Shift+M | The Notes view, and back to the agents | done | 24 | control (`key:`): the view, its chats and vault |
 | Ctrl+N | New chat (in the Notes view) | done | 24 | code (the Notes view's own key) |
 | Alt+↑ / Alt+↓ | Previous or next chat (in the Notes view) | done | 24 | code |
-| Ctrl+E | Topics and history panel (in the Notes view) | todo | 24 | control (`key`) |
+| Ctrl+E | Topics and history panel (in the Notes view) | done (Scribe and Topics tabs) | 24 | control (`key`) |
 
 ### Chat
 
@@ -137,7 +137,7 @@ All land in ticket 22 unless noted; checked by hand, and by `control` for what a
 | Appearance | Colours (theme, dark or light); Text size; Terminal font | wip (switches and choices save at once; not every row yet) | 22 | control (`key:`), read back from loomd |
 | Agents | Defaults (permission mode, tool servers); Conversation (thinking, suggestions, compact reminder); Background (suspend, schedules) | wip (switches and choices save at once; not every row yet) | 22 | control (`key:`), read back from loomd |
 | Claude | loom's Claude folder: skills, agents, commands, hooks on and off | done (files open in the system's editor until loom-gpui has one; drawn, not pressed: Remove edits the user's own Claude settings) | 22 | by hand |
-| Add-ons | Notes, Telegram, Remote, Speech to text switches | wip (its switches; setup pages and the debug log folder not yet) | 22 | code; switches checked on General |
+| Add-ons | Notes, Telegram, Remote, Speech to text switches | wip (its switches and every setup page; the debug log folder not yet) | 22 | code; switches checked on General |
 | Notes | Vault folder; Scribe model, effort, daily limit | wip (vault folder from the system dialog, Scribe model and effort; daily limit not yet) | 22, 24 | code |
 | Telegram | Bot token, linking the account | done (the token pasted from the clipboard, never drawn; the account typed or linked by the code) | 22 | by hand |
 | Remote | Devices (pair by QR, confirm, remove); Connection (relay) | wip (written; drawn while off; pairing not tried: it needs the bridge online) | 22 | by hand |
@@ -166,7 +166,7 @@ All land in ticket 22 unless noted; checked by hand, and by `control` for what a
 | Scratch terminal | todo | 29 | by hand |
 | Schedules | todo | 18 | control (`schedule`) |
 | Board and history | done (resume from the page not tried: no past conversation in the test) | 23 | control (`board:`, `key:`): a card moved, the file changed |
-| Notes view: vault, history, Notes chat, Scribe's questions | wip (chats, vault top level, a note read, the Notes chat; Scribe, topics panel, history not yet) | 24 | control (`key:`) |
+| Notes view: vault, history, Notes chat, Scribe's questions | wip (chats, vault top level, a note read, the Notes chat, Scribe's panel: status, questions, changes to OK, written with Undo; topics with a chat about each. Not yet: Scribe's teach cards, the full history page, folders in the vault, comments on a change) | 24 | control (`key:`) |
 | Browser view for agents | done (input forwarding written, not tried on a real page) | 25 | control (`browser:`), a real browser started through loomd |
 | Diagrams (SVG, Mermaid) | done | 26 | control (`fixture:` with an SVG and a Mermaid block, `key:` for the toggle) |
 | Themes: Nocturne, Klein, Kingfisher, Emerald, Peony; dark or light | todo | 09 | by hand |
