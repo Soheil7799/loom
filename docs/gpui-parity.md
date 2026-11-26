@@ -140,7 +140,7 @@ All land in ticket 22 unless noted; checked by hand, and by `control` for what a
 | Add-ons | Notes, Telegram, Remote, Speech to text switches | wip (its switches; setup pages and the debug log folder not yet) | 22 | code; switches checked on General |
 | Notes | Vault folder; Scribe model, effort, daily limit | wip (vault folder from the system dialog, Scribe model and effort; daily limit not yet) | 22, 24 | code |
 | Telegram | Bot token, linking the account | done (the token pasted from the clipboard, never drawn; the account typed or linked by the code) | 22 | by hand |
-| Remote | Devices (pair by QR, confirm, remove); Connection (relay) | todo | 22 | by hand |
+| Remote | Devices (pair by QR, confirm, remove); Connection (relay) | wip (written; drawn while off; pairing not tried: it needs the bridge online) | 22 | by hand |
 | Speech to text | Service address, key, model, language, test | done (the key pasted from the clipboard, never drawn) | 22 | by hand |
 | Advanced | Meaning search; Agent tools (browser, strict sandbox); Troubleshooting (debug log) | wip (its switches; setup pages and the debug log folder not yet) | 22 | code; switches checked on General |
 

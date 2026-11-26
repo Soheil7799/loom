@@ -49,8 +49,9 @@ const ADVANCED: &[(&str, &[Switch])] = &[
 
 pub struct Settings {
     feed: Option<Feed>,
-    /// The bridges' states (`bridges`: Telegram's link, Remote's node).
+    /// The bridges' states (`bridges`: Telegram's link, Remote's node), and pairing's ticket.
     bridges: Option<Feed>,
+    pairing: Option<Feed>,
     /// Telegram: the user's account ID, typed (Enter saves it).
     telegram_user: Entity<TextInput>,
     /// The ID last saved, as shown in that box.
@@ -75,7 +76,7 @@ impl Settings {
                 let _ = wake.try_send(());
             })
         };
-        let (feed, bridges) = (follow_feed("settings"), follow_feed("bridges"));
+        let (feed, bridges, pairing) = (follow_feed("settings"), follow_feed("bridges"), follow_feed("pairing"));
         let telegram_user = cx.new(|cx| TextInput::new("Your Telegram account", "Its user ID: linked with the code above, or typed here, then Enter", cx));
         cx.subscribe(&telegram_user, |_, _, Submit(text): &Submit, _| match text.trim().parse::<i64>() {
             Ok(id) if id > 0 => Settings::set("telegram_user", json!(id)),
@@ -101,12 +102,13 @@ impl Settings {
             field("stt_url", "Speech to text: address", "https://api.groq.com/openai/v1  ·  http://127.0.0.1:8000/v1", cx),
             field("stt_model", "Speech to text: model", "none", cx),
             field("stt_language", "Speech to text: language", "fa, en…", cx),
+            field("remote_relay", "Remote: relay", "empty: n0's public relays", cx),
         ];
-        Settings { feed, bridges, telegram_user, telegram_user_saved: String::new(), fields, stt_test: None, page: 0, focus_handle, _follow: follow }
+        Settings { feed, bridges, pairing, telegram_user, telegram_user_saved: String::new(), fields, stt_test: None, page: 0, focus_handle, _follow: follow }
     }
 
     fn update(&mut self, cx: &mut Context<Self>) {
-        for feed in [&self.feed, &self.bridges].into_iter().flatten() {
+        for feed in [&self.feed, &self.bridges, &self.pairing].into_iter().flatten() {
             feed.update();
         }
         // The account as linked (by the code, or elsewhere), unless the user is typing another.
@@ -288,6 +290,7 @@ impl Render for Settings {
             }
             "Advanced" => body = switches(body, ADVANCED),
             "Speech to text" => body = self.speech(body.child(switch_row("stt_enabled", "Use speech to text", on("stt_enabled"), &theme)), &values, &theme, cx),
+            "Remote" => body = self.remote(body.child(switch_row("remote_enabled", "Reach your agents from your other devices", on("remote_enabled"), &theme)), &values, &theme),
             "Telegram" => body = self.telegram(body.child(switch_row("telegram_enabled", "Reach your agents from Telegram", on("telegram_enabled"), &theme)), &values, &theme),
             page => body = body.child(div().p(px(10.)).text_color(theme.quiet).child(format!("{page} isn't in the GPUI window yet: change it in the GTK window's settings (Ctrl+,)."))),
         }
@@ -343,7 +346,7 @@ impl Render for Settings {
 }
 
 /// A small button (its `id`, what it says), pressed by a click, or Enter or Space once focused.
-fn small_button(id: &'static str, label: &'static str, theme: &Theme, press: impl Fn(&mut Window, &mut App) + 'static) -> Stateful<Div> {
+fn small_button(id: impl Into<gpui::ElementId>, label: &'static str, theme: &Theme, press: impl Fn(&mut Window, &mut App) + 'static) -> Stateful<Div> {
     let press = std::rc::Rc::new(press);
     let on_key = press.clone();
     div()
@@ -364,6 +367,34 @@ fn small_button(id: &'static str, label: &'static str, theme: &Theme, press: imp
         .hover(|d| d.bg(theme.pane))
         .focus_visible(|d| d.border_color(theme.fg))
         .child(label)
+}
+
+fn str_of_in(v: &Value, key: &str) -> String {
+    v[key].as_str().unwrap_or("").to_owned()
+}
+
+/// `text` as a QR code `side` pixels wide, dark on light whatever the theme (scanners want
+/// that), with two modules of quiet zone.
+fn qr_code(text: &str, side: f32) -> impl IntoElement {
+    let code = qrcode::QrCode::new(text.as_bytes()).ok();
+    let label = if code.is_some() { "The pairing code, to scan" } else { "The pairing code couldn't be drawn: copy the ticket" };
+    div().id("qr").role(Role::Image).aria_label(label).size(px(side)).flex_shrink_0().child(
+        gpui::canvas(|_, _, _| {}, move |bounds, _, window, _| {
+            let Some(code) = &code else { return };
+            let modules = code.width();
+            let cell = (f32::from(bounds.size.width.min(bounds.size.height)) / (modules + 4) as f32).floor().max(1.0);
+            let whole = cell * (modules + 4) as f32;
+            let origin = bounds.origin;
+            window.paint_quad(gpui::fill(gpui::Bounds::new(origin, gpui::size(px(whole), px(whole))), gpui::white()));
+            for (i, color) in code.to_colors().iter().enumerate() {
+                if *color == qrcode::Color::Dark {
+                    let (x, y) = ((i % modules + 2) as f32 * cell, (i / modules + 2) as f32 * cell);
+                    window.paint_quad(gpui::fill(gpui::Bounds::new(gpui::point(origin.x + px(x), origin.y + px(y)), gpui::size(px(cell), px(cell))), gpui::black()));
+                }
+            }
+        })
+        .size_full(),
+    )
 }
 
 /// A bot token as @BotFather gives it: digits, a colon, then letters, digits, `_` and `-`.
@@ -467,6 +498,138 @@ impl Settings {
             }
         })
         .detach();
+    }
+
+    /// The remote bridge: your agents on your other devices, over iroh. Pairing shows a QR
+    /// code (this computer's address and a one-time code); a device that uses it is added only
+    /// when the user says yes here.
+    fn remote(&self, body: Stateful<Div>, values: &Value, theme: &Theme) -> Stateful<Div> {
+        let mut state = self.bridges.as_ref().and_then(|f| f.items().iter().find(|i| i["id"] == "remote").cloned()).unwrap_or_else(|| json!({ "state": "off" }));
+        if let Some(pairing) = self.pairing.as_ref().and_then(|f| f.items().iter().find(|p| p["id"] == "remote").cloned()) {
+            state["ticket"] = pairing["ticket"].clone();
+        }
+        let str_of = |key: &str| state[key].as_str().unwrap_or("").to_owned();
+        let up = state["state"] == "online";
+        let (dot, heading, words) = match state["state"].as_str().unwrap_or("off") {
+            "off" => (theme.quiet, "Off".to_owned(), "Switch it on to reach your agents from your other devices.".to_owned()),
+            "connecting" => (theme.wait, "Starting…".to_owned(), String::new()),
+            "online" => {
+                let relay = state["relay"].as_str().map_or_else(|| "no relay yet".to_owned(), |r| format!("through {r}"));
+                let mut words = format!("This computer is {}…, {relay}.", str_of("node").chars().take(10).collect::<String>());
+                if let Some(problem) = state["problem"].as_str() {
+                    words.push(' ');
+                    words.push_str(problem);
+                }
+                (theme.ok, "Online".to_owned(), words)
+            }
+            _ => (theme.err, "Can't start".to_owned(), str_of("why")),
+        };
+        let note = |text: String| div().text_size(px(12.)).text_color(theme.quiet).child(text);
+        let mut card = div()
+            .id("remote-state")
+            .role(Role::Status)
+            .aria_label(format!("{heading}. {words}"))
+            .m(px(10.))
+            .p(px(12.))
+            .rounded(px(10.))
+            .bg(theme.pane)
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(div().size(px(10.)).rounded_full().flex_shrink_0().bg(dot))
+                    .child(div().flex().flex_col().child(div().font_weight(gpui::FontWeight::BOLD).child(heading)).when(!words.is_empty(), |d| d.child(note(words)))),
+            );
+        let ticket = str_of("ticket");
+        if up && !ticket.is_empty() {
+            let copied = ticket.clone();
+            card = card.child(
+                div()
+                    .flex()
+                    .gap(px(16.))
+                    .child(qr_code(&ticket, 220.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.))
+                            .child(div().text_size(px(13.)).child("Scan this with the loom app, or paste the ticket into: loom-remote pair <ticket>. You confirm the device here before it is added."))
+                            .child(div().font_family(loom_ui::fonts::MONO).text_size(px(12.)).text_color(theme.quiet).truncate().child(ticket))
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(px(8.))
+                                    .child(small_button("copy-ticket", "Copy ticket", theme, move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))))
+                                    .child(small_button("cancel-pairing", "Cancel", theme, |_, _| conn::command("loom window", "pairing", json!({ "open": false })))),
+                            ),
+                    ),
+            );
+        }
+        if up && state["candidate"].is_object() {
+            let (id, name) = (str_of_in(&state["candidate"], "id"), str_of_in(&state["candidate"], "name"));
+            let short: String = id.chars().take(10).collect();
+            card = card.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .text_size(px(13.))
+                    .child(div().flex_1().child(format!("“{name}” ({short}…) used the code. Pair it if it is yours.")))
+                    .child(small_button("pair-it", "Pair it", theme, move |_, _| conn::command("loom window", "pair_confirm", json!({ "id": id }))))
+                    .child(small_button("refuse-device", "Refuse", theme, |_, _| conn::command("loom window", "pairing", json!({ "open": false })))),
+            );
+        }
+        let online: Vec<String> = state["online"].as_array().into_iter().flatten().filter_map(|i| i.as_str().map(str::to_owned)).collect();
+        let devices: Vec<(String, String)> = values["remote_devices"].as_array().into_iter().flatten().map(|d| (str_of_in(d, "id"), str_of_in(d, "name"))).collect();
+        // A ticket without the relay would be good on this network only.
+        let can_pair = up && (!state["relay"].is_null() || !state["problem"].is_null());
+        let group = |title: &'static str| div().px(px(10.)).pt(px(14.)).pb(px(2.)).text_size(px(12.)).text_color(theme.quiet).child(title);
+        let mut body = body.child(card).child(group("Devices"));
+        for (i, (id, name)) in devices.iter().enumerate() {
+            let short: String = id.chars().take(10).collect();
+            let kept: Vec<Value> = devices.iter().filter(|(d, _)| d != id).map(|(id, name)| json!({ "id": id, "name": name })).collect();
+            body = body.child(
+                div()
+                    .id(("device", i))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .px(px(10.))
+                    .py(px(6.))
+                    .child(div().flex_1().flex().flex_col().child(name.clone()).child(note(format!("{short}…{}", if online.contains(id) { " · connected now" } else { "" }))))
+                    .child(small_button(("remove-device", i), "Remove", theme, move |_, _| Settings::set("remote_devices", json!(kept))).aria_label(format!("Remove {name}"))),
+            );
+        }
+        body.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .px(px(10.))
+                .py(px(6.))
+                .child(div().flex_1().flex().flex_col().child("Pair a device").child(note(if can_pair { "The code works for ten minutes.".into() } else { "Once Remote is online, with a relay.".into() })))
+                .when(can_pair, |d| d.child(small_button("show-code", "Show code", theme, |_, _| conn::command("loom window", "pairing", json!({ "open": true }))))),
+        )
+        .child(div().px(px(10.)).text_size(px(12.)).text_color(theme.quiet).child("A paired device can do what the Telegram bot can: read replies, send messages, answer questions. “Always allow” and ! commands stay in loom."))
+        .child(group("Connection"))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .px(px(10.))
+                .py(px(6.))
+                .child("Relay")
+                .child(note("Helps your devices find each other, and passes their traffic when they can't connect directly. Your own (iroh-relay) or, empty, the public ones of n0, who make iroh. Enter saves it.".into()))
+                .child(self.field("remote_relay")),
+        )
+        .child(div().px(px(10.)).pt(px(8.)).text_size(px(12.)).text_color(theme.quiet).child("Everything is end-to-end encrypted between your devices: a relay passes it on but can't read it. On the same network, devices connect directly."))
     }
 
     /// The Telegram page: the bot's state (and linking an account by a code), its token and
@@ -573,6 +736,13 @@ mod tests {
         assert!(!super::looks_like_token("123456:short"));
         assert!(!super::looks_like_token("my password is hunter2hunter2hunter2"));
         assert!(!super::looks_like_token(":ABCdefGHIjklMNOpqrSTUvwx"));
+    }
+
+    #[test]
+    fn a_pairing_ticket_fits_a_qr_code() {
+        // A ticket is a few hundred characters (node, relay, code): it must encode.
+        let ticket = "loom1".to_owned() + &"a".repeat(400);
+        assert!(qrcode::QrCode::new(ticket.as_bytes()).is_ok());
     }
 }
 
