@@ -54,6 +54,8 @@ pub struct Files {
     /// them (with the remotes, for the badges), or why it couldn't.
     graph: Option<Result<(Vec<loom_core::lanes::GraphCommit>, Vec<String>), String>>,
     graph_open: bool,
+    /// A commit opened from the graph: its hash, and what `git show` says of it.
+    commit: Option<(String, String)>,
     /// The agent's changed files (`changes`), as loomd last answered.
     changes: Vec<Value>,
     /// The changed file whose diff is open.
@@ -68,7 +70,7 @@ pub struct Files {
 
 impl Files {
     pub fn new() -> Files {
-        Files { agent: None, project: None, open: std::collections::HashMap::new(), tree_open: true, graph: None, graph_open: false, changes: Vec::new(), diff_of: None, shown: None, scroll: UniformListScrollHandle::new(), go_to: None, confirming: None }
+        Files { agent: None, project: None, open: std::collections::HashMap::new(), tree_open: true, graph: None, graph_open: false, commit: None, changes: Vec::new(), diff_of: None, shown: None, scroll: UniformListScrollHandle::new(), go_to: None, confirming: None }
     }
 
     /// The panel follows `agent` from now on (its changes asked for again).
@@ -205,6 +207,7 @@ impl Files {
     /// thread, at most MAX_BYTES and MAX_LINES of it.
     pub fn show(&mut self, path: &Path, fg: [u8; 3], cx: &mut Context<Self>) {
         self.go_to = None;
+        self.commit = None;
         let path = path.to_owned();
         let work = cx.background_executor().spawn({
             let path = path.clone();
@@ -244,6 +247,23 @@ impl Files {
                     }
                     Err(err) => conn::tell(&format!("{}: {err}", path.display())),
                 }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Commit `hash` of the project shown: its message, the files it touched and its diff.
+    fn show_commit(&mut self, hash: String, cx: &mut Context<Self>) {
+        let Some(repo) = self.project.clone() else { return };
+        let asked = hash.clone();
+        let read = cx.background_executor().spawn(async move { loom_core::files::git(&repo, &["-c", "core.quotePath=false", "show", "--stat", "-p", "--format=%H%n%an, %ar%n%n%B", &asked]) });
+        cx.spawn(async move |this, cx| {
+            let said = read.await.unwrap_or_else(|why| format!("git show failed: {why}"));
+            this.update(cx, |f, cx| {
+                f.diff_of = None;
+                f.commit = Some((hash, said));
                 cx.notify();
             })
             .ok();
@@ -437,7 +457,13 @@ impl Render for Files {
                 panel = panel.child(match &self.graph {
                     None => div().px(px(10.)).text_size(px(12.)).text_color(theme.quiet).child("Reading…").into_any_element(),
                     Some(Err(why)) => div().px(px(10.)).text_size(px(12.)).text_color(theme.quiet).child(format!("No graph: {why}")).into_any_element(),
-                    Some(Ok((commits, remotes))) => graph_list(commits, remotes, &theme).into_any_element(),
+                    Some(Ok((commits, remotes))) => {
+                        let this = cx.entity().downgrade();
+                        let open: std::rc::Rc<dyn Fn(String, &mut gpui::App)> = std::rc::Rc::new(move |hash, cx| {
+                            this.update(cx, |f, cx| f.show_commit(hash, cx)).ok();
+                        });
+                        graph_list(commits, remotes, &theme, open).into_any_element()
+                    }
                 });
             }
         }
@@ -520,6 +546,20 @@ impl Render for Files {
                     .text_size(px(12.))
                     .children(diff.lines().take(MAX_LINES).map(|line| div().whitespace_nowrap().text_color(diff_color(line, &theme)).child(line.to_owned())).collect::<Vec<_>>()),
             );
+        } else if let Some((hash, said)) = &self.commit {
+            panel = panel.child(heading(format!("Commit {hash}"))).child(
+                div()
+                    .id("commit-shown")
+                    .role(Role::Document)
+                    .aria_label(format!("Commit {hash}"))
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px(px(10.))
+                    .font(mono.clone())
+                    .text_size(px(12.))
+                    .children(said.lines().take(MAX_LINES).map(|line| div().whitespace_nowrap().text_color(diff_color(line, &theme)).child(line.to_owned())).collect::<Vec<_>>()),
+            );
         } else if let Some(shown) = self.shown.as_ref().filter(|s| s.picture.is_some()) {
             let picture = shown.picture.clone().expect("filtered");
             panel = panel.child(heading(shown.path.display().to_string())).child(
@@ -567,7 +607,7 @@ const LANE_COLOURS: [u32; 7] = [0x7aa3f7, 0x9ecf6b, 0xe0b069, 0xf7758f, 0xba99f7
 /// The commits as rows: each one's lanes drawn at its left (the lines crossing it, curving
 /// between lanes at their ends; its dot, hollow for a merge), then its hash, branches and
 /// tags, subject and age.
-fn graph_list(commits: &[loom_core::lanes::GraphCommit], remotes: &[String], theme: &Theme) -> impl IntoElement {
+fn graph_list(commits: &[loom_core::lanes::GraphCommit], remotes: &[String], theme: &Theme, open: std::rc::Rc<dyn Fn(String, &mut gpui::App)>) -> impl IntoElement {
     const ROW: f32 = 22.0;
     let pairs: Vec<(&str, Vec<&str>)> = commits.iter().map(|c| (c.hash.as_str(), c.parents.iter().map(String::as_str).collect())).collect();
     let layout = std::rc::Rc::new(loom_core::lanes::layout(&pairs));
@@ -582,10 +622,16 @@ fn graph_list(commits: &[loom_core::lanes::GraphCommit], remotes: &[String], the
     div().id("graph").role(Role::List).aria_label("Commits, newest first").max_h(px(320.)).overflow_y_scroll().flex().flex_col().children(commits.iter().enumerate().map(|(r, c)| {
         let (layout, edges, merge, under) = (layout.clone(), std::mem::take(&mut crossing[r]), c.parents.len() > 1, theme.sidebar);
         let badges = loom_core::files::ref_badges(&c.refs, remotes);
+        let (open, hash) = (open.clone(), c.hash.clone());
         div()
             .id(("commit", r))
             .role(Role::ListItem)
             .aria_label(format!("{} {}, {}, {}", c.hash, c.subject, c.author, c.age))
+            .tab_index(0)
+            .cursor_pointer()
+            .hover(|d| d.bg(theme.pane))
+            .focus_visible(|d| d.bg(theme.pane))
+            .on_click(move |_, _, cx| open(hash.clone(), cx))
             .h(px(ROW))
             .flex()
             .items_center()

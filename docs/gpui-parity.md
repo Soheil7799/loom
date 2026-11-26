@@ -161,7 +161,7 @@ All land in ticket 22 unless noted; checked by hand, and by `control` for what a
 | Suggestions (Tab fills in) | wip (Tab takes `inputs.suggestion`; not seen live) | 16 | by hand |
 | Job tray; `!command` in the chat | done (output read-only, no colours yet; pin and terminal input later) | 20 | control (`key:`), a real job |
 | Narrow windows: the chat keeps its room, the sidebar steps aside first | done | 18 | control (`resize:`) |
-| Files: project tree, images, git graph, drag and drop | wip (tree, changes with diffs and Revert, read-only viewer, pictures, loom_open, Ctrl+P, files dropped on the chat or the tree (copied in, or moved within the project), board cards dragged, the commit graph done; a real drop from a file manager not tried (synthetic platform drops do not reach on_drop); a commit opened from the graph left) | 21 | a real turn; the tree by screenshot |
+| Files: project tree, images, git graph, drag and drop | wip (tree, changes with diffs and Revert, read-only viewer, pictures, loom_open, Ctrl+P, files dropped on the chat or the tree (copied in, or moved within the project), board cards dragged, the commit graph done; a real drop from a file manager not tried (synthetic platform drops do not reach on_drop); a commit opened from the graph done) | 21 | a real turn; the tree by screenshot |
 | File editor | todo | 30 | by hand |
 | Scratch terminal | todo | 29 | by hand |
 | Schedules | done (made from a card; run now, pause or resume, remove) | 18 | control (`schedule`) |
