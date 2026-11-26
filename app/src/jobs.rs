@@ -38,8 +38,17 @@ struct Peek {
     offset: u64,
 }
 
+/// The tray asks for the project's browser to be shown (a click on its chip, or an agent
+/// asking the user to look at it): the browser's port.
+pub struct OpenBrowser(pub u16);
+
+impl gpui::EventEmitter<OpenBrowser> for Tray {}
+
 pub struct Tray {
     jobs: Option<Feed>,
+    /// The projects' browsers that run (`browsers`), and how many times each asked to be seen.
+    browsers: Option<Feed>,
+    shown: HashMap<String, u64>,
     project: Option<PathBuf>,
     project_name: String,
     peek: Option<Peek>,
@@ -57,6 +66,10 @@ impl Tray {
     pub fn new(cx: &mut Context<Self>) -> Tray {
         let (wake, woken) = async_channel::bounded::<()>(1);
         let jobs = follow_jobs(&wake);
+        let browsers_wake = wake.clone();
+        let browsers = Feed::new("browsers", move || {
+            let _ = browsers_wake.try_send(());
+        });
         let follow = cx.spawn(async move |this, cx| {
             while woken.recv().await.is_ok() {
                 if this.update(cx, |tray, cx| tray.update(cx)).is_err() {
@@ -64,9 +77,15 @@ impl Tray {
                 }
             }
         });
-        let mut tray = Tray { jobs, project: None, project_name: String::new(), peek: None, seen: HashMap::new(), command: None, return_focus: None, wake, _follow: follow };
+        let mut tray = Tray { jobs, browsers, shown: HashMap::new(), project: None, project_name: String::new(), peek: None, seen: HashMap::new(), command: None, return_focus: None, wake, _follow: follow };
         tray.update(cx);
         tray
+    }
+
+    fn has_browser(&self) -> bool {
+        let Some(project) = &self.project else { return false };
+        let project = project.to_string_lossy();
+        self.browsers.as_ref().is_some_and(|f| f.items().iter().any(|b| b["id"].as_str() == Some(project.as_ref())))
     }
 
     /// The tray shows `project`'s jobs from now on.
@@ -90,6 +109,17 @@ impl Tray {
     fn update(&mut self, cx: &mut Context<Self>) {
         if let Some(jobs) = &self.jobs {
             jobs.update();
+        }
+        if let Some(browsers) = &self.browsers {
+            browsers.update();
+            // An agent asking the user to look at its browser (a login): shown at once.
+            for b in browsers.items().iter() {
+                let (id, n) = (b["id"].as_str().unwrap_or_default().to_owned(), b["shown"].as_u64().unwrap_or(0));
+                let before = self.shown.insert(id.clone(), n);
+                if before.is_some_and(|before| n > before) {
+                    cx.emit(OpenBrowser(b["port"].as_u64().unwrap_or(0) as u16));
+                }
+            }
         }
         self.notice_exits(cx);
         self.draw_peek();
@@ -235,6 +265,33 @@ impl Tray {
     }
 }
 
+impl Tray {
+    /// The project's browser, when one runs: a chip that shows it.
+    fn browser_chip(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let project = self.project.as_ref()?.to_string_lossy().into_owned();
+        let item = self.browsers.as_ref()?.items().iter().find(|b| b["id"].as_str() == Some(project.as_str())).cloned()?;
+        let port = item["port"].as_u64().unwrap_or(0) as u16;
+        let name = item["name"].as_str().unwrap_or("Browser").to_owned();
+        Some(
+            div()
+                .id("browser-chip")
+                .role(Role::Button)
+                .aria_label(format!("Show the project's browser ({name})"))
+                .tab_index(0)
+                .px(px(10.))
+                .py(px(3.))
+                .rounded_full()
+                .border_1()
+                .border_color(theme.accent)
+                .text_color(theme.accent)
+                .cursor_pointer()
+                .focus_visible(|s| s.border_color(theme.fg))
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenBrowser(port))))
+                .child(format!("Browser · {name}")),
+        )
+    }
+}
+
 /// loomd's `jobs`, waking the tray when it changes.
 fn follow_jobs(wake: &async_channel::Sender<()>) -> Option<Feed> {
     let wake = wake.clone();
@@ -295,7 +352,7 @@ impl Render for Tray {
             .gap(px(6.))
             .px(px(16.))
             .pb(px(8.))
-            .when(jobs.is_empty() && self.command.is_none(), |d| d.hidden())
+            .when(jobs.is_empty() && self.command.is_none() && !self.has_browser(), |d| d.hidden())
             .children(peek.map(|(p, job)| {
                 let id = p.id.clone();
                 let (stop, restart, remove) = (id.clone(), id.clone(), id.clone());
@@ -334,6 +391,6 @@ impl Render for Tray {
                     )
             }))
             .children(self.command.clone().map(|input| div().key_context("Command").child(input)))
-            .child(div().flex().flex_wrap().gap(px(6.)).children(chips))
+            .child(div().flex().flex_wrap().gap(px(6.)).children(chips).children(self.browser_chip(&theme, cx)))
     }
 }

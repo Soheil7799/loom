@@ -222,6 +222,7 @@ impl Agents {
         .detach();
         let tray = cx.new(Tray::new);
         tray.update(cx, |t, _| t.return_focus_to(focus_handle.clone()));
+        cx.subscribe_in(&tray, window, |a, _, jobs::OpenBrowser(port), window, cx| a.show_browser(*port, window, cx)).detach();
         cx.subscribe_in(&cx.entity(), window, |a, _, _: &FoldersReady, window, cx| a.open_pending_folders(window, cx)).detach();
         let mut agents = Agents { previous: None, beside: None, split: None, focus_handle,
         tray,
@@ -626,6 +627,14 @@ impl Agents {
         })
         .detach();
         self.show_overlay(picker, window, cx);
+    }
+
+    /// The browser running on `port`, live, in place of the chat.
+    pub fn show_browser(&mut self, port: u16, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.new(|cx| crate::browser::BrowserView::new(port, window, cx));
+        self.page = Some(view.into());
+        self.notes_shown = false;
+        cx.notify();
     }
 
     /// The about dialog: which loom this is.

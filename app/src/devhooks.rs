@@ -98,6 +98,10 @@ fn run_agents(command: &str, argument: &str, window: WindowHandle<Agents>, cx: &
         "notes" => window
             .update(cx, |_, window, cx| window.dispatch_action(Box::new(crate::agents::ToggleNotes), cx))
             .map_err(|e| e.to_string()),
+        "browser" => {
+            let port: u16 = argument.parse().map_err(|_| "browser:<port>")?;
+            window.update(cx, |agents, window, cx| agents.show_browser(port, window, cx)).map_err(|e| e.to_string())
+        }
         "overview" => window.update(cx, |agents, window, cx| agents.open_overview(window, cx)).map_err(|e| e.to_string()),
         "about" => window.update(cx, |agents, window, cx| agents.about(window, cx)).map_err(|e| e.to_string()),
         "toast" => window.update(cx, |agents, _, cx| agents.show_toast(argument.to_owned(), cx)).map_err(|e| e.to_string()),

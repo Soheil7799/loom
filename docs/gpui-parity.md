@@ -166,7 +166,7 @@ All land in ticket 22 unless noted; checked by hand, and by `control` for what a
 | Schedules | todo | 18 | control (`schedule`) |
 | Board and history | done (resume from the page not tried: no past conversation in the test) | 23 | control (`board:`, `key:`): a card moved, the file changed |
 | Notes view: vault, history, Notes chat, Scribe's questions | wip (chats, vault top level, a note read, the Notes chat; Scribe, topics panel, history not yet) | 24 | control (`key:`) |
-| Browser view for agents | todo | 25 | by hand |
+| Browser view for agents | done (input forwarding written, not tried on a real page) | 25 | control (`browser:`), a real browser started through loomd |
 | Diagrams (SVG, Mermaid) | done | 26 | control (`fixture:` with an SVG and a Mermaid block, `key:` for the toggle) |
 | Themes: Nocturne, Klein, Kingfisher, Emerald, Peony; dark or light | todo | 09 | by hand |
 | The GTK theme's colours (Appearance → System), read from the GTK theme's CSS as the GTK window does | todo | 22 | by hand |

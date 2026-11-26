@@ -2,6 +2,7 @@
 
 mod agents;
 mod board;
+mod browser;
 mod chat;
 mod cheatsheet;
 mod devhooks;
