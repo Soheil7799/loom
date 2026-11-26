@@ -94,6 +94,8 @@ fn run(line: &str, any: AnyWindowHandle, cx: &mut AsyncApp) -> Result<(), String
 /// The commands of the agents window.
 fn run_agents(command: &str, argument: &str, window: WindowHandle<Agents>, cx: &mut AsyncApp) -> Result<(), String> {
     match command {
+        "about" => window.update(cx, |agents, window, cx| agents.about(window, cx)).map_err(|e| e.to_string()),
+        "toast" => window.update(cx, |agents, _, cx| agents.show_toast(argument.to_owned(), cx)).map_err(|e| e.to_string()),
         "agent" => {
             let n: usize = argument.parse().map_err(|_| "agent:<n>")?;
             window

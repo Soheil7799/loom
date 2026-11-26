@@ -18,7 +18,7 @@ test app id, `test` a unit or end-to-end test.
 | Ctrl+Shift+P | Command palette: every action by name | todo | 18 | control (`key`) |
 | Ctrl+N | New agent, or resume a past conversation | todo | 17 | control (`key`) |
 | Ctrl+Shift+N | Open a project folder | todo | 17 | control (`key`) |
-| Ctrl+K | Go to an agent | todo | 17 | control (`key`) |
+| Ctrl+K | Go to an agent | done | 18 | control (`key:`, `type:`) |
 | Ctrl+Tab / Alt+↓ | Next agent | done | 17 | control (`key:`) |
 | Ctrl+Shift+Tab / Alt+↑ | Previous agent | done | 17 | control (`key:`) |
 | Ctrl+1…9 | Agent by its place in the sidebar | done | 17 | control (`key:`) |
@@ -123,7 +123,7 @@ test app id, `test` a unit or end-to-end test.
 | Keys | What | Status | Ticket | Check |
 |---|---|---|---|---|
 | Ctrl+, | Settings | todo | 22 | control (`key`) |
-| Ctrl+/ | This cheatsheet | todo | 18 | control (`key`) |
+| Ctrl+/ | This cheatsheet | done | 18 | control (`key:`) |
 | Ctrl+= / Ctrl+- | Bigger / smaller text | todo | 18 | control (`key`) |
 | Ctrl+0 | Normal text size | todo | 18 | control (`key`) |
 
@@ -171,7 +171,7 @@ All land in ticket 22 unless noted; checked by hand, and by `control` for what a
 | Themes: Nocturne, Klein, Kingfisher, Emerald, Peony; dark or light | todo | 09 | by hand |
 | The GTK theme's colours (Appearance → System), read from the GTK theme's CSS as the GTK window does | todo | 22 | by hand |
 | Screen reader: every control labelled | todo | 27 | AT-SPI tree check |
-| About window | todo | 18 | control (`about`) |
+| About window | done | 18 | control (`about`) |
 | Desktop notifications | wip (jobs: written, not seen; agents: 18) | 18, 20 | by hand |
 | Web page (`loom api web --open`) | done | 01 | served by loomd, not the window |
 

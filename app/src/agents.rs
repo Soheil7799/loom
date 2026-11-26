@@ -17,7 +17,9 @@ use loom_ui::text_input::{Submit, TextInput};
 use loom_ui::theme::Theme;
 use serde_json::json;
 
+use crate::cheatsheet::Cheatsheet;
 use crate::chat::Chat;
+use crate::picker::{Picked, Picker};
 use crate::jobs::{self, Tray};
 
 actions!(
@@ -39,7 +41,9 @@ actions!(
         Agent6,
         Agent7,
         Agent8,
-        Agent9
+        Agent9,
+        ShowCheatsheet,
+        GoToAgent
     ]
 );
 
@@ -65,6 +69,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-7", Agent7, None),
         KeyBinding::new("ctrl-8", Agent8, None),
         KeyBinding::new("ctrl-9", Agent9, None),
+        KeyBinding::new("ctrl-/", ShowCheatsheet, None),
+        KeyBinding::new("ctrl-k", GoToAgent, None),
     ]);
 }
 
@@ -89,6 +95,10 @@ pub struct Agents {
     shown: Option<Entity<Chat>>,
     /// The focused project's jobs.
     tray: Entity<Tray>,
+    /// What floats over the window: the cheatsheet, a picker, the about dialog.
+    overlay: Option<gpui::AnyView>,
+    /// A notice at the bottom (a refusal from loomd).
+    toast: Option<Entity<loom_ui::toast::Toast>>,
     /// The agent being renamed, and the box its new name is typed in.
     renaming: Option<(u32, Entity<TextInput>)>,
     /// Applies what loomd sends while the view lives.
@@ -116,12 +126,26 @@ impl Agents {
         });
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
-        // shortcut: refusals go to stderr; the shell's toast takes them in ticket 18.
-        conn::on_refused(|text| eprintln!("loom: {text}"));
+        // loomd's refusals of what the user did, in a toast (they come from the core's thread,
+        // with no view at hand: through a channel).
+        let (refused, refusals) = async_channel::unbounded::<String>();
+        conn::on_refused(move |text| {
+            let _ = refused.try_send(text.to_owned());
+        });
+        cx.spawn(async move |this, cx| {
+            while let Ok(text) = refusals.recv().await {
+                if this.update(cx, |a, cx| a.show_toast(text, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         let tray = cx.new(Tray::new);
         tray.update(cx, |t, _| t.return_focus_to(focus_handle.clone()));
         let mut agents = Agents { focus_handle,
         tray,
+        overlay: None,
+        toast: None,
         feeds, focused: None, running: Vec::new(), chats: HashMap::new(), shown: None, renaming: None, _follow: follow };
         agents.update(cx);
         agents
@@ -211,6 +235,65 @@ impl Agents {
             Some(agent) => self.focus(agent.id, window, cx),
             None => conn::command("loom window", "new_agent", json!({ "folder": folder })),
         }
+    }
+
+    /// A toast saying `text`, gone after a few seconds.
+    pub fn show_toast(&mut self, text: String, cx: &mut Context<Self>) {
+        let toast = cx.new(|cx| loom_ui::toast::Toast::new(text, cx));
+        cx.subscribe(&toast, |a, _, _: &gpui::DismissEvent, cx| {
+            a.toast = None;
+            cx.notify();
+        })
+        .detach();
+        self.toast = Some(toast);
+        cx.notify();
+    }
+
+    /// Something floating over the window, dropped (and the focus back) when it is done.
+    fn show_overlay<V: gpui::EventEmitter<gpui::DismissEvent> + Render>(&mut self, view: Entity<V>, window: &mut Window, cx: &mut Context<Self>) {
+        cx.subscribe_in(&view, window, |a, _, _: &gpui::DismissEvent, window, cx| a.close_overlay(window, cx)).detach();
+        self.overlay = Some(view.into());
+        cx.notify();
+    }
+
+    fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.overlay = None;
+        match &self.shown {
+            Some(chat) => chat.update(cx, |chat, cx| chat.focus(window, cx)),
+            None => self.focus_handle.focus(window, cx),
+        }
+        cx.notify();
+    }
+
+    fn cheatsheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlay.is_some() {
+            return self.close_overlay(window, cx);
+        }
+        let sheet = cx.new(|cx| Cheatsheet::new(window, cx));
+        self.show_overlay(sheet, window, cx);
+    }
+
+    /// Ctrl+K: go to an agent by typing part of its name or project.
+    fn go_to_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let items = self.agents().into_iter().map(|a| (a.id.to_string(), format!("{} · {}", a.title, a.project_name))).collect();
+        let picker = cx.new(|cx| Picker::new("Go to an agent", items, window, cx));
+        cx.subscribe_in(&picker, window, |a, _, Picked(id): &Picked, window, cx| {
+            a.overlay = None;
+            if let Ok(id) = id.parse() {
+                a.focus(id, window, cx);
+            }
+            cx.notify();
+        })
+        .detach();
+        self.show_overlay(picker, window, cx);
+    }
+
+    /// The about dialog: which loom this is.
+    pub fn about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = format!("loom {} — the GPUI window, being ported from GTK. A light, keyboard-first home for coding agents. MIT licence; GPUI by Zed Industries (Apache-2.0).", env!("CARGO_PKG_VERSION"));
+        let dialog = cx.new(|cx| loom_ui::dialog::Dialog::new("About loom", text, cx).button("Close", |_, _| {}, cx));
+        dialog.update(cx, |d, cx| d.focus_first(window, cx));
+        self.show_overlay(dialog, window, cx);
     }
 
     /// Shows a fixed conversation instead of an agent's (debug: a fixture).
@@ -389,6 +472,7 @@ impl Render for Agents {
         }
         div()
             .id("loom")
+            .relative()
             .role(Role::Application)
             .aria_label("loom")
             .key_context("Agents Window")
@@ -402,6 +486,8 @@ impl Render for Agents {
             .on_action(cx.listener(|a, _: &jobs::RunCommand, w, cx| a.tray.update(cx, |t, cx| t.ask_command(w, cx))))
             .on_action(cx.listener(|a, _: &jobs::PeekNewest, _, cx| a.tray.update(cx, |t, cx| t.peek_newest(cx))))
             .on_action(cx.listener(|a, _: &jobs::ClearFinished, _, cx| a.tray.update(cx, |t, _| t.clear_finished())))
+            .on_action(cx.listener(|a, _: &ShowCheatsheet, w, cx| a.cheatsheet(w, cx)))
+            .on_action(cx.listener(|a, _: &GoToAgent, w, cx| a.go_to_agent(w, cx)))
             .on_action(cx.listener(|a, _: &MoveUp, _, _| a.move_by(-1)))
             .on_action(cx.listener(|a, _: &MoveDown, _, _| a.move_by(1)))
             .on_action(cx.listener(|a, _: &NextAgent, w, cx| a.step(1, w, cx)))
@@ -435,5 +521,9 @@ impl Render for Agents {
                     .child(list),
             )
             .child(div().flex_1().min_w_0().h_full().flex().flex_col().child(div().flex_1().min_h_0().children(self.shown.clone())).child(self.tray.clone()))
+            .children(self.overlay.clone().map(|view| {
+                div().id("overlay").absolute().inset_0().flex().justify_center().pt(px(80.)).bg(gpui::hsla(0., 0., 0., 0.3)).occlude().child(view)
+            }))
+            .children(self.toast.clone())
     }
 }
