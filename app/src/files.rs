@@ -30,7 +30,7 @@ struct Shown {
 }
 
 /// The picture format of a file, by its extension (none: shown as text).
-fn picture_format(path: &Path) -> Option<gpui::ImageFormat> {
+pub fn picture_format(path: &Path) -> Option<gpui::ImageFormat> {
     use gpui::ImageFormat::*;
     match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
         "png" => Some(Png),

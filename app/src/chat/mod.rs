@@ -922,6 +922,35 @@ impl Chat {
         cx.notify();
     }
 
+    /// Files dropped on the conversation: pictures go with the next message (Claude sees
+    /// them), anything else is mentioned in the composer (`@path`), as the GTK window does.
+    pub fn dropped(&mut self, paths: &[std::path::PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        let Some(composer) = self.composer.clone() else { return };
+        let (pictures, others): (Vec<_>, Vec<_>) = paths.iter().cloned().partition(|p| crate::files::picture_format(p).is_some());
+        let mentions: String = others.iter().map(|p| format!("@{} ", p.display())).collect();
+        composer.update(cx, |input, cx| {
+            let at = input.selected_range.clone();
+            input.replace_range(at, &mentions, cx);
+        });
+        composer.read(cx).focus_handle.clone().focus(window, cx);
+        if pictures.is_empty() {
+            return;
+        }
+        // Read off the window's thread: a photo can be megabytes.
+        let read = cx.background_executor().spawn(async move {
+            pictures.into_iter().filter_map(|p| Some((crate::files::picture_format(&p)?, std::fs::read(&p).ok()?))).collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let read = read.await;
+            this.update(cx, |c, cx| {
+                c.images.extend(read);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// A picture pasted into the composer: sent with the next message.
     fn paste_picture(&mut self, cx: &mut Context<Self>) {
         let Some(item) = cx.read_from_clipboard() else { return };
@@ -1195,6 +1224,7 @@ impl Render for Chat {
             .aria_label("Conversation")
             .key_context("Chat")
             .track_focus(&self.focus_handle)
+            .on_drop(cx.listener(|c, paths: &gpui::ExternalPaths, window, cx| c.dropped(paths.paths(), window, cx)))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(|c, _: &loom_ui::text_input::Copy, w, cx| c.copy(&CopySelection, w, cx)))
             .on_action(cx.listener(|c, _: &Allow, _, _| c.allow(true)))

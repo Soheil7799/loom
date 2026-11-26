@@ -923,6 +923,13 @@ impl Agents {
         .detach();
     }
 
+    /// Files dropped on the chat shown (debug: the test hook's way in).
+    pub fn drop_on_chat(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(chat) = self.shown.clone() {
+            chat.update(cx, |c, cx| c.dropped(paths, window, cx));
+        }
+    }
+
     /// The browser running on `port`, live, in place of the chat.
     pub fn show_browser(&mut self, port: u16, window: &mut Window, cx: &mut Context<Self>) {
         let view = cx.new(|cx| crate::browser::BrowserView::new(port, window, cx));
