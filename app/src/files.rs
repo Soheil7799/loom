@@ -620,6 +620,12 @@ impl Files {
         .detach();
     }
 
+    /// The shown tab takes the keyboard (Ctrl+E opening the panel): Ctrl+1 to 6 and the
+    /// arrows work at once.
+    pub fn focus_panel(&self, window: &mut Window, cx: &mut App) {
+        self.tab_focus[self.tab as usize].focus(window, cx);
+    }
+
     /// Tab `tab` shown, and focused (the graph read the first time).
     fn pick_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         self.tab = tab;

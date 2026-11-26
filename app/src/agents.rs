@@ -2029,10 +2029,18 @@ impl Render for Agents {
             .on_action(cx.listener(|a, _: &jobs::PeekNewest, _, cx| a.tray.update(cx, |t, cx| t.peek_newest(cx))))
             .on_action(cx.listener(|a, _: &jobs::ClearFinished, _, cx| a.tray.update(cx, |t, _| t.clear_finished())))
             .on_action(cx.listener(|a, _: &ShowCheatsheet, w, cx| a.cheatsheet(w, cx)))
-            .on_action(cx.listener(|a, _: &ToggleFiles, _, cx| {
+            .on_action(cx.listener(|a, _: &ToggleFiles, window, cx| {
                 a.files_open = !a.files_open;
                 if a.files_open {
                     a.files.update(cx, |f, cx| f.refresh(cx));
+                    let files = a.files.clone();
+                    files.update(cx, |f, cx| f.focus_panel(window, cx));
+                } else {
+                    // Closed: the keyboard goes back to the agent's chat (or the window).
+                    match a.focused {
+                        Some(id) => a.focus(id, window, cx),
+                        None => a.focus_handle.focus(window, cx),
+                    }
                 }
                 cx.notify();
             }))
