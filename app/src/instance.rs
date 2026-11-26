@@ -34,6 +34,8 @@ pub fn listen(path: &Path) -> std::io::Result<async_channel::Receiver<Vec<String
     let (tx, rx) = async_channel::unbounded();
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
+            // A client that says nothing must not hold up every later launch.
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
             let mut line = String::new();
             if BufReader::new(stream).read_line(&mut line).is_ok()
                 && let Ok(args) = serde_json::from_str::<Vec<String>>(&line)
