@@ -1452,7 +1452,8 @@ fn fill_claude(holder: &gtk::Box, window: &gtk::Window) {
 
     // What Claude Code does without asking: the rules "Yes, and don't ask again" added.
     let rules = section("Allowed without asking");
-    let found = allow_rules();
+    let app_id = gtk::gio::Application::default().and_then(|a| a.application_id()).map(|id| id.to_string()).unwrap_or_default();
+    let found = crate::plugin::allow_rules(&app_id);
     if found.is_empty() {
         caption(&rules, "No rules yet. “Yes, and don't ask again” on a question adds one.");
     }
@@ -1461,7 +1462,7 @@ fn fill_claude(holder: &gtk::Box, window: &gtk::Window) {
         remove.set_tooltip_text(Some(&format!("Claude asks again before this ({})", file.display())));
         let (file_now, rule_now, holder_now, window_now) = (file.clone(), rule.clone(), holder.clone(), window.clone());
         remove.connect_clicked(move |_| {
-            if remove_allow_rule(&file_now, &rule_now).is_ok() {
+            if crate::plugin::remove_allow_rule(&file_now, &rule_now).is_ok() {
                 fill_claude(&holder_now, &window_now);
             }
         });
@@ -1500,7 +1501,7 @@ fn fill_claude(holder: &gtk::Box, window: &gtk::Window) {
                 }
             });
             controls.append(&on);
-            row(&group, &item.name, &short(&item.description), &controls);
+            row(&group, &item.name, &crate::plugin::short(&item.description), &controls);
         }
         // A new one: its name, then its file opens in loom's editor.
         let name = gtk::Entry::builder().placeholder_text("name").width_chars(16).build();
@@ -1533,60 +1534,6 @@ fn fill_claude(holder: &gtk::Box, window: &gtk::Window) {
         row(&group, &format!("New {}", kind.one()), "", &controls);
         holder.append(&group);
     }
-}
-
-/// Claude Code's settings files with rules: the user's, and each of loom's projects' local one.
-fn rule_files() -> Vec<(std::path::PathBuf, String)> {
-    let mut files = vec![(crate::state::claude_dir().join("settings.json"), "Everywhere (your Claude Code settings)".to_owned())];
-    let app_id = gtk::gio::Application::default().and_then(|a| a.application_id()).map(|id| id.to_string()).unwrap_or_default();
-    let layout = crate::state::load(&app_id);
-    // The projects' folders and the agents' (one may work in a repo or folder inside a project).
-    let mut folders: Vec<std::path::PathBuf> = layout.projects.iter().map(|p| p.path.clone()).collect();
-    folders.extend(layout.agents.iter().map(|a| a.cwd.clone()));
-    folders.sort();
-    folders.dedup();
-    for folder in folders {
-        let name = folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        files.push((folder.join(".claude/settings.local.json"), format!("In {name} (yours)")));
-        files.push((folder.join(".claude/settings.json"), format!("In {name} (shared)")));
-    }
-    files
-}
-
-/// Every allow rule: (its file, where it applies, the rule).
-fn allow_rules() -> Vec<(std::path::PathBuf, String, String)> {
-    let mut all = Vec::new();
-    for (file, place) in rule_files() {
-        let Some(settings) = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()) else { continue };
-        for rule in settings["permissions"]["allow"].as_array().into_iter().flatten().filter_map(|r| r.as_str()) {
-            all.push((file.clone(), place.clone(), rule.to_owned()));
-        }
-    }
-    all
-}
-
-/// Takes `rule` out of the file's allow list (nothing else of the file is touched).
-fn remove_allow_rule(file: &std::path::Path, rule: &str) -> Result<(), String> {
-    let text = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
-    let mut settings: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-    let Some(allow) = settings["permissions"]["allow"].as_array_mut() else { return Ok(()) };
-    allow.retain(|r| r.as_str() != Some(rule));
-    let out = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
-    std::fs::write(file, out + "\n").map_err(|e| e.to_string())
-}
-
-/// A description as a row shows it: the first sentence, at most two lines' worth.
-fn short(description: &str) -> String {
-    if description.is_empty() {
-        return "No description.".to_owned();
-    }
-    let first = description.split_inclusive(". ").next().unwrap_or(description).trim_end();
-    let first = first.split(" (").next().unwrap_or(first);
-    if first.chars().count() <= 110 {
-        return first.to_owned();
-    }
-    let cut: String = first.chars().take(108).collect();
-    format!("{}…", cut.trim_end())
 }
 
 /// Bridge `name`'s state, now and on every change while `f` returns true: the core here's, or

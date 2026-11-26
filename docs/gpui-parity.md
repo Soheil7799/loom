@@ -136,7 +136,7 @@ All land in ticket 22 unless noted; checked by hand, and by `control` for what a
 | General | Notifications; Sidebar; Starting and closing; Editor and terminal | wip (switches and choices save at once; not every row yet) | 22 | control (`key:`), read back from loomd |
 | Appearance | Colours (theme, dark or light); Text size; Terminal font | wip (switches and choices save at once; not every row yet) | 22 | control (`key:`), read back from loomd |
 | Agents | Defaults (permission mode, tool servers); Conversation (thinking, suggestions, compact reminder); Background (suspend, schedules) | wip (switches and choices save at once; not every row yet) | 22 | control (`key:`), read back from loomd |
-| Claude | loom's Claude folder: skills, agents, commands, hooks on and off | todo | 22 | by hand |
+| Claude | loom's Claude folder: skills, agents, commands, hooks on and off | done (files open in the system's editor until loom-gpui has one; drawn, not pressed: Remove edits the user's own Claude settings) | 22 | by hand |
 | Add-ons | Notes, Telegram, Remote, Speech to text switches | wip (its switches; setup pages and the debug log folder not yet) | 22 | code; switches checked on General |
 | Notes | Vault folder; Scribe model, effort, daily limit | wip (vault folder from the system dialog, Scribe model and effort; daily limit not yet) | 22, 24 | code |
 | Telegram | Bot token, linking the account | done (the token pasted from the clipboard, never drawn; the account typed or linked by the code) | 22 | by hand |

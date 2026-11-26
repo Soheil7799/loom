@@ -74,6 +74,8 @@ fn main() {
             conn::use_remote(Remote::connect(path, "loom window"));
         }
         loom_core::settings::init(&app_id);
+        // loom's Claude folder for this app id (Settings → Claude): a test instance keeps its own.
+        loom_core::plugin::init(&app_id);
 
         loom_ui::fonts::load(cx);
         let settings = loom_core::settings::get();

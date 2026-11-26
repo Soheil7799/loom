@@ -6,6 +6,7 @@ use gpui::{
     Role, SharedString, Stateful, Task, Window, actions, div, prelude::*, px,
 };
 use loom_core::bridges::Link;
+use loom_core::plugin::{Item, Kind};
 use loom_core::window::conn;
 use loom_core::window::feed::Feed;
 use loom_proto::palette::THEMES;
@@ -47,6 +48,21 @@ const ADVANCED: &[(&str, &[Switch])] = &[
     ("Troubleshooting", &[("debug_log", "Debug log")]),
 ];
 
+/// What the Claude page shows: the allow rules (file, where, rule), and each kind's items.
+struct ClaudePage {
+    rules: Vec<(std::path::PathBuf, String, String)>,
+    items: Vec<(Kind, Vec<Item>)>,
+    /// Why making a new one failed (its kind, the reason).
+    problem: Option<(Kind, String)>,
+}
+
+impl ClaudePage {
+    fn read() -> ClaudePage {
+        let app_id = std::env::var("LOOM_APP_ID").unwrap_or_else(|_| crate::APP_ID.to_owned());
+        ClaudePage { rules: loom_core::plugin::allow_rules(&app_id), items: Kind::ALL.iter().map(|k| (*k, loom_core::plugin::items(*k))).collect(), problem: None }
+    }
+}
+
 pub struct Settings {
     feed: Option<Feed>,
     /// The bridges' states (`bridges`: Telegram's link, Remote's node), and pairing's ticket.
@@ -60,6 +76,10 @@ pub struct Settings {
     fields: Vec<(&'static str, Entity<TextInput>, String)>,
     /// Speech to text's test: what it said.
     stt_test: Option<String>,
+    /// The Claude page, as read when it was opened (or after a change made on it).
+    claude: Option<ClaudePage>,
+    /// Its "New skill / agent / command" names (Enter makes one).
+    new_names: Vec<(Kind, Entity<TextInput>)>,
     page: usize,
     focus_handle: FocusHandle,
     _follow: Task<()>,
@@ -104,7 +124,16 @@ impl Settings {
             field("stt_language", "Speech to text: language", "fa, en…", cx),
             field("remote_relay", "Remote: relay", "empty: n0's public relays", cx),
         ];
-        Settings { feed, bridges, pairing, telegram_user, telegram_user_saved: String::new(), fields, stt_test: None, page: 0, focus_handle, _follow: follow }
+        let new_names = Kind::ALL
+            .iter()
+            .map(|kind| {
+                let kind = *kind;
+                let input = cx.new(|cx| TextInput::new(format!("New {}: its name", kind.one()), "name, then Enter", cx));
+                cx.subscribe(&input, move |s, _, Submit(name): &Submit, cx| s.create(kind, name.trim(), cx)).detach();
+                (kind, input)
+            })
+            .collect();
+        Settings { feed, bridges, pairing, claude: None, new_names, telegram_user, telegram_user_saved: String::new(), fields, stt_test: None, page: 0, focus_handle, _follow: follow }
     }
 
     fn update(&mut self, cx: &mut Context<Self>) {
@@ -290,6 +319,7 @@ impl Render for Settings {
             }
             "Advanced" => body = switches(body, ADVANCED),
             "Speech to text" => body = self.speech(body.child(switch_row("stt_enabled", "Use speech to text", on("stt_enabled"), &theme)), &values, &theme, cx),
+            "Claude" => body = self.claude_page(body, &theme, cx),
             "Remote" => body = self.remote(body.child(switch_row("remote_enabled", "Reach your agents from your other devices", on("remote_enabled"), &theme)), &values, &theme),
             "Telegram" => body = self.telegram(body.child(switch_row("telegram_enabled", "Reach your agents from Telegram", on("telegram_enabled"), &theme)), &values, &theme),
             page => body = body.child(div().p(px(10.)).text_color(theme.quiet).child(format!("{page} isn't in the GPUI window yet: change it in the GTK window's settings (Ctrl+,)."))),
@@ -328,14 +358,10 @@ impl Render for Settings {
                         .when(i == self.page, |d| d.bg(theme.bubble))
                         .hover(|d| d.bg(theme.pane))
                         .focus_visible(|d| d.bg(theme.pane))
-                        .on_click(cx.listener(move |s, _, _, cx| {
-                            s.page = i;
-                            cx.notify();
-                        }))
+                        .on_click(cx.listener(move |s, _, _, cx| s.show_page(i, cx)))
                         .on_key_down(cx.listener(move |s, e: &gpui::KeyDownEvent, _, cx| {
                             if matches!(e.keystroke.key.as_str(), "enter" | "space") {
-                                s.page = i;
-                                cx.notify();
+                                s.show_page(i, cx);
                             }
                         }))
                         .child(*page)
@@ -403,6 +429,123 @@ fn looks_like_token(text: &str) -> bool {
 }
 
 impl Settings {
+    fn show_page(&mut self, page: usize, cx: &mut Context<Self>) {
+        self.page = page;
+        // Read when shown: the folder may have changed since (an editor, another window).
+        if PAGES[page] == "Claude" {
+            self.claude = Some(ClaudePage::read());
+        }
+        cx.notify();
+    }
+
+    /// A new skill, agent or command named `name`, its file opened to write it.
+    fn create(&mut self, kind: Kind, name: &str, cx: &mut Context<Self>) {
+        match loom_core::plugin::create(kind, name) {
+            Ok(file) => {
+                loom_core::plugin::changed();
+                cx.open_with_system(&file);
+                self.claude = Some(ClaudePage::read());
+                if let Some((_, input)) = self.new_names.iter().find(|(k, _)| *k == kind) {
+                    input.update(cx, |t, cx| t.set_text("", true, cx));
+                }
+            }
+            Err(why) => {
+                if let Some(page) = &mut self.claude {
+                    page.problem = Some((kind, why));
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// loom's Claude folder: its skills, agents and commands (on and off, edited, put back,
+    /// made), its hooks, and the rules "Yes, and don't ask again" added. Files open in the
+    /// system's editor (the GPUI window has none yet).
+    fn claude_page(&self, body: Stateful<Div>, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+        let Some(page) = &self.claude else { return body };
+        let this = cx.entity().downgrade();
+        let reread = move |cx: &mut App| {
+            this.update(cx, |s, cx| {
+                s.claude = Some(ClaudePage::read());
+                cx.notify();
+            })
+            .ok();
+        };
+        let group = |title: String| div().px(px(10.)).pt(px(14.)).pb(px(2.)).text_size(px(12.)).text_color(theme.quiet).child(title);
+        let note = |text: String| div().text_size(px(12.)).text_color(theme.quiet).child(text);
+        let row = |id: gpui::ElementId, title: String, detail: String| div().id(id).flex().items_center().gap(px(10.)).px(px(10.)).py(px(6.)).child(div().flex_1().min_w_0().flex().flex_col().child(title).when(!detail.is_empty(), |d| d.child(note(detail))));
+        let folder = loom_core::plugin::dir();
+        let mut body = body
+            .child(group("Folder".into()))
+            .child(row("claude-folder".into(), folder.display().to_string(), "Skills, agents, commands and hooks only loom's agents use; claude in a terminal doesn't load them.".into()).child(small_button("open-claude-folder", "Open folder", theme, move |_, cx| cx.open_with_system(&folder))))
+            .child(row("claude-hooks".into(), "Hooks".into(), "Commands run on Claude Code's events (a tool used, a turn ended).".into()).child(small_button("edit-hooks", "Edit", theme, |_, cx| cx.open_with_system(&loom_core::plugin::hooks_file()))))
+            .child(div().px(px(10.)).child(note("Changes reach agents started or woken from now on.".into())))
+            .child(group("Allowed without asking".into()));
+        if page.rules.is_empty() {
+            body = body.child(div().px(px(10.)).child(note("No rules yet. “Yes, and don't ask again” on a question adds one.".into())));
+        }
+        for (i, (file, place, rule)) in page.rules.iter().enumerate() {
+            let (file, gone, reread) = (file.clone(), rule.clone(), reread.clone());
+            body = body.child(row(("rule", i).into(), rule.clone(), place.clone()).child(
+                small_button(("remove-rule", i), "Remove", theme, move |_, cx| match loom_core::plugin::remove_allow_rule(&file, &gone) {
+                    Ok(()) => reread(cx),
+                    Err(why) => conn::tell(&format!("The rule stays: {why}")),
+                })
+                .aria_label(format!("Remove the rule {rule}: Claude asks again")),
+            ));
+        }
+        for (kind, items) in &page.items {
+            body = body.child(group(kind.title().into()));
+            for item in items {
+                let key = format!("{}-{}", kind.one(), item.name);
+                let mut line = row(SharedString::from(format!("item-{key}")).into(), item.name.clone(), loom_core::plugin::short(&item.description));
+                if item.shipped {
+                    let (name, reread) = (item.name.clone(), reread.clone());
+                    line = line.child(small_button(SharedString::from(format!("restore-{key}")), "Restore", theme, move |_, cx| match loom_core::plugin::restore(&name) {
+                        Ok(()) => {
+                            loom_core::plugin::changed();
+                            reread(cx);
+                        }
+                        Err(why) => conn::tell(&format!("Not put back: {why}")),
+                    }).aria_label(format!("Restore {}: loom's own version", item.name)));
+                }
+                if item.enabled {
+                    let file = item.file.clone();
+                    line = line.child(small_button(SharedString::from(format!("edit-{key}")), "Edit", theme, move |_, cx| cx.open_with_system(&file)).aria_label(format!("Edit {}", item.name)));
+                }
+                let (switched, reread) = (item.clone(), reread.clone());
+                line = line.child(
+                    small_button(SharedString::from(format!("switch-{key}")), if item.enabled { "On" } else { "Off" }, theme, move |_, cx| match loom_core::plugin::set_enabled(&switched, !switched.enabled) {
+                        Ok(()) => {
+                            loom_core::plugin::changed();
+                            reread(cx);
+                        }
+                        Err(why) => conn::tell(&format!("Not switched: {why}")),
+                    })
+                    .aria_label(format!("{}: {}", item.name, if item.enabled { "on, press to switch off" } else { "off, press to switch on" }))
+                    .when(item.enabled, |d| d.text_color(theme.ok)),
+                );
+                body = body.child(line);
+            }
+            if let Some((_, input)) = self.new_names.iter().find(|(k, _)| k == kind) {
+                let problem = page.problem.as_ref().filter(|(k, _)| k == kind).map(|(_, why)| why.clone());
+                body = body.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .px(px(10.))
+                        .py(px(6.))
+                        .child(format!("New {}", kind.one()))
+                        .child(note("Its name, then Enter: its file opens to write it.".into()))
+                        .child(input.clone())
+                        .children(problem.map(|why| div().text_size(px(12.)).text_color(theme.err).child(why))),
+                );
+            }
+        }
+        body
+    }
+
     /// The box of the text setting `name`.
     fn field(&self, name: &str) -> Entity<TextInput> {
         self.fields.iter().find(|(n, ..)| *n == name).map(|(_, input, _)| input.clone()).expect("a field made in Settings::new")

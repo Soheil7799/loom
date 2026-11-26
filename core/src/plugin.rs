@@ -301,6 +301,59 @@ pub fn hooks_file() -> PathBuf {
     dir().join("hooks/hooks.json")
 }
 
+/// Claude Code's settings files with rules: the user's, and each of loom's projects' local one.
+fn rule_files(app_id: &str) -> Vec<(std::path::PathBuf, String)> {
+    let mut files = vec![(crate::state::claude_dir().join("settings.json"), "Everywhere (your Claude Code settings)".to_owned())];
+    let layout = crate::state::load(app_id);
+    // The projects' folders and the agents' (one may work in a repo or folder inside a project).
+    let mut folders: Vec<std::path::PathBuf> = layout.projects.iter().map(|p| p.path.clone()).collect();
+    folders.extend(layout.agents.iter().map(|a| a.cwd.clone()));
+    folders.sort();
+    folders.dedup();
+    for folder in folders {
+        let name = folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        files.push((folder.join(".claude/settings.local.json"), format!("In {name} (yours)")));
+        files.push((folder.join(".claude/settings.json"), format!("In {name} (shared)")));
+    }
+    files
+}
+
+/// Every allow rule for `app_id`'s projects and agents: (its file, where it applies, the rule).
+pub fn allow_rules(app_id: &str) -> Vec<(std::path::PathBuf, String, String)> {
+    let mut all = Vec::new();
+    for (file, place) in rule_files(app_id) {
+        let Some(settings) = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()) else { continue };
+        for rule in settings["permissions"]["allow"].as_array().into_iter().flatten().filter_map(|r| r.as_str()) {
+            all.push((file.clone(), place.clone(), rule.to_owned()));
+        }
+    }
+    all
+}
+
+/// Takes `rule` out of the file's allow list (nothing else of the file is touched).
+pub fn remove_allow_rule(file: &std::path::Path, rule: &str) -> Result<(), String> {
+    let text = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
+    let mut settings: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let Some(allow) = settings["permissions"]["allow"].as_array_mut() else { return Ok(()) };
+    allow.retain(|r| r.as_str() != Some(rule));
+    let out = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
+    std::fs::write(file, out + "\n").map_err(|e| e.to_string())
+}
+
+/// A description as a row shows it: the first sentence, at most two lines' worth.
+pub fn short(description: &str) -> String {
+    if description.is_empty() {
+        return "No description.".to_owned();
+    }
+    let first = description.split_inclusive(". ").next().unwrap_or(description).trim_end();
+    let first = first.split(" (").next().unwrap_or(first);
+    if first.chars().count() <= 110 {
+        return first.to_owned();
+    }
+    let cut: String = first.chars().take(108).collect();
+    format!("{}…", cut.trim_end())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
