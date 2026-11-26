@@ -304,8 +304,11 @@ pub struct Agents {
     icons_asked: bool,
     running_folded: bool,
     projects_folded: bool,
-    /// The sidebar's width (dragged on its edge).
+    /// The sidebar's width and the Notes view's panel's (dragged on their edges; the
+    /// workshop's panel keeps its own); saved a moment after a drag.
     sidebar_width: f32,
+    notes_width: f32,
+    _save_widths: Option<Task<()>>,
     /// A right-click menu open, and where (window pixels).
     menu: Option<(Entity<loom_ui::menu::Menu>, gpui::Point<Pixels>)>,
     /// After a rewind: the agents there were then; the first new one is opened when it shows.
@@ -408,6 +411,8 @@ impl Agents {
         running_folded: false,
         projects_folded: false,
         sidebar_width: SIDEBAR_WIDTH,
+        notes_width: crate::files::PANEL_WIDTH,
+        _save_widths: None,
         open_next_new: None,
         sidebar_hidden: false,
         loomd_sign: ("suspended", "loomd…".to_owned(), "Connecting to loomd…".to_owned()),
@@ -417,6 +422,7 @@ impl Agents {
         toast: None,
         feeds, focused: None, running: Vec::new(), chats: HashMap::new(), shown: None, renaming: None, _follow: follow };
         agents.update(cx);
+        agents.load_widths(cx);
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
@@ -734,6 +740,41 @@ impl Agents {
         // The view's keys work at once (what had the keyboard may have gone with the old view).
         self.focus_handle.focus(window, cx);
         cx.notify();
+    }
+
+    /// Where the window keeps its sides' widths (its own file, beside loom's state; a test
+    /// instance's apart).
+    fn widths_path() -> PathBuf {
+        let id = Self::app_id();
+        loom_core::state::dir().join(match loom_core::state::suffix(&id) {
+            None => "gpui-widths.json".to_owned(),
+            Some(suffix) => format!("gpui-widths-{suffix}.json"),
+        })
+    }
+
+    /// The widths saved last time (the defaults when none were).
+    fn load_widths(&mut self, cx: &mut Context<Self>) {
+        let Ok(text) = std::fs::read_to_string(Self::widths_path()) else { return };
+        let Ok(saved) = serde_json::from_str::<Value>(&text) else { return };
+        let get = |key: &str, default: f32, (low, high): (f32, f32)| saved[key].as_f64().map_or(default, |w| (w as f32).clamp(low, high));
+        self.sidebar_width = get("sidebar", SIDEBAR_WIDTH, (220., 480.));
+        self.notes_width = get("notes_panel", crate::files::PANEL_WIDTH, (300., 1200.));
+        let panel = get("workshop_panel", crate::files::PANEL_WIDTH, (300., 1200.));
+        self.files.update(cx, |f, _| f.width = panel);
+    }
+
+    /// The widths saved, 300 ms after the last change (a drag moves many times a second).
+    fn save_widths(&mut self, cx: &mut Context<Self>) {
+        let saved = json!({ "sidebar": self.sidebar_width, "workshop_panel": self.files.read(cx).width, "notes_panel": self.notes_width });
+        let executor = cx.background_executor().clone();
+        self._save_widths = Some(cx.background_executor().spawn(async move {
+            executor.timer(std::time::Duration::from_millis(300)).await;
+            let path = Agents::widths_path();
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let _ = std::fs::write(path, saved.to_string());
+        }));
     }
 
     /// The workshop: the agents' sidebar and the shown chat, which takes the keyboard.
@@ -1972,8 +2013,10 @@ impl Agents {
                 if e.click_count() >= 2 {
                     match side {
                         Resize::Sidebar => a.sidebar_width = SIDEBAR_WIDTH,
+                        Resize::Files if a.view == View::Notes => a.notes_width = crate::files::PANEL_WIDTH,
                         Resize::Files => a.files.update(cx, |f, _| f.width = crate::files::PANEL_WIDTH),
                     }
+                    a.save_widths(cx);
                     cx.notify();
                 }
             }))
@@ -2040,11 +2083,13 @@ impl Render for Agents {
             _ => self.files_open,
         };
         let room = f32::from(window.viewport_size().width);
-        let files_width = self.files.read(cx).width;
+        let files_width = if self.view == View::Notes { self.notes_width } else { self.files.read(cx).width };
         // The sidebar gives up width before it goes (the chat keeps 400 px): it hides only when
         // even its narrowest doesn't fit.
         let sidebar_width = self.sidebar_width.min(room - 400. - 96. - if files_shown { files_width } else { 0. });
         let fits_sidebar = sidebar_width >= 220.;
+        // The middle's width (the window less the strips, the sidebar, the panel and gaps).
+        let centre_room = room - 96. - if fits_sidebar && !self.zoomed && !self.sidebar_hidden { sidebar_width + 6. } else { 0. } - if files_shown { files_width + 6. } else { 0. } - 8.;
         let synced = self.feeds.agents.as_ref().is_some_and(Feed::synced);
         let agents = self.agents();
         let focused = self.focused();
@@ -2319,13 +2364,14 @@ impl Render for Agents {
             .on_drag_move(cx.listener(|a, e: &gpui::DragMoveEvent<Resize>, window, cx| {
                 let x = f32::from(e.event.position.x);
                 match *e.drag(cx) {
-                    Resize::Sidebar => a.sidebar_width = x.clamp(220., 480.),
+                    Resize::Sidebar => a.sidebar_width = (x - 48.).clamp(220., 480.),
                     Resize::Files => {
                         let room = f32::from(window.viewport_size().width);
-                        let width = (room - x - 8.).clamp(300., (room * 0.5).max(300.));
-                        a.files.update(cx, |f, _| f.width = width);
+                        let width = (room - x - 56.).clamp(300., (room * 0.5).max(300.));
+                        if a.view == View::Notes { a.notes_width = width } else { a.files.update(cx, |f, _| f.width = width) }
                     }
                 }
+                a.save_widths(cx);
                 cx.notify();
             }))
             .text_color(theme.fg)
@@ -2385,9 +2431,20 @@ impl Render for Agents {
                                     .map(|d| match (self.view, self.page.clone(), self.split.clone()) {
                                         (View::Notes, ..) => d.children(self.notes.clone()),
                                         (View::Overview, ..) => d.children(self.overview.clone()),
-                                        (_, Some(page), _) => d.child(page),
-                                        (_, None, Some(split)) => d.child(split),
-                                        (_, None, None) => d.children(self.shown.clone()),
+                                        (_, page, split) => {
+                                            let main = match (page, split) {
+                                                (Some(page), _) => page.into_any_element(),
+                                                (None, Some(split)) => split.into_any_element(),
+                                                (None, None) => div().size_full().children(self.shown.clone()).into_any_element(),
+                                            };
+                                            // A file opened to read: beside the chat, half and half (the
+                                            // chat keeps 420 px); in a narrow middle, in its place.
+                                            match self.files.update(cx, |f, cx| f.file_reader(&theme, cx)) {
+                                                Some(file) if centre_room >= 800. => d.flex().child(div().flex_1().min_w(px(420.)).h_full().child(main)).child(div().w(px(1.)).h_full().bg(theme.line)).child(div().flex_1().min_w_0().h_full().child(file)),
+                                                Some(file) => d.child(file),
+                                                None => d.child(main),
+                                            }
+                                        }
                                     }),
                             )
                             // The scratch terminal slides down over the island's top-right
@@ -2435,7 +2492,7 @@ impl Render for Agents {
                     ).when(files_shown, |d| {
                         let panel = match (self.view, self.notes.clone()) {
                             (View::Notes, Some(notes)) => {
-                                let width = self.files.read(cx).width;
+                                let width = self.notes_width;
                                 let body = notes.update(cx, |n, cx| n.panel(window, cx));
                                 div().w(px(width)).h_full().flex_shrink_0().pl(px(2.)).child(div().size_full().rounded(px(12.)).bg(theme.pane).shadow_md().overflow_hidden().child(body)).into_any_element()
                             }

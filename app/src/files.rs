@@ -17,6 +17,7 @@ actions!(file_tree, [TreeUp, TreeDown, TreeIn, TreeOut, TreeOpen, TreeRename, Tr
 pub fn bind_keys(cx: &mut App) {
     let c = Some("FileTree");
     cx.bind_keys([
+        KeyBinding::new("escape", TreeCancel, Some("FilePane")),
         KeyBinding::new("up", TreeUp, c),
         KeyBinding::new("down", TreeDown, c),
         KeyBinding::new("right", TreeIn, c),
@@ -915,7 +916,8 @@ impl Files {
         let (sel, status, open_dirs) = (self.tree_sel.clone(), self.status.clone(), self.open.keys().cloned().collect::<std::collections::HashSet<_>>());
         const ROW: f32 = 24.;
         let count = rows.len();
-        let reading = self.shown.is_some();
+        // The file opened reads beside the chat now: the tree keeps the whole tool.
+        let reading = false;
         let drop_bg = theme.accent.opacity(0.14);
         let tree = loom_ui::focus::ring(div(), theme)
             .id("tree")
@@ -1039,12 +1041,18 @@ impl Files {
                     .child(input.clone())
             }))
             .child(tree)
-            .children(self.file_reader(theme, cx))
             .into_any_element()
     }
 
-    /// The file opened (text or a picture), read-only, with Edit.
-    fn file_reader(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+    /// The file read closed.
+    pub fn close_file(&mut self, cx: &mut Context<Self>) {
+        self.shown = None;
+        cx.notify();
+    }
+
+    /// The file opened (text or a picture), read-only, with Edit and Close: the pane the
+    /// window shows beside the chat.
+    pub fn file_reader(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let shown = self.shown.as_ref()?;
         let name = self.project.as_ref().and_then(|root| shown.path.strip_prefix(root).ok()).unwrap_or(&shown.path).display().to_string();
         let edit = (!shown.cut && shown.picture.is_none()).then(|| shown.path.clone());
@@ -1057,7 +1065,21 @@ impl Files {
                     this.update(cx, |_, cx| cx.emit(EditFile(path.clone()))).ok();
                 })
                 .text_size(px(12.))
-            }));
+            }))
+            .child(
+                loom_ui::focus::ring(div(), theme)
+                    .id("close-file")
+                    .role(Role::Button)
+                    .aria_label("Close the file (Esc)")
+                    .tab_index(0)
+                    .p(px(3.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(theme.fg.opacity(0.08)))
+                    .tooltip(loom_ui::tooltip::text("Close  Esc"))
+                    .on_click(cx.listener(|f, _, _, cx| f.close_file(cx)))
+                    .child(crate::icons::icon(crate::icons::CLOSE, theme.quiet, 14.)),
+            );
         let body = if let Some(picture) = shown.picture.clone() {
             div()
                 .id("picture")
@@ -1091,7 +1113,20 @@ impl Files {
             .text_size(px(12.))
             .into_any_element()
         };
-        Some(reader(theme).child(header).child(body).into_any_element())
+        Some(
+            div()
+                .id("file-pane")
+                .role(Role::Document)
+                .aria_label(format!("{name}, read-only"))
+                .key_context("FilePane")
+                .on_action(cx.listener(|f, _: &TreeCancel, _, cx| f.close_file(cx)))
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(div().px(px(8.)).py(px(4.)).border_b_1().border_color(theme.line).child(header))
+                .child(body)
+                .into_any_element(),
+        )
     }
 
     /// The agent's changed files, by repository when there are several, each with its mark
