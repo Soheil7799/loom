@@ -118,7 +118,7 @@ impl TextInput {
     /// An empty input called `label` (for screen readers), showing `placeholder` while empty.
     pub fn new(label: impl Into<SharedString>, placeholder: impl Into<SharedString>, cx: &mut Context<Self>) -> TextInput {
         TextInput {
-            focus_handle: cx.focus_handle(),
+            focus_handle: cx.focus_handle().tab_stop(true),
             label: label.into(),
             content: SharedString::default(),
             placeholder: placeholder.into(),
@@ -929,6 +929,7 @@ impl Render for TextInput {
             .aria_placeholder(self.placeholder.clone())
             .flex()
             .key_context("TextInput")
+            // (a tab stop: its handle says so, as every field's)
             .track_focus(&self.focus_handle(cx))
             .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(Self::backspace))

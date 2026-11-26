@@ -18,3 +18,27 @@ pub fn next(_: &Next, window: &mut Window, cx: &mut App) {
 pub fn previous(_: &Previous, window: &mut Window, cx: &mut App) {
     window.focus_prev(cx);
 }
+
+/// Tab inside a modal (settings): the next tab stop within `inside`, past those outside it
+/// (the window's order goes round, so it comes back in).
+pub fn next_within(inside: &gpui::FocusHandle, window: &mut Window, cx: &mut App) {
+    step_within(inside, true, window, cx);
+}
+
+pub fn previous_within(inside: &gpui::FocusHandle, window: &mut Window, cx: &mut App) {
+    step_within(inside, false, window, cx);
+}
+
+fn step_within(inside: &gpui::FocusHandle, forward: bool, window: &mut Window, cx: &mut App) {
+    // Bounded: a window with more stops than this outside the modal is not one loom draws.
+    for _ in 0..500 {
+        if forward {
+            window.focus_next(cx);
+        } else {
+            window.focus_prev(cx);
+        }
+        if inside.contains_focused(window, cx) {
+            return;
+        }
+    }
+}

@@ -2,12 +2,14 @@
 //! (`set_settings`). Esc closes. The theme follows a change live.
 
 use gpui::{
-    App, Context, DismissEvent, EventEmitter, FocusHandle, KeyBinding, Role, SharedString, Task,
-    Window, actions, div, prelude::*, px,
+    App, ClipboardItem, Context, DismissEvent, Div, Entity, EventEmitter, FocusHandle, KeyBinding,
+    Role, SharedString, Stateful, Task, Window, actions, div, prelude::*, px,
 };
+use loom_core::bridges::Link;
 use loom_core::window::conn;
 use loom_core::window::feed::Feed;
 use loom_proto::palette::THEMES;
+use loom_ui::text_input::{Submit, TextInput};
 use loom_ui::theme::Theme;
 use serde_json::{Value, json};
 
@@ -47,6 +49,12 @@ const ADVANCED: &[(&str, &[Switch])] = &[
 
 pub struct Settings {
     feed: Option<Feed>,
+    /// The bridges' states (`bridges`: Telegram's link, Remote's node).
+    bridges: Option<Feed>,
+    /// Telegram: the user's account ID, typed (Enter saves it).
+    telegram_user: Entity<TextInput>,
+    /// The ID last saved, as shown in that box.
+    telegram_user_saved: String,
     page: usize,
     focus_handle: FocusHandle,
     _follow: Task<()>,
@@ -57,9 +65,20 @@ impl EventEmitter<DismissEvent> for Settings {}
 impl Settings {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Settings {
         let (wake, woken) = async_channel::bounded::<()>(1);
-        let feed = Feed::new("settings", move || {
-            let _ = wake.try_send(());
-        });
+        let follow_feed = |resource: &str| {
+            let wake = wake.clone();
+            Feed::new(resource, move || {
+                let _ = wake.try_send(());
+            })
+        };
+        let (feed, bridges) = (follow_feed("settings"), follow_feed("bridges"));
+        let telegram_user = cx.new(|cx| TextInput::new("Your Telegram account", "Its user ID: linked with the code above, or typed here, then Enter", cx));
+        cx.subscribe(&telegram_user, |_, _, Submit(text): &Submit, _| match text.trim().parse::<i64>() {
+            Ok(id) if id > 0 => Settings::set("telegram_user", json!(id)),
+            _ if text.trim().is_empty() => Settings::set("telegram_user", json!(0)),
+            _ => conn::tell("A Telegram user ID is a number."),
+        })
+        .detach();
         let follow = cx.spawn(async move |this, cx| {
             while woken.recv().await.is_ok() {
                 if this.update(cx, |s, cx| s.update(cx)).is_err() {
@@ -69,12 +88,21 @@ impl Settings {
         });
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
-        Settings { feed, page: 0, focus_handle, _follow: follow }
+        Settings { feed, bridges, telegram_user, telegram_user_saved: String::new(), page: 0, focus_handle, _follow: follow }
     }
 
     fn update(&mut self, cx: &mut Context<Self>) {
-        if let Some(feed) = &self.feed {
+        for feed in [&self.feed, &self.bridges].into_iter().flatten() {
             feed.update();
+        }
+        // The account as linked (by the code, or elsewhere), unless the user is typing another.
+        let user = self.values()["telegram_user"].as_i64().unwrap_or(0);
+        let saved = if user == 0 { String::new() } else { user.to_string() };
+        if saved != self.telegram_user_saved {
+            if self.telegram_user.read(cx).content.as_ref() == self.telegram_user_saved {
+                self.telegram_user.update(cx, |t, cx| t.set_text(saved.clone(), true, cx));
+            }
+            self.telegram_user_saved = saved;
         }
         // The theme follows the settings live.
         let s = self.values();
@@ -250,6 +278,7 @@ impl Render for Settings {
                     ));
             }
             "Advanced" => body = switches(body, ADVANCED),
+            "Telegram" => body = self.telegram(body.child(switch_row("telegram_enabled", "Reach your agents from Telegram", on("telegram_enabled"), &theme)), &values, &theme),
             page => body = body.child(div().p(px(10.)).text_color(theme.quiet).child(format!("{page} isn't in the GPUI window yet: change it in the GTK window's settings (Ctrl+,)."))),
         }
         div()
@@ -259,6 +288,9 @@ impl Render for Settings {
             .key_context("Settings")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|_, _: &Close, _, cx| cx.emit(DismissEvent)))
+            // A modal: Tab stays inside it.
+            .on_action(cx.listener(|s, _: &loom_ui::focus::Next, window, cx| loom_ui::focus::next_within(&s.focus_handle, window, cx)))
+            .on_action(cx.listener(|s, _: &loom_ui::focus::Previous, window, cx| loom_ui::focus::previous_within(&s.focus_handle, window, cx)))
             .w(px(820.))
             .h(px(600.))
             .flex()
@@ -297,6 +329,138 @@ impl Render for Settings {
                 })),
             )
             .child(body)
+    }
+}
+
+/// A small button (its `id`, what it says).
+fn small_button(id: &'static str, label: &'static str, theme: &Theme) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label)
+        .tab_index(0)
+        .flex_shrink_0()
+        .px(px(10.))
+        .py(px(3.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(theme.line)
+        .cursor_pointer()
+        .hover(|d| d.bg(theme.pane))
+        .focus_visible(|d| d.border_color(theme.fg))
+        .child(label)
+}
+
+/// A bot token as @BotFather gives it: digits, a colon, then letters, digits, `_` and `-`.
+fn looks_like_token(text: &str) -> bool {
+    text.split_once(':').is_some_and(|(id, secret)| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) && secret.len() >= 20 && secret.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'))
+}
+
+impl Settings {
+    /// The Telegram page: the bot's state (and linking an account by a code), its token and
+    /// the one account it answers. The token is never drawn: pasted from the clipboard, or
+    /// cleared.
+    fn telegram(&self, body: Stateful<Div>, values: &Value, theme: &Theme) -> Stateful<Div> {
+        let state = self.bridges.as_ref().and_then(|f| f.items().iter().find(|i| i["id"] == "telegram").cloned()).unwrap_or_else(|| json!({ "state": "off" }));
+        let link = Link::from_json(&state);
+        let (dot, heading, words, code, candidate, bot) = match &link {
+            Link::Off => (theme.quiet, "Off".to_owned(), "Switch it on to reach your agents from Telegram.".to_owned(), None, None, String::new()),
+            Link::NeedsToken => (theme.quiet, "Needs a bot token".to_owned(), "Paste it below.".to_owned(), None, None, String::new()),
+            Link::Connecting => (theme.wait, "Connecting…".to_owned(), String::new(), None, None, String::new()),
+            Link::Connected { bot, user, code, candidate, problem } => {
+                let mut words = if *user != 0 { format!("Linked to account {user}.") } else { "No account linked yet.".to_owned() };
+                if let Some(problem) = problem {
+                    words.push_str(&format!(" A message could not be sent: {problem}"));
+                }
+                (theme.ok, format!("Connected as @{bot}"), words, code.clone(), candidate.clone(), bot.clone())
+            }
+            Link::Failed(why) => (theme.err, "Can't connect".to_owned(), why.clone(), None, None, String::new()),
+        };
+        let line = || div().flex().items_center().gap(px(10.)).px(px(10.)).py(px(6.));
+        let stacked = || div().flex().flex_col().gap(px(4.)).px(px(10.)).py(px(6.));
+        let mut card = div()
+            .id("telegram-state")
+            .role(Role::Status)
+            .aria_label(format!("{heading}. {words}"))
+            .m(px(10.))
+            .p(px(12.))
+            .rounded(px(10.))
+            .bg(theme.pane)
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(div().size(px(10.)).rounded_full().flex_shrink_0().bg(dot))
+                    .child(div().flex().flex_col().child(div().font_weight(gpui::FontWeight::BOLD).child(heading)).when(!words.is_empty(), |d| d.child(div().text_size(px(12.)).text_color(theme.quiet).child(words)))),
+            );
+        if let Some(code) = code {
+            let (copied, opened) = (code.clone(), format!("https://t.me/{bot}?start={code}"));
+            card = card.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .text_size(px(13.))
+                    .child("Send this code to the bot:")
+                    .child(div().font_family(loom_ui::fonts::MONO).font_weight(gpui::FontWeight::BOLD).child(code))
+                    .child(small_button("copy-code", "Copy", theme).on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))))
+                    .child(small_button("open-telegram", "Open in Telegram", theme).on_click(move |_, _, cx| cx.open_url(&opened))),
+            );
+        }
+        if let Some((id, name)) = candidate {
+            card = card.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .text_size(px(13.))
+                    .child(div().flex_1().child(format!("{name} ({id}) sent the code. Link it if this is you.")))
+                    .child(small_button("link-account", "Link this account", theme).on_click(move |_, _, _| Settings::set("telegram_user", json!(id)))),
+            );
+        }
+        let token_set = values["telegram_token_set"].as_bool().unwrap_or(false);
+        body.child(card)
+            .child(div().px(px(10.)).pt(px(14.)).pb(px(2.)).text_size(px(12.)).text_color(theme.quiet).child("Setup"))
+            .child(
+                stacked()
+                    .child("Bot token")
+                    .child(div().text_size(px(12.)).text_color(theme.quiet).child("Make a bot with @BotFather in Telegram (/newbot), copy the token it gives, then paste it here."))
+                    .child(line().px_0().child(div().text_size(px(12.)).text_color(if token_set { theme.ok } else { theme.quiet }).child(if token_set { "Set" } else { "Not set" }))
+                    .child(small_button("paste-token", "Paste from clipboard", theme).on_click(|_, _, cx| {
+                        let text = cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
+                        let token = text.trim();
+                        // Never echoed: what the clipboard holds could be anything of the user's.
+                        if looks_like_token(token) {
+                            Settings::set("telegram_token", json!(token));
+                        } else {
+                            conn::tell("The clipboard holds no bot token (one looks like 123456:ABC…).");
+                        }
+                    }))
+                    .when(token_set, |d| d.child(small_button("clear-token", "Clear", theme).on_click(|_, _, _| Settings::set("telegram_token", json!("")))))
+                    .child(small_button("botfather", "Open BotFather", theme).on_click(|_, _, cx| cx.open_url("https://t.me/BotFather")))),
+            )
+            .child(
+                stacked()
+                    .child("Your Telegram account")
+                    .child(div().text_size(px(12.)).text_color(theme.quiet).child("Its user ID, linked with the code above or typed here (Enter saves it). The bot ignores everyone else."))
+                    .child(div().w_full().child(self.telegram_user.clone())),
+            )
+            .child(div().px(px(10.)).pt(px(8.)).text_size(px(12.)).text_color(theme.quiet).child("Messages pass through Telegram's servers. “Always allow” and ! commands stay in loom."))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn only_a_bot_token_is_taken_from_the_clipboard() {
+        assert!(super::looks_like_token("123456:ABCdefGHIjklMNOpqrSTUvwx_-yz"));
+        assert!(!super::looks_like_token("123456:short"));
+        assert!(!super::looks_like_token("my password is hunter2hunter2hunter2"));
+        assert!(!super::looks_like_token(":ABCdefGHIjklMNOpqrSTUvwx"));
     }
 }
 
