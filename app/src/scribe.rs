@@ -312,7 +312,7 @@ impl Render for ScribePanel {
             .id("scribe-panel")
             .role(Role::Region)
             .aria_label("Scribe and topics")
-            .when(!self.fill, |d| d.w(px(340.)).flex_shrink_0().bg(theme.sidebar).border_l_1().border_color(theme.line))
+            .when(!self.fill, |d| d.w(px(340.)).flex_shrink_0().bg(theme.sidebar))
             .when(self.fill, |d| d.size_full())
             .h_full()
             .flex()

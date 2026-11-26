@@ -285,6 +285,8 @@ pub struct Agents {
     icons_asked: bool,
     running_folded: bool,
     projects_folded: bool,
+    /// The sidebar's width (dragged on its edge).
+    sidebar_width: f32,
     /// A right-click menu open, and where (window pixels).
     menu: Option<(Entity<loom_ui::menu::Menu>, gpui::Point<Pixels>)>,
     /// After a rewind: the agents there were then; the first new one is opened when it shows.
@@ -401,6 +403,7 @@ impl Agents {
         icons_asked: false,
         running_folded: false,
         projects_folded: false,
+        sidebar_width: SIDEBAR_WIDTH,
         open_next_new: None,
         sidebar_hidden: false,
         loomd_sign: ("suspended", "loomd…".to_owned(), "Connecting to loomd…".to_owned()),
@@ -1484,6 +1487,8 @@ impl Agents {
             .child(
                 loom_ui::focus::ring(div(), theme)
                     .id(id)
+                    // The whole width is the heading's: its hover and click reach the edge.
+                    .flex_1()
                     .role(Role::Button)
                     .aria_label(format!("{name}, {count}"))
                     .aria_expanded(!folded)
@@ -1741,6 +1746,53 @@ impl Agents {
     }
 }
 
+/// The sidebar's width at first, and after a double click on its edge.
+const SIDEBAR_WIDTH: f32 = 300.;
+
+/// A side's edge being dragged to resize it.
+#[derive(Clone, Copy, PartialEq)]
+enum Resize {
+    Sidebar,
+    Files,
+}
+
+impl Render for Resize {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+impl Agents {
+    /// A side's edge: 6 px to grab (a resize cursor, a line in the accent while hovered or
+    /// dragged); a double click puts the width back.
+    fn edge(&self, side: Resize, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let accent = theme.accent;
+        div()
+            .id(match side {
+                Resize::Sidebar => "sidebar-edge",
+                Resize::Files => "files-edge",
+            })
+            .flex_shrink_0()
+            .w(px(6.))
+            .h_full()
+            .flex()
+            .justify_center()
+            .cursor(gpui::CursorStyle::ResizeColumn)
+            .group("edge")
+            .child(div().w(px(2.)).h_full().rounded_full().group_hover("edge", move |d| d.bg(accent.opacity(0.5))))
+            .on_drag(side, |side, _, _, cx| cx.new(|_| *side))
+            .on_click(cx.listener(move |a, e: &gpui::ClickEvent, _, cx| {
+                if e.click_count() >= 2 {
+                    match side {
+                        Resize::Sidebar => a.sidebar_width = SIDEBAR_WIDTH,
+                        Resize::Files => a.files.update(cx, |f, _| f.width = crate::files::PANEL_WIDTH),
+                    }
+                    cx.notify();
+                }
+            }))
+    }
+}
+
 /// An agent being dragged to another place in its project: its id, its project, and its title
 /// (drawn under the pointer).
 #[derive(Clone)]
@@ -1797,7 +1849,11 @@ impl Render for Agents {
         // panel, opened on purpose, wins over the sidebar (it comes back as the window widens).
         let files_shown = self.files_open && !self.zoomed;
         let room = f32::from(window.viewport_size().width);
-        let fits_sidebar = 400. + 300. + if files_shown { 460. } else { 0. } <= room;
+        let files_width = self.files.read(cx).width;
+        // The sidebar gives up width before it goes (the chat keeps 400 px): it hides only when
+        // even its narrowest doesn't fit.
+        let sidebar_width = self.sidebar_width.min(room - 400. - if files_shown { files_width } else { 0. });
+        let fits_sidebar = sidebar_width >= 220.;
         let synced = self.feeds.agents.as_ref().is_some_and(Feed::synced);
         let agents = self.agents();
         let focused = self.focused();
@@ -1876,6 +1932,7 @@ impl Render for Agents {
             .px(px(8.))
             .py(px(6.))
             .child(icon_button("footer-new", "New agent (Ctrl+N)", crate::icons::PLUS, Box::new(|| Box::new(NewAgent))))
+            .child(icon_button("footer-open", "Open a project folder (Ctrl+Shift+N)", crate::icons::FOLDER_PLUS, Box::new(|| Box::new(OpenFolder))))
             .child(icon_button("footer-terminal", "Scratch terminal (Ctrl+`)", crate::icons::TERMINAL, Box::new(|| Box::new(ToggleTerminal))))
             .child(icon_button("footer-run", "Run a command (Ctrl+J)", crate::icons::RUN, Box::new(|| Box::new(jobs::RunCommand))))
             .child(
@@ -2097,12 +2154,25 @@ impl Render for Agents {
             .size_full()
             .flex()
             .bg(theme.sidebar)
+            // An edge dragged: its side's width follows the pointer, within bounds.
+            .on_drag_move(cx.listener(|a, e: &gpui::DragMoveEvent<Resize>, window, cx| {
+                let x = f32::from(e.event.position.x);
+                match *e.drag(cx) {
+                    Resize::Sidebar => a.sidebar_width = x.clamp(220., 480.),
+                    Resize::Files => {
+                        let room = f32::from(window.viewport_size().width);
+                        let width = (room - x - 8.).clamp(300., (room * 0.5).max(300.));
+                        a.files.update(cx, |f, _| f.width = width);
+                    }
+                }
+                cx.notify();
+            }))
             .text_color(theme.fg)
             .font(fonts::font(fonts::SANS, FontWeight::NORMAL))
             .text_size(px(14.))
             .when(!self.zoomed && !self.sidebar_hidden && fits_sidebar, |d| d.child(
                 div()
-                    .w(px(300.))
+                    .w(px(sidebar_width))
                     .flex_shrink_0()
                     .h_full()
                     .flex()
@@ -2122,7 +2192,7 @@ impl Render for Agents {
                             .child(list),
                     )
                     .child(footer),
-            ))
+            ).child(self.edge(Resize::Sidebar, &theme, cx)))
             .child(
                 // The island (GTK's): the page or chat on a raised card over the sidebar's
                 // colour; under it the dock, the scratch terminal and the job tray.
@@ -2196,7 +2266,7 @@ impl Render for Agents {
                                     -8.,
                                 )
                             })),
-                    ).when(files_shown, |d| d.child(self.files.clone())))
+                    ).when(files_shown, |d| d.child(self.edge(Resize::Files, &theme, cx)).child(self.files.clone())))
                     .child(self.dock(cx)),
             )
             .children(self.overlay.clone().map(|view| {

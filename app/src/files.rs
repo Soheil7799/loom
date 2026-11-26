@@ -134,6 +134,9 @@ type DiffKey = (String, usize);
 /// A commit's row clicked: its hash opened.
 type OpenCommit = std::rc::Rc<dyn Fn(String, &mut gpui::App)>;
 
+/// The panel's width at first, and after a double click on its edge.
+pub const PANEL_WIDTH: f32 = 468.;
+
 /// At most this many of git's changed files are listed (and diffed); the rest are counted.
 const MAX_REPO_CHANGES: usize = 500;
 
@@ -245,6 +248,8 @@ pub fn fake_changes(files: Vec<Value>, cx: &mut App) {
 }
 
 pub struct Files {
+    /// Its width (dragged on its left edge; the window keeps it).
+    pub width: f32,
     agent: Option<u32>,
     /// The project's folder, its tree's root.
     project: Option<PathBuf>,
@@ -298,7 +303,7 @@ impl Files {
     pub fn new(cx: &mut Context<Self>) -> Files {
         PANEL.with(|p| *p.borrow_mut() = Some(cx.weak_entity()));
         let tab_focus = std::array::from_fn(|_| cx.focus_handle());
-        Files { menu: None, tree_focus: cx.focus_handle(), tree_sel: None, status: std::collections::HashMap::new(), naming: None, agent: None, project: None, open: std::collections::HashMap::new(), tab: Tab::Agent, tab_focus, focus: cx.focus_handle(), graph: None, diff_hunks: None, commit: None, changes: std::rc::Rc::default(), repo_changes: std::rc::Rc::default(), repo_more: 0, _status: None, _changes: None, scribe: cx.new(|cx| {
+        Files { width: PANEL_WIDTH, menu: None, tree_focus: cx.focus_handle(), tree_sel: None, status: std::collections::HashMap::new(), naming: None, agent: None, project: None, open: std::collections::HashMap::new(), tab: Tab::Agent, tab_focus, focus: cx.focus_handle(), graph: None, diff_hunks: None, commit: None, changes: std::rc::Rc::default(), repo_changes: std::rc::Rc::default(), repo_more: 0, _status: None, _changes: None, scribe: cx.new(|cx| {
             let mut panel = crate::scribe::ScribePanel::new(cx);
             panel.fill = true;
             panel
@@ -1389,10 +1394,10 @@ impl Render for Files {
             .on_action(cx.listener(|f, _: &ShowNotesTab, window, cx| f.pick_tab(Tab::Notes, window, cx)))
             .on_action(cx.listener(|f, _: &ShowGraphTab, window, cx| f.pick_tab(Tab::Graph, window, cx)))
             .on_action(cx.listener(|f, _: &ShowWidgetsTab, window, cx| f.pick_tab(Tab::Widgets, window, cx)))
-            .w(px(468.))
+            .w(px(self.width))
             .h_full()
             .flex_shrink_0()
-            .pl(px(8.))
+            .pl(px(2.))
             // An island as the chat's: raised on the window's colour, no edge line.
             .child(
                 div()
