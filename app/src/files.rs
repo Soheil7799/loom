@@ -95,6 +95,50 @@ impl Files {
     }
 
     /// Opens folder `dir` in the tree (its entries asked of loomd), or closes it.
+    /// Files dropped into folder `dir` of the tree: moved if they come from the project,
+    /// copied from anywhere else (off the window's thread); a name already there gets a
+    /// number. The folder is listed again after.
+    pub fn drop_into(&mut self, dir: PathBuf, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let root = self.project.clone().unwrap_or_default();
+        let target = dir.clone();
+        let work = cx.background_executor().spawn(async move {
+            let mut failed = Vec::new();
+            for path in paths {
+                // Onto itself, or into a folder inside itself: nothing to do.
+                if path.parent() == Some(target.as_path()) || target.starts_with(&path) {
+                    continue;
+                }
+                let Some(name) = path.file_name() else { continue };
+                let destination = loom_core::files::free_name(&target.join(name));
+                let moved = !root.as_os_str().is_empty() && path.starts_with(&root);
+                let result = if moved { std::fs::rename(&path, &destination) } else { loom_core::files::copy_all(&path, &destination) };
+                if let Err(err) = result {
+                    failed.push(format!("Could not {} {}: {err}", if moved { "move" } else { "copy" }, name.to_string_lossy()));
+                }
+            }
+            failed
+        });
+        cx.spawn(async move |this, cx| {
+            let failed = work.await;
+            if let Some(first) = failed.first() {
+                conn::tell(first);
+            }
+            this.update(cx, |f, cx| {
+                // Listed again: every open folder (a move takes a file out of another).
+                let open: Vec<PathBuf> = f.open.keys().cloned().collect();
+                for folder in open {
+                    f.open.remove(&folder);
+                    f.toggle_dir(folder, cx);
+                }
+                if !f.open.contains_key(&dir) {
+                    f.toggle_dir(dir, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn toggle_dir(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
         if self.open.remove(&dir).is_some() {
             return cx.notify();
@@ -338,7 +382,12 @@ impl Render for Files {
                 if let Some(root) = &self.project {
                     self.tree_rows(root, 0, &mut rows);
                 }
-                panel = panel.child(div().id("tree").role(Role::Tree).aria_label("Project files").max_h(px(260.)).overflow_y_scroll().children(rows.into_iter().map(|(depth, name, path, is_dir)| {
+                let root = self.project.clone().unwrap_or_default();
+                panel = panel.child(div().id("tree").role(Role::Tree).aria_label("Project files").max_h(px(260.)).overflow_y_scroll()
+                    // Files from a file manager dropped on the tree: into the project's folder (a folder's row takes them itself).
+                    .drag_over::<gpui::ExternalPaths>(move |style, _, _, _| style.bg(theme.pane))
+                    .on_drop(cx.listener(move |f, paths: &gpui::ExternalPaths, _, cx| f.drop_into(root.clone(), paths.paths().to_vec(), cx)))
+                    .children(rows.into_iter().map(|(depth, name, path, is_dir)| {
                     let open = is_dir && self.open.contains_key(&path);
                     let click = path.clone();
                     div()
@@ -355,6 +404,13 @@ impl Render for Files {
                         .hover(|d| d.bg(theme.pane))
                         .focus_visible(|d| d.bg(theme.pane))
                         .on_click(cx.listener(move |f, _, _, cx| if is_dir { f.toggle_dir(click.clone(), cx) } else { f.show(&click, fg, cx) }))
+                        .when(is_dir, |d| {
+                            let into = path.clone();
+                            d.drag_over::<gpui::ExternalPaths>(move |style, _, _, _| style.bg(theme.bubble)).on_drop(cx.listener(move |f, paths: &gpui::ExternalPaths, _, cx| {
+                                f.drop_into(into.clone(), paths.paths().to_vec(), cx);
+                                cx.stop_propagation();
+                            }))
+                        })
                         .child(format!("{}{name}", if is_dir { if open { "▾ " } else { "▸ " } } else { "  " }))
                 })));
             }

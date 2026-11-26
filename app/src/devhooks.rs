@@ -26,6 +26,8 @@
 //! - `click:<x>,<y>`: a left click there (window pixels)
 //! - `drag:<x1>,<y1>,<x2>,<y2>`: the mouse pressed at one point (window pixels), moved to the
 //!   other in steps, and released there (a card dragged to another lane)
+//! - `treedrop:<folder>:<path>,<path>…`: files dropped on that folder of the files panel's tree
+//!   (as from a file manager; synthetic platform drop events don't reach GPUI's on_drop)
 //! - `drop:<path>,<path>…`: files dropped on the shown chat (as from a file manager)
 //! - `awayfor:<seconds>`: away mode on for that long
 //! - `loomdrestart`: loomd restarted as this window's version (the footer's click, unasked)
@@ -152,6 +154,12 @@ fn run_agents(command: &str, argument: &str, window: WindowHandle<Agents>, cx: &
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
             loom_core::window::conn::command("loom window", "set_settings", serde_json::json!({ "changes": { "away_until": now + seconds } }));
             Ok(())
+        }
+        "treedrop" => {
+            let (folder, files) = argument.split_once(':').ok_or("treedrop:<folder>:<paths>")?;
+            let paths: Vec<PathBuf> = files.split(',').map(PathBuf::from).collect();
+            let folder = PathBuf::from(folder);
+            window.update(cx, |agents, _, cx| agents.drop_on_tree(folder, paths, cx)).map_err(|e| e.to_string())
         }
         "drop" => window
             .update(cx, |agents, window, cx| {

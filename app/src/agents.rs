@@ -923,6 +923,11 @@ impl Agents {
         .detach();
     }
 
+    /// Files dropped on a folder of the files panel's tree (debug: the test hook's way in).
+    pub fn drop_on_tree(&mut self, folder: PathBuf, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        self.files.update(cx, |f, cx| f.drop_into(folder, paths, cx));
+    }
+
     /// Files dropped on the chat shown (debug: the test hook's way in).
     pub fn drop_on_chat(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
         if let Some(chat) = self.shown.clone() {
