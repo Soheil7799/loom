@@ -91,7 +91,7 @@ test app id, `test` a unit or end-to-end test.
 
 | Keys | What | Status | Ticket | Check |
 |---|---|---|---|---|
-| Ctrl+P | Find a file in the project | todo | 21 | control (`key`) |
+| Ctrl+P | Find a file in the project | done | 21 | control (`key:`, `type:`) on a real project |
 | Ctrl+E | Files panel | done | 21 | control (`key:`), a real turn |
 | Ctrl+O | Open a file | todo | 21 | control (`key`) |
 | Ctrl+S | Save (in the editor) | todo | 30 | control (`key`) |

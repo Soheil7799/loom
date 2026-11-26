@@ -55,7 +55,8 @@ actions!(
         Palette,
         ShowOverview,
         ToggleSplit,
-        SwapSides
+        SwapSides,
+        FindFile
     ]
 );
 
@@ -90,6 +91,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-i", Inbox, None),
         KeyBinding::new("ctrl-shift-p", Palette, None),
         KeyBinding::new("ctrl-\\", ToggleSplit, None),
+        KeyBinding::new("ctrl-p", FindFile, None),
         KeyBinding::new("alt-left", SwapSides, None),
         KeyBinding::new("alt-right", SwapSides, None),
     ]);
@@ -113,6 +115,7 @@ const PALETTE: &[(&str, Make)] = &[
     ("Move the agent up (Alt+Shift+↑)", || Box::new(MoveUp)),
     ("Move the agent down (Alt+Shift+↓)", || Box::new(MoveDown)),
     ("Files panel (Ctrl+E)", || Box::new(ToggleFiles)),
+    ("Find a file in the project (Ctrl+P)", || Box::new(FindFile)),
     ("Run a command in the tray (Ctrl+J)", || Box::new(jobs::RunCommand)),
     ("Peek at the newest job (Ctrl+Shift+J)", || Box::new(jobs::PeekNewest)),
     ("Clear finished jobs (Ctrl+Shift+X)", || Box::new(jobs::ClearFinished)),
@@ -560,6 +563,39 @@ impl Agents {
         }
     }
 
+    /// Ctrl+P: a file of the focused agent's project, found by name, shown in the files panel.
+    fn find_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(project) = self.focused.and_then(|id| self.agents().into_iter().find(|a| a.id == id)).map(|a| a.project) else {
+            return self.show_toast("Focus an agent first: Ctrl+P finds in its project".into(), cx);
+        };
+        let picker = cx.new(|cx| Picker::new("Find a file", Vec::new(), window, cx));
+        let root = project.clone();
+        cx.subscribe_in(&picker, window, move |a, _, Picked(path): &Picked, window, cx| {
+            a.close_overlay(window, cx);
+            let fg = Theme::of(cx).fg.to_rgb();
+            let fg = [fg.r, fg.g, fg.b].map(|c| (c * 255.0).round() as u8);
+            let full = root.join(path);
+            a.files.update(cx, |f, cx| f.show(&full, fg, cx));
+            a.files_open = true;
+            cx.notify();
+        })
+        .detach();
+        // Every file loomd finds (up to 500), filtered as the user types.
+        let (done, answer) = async_channel::bounded::<Vec<String>>(1);
+        conn::command_then("loom window", "files_find", json!({ "project": project, "query": "", "limit": 500 }), move |result| {
+            let files = result.and_then(|r| r["files"].as_array().cloned()).unwrap_or_default().iter().filter_map(|f| f.as_str().map(str::to_owned)).collect();
+            let _ = done.try_send(files);
+        });
+        let weak = picker.downgrade();
+        cx.spawn(async move |_, cx| {
+            if let Ok(files) = answer.recv().await {
+                weak.update(cx, |p, cx| p.extend(files.into_iter().map(|f| (f.clone(), f)).collect(), cx)).ok();
+            }
+        })
+        .detach();
+        self.show_overlay(picker, window, cx);
+    }
+
     /// The about dialog: which loom this is.
     pub fn about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = format!("loom {} — the GPUI window, being ported from GTK. A light, keyboard-first home for coding agents. MIT licence; GPUI by Zed Industries (Apache-2.0).", env!("CARGO_PKG_VERSION"));
@@ -811,6 +847,7 @@ impl Render for Agents {
             .on_action(cx.listener(|a, _: &Palette, w, cx| a.palette(w, cx)))
             .on_action(cx.listener(|a, _: &ShowOverview, w, cx| a.open_overview(w, cx)))
             .on_action(cx.listener(|a, _: &ToggleSplit, w, cx| a.toggle_split(w, cx)))
+            .on_action(cx.listener(|a, _: &FindFile, w, cx| a.find_file(w, cx)))
             .on_action(cx.listener(|a, _: &SwapSides, w, cx| a.swap_sides(w, cx)))
             .on_action(cx.listener(|a, _: &OpenSettings, w, cx| {
                 let settings = cx.new(|cx| crate::settings::Settings::new(w, cx));
