@@ -134,6 +134,8 @@ pub struct Chat {
     plan: Option<Feed>,
     /// The agent's subagents (tasks it runs) while its turn goes on (`crew/<agent>`).
     crew: Option<Feed>,
+    /// Its context used, cost and the account's limits (`usage`).
+    usage: Option<Feed>,
     /// What waits in the agents' inputs (queued messages, a suggestion), and the agents (this
     /// one's mode, whether a turn is under way).
     inputs: Option<Feed>,
@@ -211,6 +213,7 @@ impl Chat {
         };
         let plan = feed_of(format!("plan/{agent}"), plan_wake.clone());
         let crew = feed_of(format!("crew/{agent}"), plan_wake.clone());
+        let usage = feed_of("usage".into(), plan_wake.clone());
         let inputs = feed_of("inputs".into(), plan_wake.clone());
         let agents = feed_of("agents".into(), plan_wake);
         let follow = cx.spawn(async move |this, cx| {
@@ -225,6 +228,7 @@ impl Chat {
         chat.agent = Some(agent);
         chat.plan = plan;
         chat.crew = crew;
+        chat.usage = usage;
         chat.inputs = inputs;
         chat.agents = agents;
         chat._follow = Some(follow);
@@ -345,12 +349,12 @@ impl Chat {
         // reply streams in, until the user scrolls up (and again once they scroll back down).
         let list = ListState::new(0, ListAlignment::Bottom, px(1000.));
         list.set_follow_mode(FollowMode::Tail);
-        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, scale: 1.0, sel: SharedSel::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, agent: None, forms: Rc::default(), diagrams: Rc::default(), plan: None, crew: None, inputs: None, agents: None, history_at: None, history_draft: String::new(), completion: None, completing: None, option_menu: None, images: Vec::new(), finding: None, found: Vec::new(), found_at: 0, found_query: String::new(), _follow: None }
+        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, scale: 1.0, sel: SharedSel::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, agent: None, forms: Rc::default(), diagrams: Rc::default(), plan: None, crew: None, usage: None, inputs: None, agents: None, history_at: None, history_draft: String::new(), completion: None, completing: None, option_menu: None, images: Vec::new(), finding: None, found: Vec::new(), found_at: 0, found_query: String::new(), _follow: None }
     }
 
     /// Applies what loomd sent: compared from the first message it changed.
     fn update(&mut self, cx: &mut Context<Self>) {
-        for side in [&self.plan, &self.crew, &self.inputs, &self.agents].into_iter().flatten() {
+        for side in [&self.plan, &self.crew, &self.usage, &self.inputs, &self.agents].into_iter().flatten() {
             if side.update() != Changed::Nothing {
                 cx.notify();
             }
@@ -830,10 +834,56 @@ impl Chat {
                                     this.update(cx, |c, cx| c.open_option_menu(option, at, window, cx)).ok();
                                 })
                             }))
+                            .children(self.usage_chip(theme))
                             .when(busy, |d| d.child("Working · Esc stops · Ctrl+Enter sends now"))
                             .children(suggestion.map(|s| div().truncate().child(format!("Tab: {s}")))),
                     ),
             ),
+        )
+    }
+
+    /// The agent's context, as a chip: used of its size and how full, warning from 80 % (or
+    /// near where it compacts); what fills it, its cost and the account's limits in its tip.
+    fn usage_chip(&self, theme: &Theme) -> Option<impl IntoElement + use<>> {
+        let me = self.mine(&self.usage)?;
+        let (used, size) = (me["used"].as_u64()?, me["size"].as_u64().filter(|s| *s > 0)?);
+        let pct = used * 100 / size;
+        let near = me["compacts_at"].as_u64().is_some_and(|at| used * 10 >= at * 9);
+        let k = |n: u64| match n {
+            n if n >= 1_000_000 && n % 1_000_000 == 0 => format!("{}M", n / 1_000_000),
+            n if n >= 1_000_000 => format!("{:.1}M", n as f64 / 1_000_000.0),
+            n if n >= 10_000 => format!("{}k", n / 1000),
+            n => format!("{:.1}k", n as f64 / 1000.0),
+        };
+        let mut tip = vec![format!("Context: {} of {} tokens ({pct} %)", k(used), k(size))];
+        for part in me["parts"].as_array().into_iter().flatten() {
+            tip.push(format!("  {}: {}", part["name"].as_str().unwrap_or_default(), k(part["tokens"].as_u64().unwrap_or(0))));
+        }
+        if let Some(at) = me["compacts_at"].as_u64() {
+            tip.push(format!("Compacts at {}", k(at)));
+        }
+        if let Some(amount) = me["cost"]["amount"].as_f64() {
+            tip.push(format!("Cost: {amount:.2} {}", me["cost"]["currency"].as_str().unwrap_or("USD")));
+        }
+        let account = self.usage.as_ref().and_then(|f| f.items().iter().find(|i| i["id"] == "account").cloned());
+        for w in account.as_ref().and_then(|a| a["windows"].as_array().cloned()).unwrap_or_default() {
+            let used = w["utilization"].as_f64().map(|u| if u <= 1.0 { u * 100.0 } else { u }).unwrap_or(0.0);
+            tip.push(format!("Plan, {}: {used:.0} %", w["kind"].as_str().unwrap_or_default().replace('_', " ")));
+        }
+        let tip = tip.join("\n");
+        let warn = pct >= 80 || near;
+        Some(
+            div()
+                .id("usage")
+                .role(A11yRole::Status)
+                .aria_label(tip.clone())
+                .tooltip(loom_ui::tooltip::text(tip))
+                .px(px(8.))
+                .rounded(px(10.))
+                .border_1()
+                .border_color(if warn { theme.wait } else { theme.line })
+                .text_color(if warn { theme.wait } else { theme.quiet })
+                .child(format!("{} / {} · {pct} %", k(used), k(size))),
         )
     }
 
