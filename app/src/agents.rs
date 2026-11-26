@@ -65,7 +65,10 @@ actions!(
         TextReset,
         ChooseAway,
         FindByMeaning,
-        SendToBackground
+        SendToBackground,
+        ClearConversation,
+        OpenFile,
+        OpenElsewhere
     ]
 );
 
@@ -154,6 +157,14 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-b c", NewAgent, Some("Agents")),
         KeyBinding::new("ctrl-b x", CloseAgent, Some("Agents")),
         KeyBinding::new("ctrl-b d", SendToBackground, Some("Agents")),
+        KeyBinding::new("ctrl-b f", ToggleFiles, Some("Agents")),
+        KeyBinding::new("ctrl-b r", jobs::RunCommand, Some("Agents")),
+        KeyBinding::new("ctrl-b g", FindFile, Some("Agents")),
+        KeyBinding::new("ctrl-b s", GoToAgent, Some("Agents")),
+        KeyBinding::new("ctrl-b i", Inbox, Some("Agents")),
+        KeyBinding::new("ctrl-b m", ToggleNotes, Some("Agents")),
+        KeyBinding::new("ctrl-o", OpenFile, Some("Agents")),
+        KeyBinding::new("ctrl-shift-o", OpenElsewhere, Some("Agents")),
         KeyBinding::new("ctrl-=", TextBigger, Some("Agents")),
         KeyBinding::new("ctrl-+", TextBigger, Some("Agents")),
         KeyBinding::new("ctrl--", TextSmaller, Some("Agents")),
@@ -179,6 +190,9 @@ const PALETTE: &[(&str, Make)] = &[
     ("Move the agent up (Alt+Shift+↑)", || Box::new(MoveUp)),
     ("Move the agent down (Alt+Shift+↓)", || Box::new(MoveDown)),
     ("Files panel (Ctrl+E)", || Box::new(ToggleFiles)),
+    ("Open a file (Ctrl+O)", || Box::new(OpenFile)),
+    ("Open the file shown in another editor (Ctrl+Shift+O)", || Box::new(OpenElsewhere)),
+    ("Clear: a fresh conversation here (/clear)", || Box::new(ClearConversation)),
     ("Zoom: hide the side panels, and back (Ctrl+B z)", || Box::new(Zoom)),
     ("Sidebar, hidden or shown (Ctrl+B b)", || Box::new(ToggleSidebar)),
     ("What the agent runs now goes on in the background (Ctrl+B d)", || Box::new(SendToBackground)),
@@ -804,6 +818,14 @@ impl Agents {
             return chat.clone();
         }
         let chat = cx.new(|cx| Chat::follow(agent, window, cx));
+        // A subagent's conversation, opened from the crew strip: shown in place of the chat.
+        cx.subscribe(&chat, |a, _, crate::chat::OpenSubagent(agent, id, _name): &crate::chat::OpenSubagent, cx| {
+            let reading = cx.new(|cx| Chat::reading(&format!("subagent/{agent}/{id}"), cx));
+            a.page = Some(reading.into());
+            a.notes_shown = false;
+            cx.notify();
+        })
+        .detach();
         self.chats.insert(agent, chat.clone());
         chat
     }
@@ -921,6 +943,26 @@ impl Agents {
                 a.show_overlay(picker, window, cx);
             })
             .ok();
+        })
+        .detach();
+    }
+
+    /// Ctrl+O: a file picked in the system's dialog, shown in the files panel.
+    fn open_file_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Open".into()) });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = paths.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                this.update(cx, |a, cx| {
+                    let fg = Theme::of(cx).fg.to_rgb();
+                    let fg = [fg.r, fg.g, fg.b].map(|c| (c * 255.0).round() as u8);
+                    a.files.update(cx, |f, cx| f.show(&path, fg, cx));
+                    a.files_open = true;
+                    cx.notify();
+                })
+                .ok();
+            }
         })
         .detach();
     }
@@ -1321,6 +1363,17 @@ impl Render for Agents {
             .on_action(cx.listener(|_, _: &TextReset, _, _| zoom_text(0.0, 1.0)))
             .on_action(cx.listener(|a, _: &ChooseAway, w, cx| a.choose_away(w, cx)))
             .on_action(cx.listener(|a, _: &FindByMeaning, w, cx| a.find_by_meaning(w, cx)))
+            .on_action(cx.listener(|a, _: &ClearConversation, _, _| {
+                // As typing /clear: loomd starts a fresh conversation in this place.
+                if let Some(agent) = a.focused() {
+                    conn::command("loom window", "send", json!({ "agent": agent.to_string(), "text": "/clear" }));
+                }
+            }))
+            .on_action(cx.listener(|a, _: &OpenFile, w, cx| a.open_file_dialog(w, cx)))
+            .on_action(cx.listener(|a, _: &OpenElsewhere, _, cx| match a.files.read(cx).shown_path() {
+                Some(path) => conn::command("loom window", "edit_file", json!({ "path": path })),
+                None => a.show_toast("Open a file first (Ctrl+O, Ctrl+P or the files panel)".into(), cx),
+            }))
             .on_action(cx.listener(|a, _: &SendToBackground, _, _| {
                 if let Some(agent) = a.focused() {
                     conn::command("loom window", "background", json!({ "agent": agent.to_string() }));

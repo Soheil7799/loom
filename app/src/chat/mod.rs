@@ -92,6 +92,11 @@ pub fn bind_keys(cx: &mut App) {
 
 type Shared<T> = Rc<RefCell<T>>;
 
+/// A subagent's conversation asked for: the agent, the subagent's id, its name.
+pub struct OpenSubagent(pub u32, pub String, pub String);
+
+impl gpui::EventEmitter<OpenSubagent> for Chat {}
+
 pub struct Chat {
     /// loomd's items, while the chat follows an agent (none for a fixture).
     feed: Option<Feed>,
@@ -122,6 +127,8 @@ pub struct Chat {
     diagrams: render::Diagrams,
     /// The agent's plan (its to-do list), as it last said it.
     plan: Option<Feed>,
+    /// The agent's subagents (tasks it runs) while its turn goes on (`crew/<agent>`).
+    crew: Option<Feed>,
     /// What waits in the agents' inputs (queued messages, a suggestion), and the agents (this
     /// one's mode, whether a turn is under way).
     inputs: Option<Feed>,
@@ -198,6 +205,7 @@ impl Chat {
             })
         };
         let plan = feed_of(format!("plan/{agent}"), plan_wake.clone());
+        let crew = feed_of(format!("crew/{agent}"), plan_wake.clone());
         let inputs = feed_of("inputs".into(), plan_wake.clone());
         let agents = feed_of("agents".into(), plan_wake);
         let follow = cx.spawn(async move |this, cx| {
@@ -211,6 +219,7 @@ impl Chat {
         chat.composer = Some(composer);
         chat.agent = Some(agent);
         chat.plan = plan;
+        chat.crew = crew;
         chat.inputs = inputs;
         chat.agents = agents;
         chat._follow = Some(follow);
@@ -220,6 +229,80 @@ impl Chat {
             chat.feed = Some(feed);
         }
         chat
+    }
+
+    /// A conversation followed read-only, from loomd's `resource` (a subagent's,
+    /// `subagent/<agent>/<id>`): no composer.
+    pub fn reading(resource: &str, cx: &mut Context<Self>) -> Chat {
+        let (wake, woken) = async_channel::bounded::<()>(1);
+        let feed = Feed::new(resource, move || {
+            let _ = wake.try_send(());
+        });
+        let follow = cx.spawn(async move |this, cx| {
+            while woken.recv().await.is_ok() {
+                if this.update(cx, |chat, cx| chat.update(cx)).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut chat = Chat::empty(feed, cx);
+        chat._follow = Some(follow);
+        if let Some(feed) = chat.feed.take() {
+            chat.apply(&feed.items(), 0, cx);
+            chat.feed = Some(feed);
+        }
+        chat
+    }
+
+    /// The agent's subagents, above the composer while they run: each one's name, what it
+    /// did last and its state, to open (its own conversation) or stop.
+    fn crew_strip(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let agent = self.agent?;
+        let crew: Vec<Value> = self.crew.as_ref()?.items().iter().filter(|c| c["ended"].is_null()).cloned().collect();
+        if crew.is_empty() {
+            return None;
+        }
+        let this = cx.entity().downgrade();
+        Some(
+            div().w_full().flex().justify_center().px(px(CHAT_PADDING[1])).child(
+                div()
+                    .id("crew")
+                    .role(A11yRole::List)
+                    .aria_label(format!("Subagents, {} running", crew.len()))
+                    .w_full()
+                    .max_w(px(COLUMN_MAX))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .pb(px(6.))
+                    .children(crew.into_iter().enumerate().map(|(i, c)| {
+                        let id = c["id"].as_str().unwrap_or_default().to_owned();
+                        let name = c["name"].as_str().unwrap_or("A subagent").to_owned();
+                        let (open, stop, this) = (id.clone(), id.clone(), this.clone());
+                        let open_name = name.clone();
+                        div()
+                            .id(("subagent", i))
+                            .role(A11yRole::ListItem)
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .px(px(10.))
+                            .py(px(4.))
+                            .rounded(px(8.))
+                            .bg(theme.pane)
+                            .text_size(px(12.))
+                            .child(div().size(px(7.)).rounded_full().flex_shrink_0().bg(if c["state"] == "requires_action" { theme.wait } else { theme.accent }))
+                            .child(div().flex_shrink_0().child(name.clone()))
+                            .child(div().flex_1().min_w_0().truncate().text_color(theme.quiet).child(c["step"].as_str().unwrap_or_default().to_owned()))
+                            .child(loom_ui::button::small(gpui::SharedString::from(format!("open-sub-{i}")), "Open", theme, move |_, cx| {
+                                this.update(cx, |_, cx| cx.emit(OpenSubagent(agent, open.clone(), open_name.clone()))).ok();
+                            }).aria_label(format!("Open {name}'s conversation")))
+                            .child(loom_ui::button::small(gpui::SharedString::from(format!("stop-sub-{i}")), "Stop", theme, move |_, _| {
+                                conn::command("loom window", "stop_subagent", serde_json::json!({ "agent": agent.to_string(), "subagent": stop }));
+                            }).aria_label(format!("Stop {name}")))
+                    })),
+            ),
+        )
     }
 
     /// A fixed conversation (debug: a chat fixture, `fixture:` in devhooks), of items as loomd
@@ -257,12 +340,12 @@ impl Chat {
         // reply streams in, until the user scrolls up (and again once they scroll back down).
         let list = ListState::new(0, ListAlignment::Bottom, px(1000.));
         list.set_follow_mode(FollowMode::Tail);
-        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, scale: 1.0, sel: SharedSel::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, agent: None, forms: Rc::default(), diagrams: Rc::default(), plan: None, inputs: None, agents: None, history_at: None, history_draft: String::new(), completion: None, completing: None, option_menu: None, images: Vec::new(), finding: None, found: Vec::new(), found_at: 0, found_query: String::new(), _follow: None }
+        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, scale: 1.0, sel: SharedSel::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, agent: None, forms: Rc::default(), diagrams: Rc::default(), plan: None, crew: None, inputs: None, agents: None, history_at: None, history_draft: String::new(), completion: None, completing: None, option_menu: None, images: Vec::new(), finding: None, found: Vec::new(), found_at: 0, found_query: String::new(), _follow: None }
     }
 
     /// Applies what loomd sent: compared from the first message it changed.
     fn update(&mut self, cx: &mut Context<Self>) {
-        for side in [&self.plan, &self.inputs, &self.agents].into_iter().flatten() {
+        for side in [&self.plan, &self.crew, &self.inputs, &self.agents].into_iter().flatten() {
             if side.update() != Changed::Nothing {
                 cx.notify();
             }
@@ -1325,6 +1408,7 @@ impl Render for Chat {
             }))
             .child(rows)
             .children(self.plan_card(&theme))
+            .children(self.crew_strip(&theme, cx))
             .children(self.input_bar(&theme, cx))
             .children(self.completion_list(&theme))
             .children(self.option_menu.as_ref().map(|(menu, at)| loom_ui::popover::at(*at, menu.clone())))

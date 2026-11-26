@@ -318,6 +318,11 @@ impl Files {
         .detach();
     }
 
+    /// The file shown in the viewer, if one is.
+    pub fn shown_path(&self) -> Option<PathBuf> {
+        self.shown.as_ref().map(|s| s.path.clone())
+    }
+
     /// Shows `path` (as `show`) at `line` (from 1).
     pub fn show_at(&mut self, path: &Path, line: usize, fg: [u8; 3], cx: &mut Context<Self>) {
         self.show(path, fg, cx);

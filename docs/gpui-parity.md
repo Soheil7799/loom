@@ -51,7 +51,7 @@ test app id, `test` a unit or end-to-end test.
 | F8 / Shift+F8 | The next / previous question or failure | done | 15 | control (`key:`) on the bench's 300-message chat |
 | Ctrl+Home / Ctrl+End | Top / latest | done | 15 | control (`key:`) on the bench's 300-message chat |
 | Ctrl+V | Paste an image | wip (pasted pictures go with the next message; not tried: no clipboard in headless tests) | 16 | code |
-| /clear | A fresh conversation here | todo | 16 | control (`key`) |
+| /clear | A fresh conversation here | done (typed, as loomd takes it; also in the palette) | 16 | control (`key`) |
 | Shift+Tab | Next permission mode | done | 16 | control (`key:`), loomd's mode read back |
 | @ | Mention a file | done | 16 | control (`type:`, `key:`) on a real project |
 | / | Claude Code's commands | done (the agent's commands once it has started) | 16 | code |
@@ -93,10 +93,10 @@ test app id, `test` a unit or end-to-end test.
 |---|---|---|---|---|
 | Ctrl+P | Find a file in the project | done | 21 | control (`key:`, `type:`) on a real project |
 | Ctrl+E | Files panel | done | 21 | control (`key:`), a real turn |
-| Ctrl+O | Open a file | todo | 21 | control (`key`) |
+| Ctrl+O | Open a file | done (into the files panel's viewer) | 21 | control (`key`) |
 | Ctrl+S | Save (in the editor) | todo | 30 | control (`key`) |
 | Ctrl+F (in the editor) | Find in the file | todo | 30 | control (`key`) |
-| Ctrl+Shift+O | Open the file in another editor (Settings → Advanced) | todo | 21 | control (`key`) |
+| Ctrl+Shift+O | Open the file in another editor (Settings → Advanced) | done (loomd's edit_file) | 21 | control (`key`) |
 
 ### Ctrl+B, then (herdr's letters)
 
@@ -110,13 +110,13 @@ test app id, `test` a unit or end-to-end test.
 | Z | Zoom | done | 18 | control (`key`) |
 | B | Sidebar | done | 18 | control (`key`) |
 | D | Send what runs to the background | done | 18 | control (`key`) |
-| F | Files | todo | 18 | control (`key`) |
+| F | Files | done | 18 | control (`key`) |
 | T | Scratch terminal | todo | 18 | control (`key`) |
-| R | Run a command | todo | 18 | control (`key`) |
-| G | Find a file | todo | 18 | control (`key`) |
-| S | Go to an agent | todo | 18 | control (`key`) |
-| I | Questions | todo | 18 | control (`key`) |
-| M | Notes view | todo | 18 | control (`key`) |
+| R | Run a command | done | 18 | control (`key`) |
+| G | Find a file | done | 18 | control (`key`) |
+| S | Go to an agent | done | 18 | control (`key`) |
+| I | Questions | done | 18 | control (`key`) |
+| M | Notes view | done | 18 | control (`key`) |
 
 ### App
 
@@ -154,7 +154,7 @@ All land in ticket 22 unless noted; checked by hand, and by `control` for what a
 | Overview of every agent, with scheduled prompts | done (cards sorted by what needs you, questions answerable on them, Schedule… on each, the scheduled prompts beside them) | 18 | control (`overview`) |
 | Chat: markdown, code blocks, tables, Persian and right-to-left | done | 11 | control (`fixture:` with the bench's Persian chat), by hand |
 | Streaming replies | done | 12 | control (`fakestream`): p50 16.67 ms, 0.48 % over 25 ms on the full fixture; a real turn |
-| Tool cards and subagents | wip (tool rows, groups, detail, diffs done; subagents and crew: later in 13's follow-ups) | 13 | control (`fixture:` with tool items, `key:`) |
+| Tool cards and subagents | wip (tool rows, groups, detail, diffs done; the running subagents above the composer, each to open or stop; not seen live: no subagent in the tests) | 13 | control (`fixture:` with tool items, `key:`) |
 | Pasted images | wip (attach and send written; not tried) | 16 | code |
 | Queue while Claude works; steer the running turn (Ctrl+Enter) | todo | 16 | control (`sendnow`) |
 | Questions and permission requests answered from the keyboard | done (a real permission question not seen yet: the test agent wasn't asked) | 14 | control (`fixture:`, `key:`) |
