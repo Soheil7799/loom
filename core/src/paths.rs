@@ -11,6 +11,11 @@ pub fn config_dir() -> PathBuf {
     xdg("XDG_CONFIG_HOME").unwrap_or_else(|| home().join(".config"))
 }
 
+/// $XDG_CACHE_HOME, else ~/.cache.
+pub fn cache_dir() -> PathBuf {
+    xdg("XDG_CACHE_HOME").unwrap_or_else(|| home().join(".cache"))
+}
+
 /// $XDG_DATA_HOME, else ~/.local/share.
 pub fn data_dir() -> PathBuf {
     xdg("XDG_DATA_HOME").unwrap_or_else(|| home().join(".local/share"))

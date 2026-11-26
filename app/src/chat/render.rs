@@ -426,6 +426,72 @@ pub enum Act {
 /// How a row reaches the chat.
 pub type Do = Rc<dyn Fn(Act, &mut Window, &mut App)>;
 
+/// A diagram as drawn: being drawn, its picture, or why it couldn't be.
+pub enum Diagram {
+    Drawing,
+    Ready(std::sync::Arc<gpui::Image>),
+    Failed(String),
+}
+
+/// The chat's diagrams, by `diagram_key`.
+pub type Diagrams = Rc<std::cell::RefCell<std::collections::HashMap<u64, Diagram>>>;
+
+/// A diagram's key: its language and code.
+pub fn diagram_key(lang: &str, code: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (lang.to_ascii_lowercase(), code).hash(&mut hasher);
+    hasher.finish()
+}
+
+/// The tallest a diagram is drawn (an SVG can say any size it likes).
+const TALLEST: f32 = 1600.0;
+
+/// A diagram row: its picture (or code, once toggled), and a button to switch.
+fn diagram_row(lang: &str, code: &str, lines: &[Vec<loom_proto::blocks::Run>], part: &Part, segs: &mut Segs, act: &Do, diagrams: &Diagrams, toggled: bool) -> AnyElement {
+    let key = diagram_key(lang, code);
+    let id = format!("diagram-{key:x}");
+    let (on_click, on_key, click_id, key_id) = (act.clone(), act.clone(), id.clone(), id.clone());
+    let switch = div()
+        .id(SharedString::from(id.clone()))
+        .role(A11yRole::Button)
+        .aria_label(if toggled { "Show the diagram" } else { "Show the code" })
+        .tab_index(0)
+        .px(px(8.0))
+        .rounded(px(6.0))
+        .text_size(px(FONT_PX * 0.85))
+        .text_color(quiet())
+        .cursor_pointer()
+        .hover(|s| s.text_color(fg(1.0)))
+        .focus_visible(|s| s.text_color(fg(1.0)))
+        .on_click(move |_, window, cx| on_click(Act::Toggle(click_id.clone()), window, cx))
+        .on_key_down(move |e, window, cx| {
+            if matches!(e.keystroke.key.as_str(), "enter" | "space") {
+                on_key(Act::Toggle(key_id.clone()), window, cx);
+                cx.stop_propagation();
+            }
+        })
+        .child(if toggled { "Diagram" } else { "Code" });
+    if toggled {
+        // The code box has its own header (language, Copy): only the switch above it.
+        return div().flex().flex_col().child(div().flex().justify_end().child(switch)).child(code_block(lang, lines, part, segs)).into_any_element();
+    }
+    let head = div().flex().justify_between().items_center().pb(px(4.0)).text_size(px(FONT_PX * 0.85)).text_color(quiet()).child(lang.to_owned()).child(switch);
+    segs.skip();
+    let body = match diagrams.borrow().get(&key) {
+        Some(Diagram::Ready(image)) => div()
+            .id(SharedString::from(format!("{id}-picture")))
+            .role(A11yRole::Image)
+            .aria_label(format!("A {lang} diagram"))
+            .max_h(px(TALLEST))
+            .child(gpui::img(image.clone()).max_w_full().max_h(px(TALLEST)).object_fit(gpui::ObjectFit::Contain))
+            .into_any_element(),
+        Some(Diagram::Failed(why)) => div().text_color(theme().err).child(format!("Couldn't draw it: {why}")).into_any_element(),
+        _ => div().text_color(quiet()).child("Drawing the diagram…").into_any_element(),
+    };
+    div().flex().flex_col().mb(px(14.0)).child(head).child(body).into_any_element()
+}
+
 /// The forms being filled in, by question entry.
 pub type Forms = Rc<std::cell::RefCell<std::collections::HashMap<String, loom_core::agent::form::FormModel>>>;
 
@@ -577,7 +643,17 @@ fn question_row(q: &Question, act: &Do, forms: &Forms) -> AnyElement {
     card.into_any_element()
 }
 
-pub fn row_body(m: &Message, part: &Part, first: bool, last: bool, segs: &mut Segs, act: &Do, forms: &Forms) -> AnyElement {
+/// What draws a row needs of the chat besides its message.
+pub struct Ctx<'a> {
+    pub act: &'a Do,
+    pub forms: &'a Forms,
+    pub diagrams: &'a Diagrams,
+    /// Groups, calls and diagrams the user flipped.
+    pub toggled: &'a std::collections::HashSet<String>,
+}
+
+pub fn row_body(m: &Message, part: &Part, first: bool, last: bool, segs: &mut Segs, ctx: &Ctx) -> AnyElement {
+    let (act, forms) = (ctx.act, ctx.forms);
     match m.role {
         Role::Tool => tool_row(m, part, segs, act),
         Role::Question => match &m.question {
@@ -604,6 +680,12 @@ pub fn row_body(m: &Message, part: &Part, first: bool, last: bool, segs: &mut Se
                             .collect::<Vec<_>>(),
                     )
                     .into_any_element(),
+                Some(Block::Code { lang, code, lines }) if loom_core::diagram::is_diagram(lang) => {
+                    let key = format!("diagram-{:x}", diagram_key(lang, code));
+                    // Not while the reply is still being written: a half diagram is nothing.
+                    let show_code = m.streaming || ctx.toggled.contains(&key);
+                    diagram_row(lang, code, lines, part, segs, act, ctx.diagrams, show_code)
+                }
                 Some(Block::Code { lang, lines, .. }) => {
                     code_block(lang, &lines[part.range.clone()], part, segs)
                 }

@@ -47,11 +47,13 @@ pub struct Message {
     /// What a click on the group's line (or a call's) flips: its id.
     pub id: String,
     pub question: Option<Question>,
+    /// Still being written (a streaming reply): its diagrams wait until it is whole.
+    pub streaming: bool,
 }
 
 impl Message {
     pub fn new(role: Role, blocks: Vec<Block>) -> Message {
-        Message { role, blocks, tools: Vec::new(), folded: false, id: String::new(), question: None }
+        Message { role, blocks, tools: Vec::new(), folded: false, id: String::new(), question: None, streaming: false }
     }
 }
 
@@ -87,6 +89,8 @@ pub struct Source {
     pub id: String,
     pub kind: String,
     pub text: String,
+    /// Still being written.
+    pub streaming: bool,
 }
 
 /// Whether the chat draws `item` (not thinking or turn marks).
@@ -108,7 +112,7 @@ impl Source {
     /// A drawn item's source (see `drawn`).
     pub fn of(item: &Value) -> Source {
         let (id, kind, text) = parts(item);
-        Source { id: id.to_owned(), kind: kind.to_owned(), text: text.to_owned() }
+        Source { id: id.to_owned(), kind: kind.to_owned(), text: text.to_owned(), streaming: item["status"] == "streaming" }
     }
 
     /// Its message: the user's text keeps its lines, the agent's is markdown, a group its tool
@@ -121,7 +125,7 @@ impl Source {
         if self.kind == "question" {
             return question(&self.id, &self.text);
         }
-        message(&self.kind, &self.text, fg)
+        Message { streaming: self.streaming, ..message(&self.kind, &self.text, fg) }
     }
 }
 
@@ -138,7 +142,7 @@ pub fn sources_from(items: &[Value], start: usize) -> Vec<(Range<usize>, Source)
         // Its own id (its first call's, marked): opening the group must not open that call.
         let id = format!("group-{}", group[0]["id"].as_str().unwrap_or_default());
         let text = serde_json::to_string(&*group).unwrap_or_default();
-        out.push((from..to, Source { id, kind: "tools".into(), text }));
+        out.push((from..to, Source { id, kind: "tools".into(), text, streaming: false }));
         group.clear();
     };
     for (ix, item) in items.iter().enumerate().skip(start) {
@@ -168,7 +172,7 @@ fn question_source(item: &Value) -> Source {
         "title": item["title"], "text": item["text"], "detail": item["detail"], "options": item["options"],
         "form": item["form"], "status": item["status"], "answer": item["answer"],
     });
-    Source { id: item["id"].as_str().unwrap_or_default().to_owned(), kind: "question".into(), text: keep.to_string() }
+    Source { id: item["id"].as_str().unwrap_or_default().to_owned(), kind: "question".into(), text: keep.to_string(), streaming: false }
 }
 
 /// A question's message from its source text.
@@ -193,7 +197,7 @@ fn question(entry: &str, text: &str) -> Message {
         waiting: q["status"] == "awaiting_user",
         answer: q["answer"].as_str().unwrap_or_default().to_owned(),
     };
-    Message { role: Role::Question, blocks: Vec::new(), tools: Vec::new(), folded: false, id: entry.to_owned(), question: Some(question) }
+    Message { role: Role::Question, blocks: Vec::new(), tools: Vec::new(), folded: false, id: entry.to_owned(), question: Some(question), streaming: false }
 }
 
 /// A question's one line: what it asks, and its answer once given.
@@ -241,7 +245,7 @@ fn group(id: &str, text: &str, toggled: &HashSet<String>) -> Message {
         .collect();
     let edits = tools.iter().any(|t| t.detail.iter().any(|d| matches!(d, Detail::Diff { .. })));
     let quiet = tools.len() >= 3 && !edits && tools.iter().all(|t| t.status == "done");
-    Message { role: Role::Tool, blocks: Vec::new(), folded: quiet != toggled.contains(id), id: id.to_owned(), tools, question: None }
+    Message { role: Role::Tool, blocks: Vec::new(), folded: quiet != toggled.contains(id), id: id.to_owned(), tools, question: None, streaming: false }
 }
 
 /// A tool message's line for row `row`: the group folded, one of its calls, or a plain line.

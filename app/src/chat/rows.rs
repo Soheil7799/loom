@@ -71,6 +71,14 @@ pub fn parts(m: &Message) -> Vec<Part> {
     let mut seg = 0;
     for (block, b) in m.blocks.iter().enumerate() {
         let len = block_len(b);
+        // A diagram is one picture: one row, never cut.
+        if let Block::Code { lang, .. } = b
+            && loom_core::diagram::is_diagram(lang)
+        {
+            out.push(Part { block, chunk: 0, chunks: 1, range: 0..len, seg0: seg });
+            seg += 1;
+            continue;
+        }
         let chunks = len.div_ceil(CHUNK).max(1);
         for chunk in 0..chunks {
             let range = chunk * CHUNK..((chunk + 1) * CHUNK).min(len);

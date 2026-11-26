@@ -17,6 +17,7 @@ pub mod code_search;
 pub mod compacted;
 pub mod files;
 pub mod control;
+pub mod diagram;
 pub mod embed;
 pub mod history;
 pub mod hub;

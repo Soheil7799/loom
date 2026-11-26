@@ -167,7 +167,7 @@ All land in ticket 22 unless noted; checked by hand, and by `control` for what a
 | Board and history | todo | 23 | control (`board`, `pick`) |
 | Notes view: vault, history, Notes chat, Scribe's questions | todo | 24 | control (`noteshistory`, `teach`) |
 | Browser view for agents | todo | 25 | by hand |
-| Diagrams (SVG, Mermaid) | todo | 26 | control (`fakereply`) |
+| Diagrams (SVG, Mermaid) | done | 26 | control (`fixture:` with an SVG and a Mermaid block, `key:` for the toggle) |
 | Themes: Nocturne, Klein, Kingfisher, Emerald, Peony; dark or light | todo | 09 | by hand |
 | The GTK theme's colours (Appearance → System), read from the GTK theme's CSS as the GTK window does | todo | 22 | by hand |
 | Screen reader: every control labelled | todo | 27 | AT-SPI tree check |

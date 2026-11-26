@@ -110,6 +110,8 @@ pub struct Chat {
     agent: Option<u32>,
     /// Forms being filled in, by question entry.
     forms: render::Forms,
+    /// The diagrams drawn (or being drawn), by their code.
+    diagrams: render::Diagrams,
     /// The agent's plan (its to-do list), as it last said it.
     plan: Option<Feed>,
     /// What waits in the agents' inputs (queued messages, a suggestion), and the agents (this
@@ -203,7 +205,7 @@ impl Chat {
         // reply streams in, until the user scrolls up (and again once they scroll back down).
         let list = ListState::new(0, ListAlignment::Bottom, px(1000.));
         list.set_follow_mode(FollowMode::Tail);
-        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, sel: SharedSel::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, agent: None, forms: Rc::default(), plan: None, inputs: None, agents: None, history_at: None, history_draft: String::new(), finding: None, found: Vec::new(), found_at: 0, _follow: None }
+        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, sel: SharedSel::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, agent: None, forms: Rc::default(), diagrams: Rc::default(), plan: None, inputs: None, agents: None, history_at: None, history_draft: String::new(), finding: None, found: Vec::new(), found_at: 0, _follow: None }
     }
 
     /// Applies what loomd sent: compared from the first message it changed.
@@ -302,7 +304,19 @@ impl Chat {
                 }
             }
         }
+        let fresh: Vec<(String, String)> = messages[same..]
+            .iter()
+            .filter(|m| !m.streaming)
+            .flat_map(|m| m.blocks.iter())
+            .filter_map(|b| match b {
+                loom_proto::blocks::Block::Code { lang, code, .. } if loom_core::diagram::is_diagram(lang) => Some((lang.clone(), code.clone())),
+                _ => None,
+            })
+            .collect();
         drop((messages, index));
+        for (lang, code) in fresh {
+            self.draw_diagram(lang, code, cx);
+        }
         self.sources.truncate(same);
         self.sources.extend(sources);
         self.item_ix.truncate(same);
@@ -321,6 +335,11 @@ impl Chat {
         if !self.toggled.remove(id) {
             self.toggled.insert(id.to_owned());
         }
+        if id.starts_with("diagram-") {
+            // A diagram shown as its code, or back: its row changes height.
+            self.list.remeasure();
+            return cx.notify();
+        }
         let found = self.messages.borrow().iter().position(|m| m.id == id || m.tools.iter().any(|t| t.id == id));
         let Some(at) = found else { return };
         let fg = Theme::of(cx).fg.to_rgb();
@@ -332,6 +351,34 @@ impl Chat {
         *index = RowIndex::new(&messages);
         self.list.splice(from..old_rows, index.len() - from);
         cx.notify();
+    }
+
+    /// Draws a diagram off the UI thread (Mermaid runs a headless browser), once.
+    fn draw_diagram(&mut self, lang: String, code: String, cx: &mut Context<Self>) {
+        let key = render::diagram_key(&lang, &code);
+        if self.diagrams.borrow().contains_key(&key) {
+            return;
+        }
+        self.diagrams.borrow_mut().insert(key, render::Diagram::Drawing);
+        let dark = Theme::of(cx).window.l < 0.5;
+        let work = cx.background_executor().spawn(async move {
+            let svg = if lang.eq_ignore_ascii_case("mermaid") { loom_core::diagram::mermaid(&code, dark) } else { Ok(code) };
+            svg.map(|svg| std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Svg, svg.into_bytes())))
+        });
+        cx.spawn(async move |this, cx| {
+            let drawn = work.await;
+            this.update(cx, |chat, cx| {
+                chat.diagrams.borrow_mut().insert(key, match drawn {
+                    Ok(image) => render::Diagram::Ready(image),
+                    Err(why) => render::Diagram::Failed(why),
+                });
+                // Its row changes height.
+                chat.list.remeasure();
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// What a row asked for.
@@ -848,6 +895,8 @@ impl Render for Chat {
             chat.update(cx, |chat, cx| chat.act(act, cx)).ok();
         });
         let forms = self.forms.clone();
+        let diagrams = self.diagrams.clone();
+        let toggled = self.toggled.clone();
         let rows = list(self.list.clone(), move |ix, _window, _cx| {
             let index = index.borrow();
             let (msg, part) = &index.rows[ix];
@@ -873,7 +922,7 @@ impl Render for Chat {
                 } else {
                     0.0
                 }))
-                .child(div().w_full().max_w(px(COLUMN_MAX)).child(render::row_body(&messages[*msg], part, ix == mine.start, message_end, &mut segs, &act, &forms)))
+                .child(div().w_full().max_w(px(COLUMN_MAX)).child(render::row_body(&messages[*msg], part, ix == mine.start, message_end, &mut segs, &render::Ctx { act: &act, forms: &forms, diagrams: &diagrams, toggled: &toggled })))
                 .into_any_element()
         })
         .flex_1();
