@@ -22,9 +22,9 @@ actions!(jobs, [RunCommand, PeekNewest, ClearFinished, CancelCommand]);
 /// The tray's keys, as the GTK window's.
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
-        KeyBinding::new("ctrl-j", RunCommand, None),
-        KeyBinding::new("ctrl-shift-j", PeekNewest, None),
-        KeyBinding::new("ctrl-shift-x", ClearFinished, None),
+        KeyBinding::new("ctrl-j", RunCommand, Some("Agents")),
+        KeyBinding::new("ctrl-shift-j", PeekNewest, Some("Agents")),
+        KeyBinding::new("ctrl-shift-x", ClearFinished, Some("Agents")),
         KeyBinding::new("escape", CancelCommand, Some("Command")),
     ]);
 }

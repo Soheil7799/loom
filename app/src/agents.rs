@@ -56,44 +56,48 @@ actions!(
         ShowOverview,
         ToggleSplit,
         SwapSides,
-        FindFile
+        FindFile,
+        ToggleNotes
     ]
 );
 
 /// The sidebar's keys, as the GTK window's (its cheatsheet's Agents section).
 pub fn bind_keys(cx: &mut App) {
+    // In the shell's context, not none: a binding with none matches at the focused element
+    // itself and would beat a view's own (the Notes view's Ctrl+N, a chat's keys).
     cx.bind_keys([
-        KeyBinding::new("ctrl-w", CloseAgent, None),
-        KeyBinding::new("ctrl-shift-t", ReopenClosed, None),
-        KeyBinding::new("f2", Rename, None),
+        KeyBinding::new("ctrl-w", CloseAgent, Some("Agents")),
+        KeyBinding::new("ctrl-shift-t", ReopenClosed, Some("Agents")),
+        KeyBinding::new("f2", Rename, Some("Agents")),
         KeyBinding::new("escape", CancelRename, Some("Rename")),
-        KeyBinding::new("alt-shift-up", MoveUp, None),
-        KeyBinding::new("alt-shift-down", MoveDown, None),
-        KeyBinding::new("ctrl-tab", NextAgent, None),
-        KeyBinding::new("alt-down", NextAgent, None),
-        KeyBinding::new("ctrl-shift-tab", PreviousAgent, None),
-        KeyBinding::new("alt-up", PreviousAgent, None),
-        KeyBinding::new("ctrl-1", Agent1, None),
-        KeyBinding::new("ctrl-2", Agent2, None),
-        KeyBinding::new("ctrl-3", Agent3, None),
-        KeyBinding::new("ctrl-4", Agent4, None),
-        KeyBinding::new("ctrl-5", Agent5, None),
-        KeyBinding::new("ctrl-6", Agent6, None),
-        KeyBinding::new("ctrl-7", Agent7, None),
-        KeyBinding::new("ctrl-8", Agent8, None),
-        KeyBinding::new("ctrl-9", Agent9, None),
-        KeyBinding::new("ctrl-/", ShowCheatsheet, None),
-        KeyBinding::new("ctrl-k", GoToAgent, None),
-        KeyBinding::new("ctrl-e", ToggleFiles, None),
-        KeyBinding::new("ctrl-n", NewAgent, None),
-        KeyBinding::new("ctrl-shift-n", OpenFolder, None),
-        KeyBinding::new("ctrl-,", OpenSettings, None),
-        KeyBinding::new("ctrl-i", Inbox, None),
-        KeyBinding::new("ctrl-shift-p", Palette, None),
-        KeyBinding::new("ctrl-\\", ToggleSplit, None),
-        KeyBinding::new("ctrl-p", FindFile, None),
-        KeyBinding::new("alt-left", SwapSides, None),
-        KeyBinding::new("alt-right", SwapSides, None),
+        KeyBinding::new("alt-shift-up", MoveUp, Some("Agents")),
+        KeyBinding::new("alt-shift-down", MoveDown, Some("Agents")),
+        KeyBinding::new("ctrl-tab", NextAgent, Some("Agents")),
+        KeyBinding::new("alt-down", NextAgent, Some("Agents")),
+        KeyBinding::new("ctrl-shift-tab", PreviousAgent, Some("Agents")),
+        KeyBinding::new("alt-up", PreviousAgent, Some("Agents")),
+        KeyBinding::new("ctrl-1", Agent1, Some("Agents")),
+        KeyBinding::new("ctrl-2", Agent2, Some("Agents")),
+        KeyBinding::new("ctrl-3", Agent3, Some("Agents")),
+        KeyBinding::new("ctrl-4", Agent4, Some("Agents")),
+        KeyBinding::new("ctrl-5", Agent5, Some("Agents")),
+        KeyBinding::new("ctrl-6", Agent6, Some("Agents")),
+        KeyBinding::new("ctrl-7", Agent7, Some("Agents")),
+        KeyBinding::new("ctrl-8", Agent8, Some("Agents")),
+        KeyBinding::new("ctrl-9", Agent9, Some("Agents")),
+        KeyBinding::new("ctrl-/", ShowCheatsheet, Some("Agents")),
+        KeyBinding::new("ctrl-k", GoToAgent, Some("Agents")),
+        KeyBinding::new("ctrl-e", ToggleFiles, Some("Agents")),
+        KeyBinding::new("ctrl-n", NewAgent, Some("Agents")),
+        KeyBinding::new("ctrl-shift-n", OpenFolder, Some("Agents")),
+        KeyBinding::new("ctrl-,", OpenSettings, Some("Agents")),
+        KeyBinding::new("ctrl-i", Inbox, Some("Agents")),
+        KeyBinding::new("ctrl-shift-p", Palette, Some("Agents")),
+        KeyBinding::new("ctrl-\\", ToggleSplit, Some("Agents")),
+        KeyBinding::new("ctrl-p", FindFile, Some("Agents")),
+        KeyBinding::new("ctrl-shift-m", ToggleNotes, Some("Agents")),
+        KeyBinding::new("alt-left", SwapSides, Some("Agents")),
+        KeyBinding::new("alt-right", SwapSides, Some("Agents")),
     ]);
 }
 
@@ -116,6 +120,7 @@ const PALETTE: &[(&str, Make)] = &[
     ("Move the agent down (Alt+Shift+↓)", || Box::new(MoveDown)),
     ("Files panel (Ctrl+E)", || Box::new(ToggleFiles)),
     ("Find a file in the project (Ctrl+P)", || Box::new(FindFile)),
+    ("The Notes view, and back (Ctrl+Shift+M)", || Box::new(ToggleNotes)),
     ("Run a command in the tray (Ctrl+J)", || Box::new(jobs::RunCommand)),
     ("Peek at the newest job (Ctrl+Shift+J)", || Box::new(jobs::PeekNewest)),
     ("Clear finished jobs (Ctrl+Shift+X)", || Box::new(jobs::ClearFinished)),
@@ -161,6 +166,8 @@ pub struct Agents {
     /// The focused agent's count of changed files, as last seen (its changes are asked for
     /// again when it moves).
     edited: usize,
+    /// The page shown is the Notes view.
+    notes_shown: bool,
     /// Folders launches asked to open before loomd's agents were known (handled once they are).
     pending_folders: Vec<PathBuf>,
     /// The asks already handled.
@@ -223,6 +230,7 @@ impl Agents {
         edited: 0,
         asks_done: std::collections::HashSet::new(),
         pending_folders: Vec::new(),
+        notes_shown: false,
         page: None,
         overlay: None,
         toast: None,
@@ -317,6 +325,7 @@ impl Agents {
         self.focused = Some(agent);
         self.renaming = None;
         self.page = None;
+        self.notes_shown = false;
         if self.beside == Some(agent) {
             self.beside = self.previous;
         }
@@ -882,6 +891,18 @@ impl Render for Agents {
             .on_action(cx.listener(|a, _: &ShowOverview, w, cx| a.open_overview(w, cx)))
             .on_action(cx.listener(|a, _: &ToggleSplit, w, cx| a.toggle_split(w, cx)))
             .on_action(cx.listener(|a, _: &FindFile, w, cx| a.find_file(w, cx)))
+            .on_action(cx.listener(|a, _: &ToggleNotes, w, cx| {
+                // The Notes view in place of the chat, or back to the agents.
+                if a.notes_shown {
+                    a.page = None;
+                    a.notes_shown = false;
+                } else {
+                    let notes = cx.new(|cx| crate::notes::Notes::new(w, cx));
+                    a.page = Some(notes.into());
+                    a.notes_shown = true;
+                }
+                cx.notify();
+            }))
             .on_action(cx.listener(|a, _: &SwapSides, w, cx| a.swap_sides(w, cx)))
             .on_action(cx.listener(|a, _: &OpenSettings, w, cx| {
                 let settings = cx.new(|cx| crate::settings::Settings::new(w, cx));

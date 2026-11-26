@@ -229,6 +229,13 @@ impl Chat {
         chat
     }
 
+    /// A fixed view of one text, drawn as a reply (a note read in the Notes view).
+    pub fn show_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        let items = vec![serde_json::json!({ "id": "note", "kind": "agent", "text": text })];
+        self.apply(&items, 0, cx);
+        self.fixed = items;
+    }
+
     /// Debug: the fixed conversation's last reply is now `text` (a new one at first), as a
     /// streamed append from loomd would make it.
     pub fn stream_fake(&mut self, text: &str, cx: &mut Context<Self>) {

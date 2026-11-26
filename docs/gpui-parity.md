@@ -31,9 +31,9 @@ test app id, `test` a unit or end-to-end test.
 
 | Keys | What | Status | Ticket | Check |
 |---|---|---|---|---|
-| Ctrl+Shift+M | The Notes view, and back to the agents | todo | 24 | control (`key`) |
-| Ctrl+N | New chat (in the Notes view) | todo | 24 | control (`key`) |
-| Alt+↑ / Alt+↓ | Previous or next chat (in the Notes view) | todo | 24 | control (`key`) |
+| Ctrl+Shift+M | The Notes view, and back to the agents | done | 24 | control (`key:`): the view, its chats and vault |
+| Ctrl+N | New chat (in the Notes view) | done | 24 | code (the Notes view's own key) |
+| Alt+↑ / Alt+↓ | Previous or next chat (in the Notes view) | done | 24 | code |
 | Ctrl+E | Topics and history panel (in the Notes view) | todo | 24 | control (`key`) |
 
 ### Chat
@@ -165,7 +165,7 @@ All land in ticket 22 unless noted; checked by hand, and by `control` for what a
 | Scratch terminal | todo | 29 | by hand |
 | Schedules | todo | 18 | control (`schedule`) |
 | Board and history | done (resume from the page not tried: no past conversation in the test) | 23 | control (`board:`, `key:`): a card moved, the file changed |
-| Notes view: vault, history, Notes chat, Scribe's questions | todo | 24 | control (`noteshistory`, `teach`) |
+| Notes view: vault, history, Notes chat, Scribe's questions | wip (chats, vault top level, a note read, the Notes chat; Scribe, topics panel, history not yet) | 24 | control (`key:`) |
 | Browser view for agents | todo | 25 | by hand |
 | Diagrams (SVG, Mermaid) | done | 26 | control (`fixture:` with an SVG and a Mermaid block, `key:` for the toggle) |
 | Themes: Nocturne, Klein, Kingfisher, Emerald, Peony; dark or light | todo | 09 | by hand |

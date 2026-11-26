@@ -95,6 +95,9 @@ fn run(line: &str, any: AnyWindowHandle, cx: &mut AsyncApp) -> Result<(), String
 fn run_agents(command: &str, argument: &str, window: WindowHandle<Agents>, cx: &mut AsyncApp) -> Result<(), String> {
     match command {
         "board" => window.update(cx, |agents, window, cx| agents.open_board(PathBuf::from(argument), window, cx)).map_err(|e| e.to_string()),
+        "notes" => window
+            .update(cx, |_, window, cx| window.dispatch_action(Box::new(crate::agents::ToggleNotes), cx))
+            .map_err(|e| e.to_string()),
         "overview" => window.update(cx, |agents, window, cx| agents.open_overview(window, cx)).map_err(|e| e.to_string()),
         "about" => window.update(cx, |agents, window, cx| agents.about(window, cx)).map_err(|e| e.to_string()),
         "toast" => window.update(cx, |agents, _, cx| agents.show_toast(argument.to_owned(), cx)).map_err(|e| e.to_string()),
