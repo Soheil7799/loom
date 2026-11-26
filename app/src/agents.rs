@@ -429,14 +429,8 @@ impl Agents {
 
     /// Focuses `agent`, showing its conversation (made the first time, kept after).
     fn focus(&mut self, agent: u32, window: &mut Window, cx: &mut Context<Self>) {
-        let chat = match self.chats.get(&agent) {
-            Some(chat) => chat.clone(),
-            None => {
-                let chat = cx.new(|cx| Chat::follow(agent, window, cx));
-                self.chats.insert(agent, chat.clone());
-                chat
-            }
-        };
+        // (made through chat_of: its events — files to open, subagents — reach the shell)
+        let chat = self.chat_of(agent, window, cx);
         chat.update(cx, |chat, cx| chat.focus(window, cx));
         self.shown = Some(chat);
         if self.focused != Some(agent) {
@@ -820,6 +814,14 @@ impl Agents {
             return chat.clone();
         }
         let chat = cx.new(|cx| Chat::follow(agent, window, cx));
+        // A changed file picked above the composer: its diff in the files panel.
+        cx.subscribe(&chat, |a, _, crate::chat::OpenChange(path): &crate::chat::OpenChange, cx| {
+            let path = path.clone();
+            a.files.update(cx, |f, cx| f.show_change(path, cx));
+            a.files_open = true;
+            cx.notify();
+        })
+        .detach();
         // A file a call worked on: shown in the files panel.
         cx.subscribe(&chat, |a, _, crate::chat::OpenFile(path): &crate::chat::OpenFile, cx| {
             let fg = Theme::of(cx).fg.to_rgb();

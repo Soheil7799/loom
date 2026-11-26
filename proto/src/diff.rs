@@ -29,7 +29,11 @@ pub const CONTEXT: usize = 3;
 
 /// The hunks turning `old` into `new`, `context` kept lines around each change.
 pub fn hunks(old: &str, new: &str, context: usize) -> Vec<Hunk> {
-    let diff = similar::TextDiff::from_lines(old, new);
+    // A last line without its newline is the same line as with it (an edit's old text often
+    // ends without one).
+    let ended = |t: &str| if t.is_empty() || t.ends_with('\n') { t.to_owned() } else { format!("{t}\n") };
+    let (old, new) = (ended(old), ended(new));
+    let diff = similar::TextDiff::from_lines(&old, &new);
     diff.grouped_ops(context)
         .into_iter()
         .map(|group| {
@@ -117,6 +121,13 @@ mod tests {
         assert_eq!(signs, [(' ', Some(3), Some(3), "c"), ('-', Some(4), None, "d"), ('+', None, Some(4), "D"), (' ', Some(5), Some(5), "e")]);
         assert_eq!(h[0].head, "@@ -3,3 +3,3 @@");
         assert_eq!(counts(&h), (1, 1));
+    }
+
+    #[test]
+    fn a_last_line_without_its_newline_is_not_a_change() {
+        let h = hunks("# readme", "# readme\nSecond line.", 3);
+        let signs: Vec<(char, &str)> = h[0].lines.iter().map(|l| (l.sign, l.text.as_str())).collect();
+        assert_eq!(signs, [(' ', "# readme"), ('+', "Second line.")]);
     }
 
     #[test]

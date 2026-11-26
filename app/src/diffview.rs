@@ -43,6 +43,7 @@ pub fn row(hunk: &Hunk, line: Option<usize>, theme: &Theme, size: f32) -> AnyEle
         _ => theme.quiet,
     };
     div()
+        .w_full()
         .flex()
         .font_family(MONO)
         .text_size(px(size))

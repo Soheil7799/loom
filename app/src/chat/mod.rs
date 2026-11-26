@@ -97,6 +97,11 @@ pub struct OpenSubagent(pub u32, pub String, pub String);
 
 impl gpui::EventEmitter<OpenSubagent> for Chat {}
 
+/// A changed file's diff asked for (from the list above the composer): its path.
+pub struct OpenChange(pub String);
+
+impl gpui::EventEmitter<OpenChange> for Chat {}
+
 /// A file asked to be shown (a call worked on it): its path.
 pub struct OpenFile(pub String);
 
@@ -136,6 +141,10 @@ pub struct Chat {
     crew: Option<Feed>,
     /// Its context used, cost and the account's limits (`usage`).
     usage: Option<Feed>,
+    /// The files the agent changed (path, lines added, removed), and its count of them when
+    /// last asked (asked again when it moves).
+    edited: Vec<(String, String, usize, usize)>,
+    edited_seen: Option<u64>,
     /// What waits in the agents' inputs (queued messages, a suggestion), and the agents (this
     /// one's mode, whether a turn is under way).
     inputs: Option<Feed>,
@@ -349,7 +358,7 @@ impl Chat {
         // reply streams in, until the user scrolls up (and again once they scroll back down).
         let list = ListState::new(0, ListAlignment::Bottom, px(1000.));
         list.set_follow_mode(FollowMode::Tail);
-        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, scale: 1.0, sel: SharedSel::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, agent: None, forms: Rc::default(), diagrams: Rc::default(), plan: None, crew: None, usage: None, inputs: None, agents: None, history_at: None, history_draft: String::new(), completion: None, completing: None, option_menu: None, images: Vec::new(), finding: None, found: Vec::new(), found_at: 0, found_query: String::new(), _follow: None }
+        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, scale: 1.0, sel: SharedSel::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, agent: None, forms: Rc::default(), diagrams: Rc::default(), plan: None, crew: None, usage: None, edited: Vec::new(), edited_seen: None, inputs: None, agents: None, history_at: None, history_draft: String::new(), completion: None, completing: None, option_menu: None, images: Vec::new(), finding: None, found: Vec::new(), found_at: 0, found_query: String::new(), _follow: None }
     }
 
     /// Applies what loomd sent: compared from the first message it changed.
@@ -358,6 +367,12 @@ impl Chat {
             if side.update() != Changed::Nothing {
                 cx.notify();
             }
+        }
+        // The agent's count of changed files moved: which ones, asked again.
+        let count = self.mine(&self.agents).and_then(|m| m["edited"].as_u64());
+        if count.is_some() && count != self.edited_seen {
+            self.edited_seen = count;
+            self.refresh_edited(cx);
         }
         let Some(feed) = self.feed.take() else { return };
         let from = match feed.update() {
@@ -786,6 +801,7 @@ impl Chat {
                     .flex_col()
                     .gap(px(4.))
                     .text_size(px(12.))
+                    .children(self.edited_strip(theme, cx))
                     .children(queued.into_iter().enumerate().map(|(i, text)| {
                         div()
                             .id(("queued", i))
@@ -814,6 +830,7 @@ impl Chat {
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .gap(px(8.))
                             .items_center()
                             .text_color(theme.quiet)
@@ -839,6 +856,89 @@ impl Chat {
                             .children(suggestion.map(|s| div().truncate().child(format!("Tab: {s}")))),
                     ),
             ),
+        )
+    }
+
+    /// The files the agent changed, with their lines added and removed (loomd's `changes`).
+    fn refresh_edited(&mut self, cx: &mut Context<Self>) {
+        let Some(agent) = self.agent else { return };
+        let (done, answer) = async_channel::bounded::<Vec<Value>>(1);
+        conn::command_then("loom window", "changes", json!({ "agent": agent.to_string() }), move |result| {
+            let _ = done.try_send(result.and_then(|r| r["files"].as_array().cloned()).unwrap_or_default());
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(files) = answer.recv().await {
+                let edited = files
+                    .iter()
+                    .map(|f| {
+                        let (added, removed) = loom_proto::diff::counts(&loom_proto::diff::parse_unified(f["diff"].as_str().unwrap_or_default()));
+                        (f["path"].as_str().unwrap_or_default().to_owned(), f["repo"].as_str().unwrap_or_default().to_owned(), added, removed)
+                    })
+                    .collect();
+                this.update(cx, |c, cx| {
+                    c.edited = edited;
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Above the composer: the files the agent changed, each with its lines added and
+    /// removed; a click opens its diff in the files panel (where Revert asks first).
+    fn edited_strip(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        if self.edited.is_empty() {
+            return None;
+        }
+        let (added, removed) = self.edited.iter().fold((0, 0), |(a, r), (_, _, x, y)| (a + x, r + y));
+        let files = if self.edited.len() == 1 { "1 file".to_owned() } else { format!("{} files", self.edited.len()) };
+        let this = cx.entity().downgrade();
+        const SHOWN: usize = 8;
+        Some(
+            div()
+                .id("edited")
+                .role(A11yRole::List)
+                .aria_label(format!("{files} changed, {added} lines added, {removed} removed"))
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .p(px(8.))
+                .rounded(px(8.))
+                .bg(theme.pane)
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(8.))
+                        .text_color(theme.quiet)
+                        .child(format!("Changed · {files}"))
+                        .child(div().text_color(theme.ok).child(format!("+{added}")))
+                        .child(div().text_color(theme.err).child(format!("−{removed}"))),
+                )
+                .children(self.edited.iter().take(SHOWN).enumerate().map(|(i, (full, repo, a, r))| {
+                    let (this, open) = (this.clone(), full.clone());
+                    // Shown from its repository's folder; opened by its full path.
+                    let path = std::path::Path::new(full).strip_prefix(repo).ok().filter(|_| !repo.is_empty()).map_or(full.clone(), |p| p.display().to_string());
+                    div()
+                        .id(("edited-file", i))
+                        .role(A11yRole::ListItem)
+                        .aria_label(format!("{path}, {a} added, {r} removed: open its diff"))
+                        .tab_index(0)
+                        .flex()
+                        .gap(px(8.))
+                        .px(px(4.))
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .hover(|d| d.bg(theme.bubble))
+                        .focus_visible(|d| d.bg(theme.bubble))
+                        .on_click(move |_, _, cx| {
+                            this.update(cx, |_, cx| cx.emit(OpenChange(open.clone()))).ok();
+                        })
+                        .child(div().flex_1().min_w_0().truncate().font_family(loom_ui::fonts::MONO).child(path.clone()))
+                        .child(div().text_color(theme.ok).child(format!("+{a}")))
+                        .child(div().text_color(theme.err).child(format!("−{r}")))
+                }))
+                .when(self.edited.len() > SHOWN, |d| d.child(div().text_color(theme.quiet).child(format!("and {} more: the files panel (Ctrl+E) has them all", self.edited.len() - SHOWN)))),
         )
     }
 
