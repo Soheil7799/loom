@@ -56,13 +56,15 @@ pub struct Files {
     diff_of: Option<String>,
     shown: Option<Shown>,
     scroll: UniformListScrollHandle,
+    /// The line the file being read is shown at (from 1), once read.
+    go_to: Option<usize>,
     /// Revert's question, while it is asked.
     confirming: Option<gpui::Entity<loom_ui::dialog::Dialog>>,
 }
 
 impl Files {
     pub fn new() -> Files {
-        Files { agent: None, project: None, open: std::collections::HashMap::new(), tree_open: true, changes: Vec::new(), diff_of: None, shown: None, scroll: UniformListScrollHandle::new(), confirming: None }
+        Files { agent: None, project: None, open: std::collections::HashMap::new(), tree_open: true, changes: Vec::new(), diff_of: None, shown: None, scroll: UniformListScrollHandle::new(), go_to: None, confirming: None }
     }
 
     /// The panel follows `agent` from now on (its changes asked for again).
@@ -154,6 +156,7 @@ impl Files {
     /// Shows `path` read-only, coloured by its extension: read and coloured off the UI
     /// thread, at most MAX_BYTES and MAX_LINES of it.
     pub fn show(&mut self, path: &Path, fg: [u8; 3], cx: &mut Context<Self>) {
+        self.go_to = None;
         let path = path.to_owned();
         let work = cx.background_executor().spawn({
             let path = path.clone();
@@ -187,6 +190,9 @@ impl Files {
                     Ok((lines, cut, picture)) => {
                         f.shown = Some(Shown { path, lines, cut, picture });
                         f.scroll = UniformListScrollHandle::new();
+                        if let Some(line) = f.go_to.take() {
+                            f.scroll.scroll_to_item(line.saturating_sub(1), gpui::ScrollStrategy::Center);
+                        }
                     }
                     Err(err) => conn::tell(&format!("{}: {err}", path.display())),
                 }
@@ -195,6 +201,12 @@ impl Files {
             .ok();
         })
         .detach();
+    }
+
+    /// Shows `path` (as `show`) at `line` (from 1).
+    pub fn show_at(&mut self, path: &Path, line: usize, fg: [u8; 3], cx: &mut Context<Self>) {
+        self.show(path, fg, cx);
+        self.go_to = Some(line);
     }
 
     /// Revert can't be undone: asked first.

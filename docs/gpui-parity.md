@@ -241,7 +241,7 @@ GTK-only ones (widget snapshots, GTK sizes) get a GPUI equivalent or are dropped
 | `answer` | todo | 08 |
 | `sendto` | todo | 08 |
 | `pickerfirst` | todo | 08 |
-| `findcode` | todo | 08 |
+| `findcode` | done | 08 |
 | `awayfor` | done | 08 |
 | `row` | todo | 08 |
 | `agent` | done | 08 |

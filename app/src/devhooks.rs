@@ -22,6 +22,7 @@
 //! - `scrolltest`: scroll the shown chat from its end to its top, 50 px a frame, then print
 //!   `SCROLL frames=… p50=…ms over25=…%` (the perf gate: under 1 % of frames over 25 ms)
 //! - `resize:<width>x<height>`: the window resized (narrow windows' layout)
+//! - `findcode:<words>`: meaning search in the focused agent's project, as the palette's
 //! - `awayfor:<seconds>`: away mode on for that long
 //! - `loomdrestart`: loomd restarted as this window's version (the footer's click, unasked)
 //! - `snap:<file.png>`: a picture of the window. Needs headless gamescope (run under
@@ -117,6 +118,7 @@ fn run_agents(command: &str, argument: &str, window: WindowHandle<Agents>, cx: &
             loom_core::window::conn::command("loom window", "set_settings", serde_json::json!({ "changes": { "away_until": now + seconds } }));
             Ok(())
         }
+        "findcode" => window.update(cx, |agents, window, cx| agents.search_code(argument.to_owned(), window, cx)).map_err(|e| e.to_string()),
         "loomdrestart" => window.update(cx, |agents, _, cx| agents.restart_loomd(cx)).map_err(|e| e.to_string()),
         "toast" => window.update(cx, |agents, _, cx| agents.show_toast(argument.to_owned(), cx)).map_err(|e| e.to_string()),
         "agent" => {

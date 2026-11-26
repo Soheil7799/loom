@@ -29,6 +29,8 @@ pub struct Picker {
     items: Vec<(String, String)>,
     input: Entity<TextInput>,
     selected: usize,
+    /// Asking for words, not choosing: Enter with nothing listed takes what was typed.
+    asking: bool,
 }
 
 impl EventEmitter<Picked> for Picker {}
@@ -46,8 +48,16 @@ pub fn filter<'a>(items: &'a [(String, String)], query: &str) -> Vec<&'a (String
 impl Picker {
     /// A picker called `title` over `items` (id, label), its filter focused.
     pub fn new(title: impl Into<SharedString>, items: Vec<(String, String)>, window: &mut Window, cx: &mut Context<Self>) -> Picker {
-        let title = title.into();
-        let input = cx.new(|cx| TextInput::new(title.clone(), "Type to filter, ↑/↓ to choose, Enter to go", cx));
+        Picker::make(title.into(), "Type to filter, ↑/↓ to choose, Enter to go", items, false, window, cx)
+    }
+
+    /// A box asking for words (`placeholder` says which): Enter takes them (as `Picked`).
+    pub fn ask(title: impl Into<SharedString>, placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>) -> Picker {
+        Picker::make(title.into(), placeholder, Vec::new(), true, window, cx)
+    }
+
+    fn make(title: SharedString, placeholder: &'static str, items: Vec<(String, String)>, asking: bool, window: &mut Window, cx: &mut Context<Self>) -> Picker {
+        let input = cx.new(|cx| TextInput::new(title.clone(), placeholder, cx));
         cx.observe(&input, |picker, _, cx| {
             picker.selected = 0;
             cx.notify();
@@ -55,7 +65,7 @@ impl Picker {
         .detach();
         let focus = input.read(cx).focus_handle.clone();
         focus.focus(window, cx);
-        Picker { title, items, input, selected: 0 }
+        Picker { title, items, input, selected: 0, asking }
     }
 
     /// More items, at the end (they arrived later: past conversations).
@@ -71,6 +81,12 @@ impl Picker {
     fn take(&mut self, cx: &mut Context<Self>) {
         match self.shown(cx).get(self.selected) {
             Some((id, _)) => cx.emit(Picked(id.clone())),
+            None if self.asking => {
+                let words = self.input.read(cx).content.trim().to_owned();
+                if !words.is_empty() {
+                    cx.emit(Picked(words));
+                }
+            }
             None => cx.emit(DismissEvent),
         }
     }
@@ -97,6 +113,8 @@ impl Render for Picker {
             .on_action(cx.listener(|_, _: &Close, _, cx| cx.emit(DismissEvent)))
             .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)))
             .w(px(520.))
+            // As tall as what it lists, not the overlay.
+            .self_start()
             .flex()
             .flex_col()
             .gap(px(6.))

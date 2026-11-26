@@ -63,7 +63,8 @@ actions!(
         TextBigger,
         TextSmaller,
         TextReset,
-        ChooseAway
+        ChooseAway,
+        FindByMeaning
     ]
 );
 
@@ -175,6 +176,7 @@ const PALETTE: &[(&str, Make)] = &[
     ("Text at its normal size (Ctrl+0)", || Box::new(TextReset)),
     ("Away mode: agents decide their own questions until…", || Box::new(ChooseAway)),
     ("Find a file in the project (Ctrl+P)", || Box::new(FindFile)),
+    ("Find code by meaning (as loom_find does for agents)…", || Box::new(FindByMeaning)),
     ("The Notes view, and back (Ctrl+Shift+M)", || Box::new(ToggleNotes)),
     ("Run a command in the tray (Ctrl+J)", || Box::new(jobs::RunCommand)),
     ("Peek at the newest job (Ctrl+Shift+J)", || Box::new(jobs::PeekNewest)),
@@ -861,6 +863,64 @@ impl Agents {
         self.show_overlay(picker, window, cx);
     }
 
+    /// Meaning search for the user, what loom_find answers agents: asked in words, searched by
+    /// loomd (by meaning when Settings has it on for code, else by words), the places found
+    /// picked from and opened at their line.
+    fn find_by_meaning(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picker = cx.new(|cx| Picker::ask("Find code by meaning", "Describe what you're looking for, then Enter", window, cx));
+        cx.subscribe_in(&picker, window, |a, _, Picked(query): &Picked, window, cx| {
+            a.close_overlay(window, cx);
+            a.search_code(query.clone(), window, cx);
+        })
+        .detach();
+        self.show_overlay(picker, window, cx);
+    }
+
+    /// `query` searched for where the focused agent works (else its project).
+    pub fn search_code(&mut self, query: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(project) = self.focused.and_then(|id| self.agents().into_iter().find(|a| a.id == id)).map(|a| a.project) else {
+            return self.show_toast("Focus an agent first: the search is in its project".into(), cx);
+        };
+        let focused = self.focused.map(|id| id.to_string());
+        let cwd = self.feeds.agents.as_ref().and_then(|f| f.items().iter().find(|i| i["id"].as_str().map(str::to_owned) == focused).and_then(|i| i["cwd"].as_str().map(PathBuf::from)));
+        let root = cwd.unwrap_or_else(|| project.clone());
+        self.show_toast("Searching…".into(), cx);
+        let (done, answer) = async_channel::bounded::<Result<Value, String>>(1);
+        // loomd's index of the folder, the one agents' loom_find shares.
+        conn::command_result("loom window", "find_code", json!({ "query": query, "root": root, "project": project, "limit": 20 }), move |result| {
+            let _ = done.try_send(result.map_err(|e| e.to_string()));
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(result) = answer.recv().await else { return };
+            this.update_in(cx, |a, window, cx| {
+                let found = match result {
+                    Ok(answer) => answer["found"].as_array().cloned().unwrap_or_default(),
+                    Err(err) => return a.show_toast(err, cx),
+                };
+                if found.is_empty() {
+                    return a.show_toast("Nothing found: try other words (what the code would call it).".into(), cx);
+                }
+                let text = |v: &Value| v.as_str().unwrap_or_default().trim().to_owned();
+                let places: Vec<(PathBuf, usize)> = found.iter().map(|f| (root.join(text(&f["path"])), f["line"].as_u64().unwrap_or(1) as usize)).collect();
+                let items = found.iter().enumerate().map(|(i, f)| (i.to_string(), format!("{}:{}  {}", text(&f["path"]), f["line"].as_u64().unwrap_or(1), text(&f["head"])))).collect();
+                let picker = cx.new(|cx| Picker::new("Where it is, best first", items, window, cx));
+                cx.subscribe_in(&picker, window, move |a, _, Picked(i): &Picked, window, cx| {
+                    a.close_overlay(window, cx);
+                    let Some((path, line)) = i.parse::<usize>().ok().and_then(|i| places.get(i)).cloned() else { return };
+                    let fg = Theme::of(cx).fg.to_rgb();
+                    let fg = [fg.r, fg.g, fg.b].map(|c| (c * 255.0).round() as u8);
+                    a.files.update(cx, |f, cx| f.show_at(&path, line, fg, cx));
+                    a.files_open = true;
+                    cx.notify();
+                })
+                .detach();
+                a.show_overlay(picker, window, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// The browser running on `port`, live, in place of the chat.
     pub fn show_browser(&mut self, port: u16, window: &mut Window, cx: &mut Context<Self>) {
         let view = cx.new(|cx| crate::browser::BrowserView::new(port, window, cx));
@@ -1210,6 +1270,7 @@ impl Render for Agents {
             .on_action(cx.listener(|a, _: &TextSmaller, _, _| zoom_text(-0.1, a.settings()["text_scale"].as_f64().unwrap_or(1.0))))
             .on_action(cx.listener(|_, _: &TextReset, _, _| zoom_text(0.0, 1.0)))
             .on_action(cx.listener(|a, _: &ChooseAway, w, cx| a.choose_away(w, cx)))
+            .on_action(cx.listener(|a, _: &FindByMeaning, w, cx| a.find_by_meaning(w, cx)))
             .on_action(cx.listener(|a, _: &OpenSettings, w, cx| {
                 let settings = cx.new(|cx| crate::settings::Settings::new(w, cx));
                 a.show_overlay(settings, w, cx);
