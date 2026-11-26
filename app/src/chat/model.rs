@@ -304,7 +304,8 @@ fn group(id: &str, text: &str, toggled: &HashSet<String>, fg: [u8; 3]) -> Messag
             Tool {
                 open: small_diff != toggled.contains(&id),
                 id,
-                title: c["title"].as_str().unwrap_or_default().to_owned(),
+                // A call whose title hasn't come yet reads as its kind ("Bash", "Read"…).
+                title: c["title"].as_str().filter(|t| !t.is_empty()).or(c["kind"].as_str()).or(c["name"].as_str()).unwrap_or("Tool").to_owned(),
                 status: c["status"].as_str().unwrap_or_default().to_owned(),
                 detail,
                 command: c["input"]["command"].as_str().map(str::to_owned),
@@ -317,7 +318,9 @@ fn group(id: &str, text: &str, toggled: &HashSet<String>, fg: [u8; 3]) -> Messag
     let edits = tools.iter().any(|t| t.detail.iter().any(|d| matches!(d, Detail::Diff { .. })));
     let calls = tools.iter().filter(|t| t.status != "thought").count();
     let quiet = calls >= 3 && !edits && tools.iter().all(|t| matches!(t.status.as_str(), "done" | "thought"));
-    Message { role: Role::Tool, blocks: Vec::new(), folded: quiet != toggled.contains(id), id: id.to_owned(), tools, question: None, streaming: false }
+    // Three or more calls all still running: one "Running N tools" line, not a stack of them.
+    let running = calls >= 3 && tools.iter().all(|t| matches!(t.status.as_str(), "pending" | "streaming" | "in_progress" | "thought"));
+    Message { role: Role::Tool, blocks: Vec::new(), folded: (quiet || running) != toggled.contains(id), id: id.to_owned(), tools, question: None, streaming: false }
 }
 
 /// Thinking as a call-like row: "Thinking…" open while it streams, "Thought" folded after
@@ -357,7 +360,9 @@ pub fn tool_line(m: &Message, row: usize) -> String {
             .join(" ");
     }
     if m.folded {
-        return format!("✓ {} tool calls", m.tools.iter().filter(|t| t.status != "thought").count());
+        let calls = m.tools.iter().filter(|t| t.status != "thought").count();
+        let running = m.tools.iter().any(|t| matches!(t.status.as_str(), "pending" | "streaming" | "in_progress"));
+        return if running { format!("… Running {calls} tools") } else { format!("✓ {calls} tool calls") };
     }
     let tool = &m.tools[row.min(m.tools.len() - 1)];
     let mark = match tool.status.as_str() {
@@ -430,6 +435,15 @@ pub fn markdown(sources: &[Source]) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn many_running_calls_fold_into_one_line() {
+        let calls: Vec<Value> = (0..3).map(|i| json!({ "id": format!("c{i}"), "status": "pending", "kind": "Bash" })).collect();
+        let m = group("g", &serde_json::to_string(&calls).unwrap(), &HashSet::new(), [255, 255, 255]);
+        assert!(m.folded);
+        assert_eq!(tool_line(&m, 0), "… Running 3 tools");
+        assert_eq!(m.tools[0].title, "Bash");
+    }
 
     #[test]
     fn pacing_catches_up_and_never_overshoots() {
