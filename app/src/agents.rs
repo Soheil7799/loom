@@ -1683,10 +1683,9 @@ impl Agents {
             );
         div()
             .mx(px(8.))
-            .mt(px(8.))
-            .p(px(4.))
-            .rounded(px(10.))
-            .bg(gpui::black().opacity(0.3))
+            // Flat: the project's name over its sessions, set in; no card around them.
+            .mt(px(10.))
+            .px(px(4.))
             .flex()
             .flex_col()
             .gap(px(4.))
