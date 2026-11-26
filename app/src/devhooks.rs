@@ -21,6 +21,7 @@
 //!   frame presented (the gate: p50 ≤ 40 ms)
 //! - `scrolltest`: scroll the shown chat from its end to its top, 50 px a frame, then print
 //!   `SCROLL frames=… p50=…ms over25=…%` (the perf gate: under 1 % of frames over 25 ms)
+//! - `resize:<width>x<height>`: the window resized (narrow windows' layout)
 //! - `awayfor:<seconds>`: away mode on for that long
 //! - `loomdrestart`: loomd restarted as this window's version (the footer's click, unasked)
 //! - `snap:<file.png>`: a picture of the window. Needs headless gamescope (run under
@@ -63,6 +64,10 @@ fn run(line: &str, any: AnyWindowHandle, cx: &mut AsyncApp) -> Result<(), String
     match command {
         "quit" => cx.update_window(any, |_, window, _| window.remove_window()).map_err(|e| e.to_string()),
         "snap" => snap(Path::new(argument)),
+        "resize" => {
+            let (w, h) = argument.split_once('x').and_then(|(w, h)| Some((w.parse::<f32>().ok()?, h.parse::<f32>().ok()?))).ok_or("resize:<width>x<height>")?;
+            cx.update_window(any, |_, window, _| window.resize(gpui::size(gpui::px(w), gpui::px(h)))).map_err(|e| e.to_string())
+        }
         "key" => cx
             // The window, not its root view: an action the key runs updates that view.
             .update_window(any, |_, window, cx| {

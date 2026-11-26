@@ -1022,8 +1022,13 @@ fn dot(status: Status, theme: &Theme) -> Hsla {
 }
 
 impl Render for Agents {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx);
+        // A narrow window (half a tiling WM's screen): the chat keeps 400 px, and the files
+        // panel, opened on purpose, wins over the sidebar (it comes back as the window widens).
+        let files_shown = self.files_open && !self.zoomed;
+        let room = f32::from(window.viewport_size().width);
+        let fits_sidebar = 400. + 300. + if files_shown { 460. } else { 0. } <= room;
         let synced = self.feeds.agents.as_ref().is_some_and(Feed::synced);
         let agents = self.agents();
         let focused = self.focused();
@@ -1229,7 +1234,7 @@ impl Render for Agents {
             .text_color(theme.fg)
             .font(fonts::font(fonts::SANS, FontWeight::NORMAL))
             .text_size(px(14.))
-            .when(!self.zoomed && !self.sidebar_hidden, |d| d.child(
+            .when(!self.zoomed && !self.sidebar_hidden && fits_sidebar, |d| d.child(
                 div()
                     .w(px(300.))
                     .flex_shrink_0()
@@ -1251,7 +1256,7 @@ impl Render for Agents {
                     }),
                 ).child(self.tray.clone()),
             )
-            .when(self.files_open && !self.zoomed, |d| d.child(self.files.clone()))
+            .when(files_shown, |d| d.child(self.files.clone()))
             .children(self.overlay.clone().map(|view| {
                 div().id("overlay").absolute().inset_0().flex().justify_center().pt(px(80.)).bg(gpui::hsla(0., 0., 0., 0.3)).occlude().child(view)
             }))
