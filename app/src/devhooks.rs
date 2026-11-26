@@ -26,6 +26,7 @@
 //! - `click:<x>,<y>`: a left click there (window pixels)
 //! - `drag:<x1>,<y1>,<x2>,<y2>`: the mouse pressed at one point (window pixels), moved to the
 //!   other in steps, and released there (a card dragged to another lane)
+//! - `wheel:<x>,<y>,<lines>`: the wheel turned there, lines up (positive) or down (negative)
 //! - `treedrop:<folder>:<path>,<path>…`: files dropped on that folder of the files panel's tree
 //!   (as from a file manager; synthetic platform drop events don't reach GPUI's on_drop)
 //! - `drop:<path>,<path>…`: files dropped on the shown chat (as from a file manager)
@@ -96,6 +97,18 @@ fn run(line: &str, any: AnyWindowHandle, cx: &mut AsyncApp) -> Result<(), String
                     window.dispatch_event(PlatformInput::MouseMove(gpui::MouseMoveEvent { position, pressed_button: Some(MouseButton::Left), modifiers: Default::default() }), cx);
                 }
                 window.dispatch_event(PlatformInput::MouseUp(gpui::MouseUpEvent { button: MouseButton::Left, position: at(x2, y2), modifiers: Default::default(), click_count: 1 }), cx);
+            })
+            .map_err(|e| e.to_string())
+        }
+        "wheel" => {
+            // Lines up (positive) or down (negative) at a point.
+            let n: Vec<f32> = argument.split(',').filter_map(|v| v.trim().parse().ok()).collect();
+            let [x, y, lines] = n[..] else { return Err("wheel:<x>,<y>,<lines>".into()) };
+            cx.update_window(any, |_, window, cx| {
+                use gpui::{PlatformInput, ScrollDelta, TouchPhase, point, px};
+                let position = point(px(x), px(y));
+                window.dispatch_event(PlatformInput::MouseMove(gpui::MouseMoveEvent { position, pressed_button: None, modifiers: Default::default() }), cx);
+                window.dispatch_event(PlatformInput::Scroll(gpui::ScrollEvent { position, delta: ScrollDelta::Lines(point(0., lines)), modifiers: Default::default(), touch_phase: TouchPhase::Moved, source: Default::default() }), cx);
             })
             .map_err(|e| e.to_string())
         }

@@ -2,7 +2,9 @@
 //! kept by Ghostty's libghostty-vt and drawn as a grid of cells. Every libghostty call sits in
 //! `Screen` (the one place to change if the engine ever is alacritty_terminal instead).
 //!
-//! Dragging selects cells; Ctrl+Shift+C copies them (the whole screen when none are).
+//! Dragging selects cells; Ctrl+Shift+C copies them (the whole screen when none are). A
+//! program that asks for the mouse (vim, htop) gets its clicks and wheel instead; Shift held
+//! selects anyway. On the alternate screen without that, the wheel sends arrow keys (less).
 //!
 //! A wide character (CJK, emoji) keeps its two cells: libghostty puts a spacer cell after it,
 //! drawn as a space, and the glyph spills over it.
@@ -54,6 +56,7 @@ struct Screen {
     rows: ghostty_vt::render::RowIterator,
     cells: ghostty_vt::render::CellIterator,
     keys: ghostty_vt::key::Encoder,
+    mouse: ghostty_vt::mouse::Encoder,
 }
 
 /// A colour of libghostty's as GPUI's.
@@ -70,6 +73,7 @@ impl Screen {
             rows: ghostty_vt::render::RowIterator::new().map_err(e)?,
             cells: ghostty_vt::render::CellIterator::new().map_err(e)?,
             keys: ghostty_vt::key::Encoder::new().map_err(e)?,
+            mouse: ghostty_vt::mouse::Encoder::new().map_err(e)?,
         })
     }
 
@@ -97,6 +101,47 @@ impl Screen {
 
     fn scroll(&mut self, lines: isize) {
         self.vt.scroll_viewport(ghostty_vt::terminal::ScrollViewport::Delta(lines));
+    }
+
+    /// Whether the program running asks for mouse events.
+    fn wants_mouse(&self) -> bool {
+        use ghostty_vt::terminal::Mode;
+        [Mode::X10_MOUSE, Mode::NORMAL_MOUSE, Mode::BUTTON_MOUSE, Mode::ANY_MOUSE].iter().any(|m| self.vt.mode(*m).unwrap_or(false))
+    }
+
+    fn alt_screen(&self) -> bool {
+        use ghostty_vt::terminal::Mode;
+        [Mode::ALT_SCREEN, Mode::ALT_SCREEN_SAVE, Mode::ALT_SCREEN_LEGACY].iter().any(|m| self.vt.mode(*m).unwrap_or(false))
+    }
+
+    /// A mouse event on cell `at` (column, row) as the bytes the program reads, in the format
+    /// it asked for; empty when it asked for none of this kind.
+    fn encode_mouse(&mut self, action: ghostty_vt::mouse::Action, button: Option<ghostty_vt::mouse::Button>, at: (u16, u16), m: &gpui::Modifiers, pressed: bool) -> Vec<u8> {
+        use ghostty_vt::key::Mods;
+        use ghostty_vt::mouse::{EncoderSize, Event, Position};
+        let (cols, rows) = self.size();
+        // Whole-pixel cells of 10 × 20, the event at a cell's middle: the encoder only needs
+        // to find the cell again (pixel formats get these pixels, close enough).
+        let (cw, ch) = (10u32, 20u32);
+        let mut mods = Mods::empty();
+        mods.set(Mods::SHIFT, m.shift);
+        mods.set(Mods::CTRL, m.control);
+        mods.set(Mods::ALT, m.alt);
+        let Ok(mut event) = Event::new() else { return Vec::new() };
+        event.set_action(action).set_button(button).set_mods(mods).set_position(Position { x: (u32::from(at.0) * cw + cw / 2) as f32, y: (u32::from(at.1) * ch + ch / 2) as f32 });
+        self.mouse.set_options_from_terminal(&self.vt).set_any_button_pressed(pressed).set_track_last_cell(true).set_size(EncoderSize {
+            screen_width: u32::from(cols) * cw,
+            screen_height: u32::from(rows) * ch,
+            cell_width: cw,
+            cell_height: ch,
+            padding_top: 0,
+            padding_bottom: 0,
+            padding_right: 0,
+            padding_left: 0,
+        });
+        let mut out = Vec::new();
+        let _ = self.mouse.encode_to_vec(&event, &mut out);
+        out
     }
 
     fn bracketed_paste(&self) -> bool {
@@ -374,12 +419,54 @@ impl Terminal {
         (x as u16, y as u16)
     }
 
+    /// A mouse event handed to the program when it asked for the mouse (and Shift isn't
+    /// held); false when it goes to loom's own selection instead.
+    fn to_program(&mut self, action: ghostty_vt::mouse::Action, button: Option<gpui::MouseButton>, at: Point<Pixels>, m: &gpui::Modifiers, pressed: bool) -> bool {
+        use ghostty_vt::mouse::Button;
+        if m.shift || !self.screen.wants_mouse() {
+            return false;
+        }
+        let button = button.map(|b| match b {
+            gpui::MouseButton::Left => Button::Left,
+            gpui::MouseButton::Right => Button::Right,
+            gpui::MouseButton::Middle => Button::Middle,
+            _ => Button::Unknown,
+        });
+        let bytes = self.screen.encode_mouse(action, button, self.cell_at(at), m, pressed);
+        if !bytes.is_empty() {
+            let _ = self.to_shell.send(bytes);
+        }
+        self.selection = None;
+        true
+    }
+
     fn on_scroll(&mut self, e: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         let lines = (f32::from(e.delta.pixel_delta(self.cell.1).y) / f32::from(self.cell.1)).round() as isize;
-        if lines != 0 {
-            self.screen.scroll(-lines);
-            cx.notify();
+        if lines == 0 {
+            return;
         }
+        // Up is a positive delta: wheel button 4 (or the up arrow), as many as lines.
+        if !e.modifiers.shift && self.screen.wants_mouse() {
+            let button = if lines > 0 { ghostty_vt::mouse::Button::Four } else { ghostty_vt::mouse::Button::Five };
+            let at = self.cell_at(e.position);
+            for _ in 0..lines.unsigned_abs() {
+                let bytes = self.screen.encode_mouse(ghostty_vt::mouse::Action::Press, Some(button), at, &e.modifiers, false);
+                let _ = self.to_shell.send(bytes);
+            }
+            return;
+        }
+        if self.screen.alt_screen() {
+            let key = if lines > 0 { "up" } else { "down" };
+            for _ in 0..lines.unsigned_abs() {
+                if let Some(bytes) = self.screen.encode(key, None, &gpui::Modifiers::default()) {
+                    let _ = self.to_shell.send(bytes);
+                }
+            }
+            return;
+        }
+        self.screen.scroll(-lines);
+        self.selection = None;
+        cx.notify();
     }
 }
 
@@ -396,13 +483,21 @@ impl Render for Terminal {
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::copy))
             .on_scroll(cx.listener(Self::on_scroll))
-            .on_mouse_down(gpui::MouseButton::Left, cx.listener(|t, e: &gpui::MouseDownEvent, window, cx| {
+            .on_any_mouse_down(cx.listener(|t, e: &gpui::MouseDownEvent, window, cx| {
                 t.focus_handle.focus(window, cx);
-                let at = t.cell_at(e.position);
-                t.selection = Some((at, at));
-                cx.notify();
+                if t.to_program(ghostty_vt::mouse::Action::Press, Some(e.button), e.position, &e.modifiers, true) {
+                    return;
+                }
+                if e.button == gpui::MouseButton::Left {
+                    let at = t.cell_at(e.position);
+                    t.selection = Some((at, at));
+                    cx.notify();
+                }
             }))
             .on_mouse_move(cx.listener(|t, e: &gpui::MouseMoveEvent, _, cx| {
+                if t.to_program(ghostty_vt::mouse::Action::Motion, e.pressed_button, e.position, &e.modifiers, e.pressed_button.is_some()) {
+                    return;
+                }
                 if e.pressed_button == Some(gpui::MouseButton::Left)
                     && let Some((from, _)) = t.selection
                 {
@@ -410,9 +505,12 @@ impl Render for Terminal {
                     cx.notify();
                 }
             }))
-            .on_mouse_up(gpui::MouseButton::Left, cx.listener(|t, _, _, cx| {
+            .capture_any_mouse_up(cx.listener(|t, e: &gpui::MouseUpEvent, _, cx| {
+                if t.to_program(ghostty_vt::mouse::Action::Release, Some(e.button), e.position, &e.modifiers, false) {
+                    return;
+                }
                 // A click without a drag selects nothing.
-                if t.selection.is_some_and(|(a, b)| a == b) {
+                if e.button == gpui::MouseButton::Left && t.selection.is_some_and(|(a, b)| a == b) {
                     t.selection = None;
                     cx.notify();
                 }
