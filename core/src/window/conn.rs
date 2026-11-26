@@ -210,6 +210,36 @@ pub fn restart_loomd(socket: &Path, app_id: &str, asked: bool) -> Result<(), Str
     start_loomd(socket, app_id)
 }
 
+/// What loomd is to a window of version `mine`: connected as the same version, older or newer
+/// (its version, or commands the window uses that it lacks), refusing it, or not reachable;
+/// as (state, words, the whole story). None before the window has a connection at all.
+pub fn loomd_state(mine: &str) -> Option<(&'static str, String, String)> {
+    let remote = loomd()?;
+    let hello = remote.hello();
+    if hello.is_null() {
+        return Some(match remote.refused() {
+            Some(why) => ("failed", "loomd: refused".to_owned(), format!("loomd refused this window ({why}). Stop it and open loom again: this window starts its own version.")),
+            None => ("suspended", "loomd…".to_owned(), "loomd isn't reachable now; the window tries again every second. Click to start it if it stopped. Your agents run in loomd.".to_owned()),
+        });
+    }
+    let version = hello["server"]["version"].as_str().unwrap_or("?");
+    if let Some(missing) = loomd_differs(&hello, mine) {
+        let lacks = if missing > 0 { format!(", and lacks {missing} of the commands this window uses") } else { String::new() };
+        return Some(("blocked", format!("loomd {version}"), format!("loomd is {version}, this window {mine}{lacks}. Click to restart it as this window's version.")));
+    }
+    if update_installed() {
+        return Some(("blocked", "loom updated".to_owned(), "A newer loom is installed than the one running. Click to restart into it.".to_owned()));
+    }
+    let closing = if crate::settings::get().keep_working {
+        "Closing this window leaves them working."
+    } else if !started_loomd() {
+        "It ran before this window (a service, or another window): closing this one leaves it running."
+    } else {
+        "Closing this window stops it (Settings → General: keep agents working)."
+    };
+    Some(("done", "loomd".to_owned(), format!("loomd {version} runs your agents, jobs and bridges. {closing}")))
+}
+
 #[cfg(test)]
 mod loomd_tests {
     use super::*;

@@ -2249,31 +2249,7 @@ impl App {
     /// What loomd is to this window: connected as the same version, older or newer (its
     /// version, or commands this window uses that it lacks), refusing it, or not reachable.
     fn loomd_state(&self) -> (&'static str, String, String) {
-        let mine = env!("CARGO_PKG_VERSION");
-        let Some(remote) = crate::conn::loomd() else { return ("", String::new(), String::new()) };
-        let hello = remote.hello();
-        if hello.is_null() {
-            return match remote.refused() {
-                Some(why) => ("failed", "loomd: refused".to_owned(), format!("loomd refused this window ({why}). Stop it and open loom again: this window starts its own version.")),
-                None => ("suspended", "loomd…".to_owned(), "loomd isn't reachable now; the window tries again every second. Click to start it if it stopped. Your agents run in loomd.".to_owned()),
-            };
-        }
-        let version = hello["server"]["version"].as_str().unwrap_or("?");
-        if let Some(missing) = crate::conn::loomd_differs(&hello, mine) {
-            let lacks = if missing > 0 { format!(", and lacks {missing} of the commands this window uses") } else { String::new() };
-            return ("blocked", format!("loomd {version}"), format!("loomd is {version}, this window {mine}{lacks}. Click to restart it as this window's version."));
-        }
-        if crate::conn::update_installed() {
-            return ("blocked", "loom updated".to_owned(), "A newer loom is installed than the one running. Click to restart into it: now, or once no agent works.".to_owned());
-        }
-        let closing = if settings::get().keep_working {
-            "Closing this window leaves them working."
-        } else if !crate::conn::started_loomd() {
-            "It ran before this window (a service, or another window): closing this one leaves it running."
-        } else {
-            "Closing this window stops it (Settings → General: keep agents working)."
-        };
-        ("done", "loomd".to_owned(), format!("loomd {version} runs your agents, jobs and bridges. {closing}"))
+        crate::conn::loomd_state(env!("CARGO_PKG_VERSION")).unwrap_or(("", String::new(), String::new()))
     }
 
     fn draw_loomd_sign(&self) {
