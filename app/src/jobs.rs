@@ -59,6 +59,8 @@ pub struct Tray {
     /// Where the focus goes back to once the command is run or dropped (the shell's).
     return_focus: Option<gpui::FocusHandle>,
     wake: async_channel::Sender<()>,
+    /// A job chip's right-click menu, and where.
+    menu: Option<(Entity<loom_ui::menu::Menu>, gpui::Point<gpui::Pixels>)>,
     _follow: Task<()>,
 }
 
@@ -77,7 +79,7 @@ impl Tray {
                 }
             }
         });
-        let mut tray = Tray { jobs, browsers, shown: HashMap::new(), project: None, project_name: String::new(), peek: None, seen: HashMap::new(), command: None, return_focus: None, wake, _follow: follow };
+        let mut tray = Tray { jobs, browsers, shown: HashMap::new(), project: None, project_name: String::new(), peek: None, seen: HashMap::new(), command: None, return_focus: None, wake, menu: None, _follow: follow };
         tray.update(cx);
         tray
     }
@@ -228,6 +230,42 @@ impl Tray {
 
     /// What came for the peeked terminal, fed to it: a screen (it starts over), or the bytes it
     /// lacks; bytes past where it is mean some were missed, and a fresh screen is asked for.
+    /// A job chip's right-click menu, as the GTK tray's.
+    fn job_menu(&mut self, job: Value, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let id = job["id"].as_str().unwrap_or_default().to_owned();
+        let running = job["status"] != "exited";
+        let command = job["command"].as_str().unwrap_or_default().to_owned();
+        let output = self.peek.as_ref().filter(|p| p.id == id).map(|p| p.parser.screen().contents());
+        let this = cx.entity().downgrade();
+        let (show, again, stop, remove) = (id.clone(), id.clone(), id.clone(), id.clone());
+        let menu = cx.new(|cx| {
+            let menu = loom_ui::menu::Menu::new(format!("{}'s menu", job["name"].as_str().unwrap_or("The job")), window, cx)
+                .item("Show its output", move |_, cx| {
+                    this.update(cx, |t, cx| t.toggle_peek(&show, cx)).ok();
+                })
+                .item("Run again", move |_, _| conn::command("loom window", "restart_job", json!({ "job": again })))
+                .item("Stop", move |_, _| conn::command("loom window", "stop_job", json!({ "job": stop })))
+                .enabled(running)
+                .section()
+                .item("Copy the command", move |_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(command.clone())));
+            let menu = match output {
+                Some(text) => menu.item("Copy its output", move |_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()))),
+                None => menu,
+            };
+            menu.section()
+                .item("Remove from the tray", move |_, _| conn::command("loom window", "remove_job", json!({ "job": remove })))
+                .enabled(!running)
+                .danger()
+        });
+        cx.subscribe_in(&menu, window, |t, _, _: &gpui::DismissEvent, _, cx| {
+            t.menu = None;
+            cx.notify();
+        })
+        .detach();
+        self.menu = Some((menu, at));
+        cx.notify();
+    }
+
     fn draw_peek(&mut self) {
         let Some(peek) = self.peek.as_mut() else { return };
         let mut ops = Vec::new();
@@ -320,6 +358,7 @@ impl Render for Tray {
             let status = job["status"].as_str().unwrap_or_default();
             let open = peeked.as_deref() == Some(id.as_str());
             let click = id.clone();
+            let for_menu = job.clone();
             div()
                 .id(SharedString::from(format!("job-{id}")))
                 .role(Role::Button)
@@ -338,6 +377,7 @@ impl Render for Tray {
                 .hover(|s| s.bg(theme.pane))
                 .focus_visible(|s| s.border_color(theme.fg))
                 .on_click(cx.listener(move |tray, _, _, cx| tray.toggle_peek(&click, cx)))
+                .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |tray, e: &gpui::MouseDownEvent, window, cx| tray.job_menu(for_menu.clone(), e.position, window, cx)))
                 .child(div().size(px(7.)).rounded_full().bg(status_color(job, &theme)))
                 .child(name)
         });
@@ -392,5 +432,6 @@ impl Render for Tray {
             }))
             .children(self.command.clone().map(|input| div().key_context("Command").child(input)))
             .child(div().flex().flex_wrap().gap(px(6.)).children(chips).children(self.browser_chip(&theme, cx)))
+            .children(self.menu.as_ref().map(|(menu, at)| loom_ui::popover::at(*at, menu.clone())))
     }
 }

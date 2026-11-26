@@ -23,7 +23,7 @@
 //!   `SCROLL frames=… p50=…ms over25=…%` (the perf gate: under 1 % of frames over 25 ms)
 //! - `resize:<width>x<height>`: the window resized (narrow windows' layout)
 //! - `findcode:<words>`: meaning search in the focused agent's project, as the palette's
-//! - `click:<x>,<y>`: a left click there (window pixels)
+//! - `click:<x>,<y>`: a left click there (window pixels); `rclick:<x>,<y>`: a right click
 //! - `drag:<x1>,<y1>,<x2>,<y2>`: the mouse pressed at one point (window pixels), moved to the
 //!   other in steps, and released there (a card dragged to another lane)
 //! - `wheel:<x>,<y>,<lines>`: the wheel turned there, lines up (positive) or down (negative)
@@ -72,15 +72,16 @@ fn run(line: &str, any: AnyWindowHandle, cx: &mut AsyncApp) -> Result<(), String
     match command {
         "quit" => cx.update_window(any, |_, window, _| window.remove_window()).map_err(|e| e.to_string()),
         "snap" => snap(Path::new(argument)),
-        "click" => {
+        "click" | "rclick" => {
             let n: Vec<f32> = argument.split(',').filter_map(|v| v.trim().parse().ok()).collect();
-            let [x, y] = n[..] else { return Err("click:<x>,<y>".into()) };
+            let [x, y] = n[..] else { return Err(format!("{command}:<x>,<y>")) };
+            let button = if command == "rclick" { gpui::MouseButton::Right } else { gpui::MouseButton::Left };
             cx.update_window(any, |_, window, cx| {
-                use gpui::{MouseButton, PlatformInput, point, px};
+                use gpui::{PlatformInput, point, px};
                 let position = point(px(x), px(y));
                 window.dispatch_event(PlatformInput::MouseMove(gpui::MouseMoveEvent { position, pressed_button: None, modifiers: Default::default() }), cx);
-                window.dispatch_event(PlatformInput::MouseDown(gpui::MouseDownEvent { button: MouseButton::Left, position, modifiers: Default::default(), click_count: 1, first_mouse: false }), cx);
-                window.dispatch_event(PlatformInput::MouseUp(gpui::MouseUpEvent { button: MouseButton::Left, position, modifiers: Default::default(), click_count: 1 }), cx);
+                window.dispatch_event(PlatformInput::MouseDown(gpui::MouseDownEvent { button, position, modifiers: Default::default(), click_count: 1, first_mouse: false }), cx);
+                window.dispatch_event(PlatformInput::MouseUp(gpui::MouseUpEvent { button, position, modifiers: Default::default(), click_count: 1 }), cx);
             })
             .map_err(|e| e.to_string())
         }

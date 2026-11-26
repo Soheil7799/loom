@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use gpui::{
-    App, Context, Entity, FocusHandle, FontWeight, Hsla, KeyBinding, Role, SharedString, Task,
+    App, Context, Entity, FocusHandle, FontWeight, Hsla, KeyBinding, Pixels, Role, SharedString, Task,
     Window, actions, div, prelude::*, px,
 };
 use loom_core::agent::Status;
@@ -30,6 +30,7 @@ actions!(
     [
         CloseAgent,
         ReopenClosed,
+        RowMenu,
         Rename,
         CancelRename,
         MoveUp,
@@ -121,6 +122,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-w", CloseAgent, Some("Agents")),
         KeyBinding::new("ctrl-shift-t", ReopenClosed, Some("Agents")),
         KeyBinding::new("f2", Rename, Some("Agents")),
+        KeyBinding::new("shift-f10", RowMenu, Some("Agents")),
         KeyBinding::new("escape", CancelRename, Some("Rename")),
         KeyBinding::new("alt-shift-up", MoveUp, Some("Agents")),
         KeyBinding::new("alt-shift-down", MoveDown, Some("Agents")),
@@ -275,6 +277,10 @@ pub struct Agents {
     /// and whether the focused project's shows.
     terminals: HashMap<PathBuf, Entity<crate::terminal::Terminal>>,
     terminal_shown: bool,
+    /// The folder whose terminal shows (the focused project's, or one picked from its menu).
+    terminal_folder: Option<PathBuf>,
+    /// A right-click menu open, and where (window pixels).
+    menu: Option<(Entity<loom_ui::menu::Menu>, gpui::Point<Pixels>)>,
     /// After a rewind: the agents there were then; the first new one is opened when it shows.
     open_next_new: Option<Vec<u32>>,
     /// Ctrl+B z: the sidebar and the files panel hidden; Ctrl+B b: the sidebar alone.
@@ -343,6 +349,16 @@ impl Agents {
             let files = cx.new(Files::new);
             // The viewer's Edit: the file opened to edit in place of the chat.
             cx.subscribe_in(&files, window, |a, _, crate::files::EditFile(path): &crate::files::EditFile, window, cx| a.open_editor(path.clone(), window, cx)).detach();
+            // "Mention in the chat": the file's path, as `@path`, into the shown chat's message box.
+            cx.subscribe_in(&files, window, |a, _, crate::files::Mention(path): &crate::files::Mention, window, cx| {
+                let project = a.project_folder();
+                let rel = project.as_deref().and_then(|p| path.strip_prefix(p).ok()).unwrap_or(path).display().to_string();
+                match a.shown.clone() {
+                    Some(chat) => chat.update(cx, |c, cx| c.mention(&rel, window, cx)),
+                    None => a.show_toast("Open an agent first: the file goes into its message box".into(), cx),
+                }
+            })
+            .detach();
             files
         },
         files_open: false,
@@ -353,6 +369,8 @@ impl Agents {
         zoomed: false,
         terminals: HashMap::new(),
         terminal_shown: false,
+        terminal_folder: None,
+        menu: None,
         open_next_new: None,
         sidebar_hidden: false,
         loomd_sign: ("suspended", "loomd…".to_owned(), "Connecting to loomd…".to_owned()),
@@ -1043,6 +1061,136 @@ impl Agents {
     }
 
     /// The focused project's folder (else the first project's).
+    /// `menu` shown at `at` until it is dismissed (then the window has the keys again).
+    fn open_menu(&mut self, menu: Entity<loom_ui::menu::Menu>, at: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        cx.subscribe_in(&menu, window, |a, _, _: &gpui::DismissEvent, window, cx| {
+            a.menu = None;
+            a.focus_handle.focus(window, cx);
+            cx.notify();
+        })
+        .detach();
+        self.menu = Some((menu, at));
+        cx.notify();
+    }
+
+    /// An agent's right-click menu, as the GTK sidebar's.
+    fn agent_menu(&mut self, id: u32, at: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(item) = self.feeds.agents.as_ref().and_then(|f| f.items().iter().find(|a| a["id"].as_str() == Some(&id.to_string())).cloned()) else { return };
+        let this = cx.entity().downgrade();
+        let with = move |f: fn(&mut Agents, u32, &mut Window, &mut Context<Agents>)| {
+            let this = this.clone();
+            move |window: &mut Window, cx: &mut App| {
+                this.update(cx, |a, cx| f(a, id, window, cx)).ok();
+            }
+        };
+        let say = move |method: &'static str, extra: Value| {
+            move |_: &mut Window, _: &mut App| {
+                let mut params = extra.clone();
+                params["agent"] = json!(id.to_string());
+                conn::command("loom window", method, params);
+            }
+        };
+        let busy = item["busy"] == true;
+        let awake = item["awake"] == true;
+        let cwd = PathBuf::from(item["cwd"].as_str().or(item["project_id"].as_str()).unwrap_or_default());
+        let (project, collapsed) = (item["project_id"].as_str().unwrap_or_default().to_owned(), self.projects().iter().any(|p| p.path.to_string_lossy() == item["project_id"].as_str().unwrap_or_default() && p.collapsed));
+        let (open, copy) = (cwd.clone(), cwd.to_string_lossy().into_owned());
+        let menu = cx.new(|cx| {
+            loom_ui::menu::Menu::new(format!("{}'s menu", item["title"].as_str().unwrap_or("The agent")), window, cx)
+                .item("Open", with(|a, id, w, cx| a.focus(id, w, cx)))
+                .enabled(self.focused != Some(id))
+                .item(if awake { "Allow suspending when idle" } else { "Keep awake" }, say("set_awake", json!({ "awake": !awake })))
+                .section()
+                .item("Rename…", with(|a, id, w, cx| {
+                    a.focus(id, w, cx);
+                    a.rename_agent(id, w, cx);
+                }))
+                .hint("F2")
+                .item("Open its folder in the file manager", move |_, cx| cx.open_with_system(&open))
+                .item("Copy its folder's path", move |_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy.clone())))
+                .item(if collapsed { "Unfold its project" } else { "Fold its project" }, move |_, _| {
+                    conn::command("loom window", "set_collapsed", json!({ "project": project, "collapsed": !collapsed }));
+                })
+                .section()
+                .item("Suspend (free its memory)", say("suspend", json!({})))
+                .enabled(item["status"] != "suspended" && !busy)
+                // shortcut: no "stop the turn first?" question as GTK asks; Restart waits until it is idle.
+                .item("Restart", say("restart", json!({})))
+                .enabled(!busy)
+                .item("Close", with(|a, id, w, cx| a.close_agent(id, w, cx)))
+                .hint("Ctrl+W")
+                .danger()
+        });
+        self.open_menu(menu, at, window, cx);
+    }
+
+    /// A project's right-click menu, as the GTK sidebar's.
+    fn project_menu(&mut self, path: PathBuf, at: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = self.projects().into_iter().find(|p| p.path == path) else { return };
+        let this = cx.entity().downgrade();
+        let with = move |f: Box<dyn Fn(&mut Agents, &mut Window, &mut Context<Agents>)>| {
+            let this = this.clone();
+            move |window: &mut Window, cx: &mut App| {
+                this.update(cx, |a, cx| f(a, window, cx)).ok();
+            }
+        };
+        let id = path.to_string_lossy().into_owned();
+        let (board, term, open, copy, fold, remove) = (path.clone(), path.clone(), path.clone(), id.clone(), id.clone(), id.clone());
+        let collapsed = p.collapsed;
+        let new_here = id.clone();
+        let menu = cx.new(|cx| {
+            loom_ui::menu::Menu::new(format!("{}'s menu", p.name), window, cx)
+                .item("New agent here", move |_, _| conn::command("loom window", "new_agent", json!({ "folder": new_here })))
+                .item("Board and conversations…", with(Box::new(move |a, w, cx| a.open_board(board.clone(), w, cx))))
+                .section()
+                .item("Open in the file manager", move |_, cx| cx.open_with_system(&open))
+                .item("Copy its path", move |_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy.clone())))
+                .item("Scratch terminal here", with(Box::new(move |a, w, cx| a.show_terminal(term.clone(), w, cx))))
+                .section()
+                .item(if collapsed { "Show its agents" } else { "Hide its agents" }, move |_, _| {
+                    conn::command("loom window", "set_collapsed", json!({ "project": fold, "collapsed": !collapsed }));
+                })
+                .section()
+                .item("Remove from the sidebar", move |_, _| conn::command("loom window", "remove_project", json!({ "project": remove })))
+                .danger()
+        });
+        self.open_menu(menu, at, window, cx);
+    }
+
+    /// The sidebar's menu on its empty part.
+    fn sidebar_menu(&mut self, at: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let projects = self.projects();
+        let (any_shut, any_open) = (projects.iter().any(|p| p.collapsed), projects.iter().any(|p| !p.collapsed));
+        let ids: Vec<String> = projects.iter().map(|p| p.path.to_string_lossy().into_owned()).collect();
+        let all = move |collapsed: bool| {
+            let ids = ids.clone();
+            move |_: &mut Window, _: &mut App| {
+                for id in &ids {
+                    conn::command("loom window", "set_collapsed", json!({ "project": id, "collapsed": collapsed }));
+                }
+            }
+        };
+        let this = cx.entity().downgrade();
+        let that = this.clone();
+        let menu = cx.new(|cx| {
+            loom_ui::menu::Menu::new("The sidebar's menu", window, cx)
+                .item("New agent…", move |w, cx| {
+                    this.update(cx, |a, cx| a.new_agent(w, cx)).ok();
+                })
+                .hint("Ctrl+N")
+                .item("Open a project folder…", move |w, cx| {
+                    that.update(cx, |a, cx| a.open_folder_dialog(w, cx)).ok();
+                })
+                .hint("Ctrl+Shift+N")
+                .section()
+                .item("Show every project's agents", all(false))
+                .enabled(any_shut)
+                .item("Hide every project's agents", all(true))
+                .enabled(any_open)
+        });
+        self.open_menu(menu, at, window, cx);
+    }
+
     fn project_folder(&self) -> Option<PathBuf> {
         self.focused.and_then(|id| self.agents().into_iter().find(|a| a.id == id)).map(|a| a.project).or_else(|| self.projects().first().map(|p| p.path.clone()))
     }
@@ -1058,6 +1206,12 @@ impl Agents {
         let Some(folder) = self.project_folder() else {
             return self.show_toast("Open a project first: the terminal starts in its folder".into(), cx);
         };
+        self.show_terminal(folder, window, cx);
+    }
+
+    /// `folder`'s scratch terminal shown and focused (made the first time, or again once its
+    /// shell ended).
+    fn show_terminal(&mut self, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let gone = self.terminals.get(&folder).is_none_or(|t| t.read(cx).exited);
         if gone {
             match crate::terminal::start(&folder) {
@@ -1073,6 +1227,7 @@ impl Agents {
             term.read(cx).focus_handle.clone().focus(window, cx);
         }
         self.terminal_shown = true;
+        self.terminal_folder = Some(folder);
         cx.notify();
     }
 
@@ -1215,18 +1370,26 @@ impl Agents {
 
     fn close(&mut self, _: &CloseAgent, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(agent) = self.focused() {
-            conn::command("loom window", "close_agent", json!({ "agent": agent.to_string() }));
+            self.close_agent(agent, window, cx);
+        }
+    }
+
+    fn close_agent(&mut self, agent: u32, window: &mut Window, cx: &mut Context<Self>) {
+        conn::command("loom window", "close_agent", json!({ "agent": agent.to_string() }));
+        if self.focused == Some(agent) {
             self.chats.remove(&agent);
             self.shown = None;
             self.focused = None;
-            if self.beside == Some(agent) {
-                self.beside = None;
-            }
             self.split = None;
             // The chat's composer had the focus: the shell takes it back, so keys still work.
             self.focus_handle.focus(window, cx);
-            cx.notify();
         }
+        if self.beside == Some(agent) {
+            self.beside = None;
+            self.split = None;
+        }
+        self.chats.remove(&agent);
+        cx.notify();
     }
 
     fn reopen(&mut self, _: &ReopenClosed, _: &mut Window, _: &mut Context<Self>) {
@@ -1237,7 +1400,12 @@ impl Agents {
     }
 
     fn rename(&mut self, _: &Rename, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(agent) = self.focused() else { return };
+        if let Some(agent) = self.focused() {
+            self.rename_agent(agent, window, cx);
+        }
+    }
+
+    fn rename_agent(&mut self, agent: u32, window: &mut Window, cx: &mut Context<Self>) {
         let title = self.agents().into_iter().find(|a| a.id == agent).map(|a| a.title).unwrap_or_default();
         let input = cx.new(|cx| {
             let mut input = TextInput::new("New name", "A name for the agent", cx);
@@ -1301,6 +1469,10 @@ impl Agents {
             .hover(|s| s.bg(theme.pane))
             .cursor_pointer()
             .on_click(cx.listener(move |agents, _, window, cx| agents.focus(id, window, cx)))
+            .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |agents, e: &gpui::MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                agents.agent_menu(id, e.position, window, cx);
+            }))
             // Dragged onto another agent of its project: it takes that one's place.
             .on_drag(DraggedAgent { id, project: a.project.clone(), title: a.title.clone() }, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
             .drag_over::<DraggedAgent>({
@@ -1402,6 +1574,13 @@ impl Render for Agents {
                                 .flex_1()
                                 .cursor_pointer()
                                 .aria_expanded(!collapsed)
+                                .on_mouse_down(gpui::MouseButton::Right, {
+                                    let path = path.clone();
+                                    cx.listener(move |a, e: &gpui::MouseDownEvent, window, cx| {
+                                        cx.stop_propagation();
+                                        a.project_menu(path.clone(), e.position, window, cx);
+                                    })
+                                })
                                 .on_click(move |_, _, _| {
                                     conn::command("loom window", "set_collapsed", json!({ "project": project, "collapsed": !collapsed }));
                                 }),
@@ -1430,7 +1609,7 @@ impl Render for Agents {
                 }
             }
         }
-        let terminal = self.terminal_shown.then(|| self.project_folder()).flatten().and_then(|f| self.terminals.get(&f).cloned());
+        let terminal = self.terminal_shown.then(|| self.terminal_folder.clone()).flatten().and_then(|f| self.terminals.get(&f).cloned());
         // The footer: loomd's state (a dot, a word; the whole story in its tooltip and label).
         let (state, words, tip) = self.loomd_sign.clone();
         let footer = div()
@@ -1490,6 +1669,14 @@ impl Render for Agents {
             .on_action(cx.listener(Self::close))
             .on_action(cx.listener(Self::reopen))
             .on_action(cx.listener(Self::rename))
+            // Shift+F10: the focused agent's menu (the sidebar's, with none), near the sidebar's top.
+            .on_action(cx.listener(|a, _: &RowMenu, window, cx| {
+                let at = gpui::point(px(24.), px(96.));
+                match a.focused() {
+                    Some(id) => a.agent_menu(id, at, window, cx),
+                    None => a.sidebar_menu(at, window, cx),
+                }
+            }))
             .on_action(cx.listener(Self::cancel_rename))
             .on_action(cx.listener(|a, _: &jobs::RunCommand, w, cx| a.tray.update(cx, |t, cx| t.ask_command(w, cx))))
             .on_action(cx.listener(|a, _: &jobs::PeekNewest, _, cx| a.tray.update(cx, |t, cx| t.peek_newest(cx))))
@@ -1596,7 +1783,17 @@ impl Render for Agents {
                     .bg(theme.sidebar)
                     .border_r_1()
                     .border_color(theme.line)
-                    .child(div().id("sidebar").flex_1().min_h_0().p(px(8.)).overflow_y_scroll().children(away_banner).child(list))
+                    .child(
+                        div()
+                            .id("sidebar")
+                            .flex_1()
+                            .min_h_0()
+                            .p(px(8.))
+                            .overflow_y_scroll()
+                            .on_mouse_down(gpui::MouseButton::Right, cx.listener(|a, e: &gpui::MouseDownEvent, window, cx| a.sidebar_menu(e.position, window, cx)))
+                            .children(away_banner)
+                            .child(list),
+                    )
                     .child(footer),
             ))
             .child(
@@ -1616,5 +1813,6 @@ impl Render for Agents {
                 div().id("overlay").absolute().inset_0().flex().justify_center().pt(px(80.)).bg(gpui::hsla(0., 0., 0., 0.3)).occlude().child(view)
             }))
             .children(self.toast.clone())
+            .children(self.menu.as_ref().map(|(menu, at)| loom_ui::popover::at(*at, menu.clone())))
     }
 }

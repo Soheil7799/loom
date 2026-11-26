@@ -28,9 +28,22 @@ pub fn bind_keys(cx: &mut App) {
 
 type Command = Rc<dyn Fn(&mut Window, &mut App)>;
 
+/// One command: its label, its key (shown on the right), whether it can run now, whether it
+/// destroys something (drawn in the error colour), and whether a line goes above it.
+struct Item {
+    label: SharedString,
+    command: Command,
+    hint: Option<SharedString>,
+    enabled: bool,
+    danger: bool,
+    after_line: bool,
+}
+
 pub struct Menu {
     label: SharedString,
-    items: Vec<(SharedString, Command)>,
+    items: Vec<Item>,
+    /// The next item starts a new section (a line above it).
+    section: bool,
     selected: usize,
     focus_handle: FocusHandle,
 }
@@ -48,12 +61,46 @@ impl Menu {
     pub fn new(label: impl Into<SharedString>, window: &mut Window, cx: &mut Context<Self>) -> Menu {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
-        Menu { label: label.into(), items: Vec::new(), selected: 0, focus_handle }
+        Menu { label: label.into(), items: Vec::new(), section: false, selected: 0, focus_handle }
     }
 
     /// Adds a command reading `label`.
     pub fn item(mut self, label: impl Into<SharedString>, run: impl Fn(&mut Window, &mut App) + 'static) -> Menu {
-        self.items.push((label.into(), Rc::new(run)));
+        let after_line = std::mem::take(&mut self.section) && !self.items.is_empty();
+        self.items.push(Item { label: label.into(), command: Rc::new(run), hint: None, enabled: true, danger: false, after_line });
+        self
+    }
+
+    /// The last item's key, shown on its right.
+    pub fn hint(mut self, key: impl Into<SharedString>) -> Menu {
+        if let Some(item) = self.items.last_mut() {
+            item.hint = Some(key.into());
+        }
+        self
+    }
+
+    /// Whether the last item can run now (shown dimmed, skipped by the keys, when not).
+    pub fn enabled(mut self, on: bool) -> Menu {
+        if let Some(item) = self.items.last_mut() {
+            item.enabled = on;
+        }
+        if !on && self.items.get(self.selected).is_some_and(|i| !i.enabled) {
+            self.selected = self.items.iter().position(|i| i.enabled).unwrap_or(0);
+        }
+        self
+    }
+
+    /// The last item destroys something: drawn in the error colour.
+    pub fn danger(mut self) -> Menu {
+        if let Some(item) = self.items.last_mut() {
+            item.danger = true;
+        }
+        self
+    }
+
+    /// The next item starts a new section, under a line.
+    pub fn section(mut self) -> Menu {
+        self.section = true;
         self
     }
 
@@ -62,9 +109,25 @@ impl Menu {
         cx.notify();
     }
 
+    /// The next item that can run, `by` steps (1 or -1) from the selected one, round the end.
+    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        let n = self.items.len() as isize;
+        if n == 0 {
+            return;
+        }
+        let mut at = self.selected as isize;
+        for _ in 0..n {
+            at = (at + by).rem_euclid(n);
+            if self.items[at as usize].enabled {
+                break;
+            }
+        }
+        self.select(at as usize, cx);
+    }
+
     fn run(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((_, command)) = self.items.get(at) else { return };
-        let command = command.clone();
+        let Some(item) = self.items.get(at).filter(|i| i.enabled) else { return };
+        let command = item.command.clone();
         cx.emit(DismissEvent);
         command(window, cx);
     }
@@ -80,10 +143,16 @@ impl Render for Menu {
             .aria_label(self.label.clone())
             .key_context("Menu")
             .track_focus(&self.focus_handle)
-            .on_action(cx.listener(|m, _: &Up, _, cx| m.select((m.selected + m.items.len().max(1) - 1) % m.items.len().max(1), cx)))
-            .on_action(cx.listener(|m, _: &Down, _, cx| m.select((m.selected + 1) % m.items.len().max(1), cx)))
-            .on_action(cx.listener(|m, _: &First, _, cx| m.select(0, cx)))
-            .on_action(cx.listener(|m, _: &Last, _, cx| m.select(usize::MAX, cx)))
+            .on_action(cx.listener(|m, _: &Up, _, cx| m.step(-1, cx)))
+            .on_action(cx.listener(|m, _: &Down, _, cx| m.step(1, cx)))
+            .on_action(cx.listener(|m, _: &First, _, cx| {
+                m.selected = m.items.len().saturating_sub(1);
+                m.step(1, cx);
+            }))
+            .on_action(cx.listener(|m, _: &Last, _, cx| {
+                m.selected = 0;
+                m.step(-1, cx);
+            }))
             .on_action(cx.listener(|m, _: &Run, window, cx| m.run(m.selected, window, cx)))
             .on_action(cx.listener(|_, _: &Close, _, cx| cx.emit(DismissEvent)))
             .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)))
@@ -96,22 +165,34 @@ impl Render for Menu {
             .border_color(theme.line)
             .bg(theme.pane)
             .shadow_md()
-            .children(self.items.iter().enumerate().map(|(i, (label, _))| {
-                div()
+            .children(self.items.iter().enumerate().map(|(i, item)| {
+                let row = div()
                     .id(i)
                     .role(Role::MenuItem)
-                    .aria_label(label.clone())
+                    .aria_label(item.label.clone())
                     .aria_selected(i == self.selected)
                     .aria_position_in_set(i + 1)
                     .aria_size_of_set(count)
-                    .px(px(10.))
-                    .py(px(5.))
+                    .flex()
+                    .items_center()
+                    .gap(px(16.))
+                    .px(px(12.))
+                    .py(px(6.))
                     .rounded(px(6.))
-                    .cursor_pointer()
-                    .when(i == self.selected, |d| d.bg(theme.bubble))
-                    .hover(|d| d.bg(theme.bubble))
-                    .on_click(cx.listener(move |m, _, window, cx| m.run(i, window, cx)))
-                    .child(label.clone())
+                    .when(item.danger, |d| d.text_color(theme.err))
+                    .child(div().flex_1().child(item.label.clone()))
+                    .children(item.hint.clone().map(|k| div().text_size(px(12.)).text_color(theme.quiet).child(k)));
+                let row = if item.enabled {
+                    row.cursor_pointer()
+                        .when(i == self.selected, |d| d.bg(theme.bubble))
+                        .hover(|d| d.bg(theme.bubble))
+                        .on_click(cx.listener(move |m, _, window, cx| m.run(i, window, cx)))
+                } else {
+                    row.aria_description("not available now").opacity(0.45)
+                };
+                div()
+                    .when(item.after_line, |d| d.mt(px(4.)).pt(px(4.)).border_t_1().border_color(theme.line))
+                    .child(row)
             }))
     }
 }

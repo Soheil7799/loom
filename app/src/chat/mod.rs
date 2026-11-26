@@ -663,7 +663,73 @@ impl Chat {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(source.text.clone()));
                 }
             }
+            Act::Menu(..) => {}
         }
+    }
+
+    /// Message `n`'s right-click menu, as the GTK chat's: what is selected copied, the message
+    /// copied whole, edit from it (one of the user's), or quoted into the message box.
+    fn message_menu(&mut self, n: usize, at: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(source) = self.sources.get(n) else { return };
+        let mine = self.messages.borrow().get(n).is_some_and(|m| m.role == model::Role::User);
+        let selected = self.selected_text();
+        let text = source.text.clone();
+        let quoted = selected.clone().unwrap_or_else(|| text.trim().to_owned());
+        let this = cx.entity().downgrade();
+        let (rewind, quote) = (this.clone(), this.clone());
+        let editable = self.agent.is_some();
+        let menu = cx.new(|cx| {
+            loom_ui::menu::Menu::new("The message's menu", window, cx)
+                .item("Copy", move |_, cx| {
+                    if let Some(t) = &selected {
+                        cx.write_to_clipboard(ClipboardItem::new_string(t.clone()));
+                    }
+                })
+                .hint("Ctrl+C")
+                .enabled(self.selected_text().is_some())
+                .item("Copy the whole message", move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())))
+                .item("Edit from here", move |_, cx| {
+                    rewind.update(cx, |c, cx| c.act(render::Act::Rewind(n), cx)).ok();
+                })
+                .enabled(mine && editable)
+                .section()
+                .item("Quote in your reply", move |window, cx| {
+                    quote.update(cx, |c, cx| c.quote(&quoted, window, cx)).ok();
+                })
+                .enabled(self.composer.is_some())
+        });
+        cx.subscribe_in(&menu, window, |chat, _, _: &gpui::DismissEvent, _, cx| {
+            chat.option_menu = None;
+            cx.notify();
+        })
+        .detach();
+        self.option_menu = Some((menu, at));
+        cx.notify();
+    }
+
+    /// `@path` at the end of the message box, which takes the focus.
+    pub fn mention(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(composer) = self.composer.clone() else { return };
+        composer.update(cx, |c, cx| {
+            let before = c.content.to_string();
+            let gap = if before.is_empty() || before.ends_with(char::is_whitespace) { "" } else { " " };
+            c.set_text(format!("{before}{gap}@{path} "), true, cx);
+        });
+        let focus = composer.read(cx).focus_handle.clone();
+        focus.focus(window, cx);
+    }
+
+    /// `text` as a quote (`> ` lines) at the end of the message box, which takes the focus.
+    fn quote(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(composer) = self.composer.clone() else { return };
+        let quote: String = text.lines().map(|l| format!("> {l}\n")).collect();
+        composer.update(cx, |c, cx| {
+            let before = c.content.trim_end().to_owned();
+            let joined = if before.is_empty() { format!("{quote}\n") } else { format!("{before}\n\n{quote}\n") };
+            c.set_text(joined, true, cx);
+        });
+        let focus = composer.read(cx).focus_handle.clone();
+        focus.focus(window, cx);
     }
 
     /// Sends `answer` (its `option`, `content` or `skip`) for question `entry`: to loomd, or
@@ -1557,8 +1623,12 @@ impl Render for Chat {
         let listeners = (self.list.clone(), self.sel.clone());
         let (messages, index, shared) = (self.messages.clone(), self.index.clone(), self.sel.clone());
         let chat = cx.entity().downgrade();
-        let act: render::Do = Rc::new(move |act, _window, cx| {
-            chat.update(cx, |chat, cx| chat.act(act, cx)).ok();
+        let act: render::Do = Rc::new(move |act, window, cx| {
+            chat.update(cx, |chat, cx| match act {
+                render::Act::Menu(n, at) => chat.message_menu(n, at, window, cx),
+                act => chat.act(act, cx),
+            })
+            .ok();
         });
         let forms = self.forms.clone();
         let diagrams = self.diagrams.clone();
@@ -1573,8 +1643,11 @@ impl Render for Chat {
             let last = ix + 1 == index.len();
             let message_end = ix + 1 == mine.end;
             let (role, level, label) = render::row_a11y(&messages[*msg], part, ix == mine.start);
+            let on_menu = act.clone();
+            let msg_ix = *msg;
             div()
                 .id(ix)
+                .on_mouse_down(gpui::MouseButton::Right, move |e: &gpui::MouseDownEvent, window, cx| on_menu(render::Act::Menu(msg_ix, e.position), window, cx))
                 .when_some(role, |d, role| d.role(role).aria_label(label))
                 .when_some(level, |d, level| d.aria_level(level))
                 .w_full()

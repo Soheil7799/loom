@@ -441,6 +441,8 @@ pub enum Act {
     CopyMessage(usize),
     /// Edit message `n` (one of the user's): the conversation copied from before it.
     Rewind(usize),
+    /// Message `n`'s right-click menu, at this point of the window.
+    Menu(usize, gpui::Point<gpui::Pixels>),
 }
 
 /// How a row reaches the chat.

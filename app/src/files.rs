@@ -76,6 +76,11 @@ pub struct EditFile(pub PathBuf);
 
 impl gpui::EventEmitter<EditFile> for Files {}
 
+/// A file to mention in the chat (its menu's "Mention in the chat"): its path.
+pub struct Mention(pub PathBuf);
+
+impl gpui::EventEmitter<Mention> for Files {}
+
 pub struct Files {
     agent: Option<u32>,
     /// The project's folder, its tree's root.
@@ -89,6 +94,8 @@ pub struct Files {
     tree_sel: Option<PathBuf>,
     status: std::collections::HashMap<PathBuf, char>,
     naming: Option<(Naming, Entity<TextInput>)>,
+    /// A right-click menu open on the tree, and where.
+    menu: Option<(Entity<loom_ui::menu::Menu>, gpui::Point<gpui::Pixels>)>,
     /// The project's commit graph, opened by its heading: every branch's commits as git read
     /// them (with the remotes, for the badges), or why it couldn't.
     graph: Option<Result<(Vec<loom_core::lanes::GraphCommit>, Vec<String>), String>>,
@@ -114,7 +121,7 @@ pub struct Files {
 
 impl Files {
     pub fn new(cx: &mut Context<Self>) -> Files {
-        Files { tree_focus: cx.focus_handle(), tree_sel: None, status: std::collections::HashMap::new(), naming: None, agent: None, project: None, open: std::collections::HashMap::new(), tree_open: true, graph: None, graph_open: false, diff_hunks: None, commit: None, changes: Vec::new(), diff_of: None, shown: None, scroll: UniformListScrollHandle::new(), go_to: None, reading: None, confirming: None }
+        Files { menu: None, tree_focus: cx.focus_handle(), tree_sel: None, status: std::collections::HashMap::new(), naming: None, agent: None, project: None, open: std::collections::HashMap::new(), tree_open: true, graph: None, graph_open: false, diff_hunks: None, commit: None, changes: Vec::new(), diff_of: None, shown: None, scroll: UniformListScrollHandle::new(), go_to: None, reading: None, confirming: None }
     }
 
     /// The panel follows `agent` from now on (its changes asked for again).
@@ -342,6 +349,56 @@ impl Files {
             }
             Err(err) => conn::tell(&format!("Not done: {err}")),
         }
+        cx.notify();
+    }
+
+    /// A tree row's right-click menu, as the GTK files panel's (the row selected first).
+    fn row_menu(&mut self, path: PathBuf, is_dir: bool, at: gpui::Point<gpui::Pixels>, fg: [u8; 3], window: &mut Window, cx: &mut Context<Self>) {
+        self.tree_sel = Some(path.clone());
+        let this = cx.entity().downgrade();
+        let on = move |f: Box<dyn Fn(&mut Files, &mut Window, &mut Context<Files>)>| {
+            let this = this.clone();
+            move |window: &mut Window, cx: &mut App| {
+                this.update(cx, |files, cx| f(files, window, cx)).ok();
+            }
+        };
+        let in_project = self.project.as_ref().and_then(|root| path.strip_prefix(root).ok()).map(|p| p.display().to_string());
+        let (p1, p2, p3, p4, p5, p6) = (path.clone(), path.clone(), path.clone(), path.clone(), path.clone(), path.display().to_string());
+        let open = is_dir && self.open.contains_key(&path);
+        let menu = cx.new(|cx| {
+            let menu = loom_ui::menu::Menu::new(format!("{}'s menu", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()), window, cx);
+            let menu = if is_dir {
+                menu.item(if open { "Fold" } else { "Unfold" }, on(Box::new(move |f, _, cx| f.toggle_dir(p1.clone(), cx))))
+                    .section()
+                    .item("Open in the file manager", move |_, cx| cx.open_with_system(&p2))
+            } else {
+                let edit = p1.clone();
+                menu.item("Open", on(Box::new(move |f, _, cx| f.show(&p1, fg, cx))))
+                    .item("Edit", on(Box::new(move |_, _, cx| cx.emit(EditFile(edit.clone())))))
+                    .item("Open in its app", move |_, cx| cx.open_with_system(&p2))
+                    .section()
+                    .item("Show in the file manager", move |_, cx| cx.reveal_path(&p3))
+            };
+            let menu = menu.item("Mention in the chat", on(Box::new(move |_, _, cx| cx.emit(Mention(p4.clone())))));
+            let menu = menu.section().item("Copy its path", move |_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(p6.clone())));
+            let menu = match in_project {
+                Some(rel) => menu.item("Copy its path in the project", move |_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(rel.clone()))),
+                None => menu,
+            };
+            menu.section()
+                .item("Rename…", on(Box::new(move |f, w, cx| f.ask_name(Naming::Rename(p5.clone()), w, cx))))
+                .hint("F2")
+                .item("Move to the trash", on(Box::new(|f, w, cx| f.confirm_trash(w, cx))))
+                .hint("Delete")
+                .danger()
+        });
+        cx.subscribe_in(&menu, window, |f, _, _: &gpui::DismissEvent, window, cx| {
+            f.menu = None;
+            f.tree_focus.focus(window, cx);
+            cx.notify();
+        })
+        .detach();
+        self.menu = Some((menu, at));
         cx.notify();
     }
 
@@ -706,6 +763,7 @@ impl Render for Files {
                                                 None => theme.fg,
                                             };
                                             let (click, into, this, drop_this) = (path.clone(), path.clone(), this.clone(), this.clone());
+                                            let (menu_path, menu_this) = (path.clone(), this.clone());
                                             div()
                                                 .id(SharedString::from(format!("tree-{}", path.display())))
                                                 .role(Role::TreeItem)
@@ -720,6 +778,9 @@ impl Render for Files {
                                                 .cursor_pointer()
                                                 .when(selected, |d| d.bg(theme.bubble))
                                                 .hover(|d| d.bg(theme.pane))
+                                                .on_mouse_down(gpui::MouseButton::Right, move |e: &gpui::MouseDownEvent, window, cx| {
+                                                    menu_this.update(cx, |f, cx| f.row_menu(menu_path.clone(), is_dir, e.position, fg, window, cx)).ok();
+                                                })
                                                 .on_click(move |_, window, cx| {
                                                     this.update(cx, |f, cx| {
                                                         f.tree_sel = Some(click.clone());
@@ -928,7 +989,7 @@ impl Render for Files {
                     .text_size(px(12.)),
                 );
         }
-        panel.children(self.confirming.clone())
+        panel.children(self.confirming.clone()).children(self.menu.as_ref().map(|(menu, at)| loom_ui::popover::at(*at, menu.clone())))
     }
 }
 
