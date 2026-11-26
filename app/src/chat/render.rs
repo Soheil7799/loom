@@ -50,6 +50,21 @@ thread_local! {
     static SCALE: Cell<f32> = const { Cell::new(1.0) };
 }
 
+thread_local! {
+    /// What was just copied (a reply's `reply:n`, or a code box's text): its Copy reads
+    /// Copied for a moment.
+    static COPIED: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// `key` was just copied (None: the moment is over).
+pub fn set_copied(key: Option<String>) {
+    COPIED.with_borrow_mut(|c| *c = key);
+}
+
+fn copied(key: &str) -> bool {
+    COPIED.with_borrow(|c| c.as_deref() == Some(key))
+}
+
 pub fn set_scale(scale: f32) {
     SCALE.set(scale);
 }
@@ -302,8 +317,10 @@ fn code_block(
                             .rounded(px(4.0))
                             .cursor_pointer()
                             .hover(|s| s.text_color(fg(1.0)).bg(fg(0.06)))
-                            .on_click(move |_, window, cx| on_click(Act::CopyText(code.clone()), window, cx))
-                            .child("Copy"),
+                            .active(|s| s.bg(fg(0.12)))
+                            .when(copied(&code), |d| d.text_color(theme.ok))
+                            .child(if copied(&code) { "Copied" } else { "Copy" })
+                            .on_click(move |_, window, cx| on_click(Act::CopyText(code.clone()), window, cx)),
                     ),
             )
         })
@@ -641,6 +658,7 @@ pub fn rewind_button(msg: usize, act: &Do) -> AnyElement {
 /// A quiet button under message `msg`, right-aligned, doing `what(msg)`.
 fn under_button(msg: usize, label: &'static str, spoken: &'static str, what: fn(usize) -> Act, act: &Do) -> AnyElement {
     let on_click = act.clone();
+    let done = label == "Copy" && copied(&format!("reply:{msg}"));
     div()
         .flex()
         .justify_end()
@@ -660,8 +678,11 @@ fn under_button(msg: usize, label: &'static str, spoken: &'static str, what: fn(
                 .group_hover("chat-row", |s| s.opacity(1.))
                 .hover(|s| s.text_color(fg(1.0)).bg(fg(0.06)))
                 .focus_visible(|s| s.text_color(fg(1.0)).opacity(1.))
+                .active(|s| s.bg(fg(0.12)))
+                // Just copied: it says so, in the done colour, still shown.
+                .when(done, |d| d.opacity(1.).text_color(theme().ok))
                 .on_click(move |_, window, cx| on_click(what(msg), window, cx))
-                .child(label),
+                .child(if done { "Copied" } else { label }),
         )
         .into_any_element()
 }

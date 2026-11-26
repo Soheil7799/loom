@@ -662,11 +662,30 @@ impl Chat {
             Act::CopyMessage(n) => {
                 if let Some(source) = self.sources.get(n) {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(source.text.clone()));
+                    self.show_copied(format!("reply:{n}"), cx);
                 }
             }
-            Act::CopyText(text) => cx.write_to_clipboard(gpui::ClipboardItem::new_string(text)),
+            Act::CopyText(text) => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
+                self.show_copied(text, cx);
+            }
             Act::Menu(..) => {}
         }
+    }
+
+    /// The Copy that copied `key` reads Copied for a moment (1.2 s), then Copy again.
+    fn show_copied(&mut self, key: String, cx: &mut Context<Self>) {
+        render::set_copied(Some(key.clone()));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(1200)).await;
+            this.update(cx, |_, cx| {
+                render::set_copied(None);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Message `n`'s right-click menu, as the GTK chat's: what is selected copied, the message
