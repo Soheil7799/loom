@@ -20,6 +20,8 @@ const MAX_LINES: usize = 20_000;
 const MAX_BYTES: u64 = 4 << 20;
 /// A picture is read whole, up to this (a bigger one is not shown).
 const MAX_PICTURE_BYTES: u64 = 64 << 20;
+/// A commit's lines drawn at most (each is an element of its own).
+const COMMIT_LINES: usize = 3000;
 
 /// A file shown read-only: its path and its lines, coloured (or, a picture, the picture).
 struct Shown {
@@ -64,13 +66,15 @@ pub struct Files {
     scroll: UniformListScrollHandle,
     /// The line the file being read is shown at (from 1), once read.
     go_to: Option<usize>,
+    /// The file or commit being read: a newer one drops it (an older read can't land last).
+    reading: Option<gpui::Task<()>>,
     /// Revert's question, while it is asked.
     confirming: Option<gpui::Entity<loom_ui::dialog::Dialog>>,
 }
 
 impl Files {
     pub fn new() -> Files {
-        Files { agent: None, project: None, open: std::collections::HashMap::new(), tree_open: true, graph: None, graph_open: false, commit: None, changes: Vec::new(), diff_of: None, shown: None, scroll: UniformListScrollHandle::new(), go_to: None, confirming: None }
+        Files { agent: None, project: None, open: std::collections::HashMap::new(), tree_open: true, graph: None, graph_open: false, commit: None, changes: Vec::new(), diff_of: None, shown: None, scroll: UniformListScrollHandle::new(), go_to: None, reading: None, confirming: None }
     }
 
     /// The panel follows `agent` from now on (its changes asked for again).
@@ -88,6 +92,12 @@ impl Files {
         if self.project != project {
             self.project = project.clone();
             self.open.clear();
+            // The graph and a commit opened were the old project's.
+            self.graph = None;
+            self.commit = None;
+            if self.graph_open {
+                self.read_graph(cx);
+            }
             // Shown open, as the GTK window's: its first level listed now.
             if let Some(root) = project.filter(|_| self.tree_open) {
                 self.toggle_dir(root, cx);
@@ -96,7 +106,6 @@ impl Files {
         }
     }
 
-    /// Opens folder `dir` in the tree (its entries asked of loomd), or closes it.
     /// Files dropped into folder `dir` of the tree: moved if they come from the project,
     /// copied from anywhere else (off the window's thread); a name already there gets a
     /// number. The folder is listed again after.
@@ -126,14 +135,14 @@ impl Files {
                 conn::tell(first);
             }
             this.update(cx, |f, cx| {
-                // Listed again: every open folder (a move takes a file out of another).
-                let open: Vec<PathBuf> = f.open.keys().cloned().collect();
-                for folder in open {
-                    f.open.remove(&folder);
-                    f.toggle_dir(folder, cx);
+                // Listed again: every open folder (a move takes a file out of another), and
+                // the one dropped into, opened.
+                let mut folders: Vec<PathBuf> = f.open.keys().cloned().collect();
+                if !folders.contains(&dir) {
+                    folders.push(dir);
                 }
-                if !f.open.contains_key(&dir) {
-                    f.toggle_dir(dir, cx);
+                for folder in folders {
+                    f.list_dir(folder, cx);
                 }
             })
             .ok();
@@ -141,10 +150,17 @@ impl Files {
         .detach();
     }
 
+    /// Opens folder `dir` in the tree (its entries asked of loomd), or closes it.
     fn toggle_dir(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
         if self.open.remove(&dir).is_some() {
             return cx.notify();
         }
+        self.list_dir(dir, cx);
+    }
+
+    /// Folder `dir`'s entries asked of loomd, put in the tree when they come (an open folder
+    /// keeps its old ones until then).
+    fn list_dir(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
         let this = cx.entity().downgrade();
         let (done, answer) = async_channel::bounded::<Vec<(String, PathBuf, bool)>>(1);
         conn::command_then("loom window", "files_list", json!({ "folder": dir }), move |result| {
@@ -208,6 +224,7 @@ impl Files {
     pub fn show(&mut self, path: &Path, fg: [u8; 3], cx: &mut Context<Self>) {
         self.go_to = None;
         self.commit = None;
+        self.diff_of = None;
         let path = path.to_owned();
         let work = cx.background_executor().spawn({
             let path = path.clone();
@@ -234,7 +251,7 @@ impl Files {
                 })
             }
         });
-        cx.spawn(async move |this, cx| {
+        self.reading = Some(cx.spawn(async move |this, cx| {
             let shown = work.await;
             this.update(cx, |f, cx| {
                 match shown {
@@ -250,8 +267,7 @@ impl Files {
                 cx.notify();
             })
             .ok();
-        })
-        .detach();
+        }));
     }
 
     /// Commit `hash` of the project shown: its message, the files it touched and its diff.
@@ -259,7 +275,7 @@ impl Files {
         let Some(repo) = self.project.clone() else { return };
         let asked = hash.clone();
         let read = cx.background_executor().spawn(async move { loom_core::files::git(&repo, &["-c", "core.quotePath=false", "show", "--stat", "-p", "--format=%H%n%an, %ar%n%n%B", &asked]) });
-        cx.spawn(async move |this, cx| {
+        self.reading = Some(cx.spawn(async move |this, cx| {
             let said = read.await.unwrap_or_else(|why| format!("git show failed: {why}"));
             this.update(cx, |f, cx| {
                 f.diff_of = None;
@@ -267,15 +283,23 @@ impl Files {
                 cx.notify();
             })
             .ok();
-        })
-        .detach();
+        }));
     }
 
     /// The graph opened (read again, off the window's thread) or closed.
     fn toggle_graph(&mut self, cx: &mut Context<Self>) {
         self.graph_open = !self.graph_open;
         cx.notify();
-        let Some(repo) = self.project.clone().filter(|_| self.graph_open) else { return };
+        if self.graph_open {
+            self.read_graph(cx);
+        }
+    }
+
+    /// The project's graph read (off the window's thread); kept only if the panel still shows
+    /// that project when it comes.
+    fn read_graph(&mut self, cx: &mut Context<Self>) {
+        let Some(repo) = self.project.clone() else { return };
+        let asked = repo.clone();
         let read = cx.background_executor().spawn(async move {
             let commits = loom_core::lanes::read_graph(&repo, 0)?;
             let remotes = loom_core::files::git(&repo, &["remote"]).unwrap_or_default().lines().map(str::to_owned).collect();
@@ -284,8 +308,10 @@ impl Files {
         cx.spawn(async move |this, cx| {
             let read = read.await;
             this.update(cx, |f, cx| {
-                f.graph = Some(read);
-                cx.notify();
+                if f.project.as_ref() == Some(&asked) {
+                    f.graph = Some(read);
+                    cx.notify();
+                }
             })
             .ok();
         })
@@ -558,7 +584,9 @@ impl Render for Files {
                     .px(px(10.))
                     .font(mono.clone())
                     .text_size(px(12.))
-                    .children(said.lines().take(MAX_LINES).map(|line| div().whitespace_nowrap().text_color(diff_color(line, &theme)).child(line.to_owned())).collect::<Vec<_>>()),
+                    // Each line its own element: a huge commit is cut (git show has the rest).
+                    .children(said.lines().take(COMMIT_LINES).map(|line| div().whitespace_nowrap().text_color(diff_color(line, &theme)).child(line.to_owned())).collect::<Vec<_>>())
+                    .when(said.lines().nth(COMMIT_LINES).is_some(), |d| d.child(div().pt(px(6.)).text_color(theme.quiet).child(format!("… cut at {COMMIT_LINES} lines")))),
             );
         } else if let Some(shown) = self.shown.as_ref().filter(|s| s.picture.is_some()) {
             let picture = shown.picture.clone().expect("filtered");

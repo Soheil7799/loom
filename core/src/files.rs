@@ -51,9 +51,13 @@ pub fn save_new(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf
     Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "999 files of that name already"))
 }
 
-/// A file, or a folder with all it holds.
+/// A file, or a folder with all it holds. A symlink is copied as a link, never followed: a
+/// link back up the tree (`loop -> ..`) or to the home folder must not copy without end.
 pub fn copy_all(from: &Path, to: &Path) -> std::io::Result<()> {
-    if from.is_dir() {
+    let kind = std::fs::symlink_metadata(from)?.file_type();
+    if kind.is_symlink() {
+        std::os::unix::fs::symlink(std::fs::read_link(from)?, to)
+    } else if kind.is_dir() {
         std::fs::create_dir_all(to)?;
         for entry in std::fs::read_dir(from)? {
             let entry = entry?;
@@ -142,6 +146,11 @@ mod tests {
         assert_eq!(second, base.join("into/src (2)"));
         std::fs::write(base.join("into/note.md"), "x").unwrap();
         assert_eq!(free_name(&base.join("into/note.md")), base.join("into/note (2).md"));
+        // A link back up the tree is copied as a link, not followed.
+        std::os::unix::fs::symlink("..", base.join("src/loop")).unwrap();
+        let third = free_name(&base.join("into/src"));
+        copy_all(&base.join("src"), &third).unwrap();
+        assert_eq!(std::fs::read_link(third.join("loop")).unwrap(), Path::new(".."));
         let _ = std::fs::remove_dir_all(&base);
     }
 

@@ -936,14 +936,27 @@ impl Chat {
         if pictures.is_empty() {
             return;
         }
-        // Read off the window's thread: a photo can be megabytes.
+        // Read off the window's thread: a photo can be megabytes. Over 20 MB (or unreadable),
+        // one is left out and said so.
+        const MAX: u64 = 20 << 20;
         let read = cx.background_executor().spawn(async move {
-            pictures.into_iter().filter_map(|p| Some((crate::files::picture_format(&p)?, std::fs::read(&p).ok()?))).collect::<Vec<_>>()
+            let (mut taken, mut left) = (Vec::new(), Vec::new());
+            for p in pictures {
+                let small = std::fs::metadata(&p).is_ok_and(|m| m.len() <= MAX);
+                match (small, crate::files::picture_format(&p), std::fs::read(&p).ok().filter(|_| small)) {
+                    (true, Some(format), Some(bytes)) => taken.push((format, bytes)),
+                    _ => left.push(p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+                }
+            }
+            (taken, left)
         });
         cx.spawn(async move |this, cx| {
-            let read = read.await;
+            let (taken, left) = read.await;
+            if !left.is_empty() {
+                conn::tell(&format!("Not attached (over 20 MB or unreadable): {}", left.join(", ")));
+            }
             this.update(cx, |c, cx| {
-                c.images.extend(read);
+                c.images.extend(taken);
                 cx.notify();
             })
             .ok();

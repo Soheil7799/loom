@@ -88,8 +88,16 @@ fn relaunch(cx: &mut App) {
         conn::tell(&format!("loom couldn't restart: {err}"));
         return;
     }
-    conn::command("loom window", "loomd_stop", json!({}));
-    cx.quit();
+    // Quit once loomd has the stop (sent and quitting at once, it could be lost).
+    let (done, answer) = async_channel::bounded::<()>(1);
+    conn::command_then("loom window", "loomd_stop", json!({}), move |_| {
+        let _ = done.try_send(());
+    });
+    cx.spawn(async move |cx| {
+        let _ = answer.recv().await;
+        cx.update(|cx| cx.quit());
+    })
+    .detach();
 }
 
 /// Ctrl+= / Ctrl+- / Ctrl+0: the text zoom one step up, down (70 % to 160 %), or back.
@@ -317,6 +325,11 @@ impl Agents {
                     let sign = a.loomd_state();
                     if !a.restarting && sign != a.loomd_sign {
                         a.loomd_sign = sign;
+                        cx.notify();
+                    }
+                    // Away mode's end: its banner goes (nothing else redraws then).
+                    let until = a.settings()["away_until"].as_u64().unwrap_or(0);
+                    if until != 0 && until <= Self::now() && until + 2 > Self::now() {
                         cx.notify();
                     }
                 });
@@ -706,8 +719,18 @@ impl Agents {
         let stops = if busy.is_empty() { String::new() } else { format!(" Working now, they stop (their conversations are kept and go on): {}.", busy.join(", ")) };
         let this = cx.entity().downgrade();
         let dialog = match state {
-            // Not reachable: none answers, so one is started (nothing runs to stop).
-            "suspended" if loom_core::api::socket::running(&socket).is_none() => return self.restart_loomd(cx),
+            // Not reachable: asked off the window's thread (a hung socket waits seconds); none
+            // answers, so one is started (nothing runs to stop).
+            "suspended" => {
+                let gone = cx.background_executor().spawn(async move { loom_core::api::socket::running(&socket).is_none() });
+                cx.spawn(async move |this, cx| {
+                    if gone.await {
+                        this.update(cx, |a, cx| a.restart_loomd(cx)).ok();
+                    }
+                })
+                .detach();
+                return;
+            }
             "blocked" if conn::update_installed() => cx.new(|cx| {
                 // shortcut: restarts now only; the GTK window also offers "when quiet" (once no agent works).
                 loom_ui::dialog::Dialog::new("Restart into the new loom?", format!("Restarting stops loomd and this window and starts the new ones; conversations are kept.{stops}"), cx)

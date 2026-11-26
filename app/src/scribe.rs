@@ -474,7 +474,7 @@ impl Render for HistoryPage {
                     .flex()
                     .items_center()
                     .gap(px(10.))
-                    .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::BOLD).child("Everything Scribe wrote"))
+                    .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::BOLD).child(format!("What Scribe wrote, the latest {}", loom_core::hub::PAGE)))
                     .child(small("history-refresh", "Refresh", &theme, {
                         let this = cx.entity().downgrade();
                         move |_, cx| {

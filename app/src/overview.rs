@@ -102,9 +102,25 @@ impl Overview {
             conn::tell("A schedule needs a prompt and when to send it.");
             return;
         }
-        conn::command("loom window", "schedule_new", json!({ "agent": a.agent.to_string(), "prompt": prompt, "when": when, "same": a.same && a.has_conversation }));
-        self.asking = None;
-        cx.notify();
+        // Closed once loomd took it; refused ("when" unreadable), the form stays with what was typed.
+        let (done, answer) = async_channel::bounded::<Result<(), String>>(1);
+        conn::command_result("loom window", "schedule_new", json!({ "agent": a.agent.to_string(), "prompt": prompt, "when": when, "same": a.same && a.has_conversation }), move |result| {
+            let _ = done.try_send(result.map(|_| ()).map_err(|e| e.to_string()));
+        });
+        cx.spawn(async move |this, cx| {
+            match answer.recv().await {
+                Ok(Ok(())) => {
+                    this.update(cx, |o, cx| {
+                        o.asking = None;
+                        cx.notify();
+                    })
+                    .ok();
+                }
+                Ok(Err(why)) => conn::tell(&format!("Not scheduled: {why}")),
+                Err(_) => {}
+            }
+        })
+        .detach();
     }
 
     fn schedules_column(&self, theme: &Theme) -> impl IntoElement {

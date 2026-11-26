@@ -609,7 +609,7 @@ impl Settings {
     /// The fields as typed saved first (Enter may not have been pressed), then a second of
     /// silence sent; what came back said beside the button.
     fn test_speech(&mut self, cx: &mut Context<Self>) {
-        let changes: serde_json::Map<String, Value> = self.fields.iter().map(|(name, input, _)| ((*name).to_owned(), json!(input.read(cx).content.trim()))).collect();
+        let changes: serde_json::Map<String, Value> = self.fields.iter().filter(|(name, ..)| name.starts_with("stt_")).map(|(name, input, _)| ((*name).to_owned(), json!(input.read(cx).content.trim()))).collect();
         self.stt_test = Some("Sending a second of silence…".into());
         cx.notify();
         let typed = |name: &str| changes[name].as_str().unwrap_or_default().to_owned();

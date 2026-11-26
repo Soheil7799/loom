@@ -240,7 +240,7 @@ impl Render for Notes {
                 row(SharedString::from(format!("notes-chat-{i}")), title, c["current"].as_bool().unwrap_or(false))
                     .on_click(cx.listener(move |n, _, window, cx| n.open(session.clone(), window, cx)))
             }))
-            .child(heading(format!("Vault · {}", vault.len())))
+            .child(heading(format!("Vault · {}", self.vault.as_ref().map_or(0, |f| f.items().len()))))
             .children(vault.iter().take(400).enumerate().map(|(i, (depth, e))| {
                 let path = e["path"].as_str().unwrap_or_default().to_owned();
                 let (is_note, is_folder) = (e["kind"] == "note", e["kind"] == "folder");
