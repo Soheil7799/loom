@@ -11,11 +11,30 @@ use gpui::{
 use loom_ui::text_input::{Submit, TextInput};
 
 actions!(file_tree, [TreeUp, TreeDown, TreeIn, TreeOut, TreeOpen, TreeRename, TreeTrash, TreeCancel]);
+actions!(files_panel, [
+    /// The Files tab shown.
+    ShowFilesTab,
+    /// The Changes tab shown.
+    ShowChangesTab,
+    /// The Graph tab shown.
+    ShowGraphTab,
+    /// The next tab shown (from a focused tab).
+    NextTab,
+    /// The tab before shown (from a focused tab).
+    PreviousTab
+]);
 
-/// The tree's keys, once it has focus (a row clicked, or Tab to it).
+/// The panel's keys: its tabs (Ctrl+1, 2, 3 anywhere in it; arrows on a focused tab), and the
+/// tree's, once it has focus (a row clicked, or Tab to it). Ctrl+1… in the panel beat the
+/// agents' (a deeper key context wins).
 pub fn bind_keys(cx: &mut App) {
     let c = Some("FileTree");
     cx.bind_keys([
+        KeyBinding::new("ctrl-1", ShowFilesTab, Some("Files")),
+        KeyBinding::new("ctrl-2", ShowChangesTab, Some("Files")),
+        KeyBinding::new("ctrl-3", ShowGraphTab, Some("Files")),
+        KeyBinding::new("right", NextTab, Some("FileTabs")),
+        KeyBinding::new("left", PreviousTab, Some("FileTabs")),
         KeyBinding::new("up", TreeUp, c),
         KeyBinding::new("down", TreeDown, c),
         KeyBinding::new("right", TreeIn, c),
@@ -81,13 +100,112 @@ pub struct Mention(pub PathBuf);
 
 impl gpui::EventEmitter<Mention> for Files {}
 
+/// "Review all" pressed: every change of the agent's, on one page.
+pub struct ReviewAll;
+
+impl gpui::EventEmitter<ReviewAll> for Files {}
+
+/// The panel's tabs, in their order.
+#[derive(Clone, Copy, PartialEq)]
+enum Tab {
+    Files,
+    Changes,
+    Graph,
+}
+
+const TABS: [Tab; 3] = [Tab::Files, Tab::Changes, Tab::Graph];
+
+/// One file the agent changed, as the Changes tab lists it.
+struct Change {
+    /// As loomd names it (absolute): what `show_change` and Revert take.
+    path: String,
+    /// Its repository, if it is in one (the group it is listed under).
+    repo: Option<PathBuf>,
+    /// Its path in its repository, else in the project, else whole.
+    name: String,
+    /// 'A' new, 'M' changed, 'D' gone.
+    mark: char,
+    added: usize,
+    removed: usize,
+    /// Its unified diff (a new file's: all its lines added; empty: none to show).
+    diff: String,
+}
+
+/// loomd's `changes` files as the Changes tab lists them, grouped by repository (those in
+/// none last). Reads each new file git has no diff for: off the window's thread.
+fn changes_of(files: &[Value], project: Option<&Path>) -> Vec<Change> {
+    let mut changes: Vec<Change> = files
+        .iter()
+        .map(|file| {
+            let path = file["path"].as_str().unwrap_or_default().to_owned();
+            let repo = file["repo"].as_str().map(PathBuf::from);
+            let created = file["mark"] == "created";
+            let mark = if !Path::new(&path).exists() { 'D' } else if created { 'A' } else { 'M' };
+            let diff = match file["diff"].as_str() {
+                Some(diff) => diff.to_owned(),
+                // git diffs only files it knows: a new one's text is all of it.
+                None if created => read_text(Path::new(&path)).map(|text| new_file_diff(&text)).unwrap_or_default(),
+                None => String::new(),
+            };
+            let (added, removed) = loom_proto::diff::counts(&loom_proto::diff::parse_unified(&diff));
+            let name = repo.as_deref().or(project).and_then(|base| Path::new(&path).strip_prefix(base).ok()).map_or_else(|| path.clone(), |p| p.display().to_string());
+            Change { path, repo, name, mark, added, removed, diff }
+        })
+        .collect();
+    changes.sort_by_key(|c| (c.repo.is_none(), c.repo.clone()));
+    changes
+}
+
+/// A text file's first MAX_BYTES (none: unreadable, or not text).
+fn read_text(path: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path).ok()?.take(MAX_BYTES).read_to_end(&mut bytes).ok()?;
+    String::from_utf8(bytes).ok()
+}
+
+/// A new file's diff: every line of `text` added.
+fn new_file_diff(text: &str) -> String {
+    let mut diff = format!("@@ -0,0 +1,{} @@\n", text.lines().count());
+    for line in text.lines() {
+        diff.push('+');
+        diff.push_str(line);
+        diff.push('\n');
+    }
+    diff
+}
+
+// The panel, for the test hook's `fakechanges` (debug builds only).
+#[cfg(debug_assertions)]
+thread_local! {
+    static PANEL: std::cell::RefCell<Option<gpui::WeakEntity<Files>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The panel lists `files` (as loomd's `changes` gives them) as the agent's changes (debug:
+/// the test hook's way to show changes no agent made).
+#[cfg(debug_assertions)]
+pub fn fake_changes(files: Vec<Value>, cx: &mut App) {
+    if let Some(panel) = PANEL.with(|p| p.borrow().clone()) {
+        panel
+            .update(cx, |f, cx| {
+                f.changes = changes_of(&files, f.project.as_deref());
+                cx.notify();
+            })
+            .ok();
+    }
+}
+
 pub struct Files {
     agent: Option<u32>,
     /// The project's folder, its tree's root.
     project: Option<PathBuf>,
     /// The folders of the tree opened, and their entries as loomd listed them (name, path, dir).
     open: std::collections::HashMap<PathBuf, Vec<(String, PathBuf, bool)>>,
-    tree_open: bool,
+    /// The tab shown, and each tab's focus (only the shown one is in the Tab order).
+    tab: Tab,
+    tab_focus: [FocusHandle; 3],
+    /// The panel's own focus (not a Tab stop): a click on its empty space keeps its keys.
+    focus: FocusHandle,
     /// The tree's own focus (its keys), the row selected in it, each changed file's git
     /// status (and its folders', 'M'), and a name being typed (new file or folder, rename).
     tree_focus: FocusHandle,
@@ -99,14 +217,13 @@ pub struct Files {
     /// The project's commit graph, opened by its heading: every branch's commits as git read
     /// them (with the remotes, for the badges), or why it couldn't.
     graph: Option<Result<(Vec<loom_core::lanes::GraphCommit>, Vec<String>), String>>,
-    graph_open: bool,
     /// The open diff as hunks, coloured once: for which file and diff text (its length and
     /// first bytes tell a new one), the hunks.
     diff_hunks: Option<((String, usize), std::rc::Rc<Vec<loom_proto::diff::Hunk>>)>,
     /// A commit opened from the graph: its hash, and what `git show` says of it.
     commit: Option<(String, String)>,
     /// The agent's changed files (`changes`), as loomd last answered.
-    changes: Vec<Value>,
+    changes: Vec<Change>,
     /// The changed file whose diff is open.
     diff_of: Option<String>,
     shown: Option<Shown>,
@@ -121,7 +238,10 @@ pub struct Files {
 
 impl Files {
     pub fn new(cx: &mut Context<Self>) -> Files {
-        Files { menu: None, tree_focus: cx.focus_handle(), tree_sel: None, status: std::collections::HashMap::new(), naming: None, agent: None, project: None, open: std::collections::HashMap::new(), tree_open: true, graph: None, graph_open: false, diff_hunks: None, commit: None, changes: Vec::new(), diff_of: None, shown: None, scroll: UniformListScrollHandle::new(), go_to: None, reading: None, confirming: None }
+        #[cfg(debug_assertions)]
+        PANEL.with(|p| *p.borrow_mut() = Some(cx.weak_entity()));
+        let tab_focus = [cx.focus_handle(), cx.focus_handle(), cx.focus_handle()];
+        Files { menu: None, tree_focus: cx.focus_handle(), tree_sel: None, status: std::collections::HashMap::new(), naming: None, agent: None, project: None, open: std::collections::HashMap::new(), tab: Tab::Files, tab_focus, focus: cx.focus_handle(), graph: None, diff_hunks: None, commit: None, changes: Vec::new(), diff_of: None, shown: None, scroll: UniformListScrollHandle::new(), go_to: None, reading: None, confirming: None }
     }
 
     /// The panel follows `agent` from now on (its changes asked for again).
@@ -145,11 +265,11 @@ impl Files {
             // The graph and a commit opened were the old project's.
             self.graph = None;
             self.commit = None;
-            if self.graph_open {
+            if self.tab == Tab::Graph {
                 self.read_graph(cx);
             }
             // Shown open, as the GTK window's: its first level listed now.
-            if let Some(root) = project.filter(|_| self.tree_open) {
+            if let Some(root) = project {
                 self.toggle_dir(root, cx);
             }
             cx.notify();
@@ -446,25 +566,44 @@ impl Files {
             let files = result.and_then(|r| r["files"].as_array().cloned()).unwrap_or_default();
             let _ = done.try_send(files);
         });
+        let project = self.project.clone();
         cx.spawn(async move |_, cx| {
-            if let Ok(files) = answer.recv().await {
-                this.update(cx, |f, cx| {
-                    // An answer for the agent shown before is dropped (Revert would act on the
-                    // wrong one).
-                    if f.agent == Some(agent) {
-                        f.changes = files;
-                        cx.notify();
-                    }
-                })
-                .ok();
-            }
+            let Ok(files) = answer.recv().await else { return };
+            // New files are read (their text is their diff): off the window's thread.
+            let changes = cx.background_executor().spawn(async move { changes_of(&files, project.as_deref()) }).await;
+            this.update(cx, |f, cx| {
+                // An answer for the agent shown before is dropped (Revert would act on the
+                // wrong one).
+                if f.agent == Some(agent) {
+                    f.changes = changes;
+                    cx.notify();
+                }
+            })
+            .ok();
         })
         .detach();
+    }
+
+    /// Tab `tab` shown, and focused (the graph read the first time).
+    fn pick_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab = tab;
+        if tab == Tab::Graph && self.graph.is_none() {
+            self.read_graph(cx);
+        }
+        self.tab_focus[tab as usize].focus(window, cx);
+        cx.notify();
+    }
+
+    /// The tab `by` places from the shown one shown (round the ends).
+    fn step_tab(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let next = (self.tab as isize + by).rem_euclid(TABS.len() as isize) as usize;
+        self.pick_tab(TABS[next], window, cx);
     }
 
     /// Shows `path` read-only, coloured by its extension: read and coloured off the UI
     /// thread, at most MAX_BYTES and MAX_LINES of it.
     pub fn show(&mut self, path: &Path, fg: [u8; 3], cx: &mut Context<Self>) {
+        self.tab = Tab::Files;
         self.go_to = None;
         self.commit = None;
         self.diff_of = None;
@@ -529,15 +668,6 @@ impl Files {
         }));
     }
 
-    /// The graph opened (read again, off the window's thread) or closed.
-    fn toggle_graph(&mut self, cx: &mut Context<Self>) {
-        self.graph_open = !self.graph_open;
-        cx.notify();
-        if self.graph_open {
-            self.read_graph(cx);
-        }
-    }
-
     /// The project's graph read (off the window's thread); kept only if the panel still shows
     /// that project when it comes.
     fn read_graph(&mut self, cx: &mut Context<Self>) {
@@ -563,6 +693,7 @@ impl Files {
 
     /// Changed file `path`'s diff opened (the changes asked for again: it may be new).
     pub fn show_change(&mut self, path: String, cx: &mut Context<Self>) {
+        self.tab = Tab::Changes;
         self.commit = None;
         self.diff_of = Some(path);
         self.refresh(cx);
@@ -634,362 +765,541 @@ fn rgb([r, g, b]: [u8; 3]) -> Hsla {
     gpui::Rgba { r: r as f32 / 255.0, g: g as f32 / 255.0, b: b as f32 / 255.0, a: 1.0 }.into()
 }
 
-impl Render for Files {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = Theme::of(cx);
-        let mono = fonts::font(fonts::MONO, FontWeight::NORMAL);
-        let heading = |text: String| div().px(px(10.)).pt(px(10.)).pb(px(4.)).text_size(px(12.)).text_color(theme.quiet).child(text);
-        let fg = theme.fg.to_rgb();
-        let fg = [fg.r, fg.g, fg.b].map(|c| (c * 255.0).round() as u8);
-        let mut panel = div()
-            .id("files")
-            .role(Role::Region)
-            .aria_label("Files")
-            .w(px(460.))
-            .h_full()
+/// A small icon button (a header's): its `id`, what it does (its label and tooltip), its icon,
+/// and what a click, Enter or Space does.
+fn icon_button(id: &'static str, label: &'static str, icon: &'static str, theme: &Theme, press: impl Fn(&mut Window, &mut App) + 'static) -> gpui::Stateful<gpui::Div> {
+    let press = std::rc::Rc::new(press);
+    let on_key = press.clone();
+    let hover = theme.fg.opacity(0.06);
+    loom_ui::focus::ring(div(), theme)
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label)
+        .tab_index(0)
+        .key_context("Button")
+        .on_action(move |_: &loom_ui::button::Press, window, cx| on_key(window, cx))
+        .on_click(move |_, window, cx| press(window, cx))
+        .p(px(2.))
+        .rounded(px(6.))
+        .cursor_pointer()
+        .hover(move |d| d.bg(hover))
+        .tooltip(loom_ui::tooltip::text(label))
+        .child(crate::icons::icon(icon, theme.quiet, 16.))
+}
+
+/// A tab's header row: what it shows on the left, its buttons on the right.
+fn header_row(theme: &Theme) -> gpui::Div {
+    div().flex().items_center().gap(px(4.)).h(px(32.)).flex_shrink_0().pl(px(12.)).pr(px(8.)).text_size(px(12.)).text_color(theme.quiet)
+}
+
+/// A quiet line saying why a tab is empty.
+fn empty(text: &'static str, theme: &Theme) -> gpui::AnyElement {
+    div().px(px(12.)).py(px(8.)).text_size(px(13.)).text_color(theme.quiet).child(text).into_any_element()
+}
+
+/// The box a file, diff or commit is read in, under a tab's list.
+fn reader(theme: &Theme) -> gpui::Div {
+    div().flex_1().min_h_0().flex().flex_col().mx(px(8.)).mb(px(8.)).mt(px(4.)).rounded(px(8.)).bg(theme.sidebar).overflow_hidden()
+}
+
+impl Files {
+    /// The tabs: Files, Changes (with their count), Graph.
+    fn tab_list(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let count = self.changes.len();
+        div()
+            .id("files-tabs")
+            .role(Role::TabList)
+            .aria_label("Files panel")
+            .key_context("FileTabs")
+            .on_action(cx.listener(|f, _: &NextTab, window, cx| f.step_tab(1, window, cx)))
+            .on_action(cx.listener(|f, _: &PreviousTab, window, cx| f.step_tab(-1, window, cx)))
+            .flex()
             .flex_shrink_0()
+            .gap(px(4.))
+            .px(px(8.))
+            .pt(px(8.))
+            .pb(px(4.))
+            .children(TABS.iter().enumerate().map(|(i, &tab)| {
+                let on = self.tab == tab;
+                let (label, key) = match tab {
+                    Tab::Files => ("Files", "Ctrl+1"),
+                    Tab::Changes => ("Changes", "Ctrl+2"),
+                    Tab::Graph => ("Graph", "Ctrl+3"),
+                };
+                let hover = theme.fg.opacity(0.06);
+                let fg = theme.fg;
+                loom_ui::focus::ring(div(), theme)
+                    .id(("files-tab", i))
+                    .role(Role::Tab)
+                    .aria_label(if tab == Tab::Changes { format!("Changes, {count} files") } else { label.to_owned() })
+                    .aria_selected(on)
+                    .aria_keyshortcuts(key)
+                    .track_focus(&self.tab_focus[i])
+                    .tab_index(0)
+                    // Arrows move between tabs: only the shown one is a Tab stop.
+                    .tab_stop(on)
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(8.))
+                    .py(px(2.))
+                    .rounded(px(6.))
+                    .text_size(px(13.))
+                    .cursor_pointer()
+                    .text_color(if on { theme.fg } else { theme.quiet })
+                    .when(on, |d| d.bg(theme.accent.opacity(0.14)))
+                    .when(!on, |d| d.hover(move |d| d.bg(hover).text_color(fg)))
+                    .tooltip(loom_ui::tooltip::text(format!("{label} ({key})")))
+                    .on_click(cx.listener(move |f, _, window, cx| f.pick_tab(tab, window, cx)))
+                    .child(label)
+                    .when(tab == Tab::Changes && count > 0, |d| d.child(div().text_size(px(12.)).text_color(theme.quiet).child(count.to_string())))
+            }))
+    }
+
+    /// The project's tree, its New file and New folder buttons over it; a file opened from it
+    /// read below.
+    fn files_tab(&mut self, theme: &Theme, fg: [u8; 3], cx: &mut Context<Self>) -> gpui::AnyElement {
+        let Some(root) = self.project.clone() else { return empty("Open an agent: its project's files show here.", theme) };
+        let this = cx.entity().downgrade();
+        let (new_file, new_folder) = (this.clone(), this.clone());
+        let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let header = header_row(theme)
+            .child(div().flex_1().min_w_0().truncate().child(name))
+            .child(icon_button("new-file", "New file (in the selected folder)", crate::icons::FILE_PLUS, theme, move |window, cx| {
+                new_file.update(cx, |f, cx| if let Some(dir) = f.target_dir() { f.ask_name(Naming::File(dir), window, cx) }).ok();
+            }))
+            .child(icon_button("new-folder", "New folder (in the selected folder)", crate::icons::FOLDER_PLUS, theme, move |window, cx| {
+                new_folder.update(cx, |f, cx| if let Some(dir) = f.target_dir() { f.ask_name(Naming::Folder(dir), window, cx) }).ok();
+            }));
+        let rows = self.rows();
+        let (sel, status, open_dirs) = (self.tree_sel.clone(), self.status.clone(), self.open.keys().cloned().collect::<std::collections::HashSet<_>>());
+        const ROW: f32 = 24.;
+        let count = rows.len();
+        let reading = self.shown.is_some();
+        let drop_bg = theme.accent.opacity(0.14);
+        let tree = loom_ui::focus::ring(div(), theme)
+            .id("tree")
+            .role(Role::Tree)
+            .aria_label("Project files")
+            .aria_description("Arrows move, Enter opens, F2 renames, Delete moves to the trash")
+            .key_context("FileTree")
+            .track_focus(&self.tree_focus)
+            .tab_index(0)
+            .on_action(cx.listener(|f, _: &TreeUp, _, cx| f.tree_step(-1, cx)))
+            .on_action(cx.listener(|f, _: &TreeDown, _, cx| f.tree_step(1, cx)))
+            .on_action(cx.listener(|f, _: &TreeIn, _, cx| {
+                if let Some((_, _, path, true)) = f.selected_row()
+                    && !f.open.contains_key(&path)
+                {
+                    f.toggle_dir(path, cx);
+                }
+            }))
+            .on_action(cx.listener(|f, _: &TreeOut, _, cx| match f.selected_row() {
+                Some((_, _, path, true)) if f.open.contains_key(&path) => f.toggle_dir(path, cx),
+                Some((_, _, path, _)) => {
+                    f.tree_sel = path.parent().filter(|p| Some(*p) != f.project.as_deref()).map(Path::to_owned);
+                    cx.notify();
+                }
+                None => {}
+            }))
+            .on_action(cx.listener(move |f, _: &TreeOpen, _, cx| match f.selected_row() {
+                Some((_, _, path, true)) => f.toggle_dir(path, cx),
+                Some((_, _, path, false)) => f.show(&path, fg, cx),
+                None => {}
+            }))
+            .on_action(cx.listener(|f, _: &TreeRename, window, cx| {
+                if let Some((_, _, path, _)) = f.selected_row() {
+                    f.ask_name(Naming::Rename(path), window, cx);
+                }
+            }))
+            .on_action(cx.listener(|f, _: &TreeTrash, window, cx| f.confirm_trash(window, cx)))
+            // Files from a file manager dropped on the tree: into the project's folder (a folder's row takes them itself).
+            .drag_over::<gpui::ExternalPaths>(move |style, _, _, _| style.bg(drop_bg))
+            .on_drop(cx.listener(move |f, paths: &gpui::ExternalPaths, _, cx| f.drop_into(root.clone(), paths.paths().to_vec(), cx)))
+            .mx(px(4.))
+            .rounded(px(8.))
+            // With a file read below, the tree takes what it needs, up to 240 px; alone, all of it.
+            .map(|d| if reading { d.h(px((count.max(1) as f32 * ROW + 4.).min(240.))).flex_shrink_0() } else { d.flex_1().min_h_0() })
+            .child(
+                // Only the rows in view are drawn: a tree of any size.
+                uniform_list("tree-rows", count, move |range, _, cx| {
+                    let theme = Theme::of(cx);
+                    range
+                        .map(|i| {
+                            let (depth, name, path, is_dir) = rows[i].clone();
+                            let open = is_dir && open_dirs.contains(&path);
+                            let selected = sel.as_ref() == Some(&path);
+                            let colour = match status.get(&path) {
+                                Some('A') => theme.ok,
+                                Some('D') | Some('U') => theme.err,
+                                Some(_) => theme.wait,
+                                None => theme.fg,
+                            };
+                            let (click, into, this, drop_this) = (path.clone(), path.clone(), this.clone(), this.clone());
+                            let (menu_path, menu_this) = (path.clone(), this.clone());
+                            div()
+                                .id(SharedString::from(format!("tree-{}", path.display())))
+                                .role(Role::TreeItem)
+                                .aria_label(format!("{name}{}", match status.get(&path) { Some('A') => ", new", Some('D') => ", deleted", Some(_) => ", changed", None => "" }))
+                                .aria_selected(selected)
+                                .aria_level(depth + 1)
+                                .when(is_dir, |d| d.aria_expanded(open))
+                                .w_full()
+                                .h(px(ROW))
+                                .flex()
+                                .items_center()
+                                .gap(px(4.))
+                                .pl(px(6. + depth as f32 * 16.))
+                                .pr(px(8.))
+                                .rounded(px(6.))
+                                .text_size(px(13.))
+                                .text_color(colour)
+                                .cursor_pointer()
+                                .when(selected, |d| d.bg(theme.accent.opacity(0.14)))
+                                .when(!selected, |d| d.hover(|d| d.bg(theme.fg.opacity(0.06))))
+                                .on_mouse_down(gpui::MouseButton::Right, move |e: &gpui::MouseDownEvent, window, cx| {
+                                    menu_this.update(cx, |f, cx| f.row_menu(menu_path.clone(), is_dir, e.position, fg, window, cx)).ok();
+                                })
+                                .on_click(move |_, window, cx| {
+                                    this.update(cx, |f, cx| {
+                                        f.tree_sel = Some(click.clone());
+                                        f.tree_focus.focus(window, cx);
+                                        if is_dir { f.toggle_dir(click.clone(), cx) } else { f.show(&click, fg, cx) }
+                                    })
+                                    .ok();
+                                })
+                                .when(is_dir, |d| {
+                                    d.drag_over::<gpui::ExternalPaths>(move |style, _, _, _| style.bg(theme.accent.opacity(0.14))).on_drop(move |paths: &gpui::ExternalPaths, _, cx| {
+                                        drop_this.update(cx, |f, cx| f.drop_into(into.clone(), paths.paths().to_vec(), cx)).ok();
+                                        cx.stop_propagation();
+                                    })
+                                })
+                                .child(div().w(px(12.)).flex_shrink_0().when(is_dir, |d| d.child(crate::icons::icon(if open { crate::icons::CHEVRON_DOWN } else { crate::icons::CHEVRON_RIGHT }, theme.quiet, 12.))))
+                                .child(div().min_w_0().truncate().child(name))
+                        })
+                        .collect()
+                })
+                .size_full(),
+            );
+        div()
+            .flex_1()
+            .min_h_0()
             .flex()
             .flex_col()
-            .bg(theme.sidebar)
-            .border_l_1()
-            .border_color(theme.line)
-            .child(heading(format!("Changes · {}", self.changes.len())));
-        // The project's tree, opened by its heading.
-        if let Some(root) = self.project.clone() {
-            let opened = self.tree_open;
-            panel = panel.child(
+            .child(header)
+            .children(self.naming.as_ref().map(|(_, input)| {
                 div()
-                    .id("tree-heading")
-                    .role(Role::Button)
-                    .aria_label("Project files")
-                    .aria_expanded(opened)
-                    .tab_index(0)
-                    .px(px(10.))
-                    .pt(px(8.))
-                    .text_size(px(12.))
-                    .text_color(theme.quiet)
-                    .cursor_pointer()
-                    .focus_visible(|d| d.text_color(theme.fg))
-                    .on_click(cx.listener(move |f, _, _, cx| {
-                        f.tree_open = !f.tree_open;
-                        if f.tree_open && !f.open.contains_key(&root) {
-                            f.toggle_dir(root.clone(), cx);
-                        }
-                        cx.notify();
-                    }))
-                    .child(format!("{} Project files", if opened { "▾" } else { "▸" })),
-            );
-            if opened {
-                let rows = self.rows();
-                let root = self.project.clone().unwrap_or_default();
-                let (sel, status, open_dirs) = (self.tree_sel.clone(), self.status.clone(), self.open.keys().cloned().collect::<std::collections::HashSet<_>>());
-                let this = cx.entity().downgrade();
-                const ROW: f32 = 20.;
-                let height = (rows.len().max(1) as f32 * ROW).min(300.);
-                let count = rows.len();
-                let (new_file, new_folder) = (this.clone(), this.clone());
-                panel = panel
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(6.))
-                            .px(px(10.))
-                            .pt(px(2.))
-                            .child(loom_ui::button::small("new-file", "+ File", &theme, move |window, cx| {
-                                new_file.update(cx, |f, cx| if let Some(dir) = f.target_dir() { f.ask_name(Naming::File(dir), window, cx) }).ok();
-                            }).text_size(px(11.)))
-                            .child(loom_ui::button::small("new-folder", "+ Folder", &theme, move |window, cx| {
-                                new_folder.update(cx, |f, cx| if let Some(dir) = f.target_dir() { f.ask_name(Naming::Folder(dir), window, cx) }).ok();
-                            }).text_size(px(11.)))
-                            .child(div().text_size(px(11.)).text_color(theme.quiet).pt(px(3.)).child("F2 renames · Delete trashes")),
-                    )
-                    .children(self.naming.as_ref().map(|(_, input)| div().key_context("TreeName").on_action(cx.listener(|f, _: &TreeCancel, _, cx| {
+                    .key_context("TreeName")
+                    .on_action(cx.listener(|f, _: &TreeCancel, _, cx| {
                         f.naming = None;
                         cx.notify();
-                    })).px(px(10.)).py(px(2.)).child(input.clone())))
-                    .child(
+                    }))
+                    .px(px(8.))
+                    .pb(px(4.))
+                    .child(input.clone())
+            }))
+            .child(tree)
+            .children(self.file_reader(theme, cx))
+            .into_any_element()
+    }
+
+    /// The file opened (text or a picture), read-only, with Edit.
+    fn file_reader(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let shown = self.shown.as_ref()?;
+        let name = self.project.as_ref().and_then(|root| shown.path.strip_prefix(root).ok()).unwrap_or(&shown.path).display().to_string();
+        let edit = (!shown.cut && shown.picture.is_none()).then(|| shown.path.clone());
+        let this = cx.entity().downgrade();
+        let header = header_row(theme)
+            .child(div().flex_1().min_w_0().truncate().child(format!("{name}{}", if shown.cut { " (cut: too long to edit)" } else { "" })))
+            // The file opened to edit, in place of the chat (a cut one is not: it would lose its end).
+            .children(edit.map(|path| {
+                loom_ui::button::small("edit-file", "Edit", theme, move |_, cx| {
+                    this.update(cx, |_, cx| cx.emit(EditFile(path.clone()))).ok();
+                })
+                .text_size(px(12.))
+            }));
+        let body = if let Some(picture) = shown.picture.clone() {
+            div()
+                .id("picture")
+                .role(Role::Image)
+                .aria_label(shown.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+                .flex_1()
+                .min_h_0()
+                .p(px(8.))
+                .child(gpui::img(picture).size_full().object_fit(gpui::ObjectFit::ScaleDown))
+                .into_any_element()
+        } else {
+            let lines = shown.lines.clone();
+            let number = theme.quiet;
+            uniform_list("file", lines.len(), move |range, _, _| {
+                range
+                    .map(|i| {
+                        let runs = &lines[i];
                         div()
-                            .id("tree")
-                            .role(Role::Tree)
-                            .aria_label("Project files")
-                            .key_context("FileTree")
-                            .track_focus(&self.tree_focus)
-                            .on_action(cx.listener(|f, _: &TreeUp, _, cx| f.tree_step(-1, cx)))
-                            .on_action(cx.listener(|f, _: &TreeDown, _, cx| f.tree_step(1, cx)))
-                            .on_action(cx.listener(|f, _: &TreeIn, _, cx| {
-                                if let Some((_, _, path, true)) = f.selected_row()
-                                    && !f.open.contains_key(&path)
-                                {
-                                    f.toggle_dir(path, cx);
-                                }
-                            }))
-                            .on_action(cx.listener(|f, _: &TreeOut, _, cx| match f.selected_row() {
-                                Some((_, _, path, true)) if f.open.contains_key(&path) => f.toggle_dir(path, cx),
-                                Some((_, _, path, _)) => {
-                                    f.tree_sel = path.parent().filter(|p| Some(*p) != f.project.as_deref()).map(Path::to_owned);
-                                    cx.notify();
-                                }
-                                None => {}
-                            }))
-                            .on_action(cx.listener(move |f, _: &TreeOpen, _, cx| match f.selected_row() {
-                                Some((_, _, path, true)) => f.toggle_dir(path, cx),
-                                Some((_, _, path, false)) => f.show(&path, fg, cx),
-                                None => {}
-                            }))
-                            .on_action(cx.listener(|f, _: &TreeRename, window, cx| {
-                                if let Some((_, _, path, _)) = f.selected_row() {
-                                    f.ask_name(Naming::Rename(path), window, cx);
-                                }
-                            }))
-                            .on_action(cx.listener(|f, _: &TreeTrash, window, cx| f.confirm_trash(window, cx)))
-                            // Files from a file manager dropped on the tree: into the project's folder (a folder's row takes them itself).
-                            .drag_over::<gpui::ExternalPaths>(move |style, _, _, _| style.bg(theme.pane))
-                            .on_drop(cx.listener(move |f, paths: &gpui::ExternalPaths, _, cx| f.drop_into(root.clone(), paths.paths().to_vec(), cx)))
-                            .h(px(height))
-                            .child(
-                                // Only the rows in view are drawn: a tree of any size.
-                                uniform_list("tree-rows", count, move |range, _, cx| {
-                                    let theme = Theme::of(cx);
-                                    let mono = loom_ui::fonts::font(loom_ui::fonts::MONO, FontWeight::NORMAL);
-                                    range
-                                        .map(|i| {
-                                            let (depth, name, path, is_dir) = rows[i].clone();
-                                            let open = is_dir && open_dirs.contains(&path);
-                                            let selected = sel.as_ref() == Some(&path);
-                                            let colour = match status.get(&path) {
-                                                Some('A') => theme.ok,
-                                                Some('D') | Some('U') => theme.err,
-                                                Some(_) => theme.wait,
-                                                None => theme.fg,
-                                            };
-                                            let (click, into, this, drop_this) = (path.clone(), path.clone(), this.clone(), this.clone());
-                                            let (menu_path, menu_this) = (path.clone(), this.clone());
-                                            div()
-                                                .id(SharedString::from(format!("tree-{}", path.display())))
-                                                .role(Role::TreeItem)
-                                                .aria_label(format!("{name}{}", match status.get(&path) { Some('A') => ", new", Some('D') => ", deleted", Some(_) => ", changed", None => "" }))
-                                                .aria_selected(selected)
-                                                .when(is_dir, |d| d.aria_expanded(open))
-                                                .h(px(ROW))
-                                                .pl(px(10. + depth as f32 * 14.))
-                                                .text_size(px(12.))
-                                                .font(mono.clone())
-                                                .text_color(colour)
-                                                .cursor_pointer()
-                                                .when(selected, |d| d.bg(theme.bubble))
-                                                .hover(|d| d.bg(theme.pane))
-                                                .on_mouse_down(gpui::MouseButton::Right, move |e: &gpui::MouseDownEvent, window, cx| {
-                                                    menu_this.update(cx, |f, cx| f.row_menu(menu_path.clone(), is_dir, e.position, fg, window, cx)).ok();
-                                                })
-                                                .on_click(move |_, window, cx| {
-                                                    this.update(cx, |f, cx| {
-                                                        f.tree_sel = Some(click.clone());
-                                                        f.tree_focus.focus(window, cx);
-                                                        if is_dir { f.toggle_dir(click.clone(), cx) } else { f.show(&click, fg, cx) }
-                                                    })
-                                                    .ok();
-                                                })
-                                                .when(is_dir, |d| {
-                                                    d.drag_over::<gpui::ExternalPaths>(move |style, _, _, _| style.bg(theme.bubble)).on_drop(move |paths: &gpui::ExternalPaths, _, cx| {
-                                                        drop_this.update(cx, |f, cx| f.drop_into(into.clone(), paths.paths().to_vec(), cx)).ok();
-                                                        cx.stop_propagation();
-                                                    })
-                                                })
-                                                .child(format!("{}{name}", if is_dir { if open { "▾ " } else { "▸ " } } else { "  " }))
-                                        })
-                                        .collect()
-                                })
-                                .size_full(),
-                            ),
-                    );
-            }
+                            .flex()
+                            .whitespace_nowrap()
+                            .child(div().w(px(44.)).flex_shrink_0().text_color(number).child(format!("{}", i + 1)))
+                            .children(runs.iter().map(|r| div().text_color(rgb(r.rgb)).when(r.bold, |d| d.font_weight(FontWeight::BOLD)).child(r.text.clone())))
+                    })
+                    .collect()
+            })
+            .track_scroll(&self.scroll)
+            .flex_1()
+            .px(px(8.))
+            .pb(px(8.))
+            .font(fonts::font(fonts::MONO, FontWeight::NORMAL))
+            .text_size(px(12.))
+            .into_any_element()
+        };
+        Some(reader(theme).child(header).child(body).into_any_element())
+    }
+
+    /// The agent's changed files, by repository when there are several, each with its mark
+    /// and lines added and removed; Review all; the diff of the one opened below.
+    fn changes_tab(&mut self, theme: &Theme, fg: [u8; 3], cx: &mut Context<Self>) -> gpui::AnyElement {
+        if self.agent.is_none() {
+            return empty("Open an agent: the files it changes show here.", theme);
         }
-        if self.project.is_some() {
-            panel = panel.child(
-                div()
-                    .id("graph-heading")
-                    .role(Role::Button)
-                    .aria_label("Commit graph")
-                    .aria_expanded(self.graph_open)
-                    .tab_index(0)
-                    .px(px(10.))
-                    .pt(px(8.))
+        let (added, removed) = self.changes.iter().fold((0, 0), |(a, r), c| (a + c.added, r + c.removed));
+        let this = cx.entity().downgrade();
+        let files = match self.changes.len() {
+            0 => "No changes yet".to_owned(),
+            1 => "1 file".to_owned(),
+            n => format!("{n} files"),
+        };
+        let header = header_row(theme)
+            .child(div().child(files))
+            .when(added + removed > 0, |d| d.child(div().font(fonts::font(fonts::MONO, FontWeight::NORMAL)).child(counts(added, removed, theme))))
+            .child(div().flex_1())
+            .when(!self.changes.is_empty(), |d| {
+                d.child(
+                    loom_ui::button::small("review-all", "Review all", theme, move |_, cx| {
+                        this.update(cx, |_, cx| cx.emit(ReviewAll)).ok();
+                    })
                     .text_size(px(12.))
-                    .text_color(theme.quiet)
-                    .cursor_pointer()
-                    .hover(|d| d.text_color(theme.fg))
-                    .focus_visible(|d| d.text_color(theme.fg))
-                    .on_click(cx.listener(|f, _, _, cx| f.toggle_graph(cx)))
-                    .child(format!("{} Graph", if self.graph_open { "▾" } else { "▸" })),
-            );
-            if self.graph_open {
-                panel = panel.child(match &self.graph {
-                    None => div().px(px(10.)).text_size(px(12.)).text_color(theme.quiet).child("Reading…").into_any_element(),
-                    Some(Err(why)) => div().px(px(10.)).text_size(px(12.)).text_color(theme.quiet).child(format!("No graph: {why}")).into_any_element(),
-                    Some(Ok((commits, remotes))) => {
-                        let this = cx.entity().downgrade();
-                        let open: std::rc::Rc<dyn Fn(String, &mut gpui::App)> = std::rc::Rc::new(move |hash, cx| {
-                            this.update(cx, |f, cx| f.show_commit(hash, cx)).ok();
-                        });
-                        graph_list(commits, remotes, &theme, open).into_any_element()
-                    }
-                });
+                    .text_color(theme.fg),
+                )
+            });
+        let grouped = self.changes.iter().map(|c| &c.repo).collect::<std::collections::HashSet<_>>().len() > 1;
+        let reading = self.diff_of.is_some();
+        let mut list = div()
+            .id("changes")
+            .role(Role::List)
+            .aria_label("Changed files")
+            .flex()
+            .flex_col()
+            .px(px(4.))
+            .overflow_y_scroll()
+            .map(|d| if reading { d.max_h(px(200.)).flex_shrink_0() } else { d.flex_1().min_h_0() });
+        let mut group: Option<&Option<PathBuf>> = None;
+        for c in &self.changes {
+            if grouped && group != Some(&c.repo) {
+                group = Some(&c.repo);
+                let name = c.repo.as_ref().and_then(|r| r.file_name()).map_or_else(|| "Not in a repository".to_owned(), |n| n.to_string_lossy().into_owned());
+                list = list.child(div().id(SharedString::from(format!("group-{name}"))).role(Role::Heading).aria_level(3).px(px(8.)).pt(px(8.)).pb(px(4.)).text_size(px(12.)).text_color(theme.quiet).child(name));
             }
-        }
-        let diff_of = self.diff_of.clone();
-        panel = panel.child(
-            div().id("changes").role(Role::List).aria_label("Changed files").flex().flex_col().max_h(px(220.)).overflow_y_scroll().children(self.changes.iter().map(|file| {
-                let path = file["path"].as_str().unwrap_or_default().to_owned();
-                let mark = if file["mark"] == "created" { "A" } else { "M" };
-                let open = diff_of.as_deref() == Some(path.as_str());
-                let (click, view) = (path.clone(), path.clone());
-                let repo = file["repo"].as_str().map(PathBuf::from);
-                div()
-                    .id(SharedString::from(format!("change-{path}")))
+            let open = self.diff_of.as_deref() == Some(c.path.as_str());
+            let (colour, word) = match c.mark {
+                'A' => (theme.ok, "new"),
+                'D' => (theme.err, "deleted"),
+                _ => (theme.wait, "changed"),
+            };
+            let (click, key_click, full) = (c.path.clone(), c.path.clone(), PathBuf::from(&c.path));
+            let toggle = move |f: &mut Files, path: &str, cx: &mut Context<Files>| {
+                f.diff_of = if f.diff_of.as_deref() == Some(path) { None } else { Some(path.to_owned()) };
+                cx.notify();
+            };
+            let hover = theme.fg.opacity(0.06);
+            list = list.child(
+                loom_ui::focus::ring(div(), theme)
+                    .id(SharedString::from(format!("change-{}", c.path)))
                     .role(Role::ListItem)
-                    .aria_label(format!("{path}, {}", if mark == "A" { "created" } else { "changed" }))
-                    .aria_expanded(open)
+                    .aria_label(format!("{}, {word}, {} added, {} removed", c.name, c.added, c.removed))
+                    .aria_selected(open)
                     .tab_index(0)
-                    .flex()
-                    .gap(px(8.))
-                    .px(px(10.))
-                    .py(px(3.))
-                    .cursor_pointer()
-                    .when(open, |d| d.bg(theme.bubble))
-                    .hover(|d| d.bg(theme.pane))
-                    .focus_visible(|d| d.bg(theme.pane))
+                    .key_context("Button")
+                    .on_action(cx.listener(move |f, _: &loom_ui::button::Press, _, cx| toggle(f, &key_click, cx)))
                     .on_click(cx.listener(move |f, e: &gpui::ClickEvent, _, cx| {
                         // A double click shows the file itself; one shows its diff.
                         if e.click_count() >= 2 {
-                            let full = repo.clone().map_or_else(|| PathBuf::from(&view), |r| r.join(&view));
                             f.show(&full, fg, cx);
                         } else {
-                            f.diff_of = if f.diff_of.as_deref() == Some(click.as_str()) { None } else { Some(click.clone()) };
-                            cx.notify();
+                            toggle(f, &click, cx);
                         }
                     }))
-                    .child(div().w(px(12.)).text_color(if mark == "A" { theme.ok } else { theme.wait }).child(mark))
-                    .child(div().flex_1().min_w_0().truncate().font(mono.clone()).text_size(px(12.)).child(path))
-            })),
-        );
-        if let Some(path) = self.diff_of.clone()
-            && let Some(file) = self.changes.iter().find(|f| f["path"].as_str() == Some(path.as_str()))
-        {
-            let diff = file["diff"].as_str().unwrap_or_default().to_owned();
-            let revert = path.clone();
-            panel = panel.child(
-                div()
+                    .h(px(28.))
                     .flex()
                     .items_center()
-                    .px(px(10.))
-                    .pt(px(6.))
-                    .child(div().flex_1().text_size(px(12.)).text_color(theme.quiet).child(format!("Diff · {path}")))
-                    .child(
-                        div()
-                            .id("revert")
-                            .role(Role::Button)
-                            .aria_label(format!("Revert {path}"))
-                            .tab_index(0)
-                            .px(px(8.))
-                            .rounded(px(6.))
-                            .border_1()
-                            .border_color(theme.err)
-                            .text_color(theme.err)
-                            .text_size(px(12.))
-                            .cursor_pointer()
-                            .focus_visible(|d| d.bg(theme.err.opacity(0.1)))
-                            .on_click(cx.listener(move |f, _, window, cx| f.confirm_revert(revert.clone(), window, cx)))
-                            .child("Revert file"),
-                    ),
+                    .gap(px(8.))
+                    .px(px(6.))
+                    .rounded(px(6.))
+                    .text_size(px(13.))
+                    .cursor_pointer()
+                    .when(open, |d| d.bg(theme.accent.opacity(0.14)))
+                    .when(!open, |d| d.hover(move |d| d.bg(hover)))
+                    .child(div().w(px(12.)).flex_shrink_0().font(fonts::font(fonts::MONO, FontWeight::BOLD)).text_size(px(12.)).text_color(colour).child(c.mark.to_string()))
+                    .child(div().flex_1().min_w_0().truncate().child(c.name.clone()))
+                    .when(!c.diff.is_empty(), |d| d.child(div().flex_shrink_0().font(fonts::font(fonts::MONO, FontWeight::NORMAL)).text_size(px(12.)).child(counts(c.added, c.removed, theme)))),
             );
-            // Parsed and coloured when the diff is new, not on every frame.
-            let key = (path.clone(), diff.len());
-            if self.diff_hunks.as_ref().map(|(k, _)| k) != Some(&key) {
-                let mut hunks = loom_proto::diff::parse_unified(&diff);
-                loom_proto::diff::colour(&mut hunks, &crate::diffview::lang_of(&path), fg);
-                self.diff_hunks = Some((key, std::rc::Rc::new(hunks)));
-            }
-            let hunks = self.diff_hunks.as_ref().map(|(_, h)| h.clone()).unwrap_or_default();
-            let rows = crate::diffview::rows(&hunks);
-            panel = panel.child(
-                div().id("diff").role(Role::Document).aria_label(format!("Diff of {path}")).flex_1().min_h_0().px(px(10.)).child(
+        }
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(list)
+            .children(self.diff_reader(theme, fg, cx))
+            .into_any_element()
+    }
+
+    /// The opened change's diff, with Revert.
+    fn diff_reader(&mut self, theme: &Theme, fg: [u8; 3], cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let path = self.diff_of.clone()?;
+        let change = self.changes.iter().find(|c| c.path == path)?;
+        let (name, diff) = (change.name.clone(), change.diff.clone());
+        let revert = path.clone();
+        let err = theme.err;
+        let header = header_row(theme).child(div().flex_1().min_w_0().truncate().child(name.clone())).child(
+            loom_ui::focus::ring(div(), theme)
+                .id("revert")
+                .role(Role::Button)
+                .aria_label(format!("Revert {name}"))
+                .tab_index(0)
+                .key_context("Button")
+                .on_action(cx.listener({
+                    let revert = revert.clone();
+                    move |f, _: &loom_ui::button::Press, window, cx| f.confirm_revert(revert.clone(), window, cx)
+                }))
+                .px(px(8.))
+                .py(px(1.))
+                .rounded(px(6.))
+                .text_color(theme.err)
+                .text_size(px(12.))
+                .cursor_pointer()
+                .hover(move |d| d.bg(err.opacity(0.12)))
+                .on_click(cx.listener(move |f, _, window, cx| f.confirm_revert(revert.clone(), window, cx)))
+                .child("Revert file"),
+        );
+        // Parsed and coloured when the diff is new, not on every frame.
+        let key = (path.clone(), diff.len());
+        if self.diff_hunks.as_ref().map(|(k, _)| k) != Some(&key) {
+            let mut hunks = loom_proto::diff::parse_unified(&diff);
+            loom_proto::diff::colour(&mut hunks, &crate::diffview::lang_of(&path), fg);
+            self.diff_hunks = Some((key, std::rc::Rc::new(hunks)));
+        }
+        let hunks = self.diff_hunks.as_ref().map(|(_, h)| h.clone()).unwrap_or_default();
+        let rows = crate::diffview::rows(&hunks);
+        let body = if rows.is_empty() {
+            empty("No diff to show (not in a repository, or not text).", theme)
+        } else {
+            div()
+                .id("diff")
+                .role(Role::Document)
+                .aria_label(format!("Diff of {name}"))
+                .flex_1()
+                .min_h_0()
+                .px(px(8.))
+                .pb(px(8.))
+                .child(
                     // Only the rows in view are drawn: a diff of any length.
                     uniform_list("diff-rows", rows.len(), move |range, _, cx| {
                         let theme = Theme::of(cx);
                         range.map(|i| crate::diffview::row(&hunks[rows[i].0], rows[i].1, &theme, 12.)).collect()
                     })
                     .size_full(),
-                ),
-            );
-        } else if let Some((hash, said)) = &self.commit {
-            panel = panel.child(heading(format!("Commit {hash}"))).child(
-                div()
-                    .id("commit-shown")
-                    .role(Role::Document)
-                    .aria_label(format!("Commit {hash}"))
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px(px(10.))
-                    .font(mono.clone())
-                    .text_size(px(12.))
-                    // Each line its own element: a huge commit is cut (git show has the rest).
-                    .children(said.lines().take(COMMIT_LINES).map(|line| div().whitespace_nowrap().text_color(diff_color(line, &theme)).child(line.to_owned())).collect::<Vec<_>>())
-                    .when(said.lines().nth(COMMIT_LINES).is_some(), |d| d.child(div().pt(px(6.)).text_color(theme.quiet).child(format!("… cut at {COMMIT_LINES} lines")))),
-            );
-        } else if let Some(shown) = self.shown.as_ref().filter(|s| s.picture.is_some()) {
-            let picture = shown.picture.clone().expect("filtered");
-            panel = panel.child(heading(shown.path.display().to_string())).child(
-                div()
-                    .id("picture")
-                    .role(Role::Image)
-                    .aria_label(shown.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
-                    .flex_1()
-                    .min_h_0()
-                    .p(px(10.))
-                    .child(gpui::img(picture).size_full().object_fit(gpui::ObjectFit::ScaleDown)),
-            );
-        } else if let Some(shown) = &self.shown {
-            let lines = shown.lines.clone();
-            let edit = (!shown.cut).then(|| shown.path.clone());
-            let this = cx.entity().downgrade();
-            panel = panel
+                )
+                .into_any_element()
+        };
+        Some(reader(theme).child(header).child(body).into_any_element())
+    }
+
+    /// The project's commit graph; a commit opened from it read below.
+    fn graph_tab(&mut self, theme: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
+        if self.project.is_none() {
+            return empty("Open an agent: its project's commits show here.", theme);
+        }
+        let reading = self.commit.is_some();
+        let graph = match &self.graph {
+            None => empty("Reading…", theme),
+            Some(Err(why)) => div().px(px(12.)).py(px(8.)).text_size(px(13.)).text_color(theme.quiet).child(format!("No graph: {why}")).into_any_element(),
+            Some(Ok((commits, remotes))) => {
+                let this = cx.entity().downgrade();
+                let open: std::rc::Rc<dyn Fn(String, &mut gpui::App)> = std::rc::Rc::new(move |hash, cx| {
+                    this.update(cx, |f, cx| f.show_commit(hash, cx)).ok();
+                });
+                graph_list(commits, remotes, theme, open).pt(px(4.)).map(|d| if reading { d.max_h(px(240.)).flex_shrink_0() } else { d.flex_1().min_h_0() }).into_any_element()
+            }
+        };
+        let commit = self.commit.as_ref().map(|(hash, said)| {
+            reader(theme)
+                .child(header_row(theme).child(format!("Commit {hash}")))
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .pr(px(10.))
-                        .child(div().flex_1().min_w_0().child(heading(format!("{}{}", shown.path.display(), if shown.cut { " (cut: too long to edit)" } else { "" }))))
-                        // The file opened to edit, in place of the chat (a cut one is not: it would lose its end).
-                        .children(edit.map(|path| {
-                            loom_ui::button::small("edit-file", "Edit", &theme, move |_, cx| {
-                                this.update(cx, |_, cx| cx.emit(EditFile(path.clone()))).ok();
-                            })
-                            .mt(px(6.))
-                        })),
+                        .id("commit-shown")
+                        .role(Role::Document)
+                        .aria_label(format!("Commit {hash}"))
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .px(px(12.))
+                        .pb(px(8.))
+                        .font(fonts::font(fonts::MONO, FontWeight::NORMAL))
+                        .text_size(px(12.))
+                        // Each line its own element: a huge commit is cut (git show has the rest).
+                        .children(said.lines().take(COMMIT_LINES).map(|line| div().whitespace_nowrap().text_color(diff_color(line, theme)).child(line.to_owned())).collect::<Vec<_>>())
+                        .when(said.lines().nth(COMMIT_LINES).is_some(), |d| d.child(div().pt(px(6.)).text_color(theme.quiet).child(format!("… cut at {COMMIT_LINES} lines")))),
                 )
-                .child(
-                    uniform_list("file", lines.len(), move |range, _, _| {
-                        range
-                            .map(|i| {
-                                let runs = &lines[i];
-                                div()
-                                    .flex()
-                                    .whitespace_nowrap()
-                                    .child(div().w(px(44.)).flex_shrink_0().text_color(gpui::hsla(0., 0., 0.5, 1.)).child(format!("{}", i + 1)))
-                                    .children(runs.iter().map(|r| div().text_color(rgb(r.rgb)).when(r.bold, |d| d.font_weight(FontWeight::BOLD)).child(r.text.clone())))
-                            })
-                            .collect()
-                    })
-                    .track_scroll(&self.scroll)
-                    .flex_1()
-                    .px(px(10.))
-                    .font(mono)
-                    .text_size(px(12.)),
-                );
-        }
-        panel.children(self.confirming.clone()).children(self.menu.as_ref().map(|(menu, at)| loom_ui::popover::at(*at, menu.clone())))
+        });
+        div().flex_1().min_h_0().flex().flex_col().child(graph).children(commit).into_any_element()
+    }
+}
+
+/// "+3 −1": lines added (green) and removed (red).
+fn counts(added: usize, removed: usize, theme: &Theme) -> impl IntoElement + use<> {
+    div().flex().gap(px(6.)).child(div().text_color(theme.ok).child(format!("+{added}"))).child(div().text_color(theme.err).child(format!("−{removed}")))
+}
+
+impl Render for Files {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::of(cx);
+        let fg = theme.fg.to_rgb();
+        let fg = [fg.r, fg.g, fg.b].map(|c| (c * 255.0).round() as u8);
+        let (body, label) = match self.tab {
+            Tab::Files => (self.files_tab(&theme, fg, cx), "Files"),
+            Tab::Changes => (self.changes_tab(&theme, fg, cx), "Changes"),
+            Tab::Graph => (self.graph_tab(&theme, cx), "Graph"),
+        };
+        div()
+            .id("files")
+            .role(Role::Region)
+            .aria_label("Files panel")
+            .key_context("Files")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|f, _: &ShowFilesTab, window, cx| f.pick_tab(Tab::Files, window, cx)))
+            .on_action(cx.listener(|f, _: &ShowChangesTab, window, cx| f.pick_tab(Tab::Changes, window, cx)))
+            .on_action(cx.listener(|f, _: &ShowGraphTab, window, cx| f.pick_tab(Tab::Graph, window, cx)))
+            .w(px(468.))
+            .h_full()
+            .flex_shrink_0()
+            .pt(px(8.))
+            .pr(px(8.))
+            .pb(px(8.))
+            // An island as the chat's: raised on the window's colour, no edge line.
+            .child(
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .rounded(px(12.))
+                    .bg(theme.pane)
+                    .shadow_md()
+                    .overflow_hidden()
+                    .child(self.tab_list(&theme, cx))
+                    .child(div().id("files-tab-panel").role(Role::TabPanel).aria_label(label).flex_1().min_h_0().flex().flex_col().child(body)),
+            )
+            .children(self.confirming.clone())
+            .children(self.menu.as_ref().map(|(menu, at)| loom_ui::popover::at(*at, menu.clone())))
     }
 }
 
@@ -1000,8 +1310,8 @@ const LANE_COLOURS: [u32; 7] = [0x7aa3f7, 0x9ecf6b, 0xe0b069, 0xf7758f, 0xba99f7
 /// The commits as rows: each one's lanes drawn at its left (the lines crossing it, curving
 /// between lanes at their ends; its dot, hollow for a merge), then its hash, branches and
 /// tags, subject and age.
-fn graph_list(commits: &[loom_core::lanes::GraphCommit], remotes: &[String], theme: &Theme, open: std::rc::Rc<dyn Fn(String, &mut gpui::App)>) -> impl IntoElement {
-    const ROW: f32 = 22.0;
+fn graph_list(commits: &[loom_core::lanes::GraphCommit], remotes: &[String], theme: &Theme, open: std::rc::Rc<dyn Fn(String, &mut gpui::App)>) -> gpui::Stateful<gpui::Div> {
+    const ROW: f32 = 24.0;
     let pairs: Vec<(&str, Vec<&str>)> = commits.iter().map(|c| (c.hash.as_str(), c.parents.iter().map(String::as_str).collect())).collect();
     let layout = std::rc::Rc::new(loom_core::lanes::layout(&pairs));
     let rows = commits.len();
@@ -1012,8 +1322,8 @@ fn graph_list(commits: &[loom_core::lanes::GraphCommit], remotes: &[String], the
         }
     }
     let width = layout.width as f32 * LANE + 4.0;
-    div().id("graph").role(Role::List).aria_label("Commits, newest first").max_h(px(320.)).overflow_y_scroll().flex().flex_col().children(commits.iter().enumerate().map(|(r, c)| {
-        let (layout, edges, merge, under) = (layout.clone(), std::mem::take(&mut crossing[r]), c.parents.len() > 1, theme.sidebar);
+    div().id("graph").role(Role::List).aria_label("Commits, newest first").overflow_y_scroll().flex().flex_col().children(commits.iter().enumerate().map(|(r, c)| {
+        let (layout, edges, merge, under) = (layout.clone(), std::mem::take(&mut crossing[r]), c.parents.len() > 1, theme.pane);
         let badges = loom_core::files::ref_badges(&c.refs, remotes);
         let (open, hash) = (open.clone(), c.hash.clone());
         div()
@@ -1022,8 +1332,8 @@ fn graph_list(commits: &[loom_core::lanes::GraphCommit], remotes: &[String], the
             .aria_label(format!("{} {}, {}, {}", c.hash, c.subject, c.author, c.age))
             .tab_index(0)
             .cursor_pointer()
-            .hover(|d| d.bg(theme.pane))
-            .focus_visible(|d| d.bg(theme.pane))
+            .hover(|d| d.bg(theme.fg.opacity(0.06)))
+            .focus_visible(|d| d.bg(theme.accent.opacity(0.14)))
             .on_click(move |_, _, cx| open(hash.clone(), cx))
             .h(px(ROW))
             .flex()
@@ -1100,5 +1410,23 @@ fn paint_lanes(window: &mut Window, bounds: gpui::Bounds<gpui::Pixels>, layout: 
         window.paint_quad(gpui::quad(dot, px(radius), under, px(1.5), colour(lane), gpui::BorderStyle::Solid));
     } else {
         window.paint_quad(gpui::fill(dot, colour(lane)).corner_radii(px(radius)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_file_is_all_added_and_named_in_its_repository() {
+        assert_eq!(loom_proto::diff::counts(&loom_proto::diff::parse_unified(&new_file_diff("a\nb\n"))), (2, 0));
+        let files = [
+            json!({ "path": "/nowhere/p/src/a.rs", "mark": "changed", "repo": "/nowhere/p", "diff": "@@ -1 +1,2 @@\n-x\n+y\n+z\n" }),
+            json!({ "path": "/elsewhere/b.rs", "mark": "changed", "repo": null, "diff": null }),
+        ];
+        let changes = changes_of(&files, Some(Path::new("/nowhere/p")));
+        let seen: Vec<(&str, char, usize, usize)> = changes.iter().map(|c| (c.name.as_str(), c.mark, c.added, c.removed)).collect();
+        // (neither file exists here: both read as gone)
+        assert_eq!(seen, [("src/a.rs", 'D', 2, 1), ("/elsewhere/b.rs", 'D', 0, 0)]);
     }
 }

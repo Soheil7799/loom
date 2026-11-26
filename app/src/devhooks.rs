@@ -30,6 +30,8 @@
 //! - `treedrop:<folder>:<path>,<path>…`: files dropped on that folder of the files panel's tree
 //!   (as from a file manager; synthetic platform drop events don't reach GPUI's on_drop)
 //! - `drop:<path>,<path>…`: files dropped on the shown chat (as from a file manager)
+//! - `fakechanges:<files.json>`: the files panel lists those files (as loomd's `changes` gives
+//!   them) as the agent's changes
 //! - `awayfor:<seconds>`: away mode on for that long
 //! - `loomdrestart`: loomd restarted as this window's version (the footer's click, unasked)
 //! - `snap:<file.png>`: a picture of the window. Needs headless gamescope (run under
@@ -181,6 +183,11 @@ fn run_agents(command: &str, argument: &str, window: WindowHandle<Agents>, cx: &
                 agents.drop_on_chat(&paths, window, cx);
             })
             .map_err(|e| e.to_string()),
+        "fakechanges" => {
+            let text = std::fs::read_to_string(argument).map_err(|e| format!("{argument}: {e}"))?;
+            let files: Vec<serde_json::Value> = serde_json::from_str(&text).map_err(|e| format!("{argument}: {e}"))?;
+            window.update(cx, |_, _, cx| crate::files::fake_changes(files, cx)).map_err(|e| e.to_string())
+        }
         "findcode" => window.update(cx, |agents, window, cx| agents.search_code(argument.to_owned(), window, cx)).map_err(|e| e.to_string()),
         "loomdrestart" => window.update(cx, |agents, _, cx| agents.restart_loomd(cx)).map_err(|e| e.to_string()),
         "toast" => window.update(cx, |agents, _, cx| agents.show_toast(argument.to_owned(), cx)).map_err(|e| e.to_string()),
