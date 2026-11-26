@@ -439,6 +439,8 @@ pub enum Act {
     OpenFile(String),
     /// Copy message `n`'s text (an agent's reply, as markdown).
     CopyMessage(usize),
+    /// Edit message `n` (one of the user's): the conversation copied from before it.
+    Rewind(usize),
 }
 
 /// How a row reaches the chat.
@@ -602,15 +604,25 @@ fn detail_view(tool: &Tool) -> AnyElement {
 
 /// Under a finished reply: Copy, its whole text as markdown.
 pub fn copy_button(msg: usize, act: &Do) -> AnyElement {
+    under_button(msg, "Copy", "Copy this reply", Act::CopyMessage, act)
+}
+
+/// Under one of the user's messages: Edit from here (the conversation copied from before it).
+pub fn rewind_button(msg: usize, act: &Do) -> AnyElement {
+    under_button(msg, "Edit from here", "Edit this message: the conversation copied from before it", Act::Rewind, act)
+}
+
+/// A quiet button under message `msg`, right-aligned, doing `what(msg)`.
+fn under_button(msg: usize, label: &'static str, spoken: &'static str, what: fn(usize) -> Act, act: &Do) -> AnyElement {
     let on_click = act.clone();
     div()
         .flex()
         .justify_end()
         .child(
             div()
-                .id(SharedString::from(format!("copy-{msg}")))
+                .id(SharedString::from(format!("{label}-{msg}")))
                 .role(A11yRole::Button)
-                .aria_label("Copy this reply")
+                .aria_label(spoken)
                 .tab_index(0)
                 .px(px(6.0))
                 .rounded(px(4.0))
@@ -619,8 +631,8 @@ pub fn copy_button(msg: usize, act: &Do) -> AnyElement {
                 .cursor_pointer()
                 .hover(|s| s.text_color(fg(1.0)).bg(fg(0.06)))
                 .focus_visible(|s| s.text_color(fg(1.0)))
-                .on_click(move |_, window, cx| on_click(Act::CopyMessage(msg), window, cx))
-                .child("Copy"),
+                .on_click(move |_, window, cx| on_click(what(msg), window, cx))
+                .child(label),
         )
         .into_any_element()
 }

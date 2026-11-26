@@ -97,6 +97,11 @@ pub struct OpenSubagent(pub u32, pub String, pub String);
 
 impl gpui::EventEmitter<OpenSubagent> for Chat {}
 
+/// One of the user's messages to edit: the agent, the message's entry (the shell asks how).
+pub struct Rewind(pub u32, pub String);
+
+impl gpui::EventEmitter<Rewind> for Chat {}
+
 /// Every change asked for in one view (the list above the composer's Review all).
 pub struct OpenReview;
 
@@ -150,6 +155,8 @@ pub struct Chat {
     /// last asked (asked again when it moves).
     edited: Vec<(String, String, usize, usize)>,
     edited_seen: Option<u64>,
+    /// The draft loomd last gave the input (a rewind's message, a queued one taken back).
+    draft_seen: String,
     /// What waits in the agents' inputs (queued messages, a suggestion), and the agents (this
     /// one's mode, whether a turn is under way).
     inputs: Option<Feed>,
@@ -363,7 +370,7 @@ impl Chat {
         // reply streams in, until the user scrolls up (and again once they scroll back down).
         let list = ListState::new(0, ListAlignment::Bottom, px(1000.));
         list.set_follow_mode(FollowMode::Tail);
-        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, scale: 1.0, sel: SharedSel::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, agent: None, forms: Rc::default(), diagrams: Rc::default(), plan: None, crew: None, usage: None, edited: Vec::new(), edited_seen: None, inputs: None, agents: None, history_at: None, history_draft: String::new(), completion: None, completing: None, option_menu: None, images: Vec::new(), finding: None, found: Vec::new(), found_at: 0, found_query: String::new(), _follow: None }
+        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, scale: 1.0, sel: SharedSel::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, agent: None, forms: Rc::default(), diagrams: Rc::default(), plan: None, crew: None, usage: None, edited: Vec::new(), edited_seen: None, draft_seen: String::new(), inputs: None, agents: None, history_at: None, history_draft: String::new(), completion: None, completing: None, option_menu: None, images: Vec::new(), finding: None, found: Vec::new(), found_at: 0, found_query: String::new(), _follow: None }
     }
 
     /// Applies what loomd sent: compared from the first message it changed.
@@ -372,6 +379,18 @@ impl Chat {
             if side.update() != Changed::Nothing {
                 cx.notify();
             }
+        }
+        // A draft given (a rewind's message, a queued one taken back) goes into an empty input,
+        // as the GTK window's. shortcut: its pictures (draft_images) are not attached again.
+        let draft = self.mine(&self.inputs).and_then(|i| i["draft"].as_str().map(str::to_owned)).unwrap_or_default();
+        if draft != self.draft_seen {
+            if !draft.is_empty()
+                && let Some(composer) = &self.composer
+                && composer.read(cx).content.is_empty()
+            {
+                composer.update(cx, |c, cx| c.set_text(draft.clone(), true, cx));
+            }
+            self.draft_seen = draft;
         }
         // The agent's count of changed files moved: which ones, asked again.
         let count = self.mine(&self.agents).and_then(|m| m["edited"].as_u64());
@@ -564,6 +583,11 @@ impl Chat {
             }
             Act::Send { entry, skip } => self.send_form(&entry, skip),
             Act::OpenFile(path) => cx.emit(OpenFile(path)),
+            Act::Rewind(n) => {
+                if let (Some(agent), Some(source)) = (self.agent, self.sources.get(n)) {
+                    cx.emit(Rewind(agent, source.id.clone()));
+                }
+            }
             Act::CopyMessage(n) => {
                 if let Some(source) = self.sources.get(n) {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(source.text.clone()));
@@ -1221,6 +1245,11 @@ impl Chat {
         .detach();
     }
 
+    /// The user's last message's entry, if the conversation has one.
+    pub fn last_user_entry(&self) -> Option<String> {
+        self.sources.iter().rev().find(|s| s.kind == "user").map(|s| s.id.clone())
+    }
+
     /// The conversation as markdown (see `model::markdown`).
     pub fn markdown(&self) -> String {
         model::markdown(&self.sources)
@@ -1464,6 +1493,7 @@ impl Render for Chat {
         let forms = self.forms.clone();
         let diagrams = self.diagrams.clone();
         let toggled = self.toggled.clone();
+        let editable = self.agent.is_some();
         let rows = list(self.list.clone(), move |ix, _window, _cx| {
             let index = index.borrow();
             let (msg, part) = &index.rows[ix];
@@ -1495,7 +1525,9 @@ impl Render for Chat {
                         .max_w(px(COLUMN_MAX))
                         .child(render::row_body(&messages[*msg], part, ix == mine.start, message_end, &mut segs, &render::Ctx { act: &act, forms: &forms, diagrams: &diagrams, toggled: &toggled }))
                         // A finished reply: its text copied whole (as markdown).
-                        .when(message_end && messages[*msg].role == model::Role::Agent && !messages[*msg].streaming, |d| d.child(render::copy_button(*msg, &act))),
+                        .when(message_end && messages[*msg].role == model::Role::Agent && !messages[*msg].streaming, |d| d.child(render::copy_button(*msg, &act)))
+                        // One of the user's messages, of an agent (not a read-only one): edit from there.
+                        .when(message_end && messages[*msg].role == model::Role::User && editable, |d| d.child(render::rewind_button(*msg, &act))),
                 )
                 .into_any_element()
         })

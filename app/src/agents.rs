@@ -69,6 +69,7 @@ actions!(
         ClearConversation,
         ExportConversation,
         ReviewChanges,
+        EditLastMessage,
         OpenFile,
         OpenElsewhere
     ]
@@ -197,6 +198,7 @@ const PALETTE: &[(&str, Make)] = &[
     ("Clear: a fresh conversation here (/clear)", || Box::new(ClearConversation)),
     ("Export the conversation as markdown…", || Box::new(ExportConversation)),
     ("Review every change the agent made", || Box::new(ReviewChanges)),
+    ("Edit my last message, or send it again (a copy from before it)", || Box::new(EditLastMessage)),
     ("Zoom: hide the side panels, and back (Ctrl+B z)", || Box::new(Zoom)),
     ("Sidebar, hidden or shown (Ctrl+B b)", || Box::new(ToggleSidebar)),
     ("What the agent runs now goes on in the background (Ctrl+B d)", || Box::new(SendToBackground)),
@@ -218,6 +220,11 @@ const PALETTE: &[(&str, Make)] = &[
 struct FoldersReady;
 
 impl gpui::EventEmitter<FoldersReady> for Agents {}
+
+/// An agent to open (one that just showed: a rewind's copy).
+struct OpenAgent(u32);
+
+impl gpui::EventEmitter<OpenAgent> for Agents {}
 
 /// loomd's resources the sidebar draws.
 struct Feeds {
@@ -260,6 +267,8 @@ pub struct Agents {
     /// a restart is under way (it says so until that is over).
     loomd_sign: (&'static str, String, String),
     restarting: bool,
+    /// After a rewind: the agents there were then; the first new one is opened when it shows.
+    open_next_new: Option<Vec<u32>>,
     /// Ctrl+B z: the sidebar and the files panel hidden; Ctrl+B b: the sidebar alone.
     zoomed: bool,
     sidebar_hidden: bool,
@@ -319,6 +328,7 @@ impl Agents {
         tray.update(cx, |t, _| t.return_focus_to(focus_handle.clone()));
         cx.subscribe_in(&tray, window, |a, _, jobs::OpenBrowser(port), window, cx| a.show_browser(*port, window, cx)).detach();
         cx.subscribe_in(&cx.entity(), window, |a, _, _: &FoldersReady, window, cx| a.open_pending_folders(window, cx)).detach();
+        cx.subscribe_in(&cx.entity(), window, |a, _, OpenAgent(id): &OpenAgent, window, cx| a.focus(*id, window, cx)).detach();
         let mut agents = Agents { previous: None, beside: None, split: None, focus_handle,
         tray,
         files: {
@@ -333,6 +343,7 @@ impl Agents {
         pending_folders: Vec::new(),
         notes_shown: false,
         zoomed: false,
+        open_next_new: None,
         sidebar_hidden: false,
         loomd_sign: ("suspended", "loomd…".to_owned(), "Connecting to loomd…".to_owned()),
         restarting: false,
@@ -392,6 +403,13 @@ impl Agents {
         if self.beside.is_some_and(|id| !agents.iter().any(|a| a.id == id)) {
             self.beside = None;
             self.split = None;
+        }
+        // A rewind's copy, just made: opened.
+        if let Some(known) = &self.open_next_new
+            && let Some(new) = agents.iter().map(|a| a.id).find(|id| !known.contains(id))
+        {
+            self.open_next_new = None;
+            cx.emit(OpenAgent(new));
         }
         // Folders a launch asked for before the agents were known.
         if !self.pending_folders.is_empty() && self.feeds.agents.as_ref().is_some_and(Feed::synced) {
@@ -821,6 +839,8 @@ impl Agents {
             return chat.clone();
         }
         let chat = cx.new(|cx| Chat::follow(agent, window, cx));
+        // Edit from here, under one of the user's messages: how, asked.
+        cx.subscribe_in(&chat, window, |a, _, crate::chat::Rewind(agent, entry): &crate::chat::Rewind, window, cx| a.ask_rewind(*agent, entry.clone(), window, cx)).detach();
         // Review all, above the composer: every change in one view.
         cx.subscribe_in(&chat, window, |a, _, _: &crate::chat::OpenReview, window, cx| a.open_review(window, cx)).detach();
         // A changed file picked above the composer: its diff in the files panel.
@@ -988,6 +1008,28 @@ impl Agents {
             }
         })
         .detach();
+    }
+
+    /// Editing one of the user's messages: a copy of the conversation from before it, the
+    /// message in its box to change; the files Claude changed since put back too, or not.
+    fn ask_rewind(&mut self, agent: u32, entry: String, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        let rewind = move |files: bool| {
+            let (entry, this) = (entry.clone(), this.clone());
+            move |_: &mut Window, cx: &mut gpui::App| {
+                // The copy, once it shows among the agents, opened (the agents there now are known).
+                this.update(cx, |a, _| a.open_next_new = Some(a.agents().iter().map(|a| a.id).collect())).ok();
+                conn::command("loom window", "rewind", json!({ "agent": agent.to_string(), "entry": entry, "files": files }));
+            }
+        };
+        let dialog = cx.new(|cx| {
+            loom_ui::dialog::Dialog::new("Edit from this message?", "A copy of the conversation from just before it opens beside this one, with the message in its box to change (or send as it is, to try again). This conversation is kept.", cx)
+                .button("Cancel", |_, _| {}, cx)
+                .button("Copy, files as they are", rewind(false), cx)
+                .button("Copy, files back too", rewind(true), cx)
+        });
+        dialog.update(cx, |d, cx| d.focus_first(window, cx));
+        self.show_overlay(dialog, window, cx);
     }
 
     /// Every change the focused agent made, in one view in place of the chat.
@@ -1458,6 +1500,13 @@ impl Render for Agents {
             .on_action(cx.listener(|a, _: &OpenFile, w, cx| a.open_file_dialog(w, cx)))
             .on_action(cx.listener(|a, _: &ExportConversation, w, cx| a.export_conversation(w, cx)))
             .on_action(cx.listener(|a, _: &ReviewChanges, w, cx| a.open_review(w, cx)))
+            .on_action(cx.listener(|a, _: &EditLastMessage, w, cx| {
+                let last = a.shown.as_ref().and_then(|c| c.read(cx).last_user_entry());
+                match (a.focused, last) {
+                    (Some(agent), Some(entry)) => a.ask_rewind(agent, entry, w, cx),
+                    _ => a.show_toast("No message of yours here yet".into(), cx),
+                }
+            }))
             .on_action(cx.listener(|a, _: &OpenElsewhere, _, cx| match a.files.read(cx).shown_path() {
                 Some(path) => conn::command("loom window", "edit_file", json!({ "path": path })),
                 None => a.show_toast("Open a file first (Ctrl+O, Ctrl+P or the files panel)".into(), cx),
