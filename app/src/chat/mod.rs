@@ -128,6 +128,8 @@ pub struct Chat {
     /// which one is chosen; the file search under way (a newer one drops it).
     completion: Option<Completion>,
     completing: Option<Task<()>>,
+    /// A session setting's menu open (model, effort…), and where.
+    option_menu: Option<(Entity<loom_ui::menu::Menu>, gpui::Point<Pixels>)>,
     /// Pictures pasted, sent with the next message (format, bytes).
     images: Vec<(gpui::ImageFormat, Vec<u8>)>,
     /// Ctrl+F: the find box, the matches, and which one is shown.
@@ -246,7 +248,7 @@ impl Chat {
         // reply streams in, until the user scrolls up (and again once they scroll back down).
         let list = ListState::new(0, ListAlignment::Bottom, px(1000.));
         list.set_follow_mode(FollowMode::Tail);
-        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, sel: SharedSel::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, agent: None, forms: Rc::default(), diagrams: Rc::default(), plan: None, inputs: None, agents: None, history_at: None, history_draft: String::new(), completion: None, completing: None, images: Vec::new(), finding: None, found: Vec::new(), found_at: 0, found_query: String::new(), _follow: None }
+        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, sel: SharedSel::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, agent: None, forms: Rc::default(), diagrams: Rc::default(), plan: None, inputs: None, agents: None, history_at: None, history_draft: String::new(), completion: None, completing: None, option_menu: None, images: Vec::new(), finding: None, found: Vec::new(), found_at: 0, found_query: String::new(), _follow: None }
     }
 
     /// Applies what loomd sent: compared from the first message it changed.
@@ -619,6 +621,42 @@ impl Chat {
         composer.update(cx, |c, cx| c.set_text(text, !older, cx));
     }
 
+    /// A session setting's values (`options`, flattened from groups): (value, name).
+    fn option_values(option: &Value) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for entry in option["options"].as_array().into_iter().flatten() {
+            if entry["options"].is_array() {
+                out.extend(Self::option_values(entry));
+            } else if let Some(value) = entry["value"].as_str() {
+                out.push((value.to_owned(), entry["name"].as_str().unwrap_or(value).to_owned()));
+            }
+        }
+        out
+    }
+
+    /// The menu of setting `option`'s values, at `at`; the one picked is set (`set_option`).
+    fn open_option_menu(&mut self, option: Value, at: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(agent) = self.agent else { return };
+        let id = option["id"].as_str().unwrap_or_default().to_owned();
+        let name = option["name"].as_str().unwrap_or(&id).to_owned();
+        let menu = cx.new(|cx| {
+            Self::option_values(&option).into_iter().fold(loom_ui::menu::Menu::new(name, window, cx), |menu, (value, label)| {
+                let id = id.clone();
+                menu.item(label, move |_, _| {
+                    conn::command("loom window", "set_option", json!({ "agent": agent.to_string(), "option": id, "value": value }));
+                })
+            })
+        });
+        cx.subscribe_in(&menu, window, |chat, _, _: &gpui::DismissEvent, window, cx| {
+            chat.option_menu = None;
+            chat.focus(window, cx);
+            cx.notify();
+        })
+        .detach();
+        self.option_menu = Some((menu, at));
+        cx.notify();
+    }
+
     /// Above the composer: the messages queued for when the turn ends (× takes one back), the
     /// suggestion, and the mode chip.
     fn input_bar(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
@@ -629,6 +667,8 @@ impl Chat {
         let suggestion = input.as_ref().and_then(|i| i["suggestion"].as_str().map(str::to_owned)).filter(|s| !s.is_empty());
         let mode = me.as_ref().and_then(|m| m["mode"].as_str().map(str::to_owned));
         let busy = me.as_ref().is_some_and(|m| m["busy"].as_bool().unwrap_or(false));
+        // The session's settings with values to pick (the mode has its own chip).
+        let options: Vec<Value> = me.as_ref().and_then(|m| m["options"].as_array().cloned()).unwrap_or_default().into_iter().filter(|o| o["id"] != "mode" && !Self::option_values(o).is_empty()).collect();
         let this = cx.entity().downgrade();
         Some(
             div().w_full().flex().justify_center().px(px(CHAT_PADDING[1])).pb(px(6.)).child(
@@ -676,8 +716,20 @@ impl Chat {
                             .items_center()
                             .text_color(theme.quiet)
                             .children(mode.map(|mode| {
+                                let this = this.clone();
                                 loom_ui::chip::Chip::new("mode", mode).on_click(move |window, cx| {
                                     this.update(cx, |c, cx| c.next_mode(&NextMode, window, cx)).ok();
+                                })
+                            }))
+                            .children(options.into_iter().enumerate().map(|(i, option)| {
+                                let current = option["currentValue"].as_str().unwrap_or_default().to_owned();
+                                let shown = Self::option_values(&option).into_iter().find(|(v, _)| *v == current).map_or(current, |(_, n)| n);
+                                let name = option["name"].as_str().unwrap_or_default().trim_end_matches(" mode").to_owned();
+                                let this = this.clone();
+                                loom_ui::chip::Chip::new(("option", i), format!("{name} · {shown}")).on_click(move |window, cx| {
+                                    let at = window.mouse_position();
+                                    let option = option.clone();
+                                    this.update(cx, |c, cx| c.open_option_menu(option, at, window, cx)).ok();
                                 })
                             }))
                             .when(busy, |d| d.child("Working · Esc stops · Ctrl+Enter sends now"))
@@ -1219,6 +1271,7 @@ impl Render for Chat {
             .children(self.plan_card(&theme))
             .children(self.input_bar(&theme, cx))
             .children(self.completion_list(&theme))
+            .children(self.option_menu.as_ref().map(|(menu, at)| loom_ui::popover::at(*at, menu.clone())))
             .when(!self.images.is_empty(), |d| {
                 let count = self.images.len();
                 d.child(div().w_full().flex().justify_center().px(px(CHAT_PADDING[1])).pb(px(4.)).child(
