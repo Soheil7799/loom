@@ -49,6 +49,8 @@ fn main() {
         return;
     }
     gpui_platform::application().run(move |cx: &mut App| {
+        // Less motion when the desktop asks for it (GNOME's enable-animations): loom's small motions stop.
+        cx.set_reduce_motion(loom_ui::motion::desktop_reduces_motion());
         // The core's futures and timers run on this thread, in GPUI's loop.
         let (foreground, background) = (cx.foreground_executor().clone(), cx.background_executor().clone());
         let later = foreground.clone();

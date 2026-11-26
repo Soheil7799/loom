@@ -54,7 +54,7 @@ impl RenderOnce for Chip {
                     .aria_selected(self.selected)
                     .tab_index(0)
                     .cursor_pointer()
-                    .hover(|s| s.bg(theme.pane))
+                    .hover(|s| s.bg(theme.fg.opacity(0.06))).active(|s| s.bg(theme.fg.opacity(0.12)))
                     .focus_visible(move |s| s.border_color(theme.accent.opacity(0.7)))
                     .on_click(move |_, window, cx| f(window, cx))
                     .on_key_down(move |e, window, cx| {

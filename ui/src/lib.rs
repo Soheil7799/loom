@@ -10,6 +10,7 @@ pub mod focus;
 pub mod fonts;
 pub mod lines;
 pub mod menu;
+pub mod motion;
 pub mod popover;
 pub mod scroll;
 pub mod split;

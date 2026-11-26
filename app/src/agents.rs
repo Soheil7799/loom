@@ -1140,6 +1140,7 @@ impl Agents {
         let (board, term, open, copy, fold, remove) = (path.clone(), path.clone(), path.clone(), id.clone(), id.clone(), id.clone());
         let collapsed = p.collapsed;
         let new_here = id.clone();
+        let (up, down) = (id.clone(), id.clone());
         let menu = cx.new(|cx| {
             loom_ui::menu::Menu::new(format!("{}'s menu", p.name), window, cx)
                 .item("New agent here", move |_, _| conn::command("loom window", "new_agent", json!({ "folder": new_here })))
@@ -1149,6 +1150,8 @@ impl Agents {
                 .item("Copy its path", move |_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy.clone())))
                 .item("Scratch terminal here", with(Box::new(move |a, w, cx| a.show_terminal(term.clone(), w, cx))))
                 .section()
+                .item("Move up", move |_, _| conn::command("loom window", "move_project", json!({ "project": up, "by": -1 })))
+                .item("Move down", move |_, _| conn::command("loom window", "move_project", json!({ "project": down, "by": 1 })))
                 .item(if collapsed { "Show its agents" } else { "Hide its agents" }, move |_, _| {
                     conn::command("loom window", "set_collapsed", json!({ "project": fold, "collapsed": !collapsed }));
                 })
@@ -1572,7 +1575,7 @@ impl Agents {
                 cx.stop_propagation();
                 agents.agent_menu(id, e.position, window, cx);
             }))
-            .child(Self::project_icon(&a.project_name, icon, 28., Some(status_mark(a.status, theme).into_any_element()), theme))
+            .child(Self::project_icon(&a.project_name, icon, 28., Some(status_mark(a.status, theme)), theme))
             .child(
                 div()
                     .flex_1()
@@ -1709,19 +1712,25 @@ impl Agents {
             .tab_index(0)
             .flex()
             .items_center()
+            .relative()
             .gap(px(10.))
             .px(px(10.))
             .py(px(6.))
             .rounded(px(6.))
-            .bg(match (a.status, focused) {
+            // Flat until it matters: a waiting or failed agent, the focused one, the pointer.
+            .map(|row| match (a.status, focused) {
                 // A waiting agent keeps its colour when focused: the wait is the news.
-                (Status::Blocked, true) => theme.wait.opacity(0.36),
-                (Status::Blocked, false) => theme.wait.opacity(0.26),
-                (_, true) => theme.accent.opacity(0.28),
-                (Status::Failed, false) => theme.err.opacity(0.16),
-                _ => theme.pane,
+                (Status::Blocked, true) => row.bg(theme.wait.opacity(0.36)),
+                (Status::Blocked, false) => row.bg(theme.wait.opacity(0.26)),
+                (_, true) => row.bg(theme.accent.opacity(0.2)),
+                (Status::Failed, false) => row.bg(theme.err.opacity(0.16)),
+                _ => row,
             })
-            .when(!focused, |row| row.hover(|s| s.bg(theme.line)))
+            .when(!focused, |row| row.hover(|s| s.bg(theme.fg.opacity(0.05))).active(|s| s.bg(theme.fg.opacity(0.1))))
+            // The focused row's bar on its left edge, coming in as the focus moves to it.
+            .when(focused, |row| {
+                row.child(loom_ui::motion::enter(div().absolute().left(px(-2.)).top(px(8.)).bottom(px(8.)).w(px(3.)).rounded_full().bg(theme.accent), ("focus-bar", id as usize), 160, 4.))
+            })
             .cursor_pointer()
             .on_click(cx.listener(move |agents, _, window, cx| agents.focus(id, window, cx)))
             .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |agents, e: &gpui::MouseDownEvent, window, cx| {
@@ -1774,7 +1783,13 @@ impl Agents {
 /// `status` as the GTK sidebar draws it: a ring while starting, working or resting (in the
 /// accent while it works), a small dot when done, a diamond while it waits for you, a square
 /// when it failed.
-fn status_mark(status: Status, theme: &Theme) -> gpui::Div {
+fn status_mark(status: Status, theme: &Theme) -> gpui::AnyElement {
+    let mark = status_shape(status, theme);
+    // What works breathes (every working agent in step); the rest stays still.
+    if matches!(status, Status::Working | Status::Starting) { loom_ui::motion::breathe(mark, "working").into_any_element() } else { mark.into_any_element() }
+}
+
+fn status_shape(status: Status, theme: &Theme) -> gpui::Div {
     let base = div().flex_shrink_0().size(px(9.)).flex().items_center().justify_center();
     match status {
         Status::Working | Status::Starting => base.child(div().size(px(9.)).rounded_full().border_2().border_color(theme.accent)),
@@ -1826,17 +1841,17 @@ impl Render for Agents {
         }
         // Running: what works or waits, numbered for Alt+1…9.
         let running: Vec<&SideAgent> = self.running.iter().filter_map(|id| agents.iter().find(|a| a.id == *id)).collect();
-        list = list.child(self.section_head("running", "Running", running.len(), self.running_folded, None, &theme, cx));
+        // Running shows only when something runs: the projects come up when nothing does.
+        if !running.is_empty() {
+            list = list.child(self.section_head("running", "Running", running.len(), self.running_folded, None, &theme, cx));
+        }
         if !self.running_folded {
-            if running.is_empty() {
-                list = list.child(div().px(px(24.)).pb(px(8.)).text_color(theme.quiet).child("Nothing running"));
-            }
             for (i, a) in running.iter().enumerate() {
                 let icon = icons.get(&a.project).cloned().flatten();
                 list = list.child(self.running_row(a, (i < 9).then_some(i + 1), focused == Some(a.id), icon, &theme, cx));
             }
         }
-        list = list.child(self.section_head("projects", "Projects", all_projects.len(), self.projects_folded, Some(()), &theme, cx));
+        list = list.child(self.section_head("projects", "Projects", all_projects.len(), self.projects_folded, None, &theme, cx));
         if !self.projects_folded {
             if all_projects.is_empty() && synced {
                 list = list.child(div().px(px(24.)).py(px(8.)).text_color(theme.quiet).child("No projects yet: Ctrl+Shift+N opens a folder"));
@@ -1861,6 +1876,7 @@ impl Render for Agents {
                 .cursor_pointer()
                 .hover(|d| d.bg(theme.fg.opacity(0.08)))
                 .tooltip(loom_ui::tooltip::text(label))
+                .active(|d| d.bg(theme.fg.opacity(0.12)))
                 .on_click(move |_, window, cx| window.dispatch_action(action(), cx))
                 .child(crate::icons::icon(path, theme.fg.opacity(0.8), 16.))
         };
@@ -1939,6 +1955,7 @@ impl Render for Agents {
                 .when(!on, |d| d.hover(|d| d.bg(theme.fg.opacity(0.06))))
                 .focus_visible(|d| d.bg(theme.fg.opacity(0.06)))
                 .tooltip(loom_ui::tooltip::text(keys))
+                .active(|d| d.bg(theme.fg.opacity(0.12)))
                 .on_click(move |_, window, cx| window.dispatch_action(action(), cx))
                 .child(crate::icons::icon(path, if on { theme.accent } else { theme.fg.opacity(0.8) }, 16.))
                 .child(div().flex_1().text_color(if on { theme.fg } else { theme.fg.opacity(0.85) }).child(label))
@@ -2140,28 +2157,51 @@ impl Render for Agents {
                             // The scratch terminal slides down over the island's top-right
                             // corner (as GTK's scratchpad): nothing under it moves.
                             .children(terminal.map(|t| {
-                                div()
-                                    .absolute()
-                                    .top(px(8.))
-                                    .right(px(8.))
-                                    .w(gpui::relative(0.55))
-                                    .min_w(px(420.))
-                                    .h(px(320.))
-                                    .rounded(px(10.))
-                                    .bg(theme.pane)
-                                    .border_1()
-                                    .border_color(theme.line)
-                                    .shadow_lg()
-                                    .overflow_hidden()
-                                    .occlude()
-                                    .child(t)
+                                let folder = self.terminal_folder.as_ref().and_then(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                                loom_ui::motion::enter(
+                                    div()
+                                        .absolute()
+                                        .top(px(52.))
+                                        .right(px(12.))
+                                        .w(gpui::relative(0.55))
+                                        .min_w(px(420.))
+                                        .h(px(340.))
+                                        .flex()
+                                        .flex_col()
+                                        .rounded(px(10.))
+                                        .bg(theme.sidebar)
+                                        .border_1()
+                                        .border_color(theme.fg.opacity(0.16))
+                                        .shadow_lg()
+                                        .overflow_hidden()
+                                        .occlude()
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(8.))
+                                                .px(px(12.))
+                                                .py(px(6.))
+                                                .border_b_1()
+                                                .border_color(theme.fg.opacity(0.08))
+                                                .text_size(px(12.))
+                                                .child(crate::icons::icon(crate::icons::TERMINAL, theme.quiet, 14.))
+                                                .child(div().text_color(theme.fg.opacity(0.85)).child(format!("Scratch · {folder}")))
+                                                .child(div().flex_1())
+                                                .child(div().text_color(theme.quiet).child("Ctrl+` hides it")),
+                                        )
+                                        .child(div().flex_1().min_h_0().child(t)),
+                                    "scratch-in",
+                                    160,
+                                    -8.,
+                                )
                             })),
                     )
                     .child(self.dock(cx)),
             )
             .when(files_shown, |d| d.child(self.files.clone()))
             .children(self.overlay.clone().map(|view| {
-                div().id("overlay").absolute().inset_0().flex().justify_center().pt(px(80.)).bg(gpui::hsla(0., 0., 0., 0.3)).occlude().child(view)
+                loom_ui::motion::fade_in(div().id("overlay").absolute().inset_0().flex().justify_center().pt(px(80.)).bg(gpui::hsla(0., 0., 0., 0.3)).occlude().child(view), "overlay-in", 150)
             }))
             .children(self.toast.clone())
             .children(self.menu.as_ref().map(|(menu, at)| loom_ui::popover::at(*at, menu.clone())))

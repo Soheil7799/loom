@@ -386,7 +386,7 @@ impl Render for Tray {
                 .border_1()
                 .border_color(if open { theme.accent } else { theme.line })
                 .cursor_pointer()
-                .hover(|s| s.bg(theme.pane))
+                .hover(|s| s.bg(theme.fg.opacity(0.06))).active(|s| s.bg(theme.fg.opacity(0.12)))
                 .focus_visible(|s| s.border_color(theme.accent.opacity(0.7)))
                 .on_click(cx.listener(move |tray, _, _, cx| tray.toggle_peek(&click, cx)))
                 .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |tray, e: &gpui::MouseDownEvent, window, cx| tray.job_menu(for_menu.clone(), e.position, window, cx)))
@@ -399,16 +399,16 @@ impl Render for Tray {
             let id = p.id.clone();
             let (stop, restart, remove, pin) = (id.clone(), id.clone(), id.clone(), id.clone());
             let running = job["status"] != "exited";
-            let button = |label: &'static str| div().id(label).role(Role::Button).aria_label(label).tab_index(0).px(px(8.)).rounded(px(6.)).cursor_pointer().text_color(theme.quiet).hover(|s| s.text_color(theme.fg).bg(theme.fg.opacity(0.08))).child(label);
+            let button = |label: &'static str| div().id(label).role(Role::Button).aria_label(label).tab_index(0).px(px(8.)).rounded(px(6.)).cursor_pointer().text_color(theme.quiet).hover(|s| s.text_color(theme.fg).bg(theme.fg.opacity(0.08))).active(|s| s.bg(theme.fg.opacity(0.14))).child(label);
             div()
                 .flex()
                 .flex_col()
                 .gap(px(4.))
                 .p(px(8.))
                 .rounded(px(10.))
-                .bg(theme.pane)
+                .bg(theme.sidebar)
                 .border_1()
-                .border_color(theme.line)
+                .border_color(theme.fg.opacity(0.16))
                 .shadow_lg()
                 .child(
                     div()
@@ -438,7 +438,7 @@ impl Render for Tray {
         // it is, as GTK's popovers); a pinned peek takes its own place above the bar.
         let (docked, floating) = if pinned { (panel, None) } else { (None, panel) };
         let floating = floating.or_else(|| {
-            self.command.clone().map(|input| div().p(px(8.)).rounded(px(10.)).bg(theme.pane).border_1().border_color(theme.line).shadow_lg().key_context("Command").child(input))
+            self.command.clone().map(|input| div().p(px(8.)).rounded(px(10.)).bg(theme.sidebar).border_1().border_color(theme.fg.opacity(0.16)).shadow_lg().key_context("Command").child(input))
         });
         div()
             .id("tray")
@@ -461,8 +461,7 @@ impl Render for Tray {
                     .children(chips)
                     .children(self.browser_chip(&theme, cx))
                     .child(div().flex_1())
-                    .child(div().flex_shrink_0().text_size(px(12.)).text_color(theme.quiet).child("Ctrl+J run · Ctrl+Shift+J peek · Ctrl+` scratch"))
-                    .children(floating.map(|f| div().absolute().bottom(px(36.)).left(px(8.)).w(px(620.)).max_w(gpui::relative(0.9)).child(f))),
+                    .children(floating.map(|f| loom_ui::motion::enter(div().absolute().bottom(px(36.)).left(px(8.)).w(px(620.)).max_w(gpui::relative(0.9)).child(f), "peek-in", 160, 8.))),
             )
             .children(self.menu.as_ref().map(|(menu, at)| loom_ui::popover::at(*at, menu.clone())))
     }

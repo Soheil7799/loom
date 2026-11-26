@@ -63,7 +63,7 @@ impl RenderOnce for Button {
             .bg(bg)
             .text_color(fg)
             .cursor_pointer()
-            .hover(move |s| s.bg(hover))
+            .hover(move |s| s.bg(hover)).active(|s| s.opacity(0.85))
             .focus_visible(move |s| s.border_color(theme.accent.opacity(0.7)))
             .child(self.label)
     }
@@ -91,7 +91,7 @@ pub fn small(id: impl Into<ElementId>, label: impl Into<SharedString>, theme: &T
         .border_color(theme.line)
         .cursor_pointer()
         // A step lighter than whatever it sits on (most often the pane colour itself).
-        .hover(|d| d.bg(theme.fg.opacity(0.06)))
+        .hover(|d| d.bg(theme.fg.opacity(0.06))).active(|d| d.bg(theme.fg.opacity(0.12)))
         .focus_visible(|d| d.border_color(theme.accent.opacity(0.7)))
         .child(label)
 }

@@ -140,7 +140,7 @@ impl Render for Menu {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx);
         let count = self.items.len();
-        div()
+        crate::motion::enter(div()
             .id("menu")
             .role(Role::Menu)
             .aria_label(self.label.clone())
@@ -188,8 +188,9 @@ impl Render for Menu {
                     .children(item.hint.clone().map(|k| div().text_size(px(12.)).text_color(theme.quiet).child(k)));
                 let row = if item.enabled {
                     row.cursor_pointer()
-                        .when(i == self.selected, |d| d.bg(theme.accent.opacity(0.14)))
-                        .hover(|d| d.bg(theme.accent.opacity(0.14)))
+                        .when(i == self.selected, |d| d.bg(theme.accent.opacity(0.24)))
+                        .hover(|d| d.bg(theme.accent.opacity(0.24)))
+                        .active(|d| d.bg(theme.accent.opacity(0.32)))
                         .on_click(cx.listener(move |m, _, window, cx| m.run(i, window, cx)))
                 } else {
                     row.aria_description("not available now").opacity(0.45)
@@ -197,6 +198,6 @@ impl Render for Menu {
                 div()
                     .when(item.after_line, |d| d.child(div().mx(px(8.)).my(px(4.)).h(px(1.)).bg(theme.fg.opacity(0.1))))
                     .child(row)
-            }))
+            })), "menu-in", 120, -4.)
     }
 }

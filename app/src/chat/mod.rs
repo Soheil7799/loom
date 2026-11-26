@@ -113,7 +113,7 @@ impl gpui::EventEmitter<Rewind> for Chat {}
 pub struct OpenReview;
 
 /// What the empty composer says when Claude suggests nothing.
-const COMPOSER_HINT: &str = "Ask Claude   @ file · / commands · ! run";
+const COMPOSER_HINT: &str = "Ask Claude";
 
 impl gpui::EventEmitter<OpenReview> for Chat {}
 
@@ -1074,10 +1074,11 @@ impl Chat {
                     .items_center()
                     .justify_center()
                     .rounded_full()
-                    .bg(if busy { theme.fg.opacity(0.12) } else { theme.bubble })
+                    .bg(if busy || empty { theme.fg.opacity(0.08) } else { theme.accent })
                     .cursor_pointer()
-                    .when(empty && !busy, |d| d.opacity(0.35))
-                    .hover(|d| d.bg(theme.accent.opacity(0.3)))
+                    .when(empty && !busy, |d| d.aria_description("nothing to send yet"))
+                    .when(!empty && !busy, |d| d.hover(|d| d.bg(theme.accent.opacity(0.85))).active(|d| d.bg(theme.accent.opacity(0.7))))
+                    .when(busy, |d| d.hover(|d| d.bg(theme.fg.opacity(0.14))).active(|d| d.bg(theme.fg.opacity(0.2))))
                     .tooltip(loom_ui::tooltip::text(if busy { "Stop the turn (Esc)" } else { "Send (Enter)" }))
                     .on_click(move |_, window, cx| {
                         send_this
@@ -1091,9 +1092,9 @@ impl Chat {
                             .ok();
                     })
                     .child(if busy {
-                        div().size(px(10.)).rounded(px(2.)).bg(theme.fg).into_any_element()
+                        loom_ui::motion::breathe(div().size(px(10.)).rounded(px(2.)).bg(theme.fg), "send-busy").into_any_element()
                     } else {
-                        crate::icons::icon(crate::icons::UP, theme.accent, 16.).into_any_element()
+                        crate::icons::icon(crate::icons::UP, if empty { theme.quiet } else { theme.on_accent }, 16.).into_any_element()
                     }),
             )
     }
@@ -1106,6 +1107,7 @@ impl Chat {
         let me = self.mine(&self.agents)?;
         let (project, place, title) = (me["project"].as_str().unwrap_or_default().to_owned(), me["place"].as_str().unwrap_or_default().to_owned(), me["title"].as_str().unwrap_or_default().to_owned());
         let crumb = if place.is_empty() { project } else { format!("{project} / {place}") };
+        let working = matches!(me["status"].as_str().unwrap_or_default(), "working" | "starting");
         let colour = match me["status"].as_str().unwrap_or_default() {
             "working" | "starting" => theme.accent,
             "asking" | "blocked" => theme.wait,
@@ -1122,11 +1124,13 @@ impl Chat {
                 .py(px(12.))
                 .border_b_1()
                 .border_color(theme.line)
-                .text_size(px(16.))
-                .child(div().flex_shrink_0().text_color(theme.fg.opacity(0.68)).child(crumb))
-                .child(div().text_color(theme.quiet).child("›"))
-                .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(colour))
-                .child(div().flex_1().min_w_0().truncate().child(title))
+                .child(div().flex_shrink_0().text_size(px(13.)).text_color(theme.quiet).child(crumb))
+                .child(div().text_size(px(13.)).text_color(theme.quiet).child("›"))
+                .child({
+                    let dot = div().size(px(7.)).flex_shrink_0().rounded_full().bg(colour);
+                    if working { loom_ui::motion::breathe(dot, "header-working").into_any_element() } else { dot.into_any_element() }
+                })
+                .child(div().flex_1().min_w_0().truncate().text_size(px(15.)).font_weight(gpui::FontWeight::MEDIUM).child(title))
                 .children(self.usage_chip(theme).map(|c| div().text_size(px(13.)).child(c))),
         )
     }
@@ -1781,7 +1785,38 @@ impl Render for Chat {
                     .child(div().flex_1().child(input))
                     .child(div().id("find-count").role(A11yRole::Status).aria_label(count.clone()).text_size(px(12.)).text_color(theme.quiet).child(count))
             }))
-            .child(rows)
+            .child({
+                // A new conversation: what the composer takes, and the keys around it, where
+                // the messages will be.
+                let empty = self.sources.is_empty() && self.agent.is_some();
+                let hint = |keys: &'static str, what: &'static str| div().flex().gap(px(10.)).child(div().w(px(150.)).flex().justify_end().font(fonts::font(fonts::MONO, gpui::FontWeight::NORMAL)).text_color(theme.fg.opacity(0.8)).child(keys)).child(div().text_color(theme.quiet).child(what));
+                div().relative().flex_1().min_h_0().flex().flex_col().child(rows).when(empty, |d| {
+                    d.child(
+                        div().absolute().inset_0().flex().items_center().justify_center().child(
+                            loom_ui::motion::enter(
+                                div()
+                                    .id("empty-chat")
+                                    .role(A11yRole::Note)
+                                    .aria_label("A new conversation: @ mentions a file, / runs a command, ! runs a shell line in the tray")
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(6.))
+                                    .text_size(px(13.))
+                                    .child(hint("@ file", "mention a file"))
+                                    .child(hint("/ command", "Claude's commands"))
+                                    .child(hint("! line", "run it in the tray"))
+                                    .child(div().h(px(8.)))
+                                    .child(hint("Ctrl+J", "run a command"))
+                                    .child(hint("Ctrl+`", "scratch terminal"))
+                                    .child(hint("Ctrl+/", "every key")),
+                                "empty-chat-in",
+                                220,
+                                6.,
+                            ),
+                        ),
+                    )
+                })
+            })
             .children(self.plan_card(&theme))
             .children(self.crew_strip(&theme, cx))
             .children(self.input_bar(&theme, cx))
@@ -1816,8 +1851,8 @@ impl Render for Chat {
                             .flex_col()
                             .rounded(px(12.))
                             .border_1()
-                            .border_color(if focused { theme.accent.opacity(0.55) } else { theme.fg.opacity(0.09) })
-                            .bg(theme.fg.opacity(0.04))
+                            .border_color(if focused { theme.accent.opacity(0.55) } else { theme.fg.opacity(0.18) })
+                            .bg(theme.fg.opacity(0.07))
                             .child(div().min_h(px(52.)).pt(px(4.)).when(completing, |d| d.key_context("Completing")).child(composer))
                             .children(controls),
                     )

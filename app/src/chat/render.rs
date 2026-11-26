@@ -27,7 +27,6 @@ pub const MESSAGE_GAP: f32 = 16.0;
 pub const COLUMN_MAX: f32 = 800.0;
 /// Shades of the text colour over the window, as the GTK chat draws them.
 const AGENT_ALPHA: f32 = 0.94;
-const USER_BG_ALPHA: f32 = 0.055;
 const CODE_BG_ALPHA: f32 = 0.07;
 const TABLE_BG_ALPHA: f32 = 0.03;
 const TABLE_HEAD_ALPHA: f32 = 0.06;
@@ -271,7 +270,13 @@ fn code_block(
         .when(last, |d| d.mb(px(12.0)))
         .flex()
         .flex_col()
-        .bg(fg(CODE_BG_ALPHA))
+        // A darker inset with a hairline: the code stands apart from the reply around it.
+        .bg(theme().sidebar)
+        .border_l_1()
+        .border_r_1()
+        .border_color(fg(0.08))
+        .when(first, |d| d.border_t_1())
+        .when(last, |d| d.border_b_1())
         .when(first, |d| {
             // The language and Copy sit inside the box, at its top right, as in the GTK window.
             let (on_click, code) = (act.clone(), code.to_owned());
@@ -676,7 +681,7 @@ fn card_button(id: SharedString, label: String, selected: bool, act: &Do, what: 
         .py(px(3.0))
         .rounded(px(6.0))
         .border_1()
-        .border_color(if selected { accent(1.0) } else { fg(0.25) })
+        .border_color(if selected { accent(1.0) } else { fg(0.45) })
         .text_color(if selected { accent(1.0) } else { fg(1.0) })
         .cursor_pointer()
         .hover(|s| s.bg(fg(0.06)))
@@ -802,7 +807,7 @@ pub fn row_body(m: &Message, part: &Part, first: bool, last: bool, segs: &mut Se
             // rows is extra work the other apps don't all do. The bubble's rows touch, so its
             // background runs on unbroken; rounding and padding go on its first and last row.
             col.when(m.role == Role::User, |col| {
-                col.bg(fg(USER_BG_ALPHA))
+                col.bg(theme().bubble)
                     .px(px(16.0))
                     .when(first, |d| d.rounded_t(px(8.0)).pt(px(12.0)))
                     .when(last, |d| d.rounded_b(px(8.0)).pb(px(12.0)))

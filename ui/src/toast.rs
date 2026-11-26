@@ -38,7 +38,7 @@ impl Render for Toast {
             .right_0()
             .flex()
             .justify_center()
-            .child(
+            .child(crate::motion::enter(
                 div()
                     .id("toast")
                     .role(Role::Alert)
@@ -51,6 +51,9 @@ impl Render for Toast {
                     .border_color(theme.line)
                     .shadow_md()
                     .child(self.text.clone()),
-            )
+                "toast-in",
+                180,
+                12.,
+            ))
     }
 }
