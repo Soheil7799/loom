@@ -320,7 +320,7 @@ impl Agents {
         let mut agents = Agents { previous: None, beside: None, split: None, focus_handle,
         tray,
         files: {
-            let files = cx.new(|_| Files::new());
+            let files = cx.new(Files::new);
             // The viewer's Edit: the file opened to edit in place of the chat.
             cx.subscribe_in(&files, window, |a, _, crate::files::EditFile(path): &crate::files::EditFile, window, cx| a.open_editor(path.clone(), window, cx)).detach();
             files

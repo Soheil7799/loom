@@ -5,9 +5,35 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    Context, FontWeight, Hsla, Role, SharedString, UniformListScrollHandle, Window, div,
-    prelude::*, px, uniform_list,
+    App, Context, Entity, FocusHandle, FontWeight, Hsla, KeyBinding, Role, SharedString,
+    UniformListScrollHandle, Window, actions, div, prelude::*, px, uniform_list,
 };
+use loom_ui::text_input::{Submit, TextInput};
+
+actions!(file_tree, [TreeUp, TreeDown, TreeIn, TreeOut, TreeOpen, TreeRename, TreeTrash, TreeCancel]);
+
+/// The tree's keys, once it has focus (a row clicked, or Tab to it).
+pub fn bind_keys(cx: &mut App) {
+    let c = Some("FileTree");
+    cx.bind_keys([
+        KeyBinding::new("up", TreeUp, c),
+        KeyBinding::new("down", TreeDown, c),
+        KeyBinding::new("right", TreeIn, c),
+        KeyBinding::new("left", TreeOut, c),
+        KeyBinding::new("enter", TreeOpen, c),
+        KeyBinding::new("f2", TreeRename, c),
+        KeyBinding::new("delete", TreeTrash, c),
+        KeyBinding::new("escape", TreeCancel, Some("TreeName")),
+    ]);
+}
+
+/// What a name typed in the tree makes.
+#[derive(Clone)]
+enum Naming {
+    File(PathBuf),
+    Folder(PathBuf),
+    Rename(PathBuf),
+}
 use loom_core::window::conn;
 use loom_proto::blocks::{Run, highlight};
 use loom_ui::fonts;
@@ -57,6 +83,12 @@ pub struct Files {
     /// The folders of the tree opened, and their entries as loomd listed them (name, path, dir).
     open: std::collections::HashMap<PathBuf, Vec<(String, PathBuf, bool)>>,
     tree_open: bool,
+    /// The tree's own focus (its keys), the row selected in it, each changed file's git
+    /// status (and its folders', 'M'), and a name being typed (new file or folder, rename).
+    tree_focus: FocusHandle,
+    tree_sel: Option<PathBuf>,
+    status: std::collections::HashMap<PathBuf, char>,
+    naming: Option<(Naming, Entity<TextInput>)>,
     /// The project's commit graph, opened by its heading: every branch's commits as git read
     /// them (with the remotes, for the badges), or why it couldn't.
     graph: Option<Result<(Vec<loom_core::lanes::GraphCommit>, Vec<String>), String>>,
@@ -81,8 +113,8 @@ pub struct Files {
 }
 
 impl Files {
-    pub fn new() -> Files {
-        Files { agent: None, project: None, open: std::collections::HashMap::new(), tree_open: true, graph: None, graph_open: false, diff_hunks: None, commit: None, changes: Vec::new(), diff_of: None, shown: None, scroll: UniformListScrollHandle::new(), go_to: None, reading: None, confirming: None }
+    pub fn new(cx: &mut Context<Self>) -> Files {
+        Files { tree_focus: cx.focus_handle(), tree_sel: None, status: std::collections::HashMap::new(), naming: None, agent: None, project: None, open: std::collections::HashMap::new(), tree_open: true, graph: None, graph_open: false, diff_hunks: None, commit: None, changes: Vec::new(), diff_of: None, shown: None, scroll: UniformListScrollHandle::new(), go_to: None, reading: None, confirming: None }
     }
 
     /// The panel follows `agent` from now on (its changes asked for again).
@@ -100,6 +132,9 @@ impl Files {
         if self.project != project {
             self.project = project.clone();
             self.open.clear();
+            self.tree_sel = None;
+            self.status.clear();
+            self.read_status(cx);
             // The graph and a commit opened were the old project's.
             self.graph = None;
             self.commit = None;
@@ -196,14 +231,157 @@ impl Files {
     fn tree_rows(&self, dir: &Path, depth: usize, out: &mut Vec<(usize, String, PathBuf, bool)>) {
         for (name, path, is_dir) in self.open.get(dir).into_iter().flatten() {
             out.push((depth, name.clone(), path.clone(), *is_dir));
-            if *is_dir && out.len() < 2000 {
+            // (drawn as a virtualized list: the cap only guards against a runaway tree)
+            if *is_dir && out.len() < 100_000 {
                 self.tree_rows(path, depth + 1, out);
             }
         }
     }
 
+    /// Every row of the tree as shown.
+    fn rows(&self) -> Vec<(usize, String, PathBuf, bool)> {
+        let mut rows = Vec::new();
+        if let Some(root) = &self.project {
+            self.tree_rows(root, 0, &mut rows);
+        }
+        rows
+    }
+
+    /// The project's git status read again (off the window's thread): each changed file's
+    /// letter, and 'M' on every folder holding one.
+    fn read_status(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.project.clone() else { return };
+        let read = cx.background_executor().spawn(async move {
+            let mut status = loom_core::files::git_status(&root);
+            let files: Vec<PathBuf> = status.keys().cloned().collect();
+            for file in files {
+                for dir in file.ancestors().skip(1).take_while(|d| d.starts_with(&root) && *d != root.as_path()) {
+                    status.entry(dir.to_owned()).or_insert('M');
+                }
+            }
+            status
+        });
+        cx.spawn(async move |this, cx| {
+            let status = read.await;
+            this.update(cx, |f, cx| {
+                f.status = status;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The row `by` rows from the selected one selected (the first, if none is).
+    fn tree_step(&mut self, by: isize, cx: &mut Context<Self>) {
+        let rows = self.rows();
+        if rows.is_empty() {
+            return;
+        }
+        let at = self.tree_sel.as_ref().and_then(|s| rows.iter().position(|r| &r.2 == s));
+        let next = at.map_or(0, |i| (i as isize + by).clamp(0, rows.len() as isize - 1) as usize);
+        self.tree_sel = Some(rows[next].2.clone());
+        cx.notify();
+    }
+
+    fn selected_row(&self) -> Option<(usize, String, PathBuf, bool)> {
+        let sel = self.tree_sel.as_ref()?;
+        self.rows().into_iter().find(|r| &r.2 == sel)
+    }
+
+    /// The folder new files go into: the selected one, the selected file's, else the root.
+    fn target_dir(&self) -> Option<PathBuf> {
+        match self.selected_row() {
+            Some((_, _, path, true)) => Some(path),
+            Some((_, _, path, false)) => path.parent().map(Path::to_owned),
+            None => self.project.clone(),
+        }
+    }
+
+    /// A name asked for, in the tree: a new file or folder, or a new name.
+    fn ask_name(&mut self, naming: Naming, window: &mut Window, cx: &mut Context<Self>) {
+        let (label, start) = match &naming {
+            Naming::File(_) => ("New file's name", String::new()),
+            Naming::Folder(_) => ("New folder's name", String::new()),
+            Naming::Rename(path) => ("New name", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+        };
+        let input = cx.new(|cx| {
+            let mut input = TextInput::new(label, format!("{label}, then Enter"), cx);
+            input.set_text(start, true, cx);
+            input
+        });
+        let what = naming.clone();
+        cx.subscribe(&input, move |f, _, Submit(name): &Submit, cx| f.named(what.clone(), name.trim(), cx)).detach();
+        input.read(cx).focus_handle.clone().focus(window, cx);
+        self.naming = Some((naming, input));
+        cx.notify();
+    }
+
+    /// `name` given: the file or folder made, or the entry renamed; its folder listed again.
+    fn named(&mut self, naming: Naming, name: &str, cx: &mut Context<Self>) {
+        self.naming = None;
+        if name.is_empty() || name == "." || name == ".." || name.contains('/') {
+            conn::tell("A name, without '/'.");
+            return cx.notify();
+        }
+        let (result, dir, made) = match &naming {
+            Naming::File(dir) => (std::fs::File::create_new(dir.join(name)).map(|_| ()), dir.clone(), dir.join(name)),
+            Naming::Folder(dir) => (std::fs::create_dir(dir.join(name)), dir.clone(), dir.join(name)),
+            Naming::Rename(path) => {
+                let dir = path.parent().map(Path::to_owned).unwrap_or_default();
+                let to = dir.join(name);
+                let result = if to.exists() { Err(std::io::Error::other("that name is taken")) } else { std::fs::rename(path, &to) };
+                (result, dir, to)
+            }
+        };
+        match result {
+            Ok(()) => {
+                self.tree_sel = Some(made);
+                self.list_dir(dir, cx);
+                self.read_status(cx);
+            }
+            Err(err) => conn::tell(&format!("Not done: {err}")),
+        }
+        cx.notify();
+    }
+
+    /// The selected entry to the desktop's trash, asked first.
+    fn confirm_trash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, name, path, _)) = self.selected_row() else { return };
+        let this = cx.entity().downgrade();
+        let dialog = cx.new(|cx| {
+            loom_ui::dialog::Dialog::new(format!("Move {name} to the trash?"), "It can be restored from the trash in your file manager.", cx)
+                .button("Keep it", |_, _| {}, cx)
+                .button("Move to the trash", move |_, cx| {
+                    let trash = loom_core::paths::data_dir().join("Trash");
+                    match loom_core::files::to_desktop_trash(&trash, &path) {
+                        Ok(_) => {
+                            this.update(cx, |f, cx| {
+                                if let Some(dir) = path.parent() {
+                                    f.list_dir(dir.to_owned(), cx);
+                                }
+                                f.tree_sel = None;
+                                f.read_status(cx);
+                            })
+                            .ok();
+                        }
+                        Err(err) => conn::tell(&format!("Not moved to the trash: {err}")),
+                    }
+                }, cx)
+        });
+        cx.subscribe(&dialog, |f, _, _: &gpui::DismissEvent, cx| {
+            f.confirming = None;
+            cx.notify();
+        })
+        .detach();
+        dialog.update(cx, |d, cx| d.focus_first(window, cx));
+        self.confirming = Some(dialog);
+        cx.notify();
+    }
+
     /// Asks loomd for the agent's changes again (they arrive later: `changes` takes time).
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.read_status(cx);
         let Some(agent) = self.agent else { return };
         let this = cx.entity().downgrade();
         let (done, answer) = async_channel::bounded::<Vec<Value>>(1);
@@ -445,41 +623,124 @@ impl Render for Files {
                     .child(format!("{} Project files", if opened { "▾" } else { "▸" })),
             );
             if opened {
-                let mut rows = Vec::new();
-                if let Some(root) = &self.project {
-                    self.tree_rows(root, 0, &mut rows);
-                }
+                let rows = self.rows();
                 let root = self.project.clone().unwrap_or_default();
-                panel = panel.child(div().id("tree").role(Role::Tree).aria_label("Project files").max_h(px(260.)).overflow_y_scroll()
-                    // Files from a file manager dropped on the tree: into the project's folder (a folder's row takes them itself).
-                    .drag_over::<gpui::ExternalPaths>(move |style, _, _, _| style.bg(theme.pane))
-                    .on_drop(cx.listener(move |f, paths: &gpui::ExternalPaths, _, cx| f.drop_into(root.clone(), paths.paths().to_vec(), cx)))
-                    .children(rows.into_iter().map(|(depth, name, path, is_dir)| {
-                    let open = is_dir && self.open.contains_key(&path);
-                    let click = path.clone();
-                    div()
-                        .id(SharedString::from(format!("tree-{}", path.display())))
-                        .role(Role::TreeItem)
-                        .aria_label(name.clone())
-                        .when(is_dir, |d| d.aria_expanded(open))
-                        .tab_index(0)
-                        .pl(px(10. + depth as f32 * 14.))
-                        .py(px(1.))
-                        .text_size(px(12.))
-                        .font(mono.clone())
-                        .cursor_pointer()
-                        .hover(|d| d.bg(theme.pane))
-                        .focus_visible(|d| d.bg(theme.pane))
-                        .on_click(cx.listener(move |f, _, _, cx| if is_dir { f.toggle_dir(click.clone(), cx) } else { f.show(&click, fg, cx) }))
-                        .when(is_dir, |d| {
-                            let into = path.clone();
-                            d.drag_over::<gpui::ExternalPaths>(move |style, _, _, _| style.bg(theme.bubble)).on_drop(cx.listener(move |f, paths: &gpui::ExternalPaths, _, cx| {
-                                f.drop_into(into.clone(), paths.paths().to_vec(), cx);
-                                cx.stop_propagation();
+                let (sel, status, open_dirs) = (self.tree_sel.clone(), self.status.clone(), self.open.keys().cloned().collect::<std::collections::HashSet<_>>());
+                let this = cx.entity().downgrade();
+                const ROW: f32 = 20.;
+                let height = (rows.len().max(1) as f32 * ROW).min(300.);
+                let count = rows.len();
+                let (new_file, new_folder) = (this.clone(), this.clone());
+                panel = panel
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(6.))
+                            .px(px(10.))
+                            .pt(px(2.))
+                            .child(loom_ui::button::small("new-file", "+ File", &theme, move |window, cx| {
+                                new_file.update(cx, |f, cx| if let Some(dir) = f.target_dir() { f.ask_name(Naming::File(dir), window, cx) }).ok();
+                            }).text_size(px(11.)))
+                            .child(loom_ui::button::small("new-folder", "+ Folder", &theme, move |window, cx| {
+                                new_folder.update(cx, |f, cx| if let Some(dir) = f.target_dir() { f.ask_name(Naming::Folder(dir), window, cx) }).ok();
+                            }).text_size(px(11.)))
+                            .child(div().text_size(px(11.)).text_color(theme.quiet).pt(px(3.)).child("F2 renames · Delete trashes")),
+                    )
+                    .children(self.naming.as_ref().map(|(_, input)| div().key_context("TreeName").on_action(cx.listener(|f, _: &TreeCancel, _, cx| {
+                        f.naming = None;
+                        cx.notify();
+                    })).px(px(10.)).py(px(2.)).child(input.clone())))
+                    .child(
+                        div()
+                            .id("tree")
+                            .role(Role::Tree)
+                            .aria_label("Project files")
+                            .key_context("FileTree")
+                            .track_focus(&self.tree_focus)
+                            .on_action(cx.listener(|f, _: &TreeUp, _, cx| f.tree_step(-1, cx)))
+                            .on_action(cx.listener(|f, _: &TreeDown, _, cx| f.tree_step(1, cx)))
+                            .on_action(cx.listener(|f, _: &TreeIn, _, cx| {
+                                if let Some((_, _, path, true)) = f.selected_row()
+                                    && !f.open.contains_key(&path)
+                                {
+                                    f.toggle_dir(path, cx);
+                                }
                             }))
-                        })
-                        .child(format!("{}{name}", if is_dir { if open { "▾ " } else { "▸ " } } else { "  " }))
-                })));
+                            .on_action(cx.listener(|f, _: &TreeOut, _, cx| match f.selected_row() {
+                                Some((_, _, path, true)) if f.open.contains_key(&path) => f.toggle_dir(path, cx),
+                                Some((_, _, path, _)) => {
+                                    f.tree_sel = path.parent().filter(|p| Some(*p) != f.project.as_deref()).map(Path::to_owned);
+                                    cx.notify();
+                                }
+                                None => {}
+                            }))
+                            .on_action(cx.listener(move |f, _: &TreeOpen, _, cx| match f.selected_row() {
+                                Some((_, _, path, true)) => f.toggle_dir(path, cx),
+                                Some((_, _, path, false)) => f.show(&path, fg, cx),
+                                None => {}
+                            }))
+                            .on_action(cx.listener(|f, _: &TreeRename, window, cx| {
+                                if let Some((_, _, path, _)) = f.selected_row() {
+                                    f.ask_name(Naming::Rename(path), window, cx);
+                                }
+                            }))
+                            .on_action(cx.listener(|f, _: &TreeTrash, window, cx| f.confirm_trash(window, cx)))
+                            // Files from a file manager dropped on the tree: into the project's folder (a folder's row takes them itself).
+                            .drag_over::<gpui::ExternalPaths>(move |style, _, _, _| style.bg(theme.pane))
+                            .on_drop(cx.listener(move |f, paths: &gpui::ExternalPaths, _, cx| f.drop_into(root.clone(), paths.paths().to_vec(), cx)))
+                            .h(px(height))
+                            .child(
+                                // Only the rows in view are drawn: a tree of any size.
+                                uniform_list("tree-rows", count, move |range, _, cx| {
+                                    let theme = Theme::of(cx);
+                                    let mono = loom_ui::fonts::font(loom_ui::fonts::MONO, FontWeight::NORMAL);
+                                    range
+                                        .map(|i| {
+                                            let (depth, name, path, is_dir) = rows[i].clone();
+                                            let open = is_dir && open_dirs.contains(&path);
+                                            let selected = sel.as_ref() == Some(&path);
+                                            let colour = match status.get(&path) {
+                                                Some('A') => theme.ok,
+                                                Some('D') | Some('U') => theme.err,
+                                                Some(_) => theme.wait,
+                                                None => theme.fg,
+                                            };
+                                            let (click, into, this, drop_this) = (path.clone(), path.clone(), this.clone(), this.clone());
+                                            div()
+                                                .id(SharedString::from(format!("tree-{}", path.display())))
+                                                .role(Role::TreeItem)
+                                                .aria_label(format!("{name}{}", match status.get(&path) { Some('A') => ", new", Some('D') => ", deleted", Some(_) => ", changed", None => "" }))
+                                                .aria_selected(selected)
+                                                .when(is_dir, |d| d.aria_expanded(open))
+                                                .h(px(ROW))
+                                                .pl(px(10. + depth as f32 * 14.))
+                                                .text_size(px(12.))
+                                                .font(mono.clone())
+                                                .text_color(colour)
+                                                .cursor_pointer()
+                                                .when(selected, |d| d.bg(theme.bubble))
+                                                .hover(|d| d.bg(theme.pane))
+                                                .on_click(move |_, window, cx| {
+                                                    this.update(cx, |f, cx| {
+                                                        f.tree_sel = Some(click.clone());
+                                                        f.tree_focus.focus(window, cx);
+                                                        if is_dir { f.toggle_dir(click.clone(), cx) } else { f.show(&click, fg, cx) }
+                                                    })
+                                                    .ok();
+                                                })
+                                                .when(is_dir, |d| {
+                                                    d.drag_over::<gpui::ExternalPaths>(move |style, _, _, _| style.bg(theme.bubble)).on_drop(move |paths: &gpui::ExternalPaths, _, cx| {
+                                                        drop_this.update(cx, |f, cx| f.drop_into(into.clone(), paths.paths().to_vec(), cx)).ok();
+                                                        cx.stop_propagation();
+                                                    })
+                                                })
+                                                .child(format!("{}{name}", if is_dir { if open { "▾ " } else { "▸ " } } else { "  " }))
+                                        })
+                                        .collect()
+                                })
+                                .size_full(),
+                            ),
+                    );
             }
         }
         if self.project.is_some() {

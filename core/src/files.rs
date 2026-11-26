@@ -112,9 +112,94 @@ pub fn to_trash(vault: &Path, file: &Path) -> std::io::Result<PathBuf> {
     Ok(place)
 }
 
+/// `file` (or a folder) moved to the desktop's trash in `trash` (`<data>/Trash`, the
+/// freedesktop.org layout file managers restore from): its files under a name not taken,
+/// and a .trashinfo saying where it was and when. Only on the same disk (a rename).
+pub fn to_desktop_trash(trash: &Path, file: &Path) -> std::io::Result<PathBuf> {
+    let (files, info) = (trash.join("files"), trash.join("info"));
+    std::fs::create_dir_all(&files)?;
+    std::fs::create_dir_all(&info)?;
+    let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).ok_or_else(|| std::io::Error::other("no name"))?;
+    let free = (1..).map(|i| if i == 1 { name.clone() } else { format!("{name}.{i}") }).find(|n| !files.join(n).exists() && !info.join(format!("{n}.trashinfo")).exists()).unwrap_or(name);
+    let absolute = std::path::absolute(file)?;
+    // Path= is percent-encoded but for unreserved characters and '/'.
+    let encoded: String = absolute.to_string_lossy().bytes().map(|b| if b.is_ascii_alphanumeric() || b"/-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+    let now = jiff::Zoned::now().strftime("%Y-%m-%dT%H:%M:%S").to_string();
+    std::fs::write(info.join(format!("{free}.trashinfo")), format!("[Trash Info]\nPath={encoded}\nDeletionDate={now}\n"))?;
+    if let Err(err) = std::fs::rename(file, files.join(&free)) {
+        let _ = std::fs::remove_file(info.join(format!("{free}.trashinfo")));
+        return Err(err);
+    }
+    Ok(files.join(free))
+}
+
+/// Each changed file's git status in `repo` (absolute path to its first status letter:
+/// 'M' changed, 'A' added or new, 'D' deleted, 'R' renamed, 'U' in conflict).
+pub fn git_status(repo: &Path) -> std::collections::HashMap<PathBuf, char> {
+    let Ok(out) = git(repo, &["status", "--porcelain", "-z", "--untracked-files=all"]) else { return Default::default() };
+    let root = git(repo, &["rev-parse", "--show-toplevel"]).map(|r| PathBuf::from(r.trim())).unwrap_or_else(|_| repo.to_owned());
+    let mut out_map = std::collections::HashMap::new();
+    let mut parts = out.split('\0');
+    while let Some(entry) = parts.next() {
+        if entry.len() < 4 {
+            continue;
+        }
+        let (code, path) = (&entry[..2], &entry[3..]);
+        let letter = match code {
+            "??" => 'A',
+            c if c.contains('U') => 'U',
+            c => c.chars().find(|ch| *ch != ' ').unwrap_or('M'),
+        };
+        if code.starts_with('R') {
+            parts.next(); // the old name follows a rename
+        }
+        out_map.insert(root.join(path), letter);
+    }
+    out_map
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_goes_to_the_desktop_trash_with_where_it_was() {
+        let base = std::env::temp_dir().join(format!("loom-trash-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("proj")).unwrap();
+        std::fs::write(base.join("proj/a b.txt"), "x").unwrap();
+        let trash = base.join("Trash");
+        let put = to_desktop_trash(&trash, &base.join("proj/a b.txt")).unwrap();
+        assert!(!base.join("proj/a b.txt").exists());
+        assert_eq!(std::fs::read_to_string(&put).unwrap(), "x");
+        let info = std::fs::read_to_string(trash.join("info/a b.txt.trashinfo")).unwrap();
+        assert!(info.contains("/proj/a%20b.txt") && info.contains("DeletionDate="), "{info}");
+        // A second one of that name is kept beside the first.
+        std::fs::write(base.join("proj/a b.txt"), "y").unwrap();
+        assert_eq!(to_desktop_trash(&trash, &base.join("proj/a b.txt")).unwrap(), trash.join("files/a b.txt.2"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn git_status_names_each_changed_file() {
+        let base = std::env::temp_dir().join(format!("loom-status-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let run = |args: &[&str]| std::process::Command::new("git").arg("-C").arg(&base).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().unwrap();
+        run(&["init", "-q"]);
+        std::fs::write(base.join("kept.txt"), "1").unwrap();
+        std::fs::write(base.join("gone.txt"), "1").unwrap();
+        run(&["add", "-A"]);
+        run(&["commit", "-qm", "first"]);
+        std::fs::write(base.join("kept.txt"), "2").unwrap();
+        std::fs::remove_file(base.join("gone.txt")).unwrap();
+        std::fs::write(base.join("new.txt"), "1").unwrap();
+        let status = git_status(&base);
+        let root = std::fs::canonicalize(&base).unwrap();
+        let of = |n: &str| status.get(&root.join(n)).or(status.get(&base.join(n))).copied();
+        assert_eq!((of("kept.txt"), of("gone.txt"), of("new.txt")), (Some('M'), Some('D'), Some('A')));
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn refs_read_as_badges() {
