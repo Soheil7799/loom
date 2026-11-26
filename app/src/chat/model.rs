@@ -393,6 +393,32 @@ fn escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
+/// The conversation as markdown: who said what, the calls as a list (thinking left out).
+pub fn markdown(sources: &[Source]) -> String {
+    let mut out = String::new();
+    for s in sources {
+        match s.kind.as_str() {
+            "user" => out.push_str(&format!("## You\n\n{}\n\n", s.text.trim())),
+            "agent" | "assistant" => out.push_str(&format!("## Agent\n\n{}\n\n", s.text.trim())),
+            "tools" => {
+                let calls: Vec<Value> = serde_json::from_str(&s.text).unwrap_or_default();
+                for c in calls.iter().filter(|c| c["thought"].is_null()) {
+                    let mark = if matches!(c["status"].as_str(), Some("failed" | "cancelled")) { "✗" } else { "✓" };
+                    out.push_str(&format!("- {mark} {}\n", c["title"].as_str().unwrap_or_default()));
+                }
+                out.push('\n');
+            }
+            "question" => {
+                let q: Value = serde_json::from_str(&s.text).unwrap_or_default();
+                out.push_str(&format!("> ? {}{}\n\n", q["title"].as_str().or(q["text"].as_str()).unwrap_or_default(), q["answer"].as_str().map(|a| format!(" → {a}")).unwrap_or_default()));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -505,5 +531,18 @@ mod tests {
         let signs: Vec<(char, &str)> = hunks[0].lines.iter().map(|l| (l.sign, l.text.as_str())).collect();
         assert_eq!((path.as_str(), signs), ("a.rs", vec![(' ', "a"), ('-', "b"), ('+', "B"), (' ', "c")]));
         assert_eq!(tail_lines("1\n2\n3\n", 2), "2\n3\n");
+    }
+
+    #[test]
+    fn a_conversation_exports_as_markdown() {
+        let items = vec![
+            json!({"id": "e1", "kind": "user", "text": "go"}),
+            call("e2", "done"),
+            json!({"id": "e3", "kind": "thought", "text": "hm"}),
+            call("e4", "failed"),
+            json!({"id": "e5", "kind": "agent", "text": "Done."}),
+        ];
+        let sources: Vec<Source> = sources_from(&items, 0).into_iter().map(|(_, s)| s).collect();
+        assert_eq!(markdown(&sources), "## You\n\ngo\n\n- ✓ Read e2\n- ✗ Read e4\n\n## Agent\n\nDone.\n\n");
     }
 }

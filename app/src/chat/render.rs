@@ -437,6 +437,8 @@ pub enum Act {
     Send { entry: String, skip: bool },
     /// Show file `path` (a call worked on it) in the files panel.
     OpenFile(String),
+    /// Copy message `n`'s text (an agent's reply, as markdown).
+    CopyMessage(usize),
 }
 
 /// How a row reaches the chat.
@@ -596,6 +598,31 @@ fn detail_view(tool: &Tool) -> AnyElement {
         });
     }
     out.into_any_element()
+}
+
+/// Under a finished reply: Copy, its whole text as markdown.
+pub fn copy_button(msg: usize, act: &Do) -> AnyElement {
+    let on_click = act.clone();
+    div()
+        .flex()
+        .justify_end()
+        .child(
+            div()
+                .id(SharedString::from(format!("copy-{msg}")))
+                .role(A11yRole::Button)
+                .aria_label("Copy this reply")
+                .tab_index(0)
+                .px(px(6.0))
+                .rounded(px(4.0))
+                .text_size(px(font_px() * 0.8))
+                .text_color(quiet())
+                .cursor_pointer()
+                .hover(|s| s.text_color(fg(1.0)).bg(fg(0.06)))
+                .focus_visible(|s| s.text_color(fg(1.0)))
+                .on_click(move |_, window, cx| on_click(Act::CopyMessage(msg), window, cx))
+                .child("Copy"),
+        )
+        .into_any_element()
 }
 
 /// A small button in a question card: `label`, running `act`'s `what` on a click (GPUI's: Enter or Space too).

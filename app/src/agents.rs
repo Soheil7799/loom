@@ -67,6 +67,7 @@ actions!(
         FindByMeaning,
         SendToBackground,
         ClearConversation,
+        ExportConversation,
         OpenFile,
         OpenElsewhere
     ]
@@ -193,6 +194,7 @@ const PALETTE: &[(&str, Make)] = &[
     ("Open a file (Ctrl+O)", || Box::new(OpenFile)),
     ("Open the file shown in another editor (Ctrl+Shift+O)", || Box::new(OpenElsewhere)),
     ("Clear: a fresh conversation here (/clear)", || Box::new(ClearConversation)),
+    ("Export the conversation as markdown…", || Box::new(ExportConversation)),
     ("Zoom: hide the side panels, and back (Ctrl+B z)", || Box::new(Zoom)),
     ("Sidebar, hidden or shown (Ctrl+B b)", || Box::new(ToggleSidebar)),
     ("What the agent runs now goes on in the background (Ctrl+B d)", || Box::new(SendToBackground)),
@@ -957,6 +959,26 @@ impl Agents {
         .detach();
     }
 
+    /// The conversation shown, as markdown, saved where the system's dialog says.
+    fn export_conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(chat) = self.shown.clone() else {
+            return self.show_toast("Open an agent first: its conversation is exported".into(), cx);
+        };
+        let text = chat.read(cx).markdown();
+        let folder = self.focused.and_then(|id| self.agents().into_iter().find(|a| a.id == id)).map(|a| a.project).unwrap_or_else(loom_core::paths::home);
+        let path = cx.prompt_for_new_path(&folder, Some("conversation.md"));
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(path))) = path.await {
+                let said = match std::fs::write(&path, text) {
+                    Ok(()) => format!("Saved {}", path.display()),
+                    Err(err) => format!("Not saved: {err}"),
+                };
+                this.update(cx, |a, cx| a.show_toast(said, cx)).ok();
+            }
+        })
+        .detach();
+    }
+
     /// Ctrl+O: a file picked in the system's dialog, shown in the files panel.
     fn open_file_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Open".into()) });
@@ -1380,6 +1402,7 @@ impl Render for Agents {
                 }
             }))
             .on_action(cx.listener(|a, _: &OpenFile, w, cx| a.open_file_dialog(w, cx)))
+            .on_action(cx.listener(|a, _: &ExportConversation, w, cx| a.export_conversation(w, cx)))
             .on_action(cx.listener(|a, _: &OpenElsewhere, _, cx| match a.files.read(cx).shown_path() {
                 Some(path) => conn::command("loom window", "edit_file", json!({ "path": path })),
                 None => a.show_toast("Open a file first (Ctrl+O, Ctrl+P or the files panel)".into(), cx),

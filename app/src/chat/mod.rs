@@ -540,6 +540,11 @@ impl Chat {
             }
             Act::Send { entry, skip } => self.send_form(&entry, skip),
             Act::OpenFile(path) => cx.emit(OpenFile(path)),
+            Act::CopyMessage(n) => {
+                if let Some(source) = self.sources.get(n) {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(source.text.clone()));
+                }
+            }
         }
     }
 
@@ -1053,6 +1058,11 @@ impl Chat {
         .detach();
     }
 
+    /// The conversation as markdown (see `model::markdown`).
+    pub fn markdown(&self) -> String {
+        model::markdown(&self.sources)
+    }
+
     /// A picture pasted into the composer: sent with the next message.
     fn paste_picture(&mut self, cx: &mut Context<Self>) {
         let Some(item) = cx.read_from_clipboard() else { return };
@@ -1316,7 +1326,14 @@ impl Render for Chat {
                 } else {
                     0.0
                 }))
-                .child(div().w_full().max_w(px(COLUMN_MAX)).child(render::row_body(&messages[*msg], part, ix == mine.start, message_end, &mut segs, &render::Ctx { act: &act, forms: &forms, diagrams: &diagrams, toggled: &toggled })))
+                .child(
+                    div()
+                        .w_full()
+                        .max_w(px(COLUMN_MAX))
+                        .child(render::row_body(&messages[*msg], part, ix == mine.start, message_end, &mut segs, &render::Ctx { act: &act, forms: &forms, diagrams: &diagrams, toggled: &toggled }))
+                        // A finished reply: its text copied whole (as markdown).
+                        .when(message_end && messages[*msg].role == model::Role::Agent && !messages[*msg].streaming, |d| d.child(render::copy_button(*msg, &act))),
+                )
                 .into_any_element()
         })
         .flex_1();
