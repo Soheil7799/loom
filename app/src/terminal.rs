@@ -4,9 +4,11 @@
 //!
 //! Dragging selects cells; Ctrl+Shift+C copies them (the whole screen when none are).
 //!
+//! A wide character (CJK, emoji) keeps its two cells: libghostty puts a spacer cell after it,
+//! drawn as a space, and the glyph spills over it.
+//!
 //! shortcut: the selection is in the view's cells, so output that scrolls the screen leaves
-//! it over other text, and a wide character takes one cell's width when drawn (CJK reads
-//! cramped); move both to libghostty's selection API and cell widths when either bites.
+//! it over other text; move to libghostty's selection API when that bites.
 
 use std::io::{Read, Write};
 use std::path::Path;
