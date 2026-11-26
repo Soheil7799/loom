@@ -50,11 +50,11 @@ test app id, `test` a unit or end-to-end test.
 | Ctrl+↑ / Ctrl+↓ | Your previous / next message | done | 15 | control (`key:`) on the bench's 300-message chat |
 | F8 / Shift+F8 | The next / previous question or failure | done | 15 | control (`key:`) on the bench's 300-message chat |
 | Ctrl+Home / Ctrl+End | Top / latest | done | 15 | control (`key:`) on the bench's 300-message chat |
-| Ctrl+V | Paste an image | todo | 16 | control (`key`) |
+| Ctrl+V | Paste an image | wip (pasted pictures go with the next message; not tried: no clipboard in headless tests) | 16 | code |
 | /clear | A fresh conversation here | todo | 16 | control (`key`) |
 | Shift+Tab | Next permission mode | done | 16 | control (`key:`), loomd's mode read back |
-| @ | Mention a file | todo | 16 | control (`key`) |
-| / | Claude Code's commands | todo | 16 | control (`key`) |
+| @ | Mention a file | done | 16 | control (`type:`, `key:`) on a real project |
+| / | Claude Code's commands | done (the agent's commands once it has started) | 16 | code |
 | ! | Run a command; its output goes to Claude when it ends | done | 16 | loomd runs it (core); the window sends the text |
 | Ctrl+C | Copy the text selected in the chat | done | 11 | control (`select:`), unit tests |
 | Ctrl+L | Back to the input | done | 15 | code |
@@ -155,7 +155,7 @@ All land in ticket 22 unless noted; checked by hand, and by `control` for what a
 | Chat: markdown, code blocks, tables, Persian and right-to-left | done | 11 | control (`fixture:` with the bench's Persian chat), by hand |
 | Streaming replies | done | 12 | control (`fakestream`): p50 16.67 ms, 0.48 % over 25 ms on the full fixture; a real turn |
 | Tool cards and subagents | wip (tool rows, groups, detail, diffs done; subagents and crew: later in 13's follow-ups) | 13 | control (`fixture:` with tool items, `key:`) |
-| Pasted images | todo | 16 | control (`attach`) |
+| Pasted images | wip (attach and send written; not tried) | 16 | code |
 | Queue while Claude works; steer the running turn (Ctrl+Enter) | todo | 16 | control (`sendnow`) |
 | Questions and permission requests answered from the keyboard | done (a real permission question not seen yet: the test agent wasn't asked) | 14 | control (`fixture:`, `key:`) |
 | Suggestions (Tab fills in) | wip (Tab takes `inputs.suggestion`; not seen live) | 16 | by hand |

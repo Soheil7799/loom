@@ -34,7 +34,7 @@ actions!(
     [
         CopySelection, Allow, Deny, SendForm, Stop, SendNow, NextMode, TakeSuggestion, Older, Newer, Top, End, PageUp,
         PageDown, PreviousMine, NextMine, NextAttention, PreviousAttention, BackToInput, Find, FindNext, FindPrevious,
-        CloseFind
+        CloseFind, CompleteUp, CompleteDown, CompleteTake, CompleteClose
     ]
 );
 
@@ -76,6 +76,12 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", FindNext, Some("Find > TextInput")),
         KeyBinding::new("shift-enter", FindPrevious, Some("Find > TextInput")),
         KeyBinding::new("escape", CloseFind, Some("Find")),
+        // While a completion list is open, at the composer itself: ahead of its own keys.
+        KeyBinding::new("up", CompleteUp, Some("Completing > TextInput")),
+        KeyBinding::new("down", CompleteDown, Some("Completing > TextInput")),
+        KeyBinding::new("tab", CompleteTake, Some("Completing > TextInput")),
+        KeyBinding::new("enter", CompleteTake, Some("Completing > TextInput")),
+        KeyBinding::new("escape", CompleteClose, Some("Completing > TextInput")),
     ]);
     const DIGITS: [&str; 9] = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
     const ALT_DIGITS: [&str; 9] = ["alt-1", "alt-2", "alt-3", "alt-4", "alt-5", "alt-6", "alt-7", "alt-8", "alt-9"];
@@ -118,6 +124,11 @@ pub struct Chat {
     /// one's mode, whether a turn is under way).
     inputs: Option<Feed>,
     agents: Option<Feed>,
+    /// `/` and `@` completion: what is offered for the word at the caret (its byte range), and
+    /// which one is chosen.
+    completion: Option<Completion>,
+    /// Pictures pasted, sent with the next message (format, bytes).
+    images: Vec<(gpui::ImageFormat, Vec<u8>)>,
     /// Ctrl+F: the find box, the matches, and which one is shown.
     finding: Option<Entity<TextInput>>,
     found: Vec<select::Selection>,
@@ -132,8 +143,14 @@ impl Chat {
     /// Agent `agent`'s conversation, kept up to date as loomd sends it.
     pub fn follow(agent: u32, window: &mut Window, cx: &mut Context<Self>) -> Chat {
         let composer = cx.new(|cx| TextInput::new("Message", "Message the agent…", cx));
+        cx.observe(&composer, |chat, composer, cx| chat.complete(&composer, cx)).detach();
         cx.subscribe(&composer, move |chat, _, Submit(text), cx| {
-            conn::command("loom window", "send", serde_json::json!({ "agent": agent.to_string(), "text": text }));
+            let images: Vec<String> = chat.images.drain(..).map(|(_, bytes)| loom_core::api::wire::base64(&bytes)).collect();
+            let mut message = serde_json::json!({ "agent": agent.to_string(), "text": text });
+            if !images.is_empty() {
+                message["images"] = images.into();
+            }
+            conn::command("loom window", "send", message);
             chat.history_at = None;
             // Sending brings the end into view, as typing a message does.
             chat.list.scroll_to_end();
@@ -205,7 +222,7 @@ impl Chat {
         // reply streams in, until the user scrolls up (and again once they scroll back down).
         let list = ListState::new(0, ListAlignment::Bottom, px(1000.));
         list.set_follow_mode(FollowMode::Tail);
-        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, sel: SharedSel::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, agent: None, forms: Rc::default(), diagrams: Rc::default(), plan: None, inputs: None, agents: None, history_at: None, history_draft: String::new(), finding: None, found: Vec::new(), found_at: 0, _follow: None }
+        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, sel: SharedSel::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, agent: None, forms: Rc::default(), diagrams: Rc::default(), plan: None, inputs: None, agents: None, history_at: None, history_draft: String::new(), completion: None, images: Vec::new(), finding: None, found: Vec::new(), found_at: 0, _follow: None }
     }
 
     /// Applies what loomd sent: compared from the first message it changed.
@@ -719,6 +736,122 @@ impl Chat {
         cx.notify();
     }
 
+    /// What the composer's word at the caret could become: `/` at the start, the agent's
+    /// commands; after `@`, the project's files (asked of loomd).
+    fn complete(&mut self, composer: &Entity<TextInput>, cx: &mut Context<Self>) {
+        let (text, caret) = {
+            let c = composer.read(cx);
+            (c.content.to_string(), c.selected_range.end.min(c.content.len()))
+        };
+        let before = &text[..caret];
+        let word_start = before.rfind(char::is_whitespace).map_or(0, |i| i + before[i..].chars().next().map_or(1, char::len_utf8));
+        let word = &before[word_start..];
+        if word_start == 0 && word.starts_with('/') && !word.is_empty() {
+            let commands: Vec<(String, String)> = self
+                .mine(&self.inputs)
+                .and_then(|i| i["commands"].as_array().cloned())
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|c| Some((format!("/{}", c["name"].as_str()?), c["about"].as_str().unwrap_or_default().to_owned())))
+                .filter(|(name, _)| name.starts_with(word))
+                .take(8)
+                .collect();
+            return self.offer(word_start..caret, commands, cx);
+        }
+        if let Some(query) = word.strip_prefix('@') {
+            let Some(me) = self.mine(&self.agents) else { return };
+            let project = me["project_id"].as_str().unwrap_or_default().to_owned();
+            let (range, query) = (word_start..caret, query.to_owned());
+            let this = cx.entity().downgrade();
+            let (done, answer) = async_channel::bounded::<Vec<String>>(1);
+            conn::command_then("loom window", "files_find", json!({ "project": project, "query": query, "limit": 8 }), move |result| {
+                let files = result.and_then(|r| r["files"].as_array().cloned()).unwrap_or_default().iter().filter_map(|f| f.as_str().map(str::to_owned)).collect();
+                let _ = done.try_send(files);
+            });
+            cx.spawn(async move |_, cx| {
+                if let Ok(files) = answer.recv().await {
+                    this.update(cx, |chat, cx| chat.offer(range, files.into_iter().map(|f| (format!("@{f}"), String::new())).collect(), cx)).ok();
+                }
+            })
+            .detach();
+            return;
+        }
+        if self.completion.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn offer(&mut self, range: std::ops::Range<usize>, items: Vec<(String, String)>, cx: &mut Context<Self>) {
+        self.completion = (!items.is_empty()).then_some(Completion { range, items, chosen: 0 });
+        cx.notify();
+    }
+
+    fn complete_step(&mut self, by: isize, cx: &mut Context<Self>) {
+        if let Some(c) = self.completion.as_mut() {
+            c.chosen = (c.chosen as isize + by).rem_euclid(c.items.len() as isize) as usize;
+            cx.notify();
+        }
+    }
+
+    /// The chosen completion replaces the word (a space after it).
+    fn complete_take(&mut self, cx: &mut Context<Self>) {
+        let (Some(c), Some(composer)) = (self.completion.take(), self.composer.clone()) else { return };
+        let Some((text, _)) = c.items.get(c.chosen) else { return };
+        let with_space = format!("{text} ");
+        composer.update(cx, |input, cx| input.replace_range(c.range.clone(), &with_space, cx));
+        cx.notify();
+    }
+
+    /// A picture pasted into the composer: sent with the next message.
+    fn paste_picture(&mut self, cx: &mut Context<Self>) {
+        let Some(item) = cx.read_from_clipboard() else { return };
+        for entry in item.entries() {
+            if let gpui::ClipboardEntry::Image(image) = entry {
+                self.images.push((image.format, image.bytes.clone()));
+            }
+        }
+        cx.notify();
+    }
+
+    /// The completion list above the composer.
+    fn completion_list(&self, theme: &Theme) -> Option<impl IntoElement + use<>> {
+        let c = self.completion.as_ref()?;
+        Some(
+            div().w_full().flex().justify_center().px(px(CHAT_PADDING[1])).child(
+                div()
+                    .id("completion")
+                    .role(A11yRole::ListBox)
+                    .aria_label("Completions")
+                    .w_full()
+                    .max_w(px(COLUMN_MAX))
+                    .flex()
+                    .flex_col()
+                    .p(px(4.))
+                    .mb(px(4.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(theme.line)
+                    .bg(theme.pane)
+                    .text_size(px(13.))
+                    .children(c.items.iter().enumerate().map(|(i, (text, about))| {
+                        div()
+                            .id(("completion-item", i))
+                            .role(A11yRole::ListBoxOption)
+                            .aria_label(if about.is_empty() { text.clone() } else { format!("{text}: {about}") })
+                            .aria_selected(i == c.chosen)
+                            .flex()
+                            .gap(px(10.))
+                            .px(px(8.))
+                            .py(px(3.))
+                            .rounded(px(6.))
+                            .when(i == c.chosen, |d| d.bg(theme.bubble))
+                            .child(div().font(fonts::font(fonts::MONO, gpui::FontWeight::NORMAL)).child(text.clone()))
+                            .child(div().flex_1().truncate().text_color(theme.quiet).child(about.clone()))
+                    })),
+            ),
+        )
+    }
+
     /// The plan card above the composer, while the plan has steps left.
     fn plan_card(&self, theme: &Theme) -> Option<impl IntoElement + use<>> {
         let plan = self.plan.as_ref()?;
@@ -976,6 +1109,14 @@ impl Render for Chat {
                 }
             }))
             .on_action(cx.listener(|c, _: &Find, window, cx| c.open_find(window, cx)))
+            .on_action(cx.listener(|c, _: &CompleteUp, _, cx| c.complete_step(-1, cx)))
+            .on_action(cx.listener(|c, _: &CompleteDown, _, cx| c.complete_step(1, cx)))
+            .on_action(cx.listener(|c, _: &CompleteTake, _, cx| c.complete_take(cx)))
+            .on_action(cx.listener(|c, _: &CompleteClose, _, cx| {
+                c.completion = None;
+                cx.notify();
+            }))
+            .on_action(cx.listener(|c, _: &loom_ui::text_input::Paste, _, cx| c.paste_picture(cx)))
             .on_action(cx.listener(|c, _: &FindNext, _, cx| c.find_step(1, cx)))
             .on_action(cx.listener(|c, _: &FindPrevious, _, cx| c.find_step(-1, cx)))
             .on_action(cx.listener(|c, _: &CloseFind, window, cx| c.close_find(window, cx)))
@@ -1006,14 +1147,27 @@ impl Render for Chat {
             .child(rows)
             .children(self.plan_card(&theme))
             .children(self.input_bar(&theme, cx))
+            .children(self.completion_list(&theme))
+            .when(!self.images.is_empty(), |d| {
+                let count = self.images.len();
+                d.child(div().w_full().flex().justify_center().px(px(CHAT_PADDING[1])).pb(px(4.)).child(
+                    div().w_full().max_w(px(COLUMN_MAX)).flex().gap(px(8.)).text_size(px(12.)).text_color(theme.quiet).child(format!("{count} picture{} to send", if count == 1 { "" } else { "s" })).child(
+                        div().id("drop-pictures").role(A11yRole::Button).aria_label("Drop the pictures").cursor_pointer().child("×").on_click(cx.listener(|c, _, _, cx| {
+                            c.images.clear();
+                            cx.notify();
+                        })),
+                    ),
+                ))
+            })
             .children(self.composer.clone().map(|composer| {
+                let completing = self.completion.is_some();
                 div()
                     .w_full()
                     .flex()
                     .justify_center()
                     .px(px(CHAT_PADDING[1]))
                     .pb(px(16.))
-                    .child(div().w_full().max_w(px(COLUMN_MAX)).child(composer))
+                    .child(div().w_full().max_w(px(COLUMN_MAX)).when(completing, |d| d.key_context("Completing")).child(composer))
             }))
             .child(
                 canvas(|_, _, _| {}, move |_, _, window, _| {
@@ -1029,4 +1183,13 @@ impl Render for Chat {
 /// What F8 stops at: a question, or a tool call that failed.
 fn needs_attention(m: &Message) -> bool {
     m.question.is_some() || m.tools.iter().any(|t| matches!(t.status.as_str(), "failed" | "cancelled"))
+}
+
+/// What the composer's word at the caret could become.
+struct Completion {
+    /// The word's bytes in the composer.
+    range: std::ops::Range<usize>,
+    /// What is offered: its text, and what it is about.
+    items: Vec<(String, String)>,
+    chosen: usize,
 }

@@ -359,9 +359,22 @@ impl TextInput {
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            self.replace_text_in_range(None, &text.replace("\r\n", "\n"), window, cx);
+        match cx.read_from_clipboard().and_then(|item| item.text()) {
+            Some(text) => self.replace_text_in_range(None, &text.replace("\r\n", "\n"), window, cx),
+            // Not text (a picture): whoever holds the input may take it.
+            None => cx.propagate(),
         }
+    }
+
+    /// Replaces the `range` of the text with `text`, the caret after it.
+    pub fn replace_range(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
+        let mut content = self.content.to_string();
+        content.replace_range(range.clone(), text);
+        let at = range.start + text.len();
+        self.content = content.into();
+        self.selected_range = at..at;
+        self.keep_caret_visible = true;
+        cx.notify();
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
