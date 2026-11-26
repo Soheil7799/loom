@@ -137,8 +137,8 @@ All land in ticket 22 unless noted; checked by hand, and by `control` for what a
 | Appearance | Colours (theme, dark or light); Text size; Terminal font | wip (switches and choices save at once; not every row yet) | 22 | control (`key:`), read back from loomd |
 | Agents | Defaults (permission mode, tool servers); Conversation (thinking, suggestions, compact reminder); Background (suspend, schedules) | wip (switches and choices save at once; not every row yet) | 22 | control (`key:`), read back from loomd |
 | Claude | loom's Claude folder: skills, agents, commands, hooks on and off | done (files open in the system's editor until loom-gpui has one; drawn, not pressed: Remove edits the user's own Claude settings) | 22 | by hand |
-| Add-ons | Notes, Telegram, Remote, Speech to text switches | wip (its switches and every setup page; the debug log folder not yet) | 22 | code; switches checked on General |
-| Notes | Vault folder; Scribe model, effort, daily limit | wip (vault folder from the system dialog, Scribe model and effort; daily limit not yet) | 22, 24 | code |
+| Add-ons | Notes, Telegram, Remote, Speech to text switches | done (its switches and every setup page; the debug log folder from Advanced) | 22 | code; switches checked on General |
+| Notes | Vault folder; Scribe model, effort, daily limit | done (vault folder from the system dialog, Scribe model, effort and daily limit) | 22, 24 | code |
 | Telegram | Bot token, linking the account | done (the token pasted from the clipboard, never drawn; the account typed or linked by the code) | 22 | by hand |
 | Remote | Devices (pair by QR, confirm, remove); Connection (relay) | wip (written; drawn while off; pairing not tried: it needs the bridge online) | 22 | by hand |
 | Speech to text | Service address, key, model, language, test | done (the key pasted from the clipboard, never drawn) | 22 | by hand |

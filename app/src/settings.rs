@@ -297,7 +297,22 @@ impl Render for Settings {
                             .child(small("choose-vault", "Choose…", &theme, |_, cx| choose_vault(cx)).aria_label("Choose the vault's folder")),
                     )
                     .child(group("Scribe"))
-                    .child(choice_row("scribe_model", "Model", vec![("haiku".into(), "Haiku".into()), ("sonnet".into(), "Sonnet".into())], values["scribe_model"].as_str().unwrap_or("haiku"), &theme))
+                    .child(choice_row("scribe_model", "Model", vec![("haiku".into(), "Haiku".into()), ("sonnet".into(), "Sonnet".into()), ("opus".into(), "Opus".into())], values["scribe_model"].as_str().unwrap_or("haiku"), &theme))
+                    .child({
+                        // Calls a day, 20 to 2,000, in steps of 20 (as the GTK window's spin button).
+                        let calls = values["notes_daily_calls"].as_u64().unwrap_or(300);
+                        let set = move |by: i64| move |_: &mut Window, _: &mut App| Settings::set("notes_daily_calls", json!((calls as i64 + by).clamp(20, 2000)));
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .px(px(10.))
+                            .py(px(6.))
+                            .child(div().flex_1().child("Daily limit"))
+                            .child(small("calls-less", "−", &theme, set(-20)).aria_label("20 calls a day fewer"))
+                            .child(div().id("calls").role(Role::Status).aria_label(format!("{calls} calls a day")).child(format!("{calls} calls a day")))
+                            .child(small("calls-more", "+", &theme, set(20)).aria_label("20 calls a day more"))
+                    })
                     .child(choice_row(
                         "scribe_effort",
                         "Effort",
@@ -306,7 +321,25 @@ impl Render for Settings {
                         &theme,
                     ));
             }
-            "Advanced" => body = switches(body, ADVANCED),
+            "Advanced" => {
+                body = switches(body, ADVANCED);
+                if on("debug_log") {
+                    body = body.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .px(px(10.))
+                            .py(px(6.))
+                            .child(div().flex_1().text_size(px(12.)).text_color(theme.quiet).child("What loom does, in detail, and its memory use every few minutes. Holds parts of conversations; stays on this computer."))
+                            .child(small("open-log", "Open folder", &theme, |_, cx| {
+                                if let Some(folder) = loom_core::log::path().parent() {
+                                    cx.open_with_system(folder);
+                                }
+                            })),
+                    );
+                }
+            }
             "Speech to text" => body = self.speech(body.child(switch_row("stt_enabled", "Use speech to text", on("stt_enabled"), &theme)), &values, &theme, cx),
             "Claude" => body = self.claude_page(body, &theme, cx),
             "Remote" => body = self.remote(body.child(switch_row("remote_enabled", "Reach your agents from your other devices", on("remote_enabled"), &theme)), &values, &theme),
