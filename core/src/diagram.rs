@@ -53,14 +53,16 @@ pub fn mermaid(code: &str, dark: bool) -> Result<String, String> {
     }
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let script = dir.join(format!("mermaid-{:016x}.min.js", script_hash()));
-    // Folders of runs that never finished (loom stopped mid-render: only one runs at a time),
-    // and the scripts of Mermaids loom no longer ships.
+    // Folders of runs that never finished (loom stopped mid-render), and the scripts of
+    // Mermaids loom no longer ships: only old ones (another loom, the other window or another
+    // version, may be drawing with its own right now).
     if let Ok(entries) = std::fs::read_dir(&dir) {
+        let old = |entry: &std::fs::DirEntry, after: Duration| entry.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > after);
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with("run-") {
+            if name.starts_with("run-") && old(&entry, LIMIT * 3) {
                 let _ = std::fs::remove_dir_all(entry.path());
-            } else if name.starts_with("mermaid") && name.ends_with(".js") && entry.path() != script {
+            } else if name.starts_with("mermaid") && name.ends_with(".js") && entry.path() != script && old(&entry, Duration::from_secs(7 * 24 * 3600)) {
                 let _ = std::fs::remove_file(entry.path());
             }
         }

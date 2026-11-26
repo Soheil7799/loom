@@ -135,7 +135,7 @@ impl Render for Overview {
                             .gap(px(4.))
                             .child(div().text_size(px(13.)).child(q["title"].as_str().unwrap_or("A question").to_owned()))
                             .child(div().flex().flex_wrap().gap(px(4.)).children(options.into_iter().enumerate().map(|(i, o)| {
-                                let option = o["id"].as_str().unwrap_or_default().to_owned();
+                                let option = o["id"].as_str().or(o["optionId"].as_str()).unwrap_or_default().to_owned();
                                 let name = o["name"].as_str().unwrap_or(&option).to_owned();
                                 let entry = entry.clone();
                                 div()

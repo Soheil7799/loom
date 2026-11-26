@@ -125,14 +125,17 @@ pub struct Chat {
     inputs: Option<Feed>,
     agents: Option<Feed>,
     /// `/` and `@` completion: what is offered for the word at the caret (its byte range), and
-    /// which one is chosen.
+    /// which one is chosen; the file search under way (a newer one drops it).
     completion: Option<Completion>,
+    completing: Option<Task<()>>,
     /// Pictures pasted, sent with the next message (format, bytes).
     images: Vec<(gpui::ImageFormat, Vec<u8>)>,
     /// Ctrl+F: the find box, the matches, and which one is shown.
     finding: Option<Entity<TextInput>>,
     found: Vec<select::Selection>,
     found_at: usize,
+    /// What was searched for (the matches are found again when it changes, or the chat does).
+    found_query: String,
     /// ↑/↓ through the messages sent: which one is shown, and what was typed before.
     history_at: Option<usize>,
     history_draft: String,
@@ -145,12 +148,33 @@ impl Chat {
         let composer = cx.new(|cx| TextInput::new("Message", "Message the agent…", cx));
         cx.observe(&composer, |chat, composer, cx| chat.complete(&composer, cx)).detach();
         cx.subscribe(&composer, move |chat, _, Submit(text), cx| {
-            let images: Vec<String> = chat.images.drain(..).map(|(_, bytes)| loom_core::api::wire::base64(&bytes)).collect();
+            let pictures = std::mem::take(&mut chat.images);
+            let images: Vec<String> = pictures.iter().map(|(_, bytes)| loom_core::api::wire::base64(bytes)).collect();
             let mut message = serde_json::json!({ "agent": agent.to_string(), "text": text });
             if !images.is_empty() {
                 message["images"] = images.into();
             }
-            conn::command("loom window", "send", message);
+            // Refused (loomd gone, the agent closed): what was typed comes back, not lost.
+            let (refused, back) = async_channel::bounded::<()>(1);
+            conn::command_then("loom window", "send", message, move |result| {
+                if result.is_none() {
+                    let _ = refused.try_send(());
+                }
+            });
+            let text = text.clone();
+            cx.spawn(async move |this, cx| {
+                if back.recv().await.is_ok() {
+                    this.update(cx, |chat, cx| {
+                        if let Some(composer) = chat.composer.clone() {
+                            composer.update(cx, |c, cx| if c.content.is_empty() { c.set_text(text, true, cx) });
+                        }
+                        chat.images = pictures;
+                        cx.notify();
+                    })
+                    .ok();
+                }
+            })
+            .detach();
             chat.history_at = None;
             // Sending brings the end into view, as typing a message does.
             chat.list.scroll_to_end();
@@ -222,7 +246,7 @@ impl Chat {
         // reply streams in, until the user scrolls up (and again once they scroll back down).
         let list = ListState::new(0, ListAlignment::Bottom, px(1000.));
         list.set_follow_mode(FollowMode::Tail);
-        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, sel: SharedSel::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, agent: None, forms: Rc::default(), diagrams: Rc::default(), plan: None, inputs: None, agents: None, history_at: None, history_draft: String::new(), completion: None, images: Vec::new(), finding: None, found: Vec::new(), found_at: 0, _follow: None }
+        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, sel: SharedSel::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, agent: None, forms: Rc::default(), diagrams: Rc::default(), plan: None, inputs: None, agents: None, history_at: None, history_draft: String::new(), completion: None, completing: None, images: Vec::new(), finding: None, found: Vec::new(), found_at: 0, found_query: String::new(), _follow: None }
     }
 
     /// Applies what loomd sent: compared from the first message it changed.
@@ -251,7 +275,7 @@ impl Chat {
                         first = ix;
                     }
                 }
-                Some(self.item_ix.partition_point(|r| r.end <= first))
+                Some(model::first_changed(&self.item_ix, &self.sources, first))
             }
         };
         if let Some(from) = from {
@@ -268,13 +292,11 @@ impl Chat {
         let old_count = self.sources.len();
         // The messages from `from` on, made again from their items (compared, then kept where
         // they are the same).
-        let start = match self.item_ix.get(from) {
-            Some(range) => range.start,
-            None => self.item_ix.last().map_or(0, |r| r.end),
-        };
-        let tail = model::sources_from(items, start);
-        let same = from + self.sources[from..].iter().zip(&tail).take_while(|(a, (_, b))| *a == b).count();
+        let (same, tail) = model::tail_from(&self.item_ix, &self.sources, items, from);
         let new_count = from + tail.len();
+        // The items each message covers may have moved (thinking taken away): kept current.
+        self.item_ix.truncate(from);
+        self.item_ix.extend(tail.iter().map(|(range, _)| range.clone()));
         if same == new_count && same == old_count {
             return;
         }
@@ -331,13 +353,16 @@ impl Chat {
             })
             .collect();
         drop((messages, index));
+        // A search open: its matches follow the conversation (one may be gone).
+        if self.finding.is_some() && !self.found_query.is_empty() {
+            self.search(false, cx);
+        }
         for (lang, code) in fresh {
             self.draw_diagram(lang, code, cx);
         }
         self.sources.truncate(same);
         self.sources.extend(sources);
-        self.item_ix.truncate(same);
-        self.item_ix.extend(tail.iter().map(|(range, _)| range.clone()));
+
         // A selection in a message that changed may point past its text: let it go.
         let mut sel = self.sel.borrow_mut();
         if sel.selection.is_some_and(|s| s.anchor.msg >= same || s.head.msg >= same) {
@@ -499,7 +524,7 @@ impl Chat {
             return None;
         }
         let messages = self.messages.borrow();
-        Some(select::selected_text(|m| render::segment_texts(&messages[m]), &sel))
+        Some(select::selected_text(|m| messages.get(m).map(render::segment_texts).unwrap_or_default(), &sel))
     }
 
     /// Selects messages `a` through `b` whole (debug: `select:` in devhooks).
@@ -548,8 +573,21 @@ impl Chat {
         }
     }
 
+    /// Whether the composer has the keyboard focus.
+    fn composer_focused(&self, window: &Window, cx: &App) -> bool {
+        self.composer.as_ref().is_some_and(|c| c.read(cx).focus_handle.is_focused(window))
+    }
+
+    /// Whether the find box has the keyboard focus.
+    fn finding_focused(&self, window: &Window, cx: &App) -> bool {
+        self.finding.as_ref().is_some_and(|f| f.read(cx).focus_handle.is_focused(window))
+    }
+
     /// Tab in an empty composer: the agent's suggested next message (otherwise Tab moves on).
-    fn take_suggestion(&mut self, _: &TakeSuggestion, _: &mut Window, cx: &mut Context<Self>) {
+    fn take_suggestion(&mut self, _: &TakeSuggestion, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.composer_focused(window, cx) {
+            return cx.propagate();
+        }
         let suggestion = self.mine(&self.inputs).and_then(|i| i["suggestion"].as_str().filter(|s| !s.is_empty()).map(str::to_owned));
         match (suggestion, &self.composer) {
             (Some(text), Some(composer)) if composer.read(cx).content.is_empty() => composer.update(cx, |c, cx| c.set_text(text, true, cx)),
@@ -619,6 +657,12 @@ impl Chat {
                                     .id(("unqueue", i))
                                     .role(A11yRole::Button)
                                     .aria_label("Take it back")
+                                    .tab_index(0)
+                                    .on_key_down(move |e, _, _| {
+                                        if matches!(e.keystroke.key.as_str(), "enter" | "space") {
+                                            conn::command("loom window", "unqueue", json!({ "agent": agent.to_string(), "index": i }));
+                                        }
+                                    })
                                     .cursor_pointer()
                                     .text_color(theme.quiet)
                                     .on_click(move |_, _, _| conn::command("loom window", "unqueue", json!({ "agent": agent.to_string(), "index": i })))
@@ -692,11 +736,11 @@ impl Chat {
                 let input = cx.new(|cx| TextInput::new("Find in the conversation", "Find… (Enter: next, Shift+Enter: previous, Esc: close)", cx));
                 cx.observe(&input, |chat, input, cx| {
                     let query = input.read(cx).content.to_string();
-                    let messages = chat.messages.borrow().clone();
-                    chat.found = find::matches(messages.len(), |m| render::segment_texts(&messages[m]), &query);
-                    // The match nearest the end, where the conversation is read from.
-                    chat.found_at = chat.found.len().saturating_sub(1);
-                    chat.show_found(cx);
+                    // Only a new query searches again (the box notifies on caret moves too).
+                    if query != chat.found_query {
+                        chat.found_query = query;
+                        chat.search(true, cx);
+                    }
                 })
                 .detach();
                 self.finding = Some(input.clone());
@@ -706,6 +750,18 @@ impl Chat {
         let focus = input.read(cx).focus_handle.clone();
         focus.focus(window, cx);
         cx.notify();
+    }
+
+    /// The matches of the query found again; `restart`: the one nearest the end shown (where
+    /// the conversation is read from), else the current one kept where it can be.
+    fn search(&mut self, restart: bool, cx: &mut Context<Self>) {
+        let found = {
+            let messages = self.messages.borrow();
+            find::matches(messages.len(), |m| render::segment_texts(&messages[m]), &self.found_query)
+        };
+        self.found = found;
+        self.found_at = if restart { self.found.len().saturating_sub(1) } else { self.found_at.min(self.found.len().saturating_sub(1)) };
+        self.show_found(cx);
     }
 
     fn find_step(&mut self, by: isize, cx: &mut Context<Self>) {
@@ -729,6 +785,7 @@ impl Chat {
     fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.finding = None;
         self.found.clear();
+        self.found_query.clear();
         if let Some(composer) = &self.composer {
             let focus = composer.read(cx).focus_handle.clone();
             focus.focus(window, cx);
@@ -768,12 +825,19 @@ impl Chat {
                 let files = result.and_then(|r| r["files"].as_array().cloned()).unwrap_or_default().iter().filter_map(|f| f.as_str().map(str::to_owned)).collect();
                 let _ = done.try_send(files);
             });
-            cx.spawn(async move |_, cx| {
+            let word = format!("@{query}");
+            self.completing = Some(cx.spawn(async move |_, cx| {
                 if let Ok(files) = answer.recv().await {
-                    this.update(cx, |chat, cx| chat.offer(range, files.into_iter().map(|f| (format!("@{f}"), String::new())).collect(), cx)).ok();
+                    this.update(cx, |chat, cx| {
+                        // Still the word it was asked for (an answer can come after more typing).
+                        let still = chat.composer.as_ref().is_some_and(|c| c.read(cx).content.get(range.clone()) == Some(word.as_str()));
+                        if still {
+                            chat.offer(range, files.into_iter().map(|f| (format!("@{f}"), String::new())).collect(), cx);
+                        }
+                    })
+                    .ok();
                 }
-            })
-            .detach();
+            }));
             return;
         }
         if self.completion.take().is_some() {
@@ -1077,14 +1141,18 @@ impl Render for Chat {
                     c.send_form(&q.entry, false);
                 }
             }))
-            .on_action(cx.listener(|c, Pick(n): &Pick, _, cx| {
-                // Digits pick only while the composer is empty; otherwise they are typed.
+            .on_action(cx.listener(|c, Pick(n): &Pick, window, cx| {
+                // Digits pick only while the composer is empty, and never from the find box
+                // (a digit searched for must not answer a question); otherwise they are typed.
                 let empty = c.composer.as_ref().is_none_or(|i| i.read(cx).content.is_empty());
-                if !(empty && c.pick(*n, cx)) {
+                if c.finding_focused(window, cx) || !(empty && c.pick(*n, cx)) {
                     cx.propagate();
                 }
             }))
-            .on_action(cx.listener(|c, AltPick(n): &AltPick, _, cx| {
+            .on_action(cx.listener(|c, AltPick(n): &AltPick, window, cx| {
+                if c.finding_focused(window, cx) {
+                    return cx.propagate();
+                }
                 c.pick(*n, cx);
             }))
             .on_action(cx.listener(Self::stop))
@@ -1123,8 +1191,8 @@ impl Render for Chat {
             .on_action(cx.listener(|c, _: &FindNext, _, cx| c.find_step(1, cx)))
             .on_action(cx.listener(|c, _: &FindPrevious, _, cx| c.find_step(-1, cx)))
             .on_action(cx.listener(|c, _: &CloseFind, window, cx| c.close_find(window, cx)))
-            .on_action(cx.listener(|c, _: &Older, _, cx| c.recall(true, cx)))
-            .on_action(cx.listener(|c, _: &Newer, _, cx| c.recall(false, cx)))
+            .on_action(cx.listener(|c, _: &Older, window, cx| if c.composer_focused(window, cx) { c.recall(true, cx) } else { cx.propagate() }))
+            .on_action(cx.listener(|c, _: &Newer, window, cx| if c.composer_focused(window, cx) { c.recall(false, cx) } else { cx.propagate() }))
             .size_full()
             .flex()
             .flex_col()
@@ -1155,7 +1223,7 @@ impl Render for Chat {
                 let count = self.images.len();
                 d.child(div().w_full().flex().justify_center().px(px(CHAT_PADDING[1])).pb(px(4.)).child(
                     div().w_full().max_w(px(COLUMN_MAX)).flex().gap(px(8.)).text_size(px(12.)).text_color(theme.quiet).child(format!("{count} picture{} to send", if count == 1 { "" } else { "s" })).child(
-                        div().id("drop-pictures").role(A11yRole::Button).aria_label("Drop the pictures").cursor_pointer().child("×").on_click(cx.listener(|c, _, _, cx| {
+                        div().id("drop-pictures").role(A11yRole::Button).aria_label("Drop the pictures").tab_index(0).cursor_pointer().child("×").on_click(cx.listener(|c, _, _, cx| {
                             c.images.clear();
                             cx.notify();
                         })),

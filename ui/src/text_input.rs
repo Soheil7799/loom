@@ -190,6 +190,9 @@ impl TextInput {
         self.content = text.into();
         let at = if caret_at_end { self.content.len() } else { 0 };
         self.selected_range = at..at;
+        // An IME's text being composed belonged to the old text.
+        self.marked_range = None;
+        self.selection_reversed = false;
         self.keep_caret_visible = true;
         cx.notify();
     }
@@ -367,9 +370,15 @@ impl TextInput {
     }
 
     /// Replaces the `range` of the text with `text`, the caret after it.
+    /// A range that isn't in the text (or not on character boundaries) changes nothing.
     pub fn replace_range(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
         let mut content = self.content.to_string();
+        if range.start > range.end || content.get(range.clone()).is_none() {
+            return;
+        }
         content.replace_range(range.clone(), text);
+        self.marked_range = None;
+        self.selection_reversed = false;
         let at = range.start + text.len();
         self.content = content.into();
         self.selected_range = at..at;

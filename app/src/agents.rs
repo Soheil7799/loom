@@ -123,6 +123,11 @@ const PALETTE: &[(&str, Make)] = &[
     ("Keyboard shortcuts (Ctrl+/)", || Box::new(ShowCheatsheet)),
 ];
 
+/// loomd's agents became known while launches' folders waited for them.
+struct FoldersReady;
+
+impl gpui::EventEmitter<FoldersReady> for Agents {}
+
 /// loomd's resources the sidebar draws.
 struct Feeds {
     agents: Option<Feed>,
@@ -156,6 +161,8 @@ pub struct Agents {
     /// The focused agent's count of changed files, as last seen (its changes are asked for
     /// again when it moves).
     edited: usize,
+    /// Folders launches asked to open before loomd's agents were known (handled once they are).
+    pending_folders: Vec<PathBuf>,
     /// The asks already handled.
     asks_done: std::collections::HashSet<String>,
     /// A page shown in place of the chat: a project's (its board, its past conversations), or
@@ -208,12 +215,14 @@ impl Agents {
         .detach();
         let tray = cx.new(Tray::new);
         tray.update(cx, |t, _| t.return_focus_to(focus_handle.clone()));
+        cx.subscribe_in(&cx.entity(), window, |a, _, _: &FoldersReady, window, cx| a.open_pending_folders(window, cx)).detach();
         let mut agents = Agents { previous: None, beside: None, split: None, focus_handle,
         tray,
         files: cx.new(|_| Files::new()),
         files_open: false,
         edited: 0,
         asks_done: std::collections::HashSet::new(),
+        pending_folders: Vec::new(),
         page: None,
         overlay: None,
         toast: None,
@@ -242,10 +251,16 @@ impl Agents {
                 self.running.push(id);
             }
         }
-        self.chats.retain(|id, _| agents.iter().any(|a| a.id == *id));
-        if self.focused.is_some_and(|id| !self.chats.contains_key(&id) && !agents.iter().any(|a| a.id == id)) {
-            self.focused = None;
-            self.shown = None;
+        // Chats of agents gone go; the focused one stays (just made, it may not be listed yet).
+        let focused = self.focused;
+        self.chats.retain(|id, _| Some(*id) == focused || agents.iter().any(|a| a.id == *id));
+        if self.beside.is_some_and(|id| !agents.iter().any(|a| a.id == id)) {
+            self.beside = None;
+            self.split = None;
+        }
+        // Folders a launch asked for before the agents were known.
+        if !self.pending_folders.is_empty() && self.feeds.agents.as_ref().is_some_and(Feed::synced) {
+            cx.emit(FoldersReady);
         }
         cx.notify();
     }
@@ -324,6 +339,12 @@ impl Agents {
     /// `loom-gpui <folder>`: that folder's first agent, or a new one there.
     /// shortcut: the GTK window shows the project's page; GPUI has none yet (ticket 23).
     pub fn open_folder(&mut self, folder: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
+        // loomd's agents not known yet (a cold start): it waits for them, or it would start a
+        // second agent in a folder that has one.
+        if !self.feeds.agents.as_ref().is_some_and(Feed::synced) {
+            self.pending_folders.push(folder.to_owned());
+            return;
+        }
         match self.agents().into_iter().find(|a| folder.starts_with(&a.project)) {
             Some(agent) => self.focus(agent.id, window, cx),
             None => conn::command("loom window", "new_agent", json!({ "folder": folder })),
@@ -389,11 +410,10 @@ impl Agents {
         let items = self.agents().into_iter().map(|a| (a.id.to_string(), format!("{} · {}", a.title, a.project_name))).collect();
         let picker = cx.new(|cx| Picker::new("Go to an agent", items, window, cx));
         cx.subscribe_in(&picker, window, |a, _, Picked(id): &Picked, window, cx| {
-            a.overlay = None;
+            a.close_overlay(window, cx);
             if let Ok(id) = id.parse() {
                 a.focus(id, window, cx);
             }
-            cx.notify();
         })
         .detach();
         self.show_overlay(picker, window, cx);
@@ -408,7 +428,7 @@ impl Agents {
         let items = projects.iter().map(|p| (format!("new\u{1f}{}", p.path.display()), format!("New agent in {}", p.name))).collect();
         let picker = cx.new(|cx| Picker::new("New agent, or a past conversation", items, window, cx));
         cx.subscribe_in(&picker, window, |a, _, Picked(id): &Picked, window, cx| {
-            a.overlay = None;
+            a.close_overlay(window, cx);
             let parts: Vec<&str> = id.split('\u{1f}').collect();
             let (method, params) = match parts.as_slice() {
                 ["new", folder] => ("new_agent", json!({ "folder": folder })),
@@ -507,11 +527,10 @@ impl Agents {
         }
         let picker = cx.new(|cx| Picker::new("Questions from every agent", items, window, cx));
         cx.subscribe_in(&picker, window, |a, _, Picked(id): &Picked, window, cx| {
-            a.overlay = None;
+            a.close_overlay(window, cx);
             if let Ok(id) = id.parse() {
                 a.focus(id, window, cx);
             }
-            cx.notify();
         })
         .detach();
         self.show_overlay(picker, window, cx);
@@ -608,6 +627,13 @@ impl Agents {
         self.show_overlay(dialog, window, cx);
     }
 
+    /// The folders that waited for loomd's agents, opened now.
+    fn open_pending_folders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for folder in std::mem::take(&mut self.pending_folders) {
+            self.open_folder(&folder, window, cx);
+        }
+    }
+
     /// Shows a fixed conversation instead of an agent's (debug: a fixture).
     pub fn show_chat(&mut self, items: Vec<serde_json::Value>, window: &mut Window, cx: &mut Context<Self>) {
         let chat = cx.new(|cx| Chat::fixed(items, cx));
@@ -653,6 +679,10 @@ impl Agents {
             self.chats.remove(&agent);
             self.shown = None;
             self.focused = None;
+            if self.beside == Some(agent) {
+                self.beside = None;
+            }
+            self.split = None;
             // The chat's composer had the focus: the shell takes it back, so keys still work.
             self.focus_handle.focus(window, cx);
             cx.notify();

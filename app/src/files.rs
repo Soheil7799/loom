@@ -16,6 +16,8 @@ use serde_json::{Value, json};
 
 /// Lines of a file shown, at most (a bigger one is cut, and says so).
 const MAX_LINES: usize = 20_000;
+/// Bytes of a file read, at most (a huge log is not read whole).
+const MAX_BYTES: u64 = 4 << 20;
 
 /// A file shown read-only: its path and its lines, coloured.
 struct Shown {
@@ -37,11 +39,13 @@ pub struct Files {
     diff_of: Option<String>,
     shown: Option<Shown>,
     scroll: UniformListScrollHandle,
+    /// Revert's question, while it is asked.
+    confirming: Option<gpui::Entity<loom_ui::dialog::Dialog>>,
 }
 
 impl Files {
     pub fn new() -> Files {
-        Files { agent: None, project: None, open: std::collections::HashMap::new(), tree_open: true, changes: Vec::new(), diff_of: None, shown: None, scroll: UniformListScrollHandle::new() }
+        Files { agent: None, project: None, open: std::collections::HashMap::new(), tree_open: true, changes: Vec::new(), diff_of: None, shown: None, scroll: UniformListScrollHandle::new(), confirming: None }
     }
 
     /// The panel follows `agent` from now on (its changes asked for again).
@@ -117,8 +121,12 @@ impl Files {
         cx.spawn(async move |_, cx| {
             if let Ok(files) = answer.recv().await {
                 this.update(cx, |f, cx| {
-                    f.changes = files;
-                    cx.notify();
+                    // An answer for the agent shown before is dropped (Revert would act on the
+                    // wrong one).
+                    if f.agent == Some(agent) {
+                        f.changes = files;
+                        cx.notify();
+                    }
                 })
                 .ok();
             }
@@ -126,17 +134,61 @@ impl Files {
         .detach();
     }
 
-    /// Shows `path` read-only, coloured by its extension.
+    /// Shows `path` read-only, coloured by its extension: read and coloured off the UI
+    /// thread, at most MAX_BYTES and MAX_LINES of it.
     pub fn show(&mut self, path: &Path, fg: [u8; 3], cx: &mut Context<Self>) {
-        let text = match std::fs::read(path) {
-            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-            Err(err) => return conn::tell(&format!("{}: {err}", path.display())),
-        };
-        let total = text.lines().count();
-        let kept: String = text.lines().take(MAX_LINES).collect::<Vec<_>>().join("\n");
-        let lang = path.extension().and_then(|e| e.to_str()).unwrap_or_default();
-        self.shown = Some(Shown { path: path.to_owned(), lines: highlight(lang, &kept, fg), cut: total > MAX_LINES });
-        self.scroll = UniformListScrollHandle::new();
+        let path = path.to_owned();
+        let work = cx.background_executor().spawn({
+            let path = path.clone();
+            async move {
+                use std::io::Read;
+                let mut bytes = Vec::new();
+                let read = std::fs::File::open(&path).and_then(|f| f.take(MAX_BYTES + 1).read_to_end(&mut bytes));
+                read.map(|_| {
+                    let mut cut = bytes.len() as u64 > MAX_BYTES;
+                    bytes.truncate(MAX_BYTES as usize);
+                    let text = String::from_utf8_lossy(&bytes);
+                    cut |= text.lines().count() > MAX_LINES;
+                    let kept: String = text.lines().take(MAX_LINES).collect::<Vec<_>>().join("\n");
+                    let lang = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_owned();
+                    (highlight(&lang, &kept, fg), cut)
+                })
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let shown = work.await;
+            this.update(cx, |f, cx| {
+                match shown {
+                    Ok((lines, cut)) => {
+                        f.shown = Some(Shown { path, lines, cut });
+                        f.scroll = UniformListScrollHandle::new();
+                    }
+                    Err(err) => conn::tell(&format!("{}: {err}", path.display())),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Revert can't be undone: asked first.
+    fn confirm_revert(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        let dialog = cx.new(|cx| {
+            loom_ui::dialog::Dialog::new(format!("Revert {path}?"), "Its changes since the last commit are thrown away. This can't be undone.", cx)
+                .button("Keep it", |_, _| {}, cx)
+                .button("Revert", move |_, cx| {
+                    this.update(cx, |f, cx| f.revert(&path, cx)).ok();
+                }, cx)
+        });
+        cx.subscribe(&dialog, |f, _, _: &gpui::DismissEvent, cx| {
+            f.confirming = None;
+            cx.notify();
+        })
+        .detach();
+        dialog.update(cx, |d, cx| d.focus_first(window, cx));
+        self.confirming = Some(dialog);
         cx.notify();
     }
 
@@ -320,7 +372,7 @@ impl Render for Files {
                             .text_size(px(12.))
                             .cursor_pointer()
                             .focus_visible(|d| d.bg(theme.err.opacity(0.1)))
-                            .on_click(cx.listener(move |f, _, _, cx| f.revert(&revert, cx)))
+                            .on_click(cx.listener(move |f, _, window, cx| f.confirm_revert(revert.clone(), window, cx)))
                             .child("Revert file"),
                     ),
             );
@@ -361,6 +413,6 @@ impl Render for Files {
                     .text_size(px(12.)),
                 );
         }
-        panel
+        panel.children(self.confirming.clone())
     }
 }

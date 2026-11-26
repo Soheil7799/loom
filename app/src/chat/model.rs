@@ -205,6 +205,28 @@ pub fn question_line(q: &Question) -> String {
     if q.answer.is_empty() { format!("? {}", q.title) } else { format!("? {} → {}", q.title, q.answer) }
 }
 
+/// The first message to make again when the item at `changed` changed (or was added: past
+/// the end): the one covering it. A trailing group of tool calls is made again too when a call
+/// is added after it, since the new call joins it.
+pub fn first_changed(item_ix: &[Range<usize>], sources: &[Source], changed: usize) -> usize {
+    let from = item_ix.partition_point(|r| r.end <= changed);
+    if from == sources.len() && sources.last().is_some_and(|s| s.kind == "tools") { from - 1 } else { from }
+}
+
+/// The messages from `from` on, from the items as they are now: how many messages stay as
+/// they were (counted from the start), and the new tail from `from` (the items each covers,
+/// its source).
+pub fn tail_from(item_ix: &[Range<usize>], sources: &[Source], items: &[Value], from: usize) -> (usize, Vec<(Range<usize>, Source)>) {
+    let from = from.min(sources.len());
+    let start = match item_ix.get(from) {
+        Some(range) => range.start,
+        None => item_ix.last().map_or(0, |r| r.end),
+    };
+    let tail = sources_from(items, start);
+    let same = from + sources[from..].iter().zip(&tail).take_while(|(a, (_, b))| *a == b).count();
+    (same, tail)
+}
+
 /// The last `n` lines of `text`.
 fn tail_lines(text: &str, n: usize) -> &str {
     match text.trim_end().rmatch_indices('\n').nth(n.saturating_sub(1)) {
@@ -357,6 +379,44 @@ mod tests {
         assert!(q.waiting);
         assert_eq!(q.options[1], ("deny".into(), "Deny".into(), "reject_once".into()));
         assert_eq!(question_line(&q), "? Run cargo test?");
+    }
+
+    /// The incremental update (what changed, then the messages from there) gives what a whole
+    /// parse of the same items gives, step by step: tool calls coming one by one into a group,
+    /// a reply streaming, thinking in between, a question.
+    #[test]
+    fn updating_bit_by_bit_equals_parsing_it_whole() {
+        let mut items: Vec<Value> = Vec::new();
+        let (mut sources, mut ranges): (Vec<Source>, Vec<Range<usize>>) = (Vec::new(), Vec::new());
+        let steps: Vec<Box<dyn Fn(&mut Vec<Value>) -> usize>> = vec![
+            Box::new(|i| { i.push(json!({"id": "e1", "kind": "user", "text": "go"})); i.len() - 1 }),
+            Box::new(|i| { i.push(call("e2", "streaming")); i.len() - 1 }),
+            Box::new(|i| { i.push(call("e3", "streaming")); i.len() - 1 }),
+            Box::new(|i| { i[1]["status"] = json!("done"); 1 }),
+            Box::new(|i| { i.push(json!({"id": "e4", "kind": "thought", "text": "hm"})); i.len() - 1 }),
+            Box::new(|i| { i.push(call("e5", "done")); i.len() - 1 }),
+            Box::new(|i| { i[2]["status"] = json!("done"); 2 }),
+            Box::new(|i| { i.push(json!({"id": "e6", "kind": "agent", "text": "Do", "status": "streaming"})); i.len() - 1 }),
+            Box::new(|i| { i[5]["text"] = json!("Done, all"); 5 }),
+            Box::new(|i| { i[5]["status"] = json!("done"); 5 }),
+            Box::new(|i| { i.push(json!({"id": "e7", "kind": "question", "status": "awaiting_user", "title": "Go on?"})); i.len() - 1 }),
+            Box::new(|i| { i[6]["status"] = json!("done"); 6 }),
+            Box::new(|i| { i.push(call("e8", "done")); i.len() - 1 }),
+        ];
+        for (n, step) in steps.iter().enumerate() {
+            let changed = step(&mut items);
+            let from = first_changed(&ranges, &sources, changed);
+            let (same, tail) = tail_from(&ranges, &sources, &items, from);
+            sources.truncate(same);
+            sources.extend(tail[same - from.min(same)..].iter().map(|(_, s)| s.clone()));
+            ranges.truncate(from.min(ranges.len()));
+            ranges.extend(tail.iter().map(|(r, _)| r.clone()));
+            let whole = sources_from(&items, 0);
+            assert_eq!(sources, whole.iter().map(|(_, s)| s.clone()).collect::<Vec<_>>(), "step {n}");
+            assert_eq!(ranges, whole.iter().map(|(r, _)| r.clone()).collect::<Vec<_>>(), "step {n}");
+        }
+        let groups = sources.iter().filter(|s| s.kind == "tools").count();
+        assert_eq!(groups, 2, "e2, e3, e5 in one group (thinking between), e8 in another");
     }
 
     #[test]
