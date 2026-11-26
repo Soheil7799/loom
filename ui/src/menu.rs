@@ -28,6 +28,14 @@ pub fn bind_keys(cx: &mut App) {
 
 type Command = Rc<dyn Fn(&mut Window, &mut App)>;
 
+/// A menu command running `f` on the entity behind `this` (if it is still there).
+pub fn on<T: 'static>(this: &gpui::WeakEntity<T>, f: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static) -> impl Fn(&mut Window, &mut App) + 'static {
+    let this = this.clone();
+    move |window, cx| {
+        this.update(cx, |t, cx| f(t, window, cx)).ok();
+    }
+}
+
 /// One command: its label, its key (shown on the right), whether it can run now, whether it
 /// destroys something (drawn in the error colour), and whether a line goes above it.
 struct Item {
@@ -174,6 +182,7 @@ impl Render for Menu {
                     .id(i)
                     .role(Role::MenuItem)
                     .aria_label(item.label.clone())
+                    .when_some(item.hint.clone(), |d, k| d.aria_keyshortcuts(k))
                     .aria_selected(i == self.selected)
                     .aria_position_in_set(i + 1)
                     .aria_size_of_set(count)

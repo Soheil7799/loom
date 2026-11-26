@@ -317,10 +317,10 @@ fn group(id: &str, text: &str, toggled: &HashSet<String>, fg: [u8; 3]) -> Messag
         .collect();
     let edits = tools.iter().any(|t| t.detail.iter().any(|d| matches!(d, Detail::Diff { .. })));
     let calls = tools.iter().filter(|t| t.status != "thought").count();
-    let quiet = calls >= 3 && !edits && tools.iter().all(|t| matches!(t.status.as_str(), "done" | "thought"));
-    // Three or more calls all still running: one "Running N tools" line, not a stack of them.
-    let running = calls >= 3 && tools.iter().all(|t| matches!(t.status.as_str(), "pending" | "streaming" | "in_progress" | "thought"));
-    Message { role: Role::Tool, blocks: Vec::new(), folded: (quiet || running) != toggled.contains(id), id: id.to_owned(), tools, question: None, streaming: false }
+    // Three or more calls, none editing or failed: one line (running or done), not a stack of
+    // them; one rule while they run and after, so a toggle keeps its meaning.
+    let quiet = calls >= 3 && !edits && !tools.iter().any(|t| matches!(t.status.as_str(), "failed" | "cancelled" | "awaiting_user"));
+    Message { role: Role::Tool, blocks: Vec::new(), folded: quiet != toggled.contains(id), id: id.to_owned(), tools, question: None, streaming: false }
 }
 
 /// Thinking as a call-like row: "Thinking…" open while it streams, "Thought" folded after
@@ -347,6 +347,11 @@ fn thought_row(id: &str, text: &str, streaming: bool, toggled: &HashSet<String>)
 }
 
 /// A tool message's line for row `row`: the group folded, one of its calls, or a plain line.
+/// Whether a call's status says it is still under way.
+fn running(status: &str) -> bool {
+    matches!(status, "pending" | "streaming" | "in_progress")
+}
+
 pub fn tool_line(m: &Message, row: usize) -> String {
     if m.tools.is_empty() {
         return m
@@ -361,7 +366,7 @@ pub fn tool_line(m: &Message, row: usize) -> String {
     }
     if m.folded {
         let calls = m.tools.iter().filter(|t| t.status != "thought").count();
-        let running = m.tools.iter().any(|t| matches!(t.status.as_str(), "pending" | "streaming" | "in_progress"));
+        let running = m.tools.iter().any(|t| running(&t.status));
         return if running { format!("… Running {calls} tools") } else { format!("✓ {calls} tool calls") };
     }
     let tool = &m.tools[row.min(m.tools.len() - 1)];
@@ -500,8 +505,10 @@ mod tests {
         let m = sources[1].1.message([255; 3], &opened);
         assert!(!m.folded, "a click opens it");
         assert!(!m.tools[0].open, "and only it, not its first call");
+        // Still running: the same one line, saying so (a click opens it the same way after).
         let running = sources_from(&[call("e2", "done"), call("e4", "done"), call("e5", "streaming")], 0);
-        assert!(!running[0].1.message([255; 3], &none).folded, "not while one still runs");
+        let m = running[0].1.message([255; 3], &none);
+        assert_eq!((m.folded, tool_line(&m, 0).as_str()), (true, "… Running 3 tools"));
     }
 
     #[test]

@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    App, Context, Entity, FocusHandle, FontWeight, Hsla, KeyBinding, Role, SharedString,
+    App, Context, Entity, FocusHandle, FontWeight, Hsla, KeyBinding, Role, SharedString, Task,
     UniformListScrollHandle, Window, actions, div, prelude::*, px, uniform_list,
 };
 use loom_ui::text_input::{Submit, TextInput};
@@ -127,6 +127,39 @@ enum Tab {
 
 const TABS: [Tab; 6] = [Tab::Agent, Tab::Files, Tab::Changes, Tab::Graph, Tab::Notes, Tab::Widgets];
 
+/// The commit graph as read: its commits, and the remotes' names.
+type Graph = (Vec<loom_core::lanes::GraphCommit>, Vec<String>);
+/// What a coloured diff was made from: the file's path and its diff's length.
+type DiffKey = (String, usize);
+/// A commit's row clicked: its hash opened.
+type OpenCommit = std::rc::Rc<dyn Fn(String, &mut gpui::App)>;
+
+/// At most this many of git's changed files are listed (and diffed); the rest are counted.
+const MAX_REPO_CHANGES: usize = 500;
+
+/// A repository's whole `git diff` cut into each file's own (absolute path → its diff).
+fn split_diff(whole: &str, root: &Path) -> std::collections::HashMap<PathBuf, String> {
+    let mut out = std::collections::HashMap::new();
+    let mut current: Option<(PathBuf, String)> = None;
+    for line in whole.split_inclusive('\n') {
+        if let Some(rest) = line.strip_prefix("diff --git a/") {
+            if let Some((path, diff)) = current.take() {
+                out.insert(path, diff);
+            }
+            // "a/x b/x": the new name, after " b/".
+            let name = rest.rsplit_once(" b/").map_or(rest, |(_, b)| b).trim_end();
+            current = Some((root.join(name), String::new()));
+        }
+        if let Some((_, diff)) = current.as_mut() {
+            diff.push_str(line);
+        }
+    }
+    if let Some((path, diff)) = current {
+        out.insert(path, diff);
+    }
+    out
+}
+
 /// One changed file, as the Agent and Changes tabs list it.
 #[derive(Clone)]
 struct Change {
@@ -201,7 +234,7 @@ pub fn fake_changes(files: Vec<Value>, cx: &mut App) {
     if let Some(panel) = PANEL.with(|p| p.borrow().clone()) {
         panel
             .update(cx, |f, cx| {
-                f.changes = changes_of(&files, f.project.as_deref());
+                f.changes = std::rc::Rc::new(changes_of(&files, f.project.as_deref()));
                 cx.notify();
             })
             .ok();
@@ -229,16 +262,20 @@ pub struct Files {
     menu: Option<(Entity<loom_ui::menu::Menu>, gpui::Point<gpui::Pixels>)>,
     /// The project's commit graph, opened by its heading: every branch's commits as git read
     /// them (with the remotes, for the badges), or why it couldn't.
-    graph: Option<Result<(Vec<loom_core::lanes::GraphCommit>, Vec<String>), String>>,
+    graph: Option<Result<Graph, String>>,
     /// The open diff as hunks, coloured once: for which file and diff text (its length and
     /// first bytes tell a new one), the hunks.
-    diff_hunks: Option<((String, usize), std::rc::Rc<Vec<loom_proto::diff::Hunk>>)>,
+    diff_hunks: Option<(DiffKey, std::rc::Rc<Vec<loom_proto::diff::Hunk>>)>,
     /// A commit opened from the graph: its hash, and what `git show` says of it.
     commit: Option<(String, String)>,
     /// The agent's changed files (`changes`), as loomd last answered.
-    changes: Vec<Change>,
+    changes: std::rc::Rc<Vec<Change>>,
     /// What git says changed in the project's repository (the Changes tab).
-    repo_changes: Vec<Change>,
+    repo_changes: std::rc::Rc<Vec<Change>>,
+    /// Changed files past the cap, not listed (a churned lockfile, an unignored build).
+    repo_more: usize,
+    /// The git status read under way (a newer one drops it).
+    _status: Option<Task<()>>,
     /// Scribe's panel (the Notes tab).
     pub scribe: Entity<crate::scribe::ScribePanel>,
     /// The changed file whose diff is open.
@@ -258,7 +295,7 @@ impl Files {
         #[cfg(debug_assertions)]
         PANEL.with(|p| *p.borrow_mut() = Some(cx.weak_entity()));
         let tab_focus = std::array::from_fn(|_| cx.focus_handle());
-        Files { menu: None, tree_focus: cx.focus_handle(), tree_sel: None, status: std::collections::HashMap::new(), naming: None, agent: None, project: None, open: std::collections::HashMap::new(), tab: Tab::Agent, tab_focus, focus: cx.focus_handle(), graph: None, diff_hunks: None, commit: None, changes: Vec::new(), repo_changes: Vec::new(), scribe: cx.new(|cx| {
+        Files { menu: None, tree_focus: cx.focus_handle(), tree_sel: None, status: std::collections::HashMap::new(), naming: None, agent: None, project: None, open: std::collections::HashMap::new(), tab: Tab::Agent, tab_focus, focus: cx.focus_handle(), graph: None, diff_hunks: None, commit: None, changes: std::rc::Rc::default(), repo_changes: std::rc::Rc::default(), repo_more: 0, _status: None, scribe: cx.new(|cx| {
             let mut panel = crate::scribe::ScribePanel::new(cx);
             panel.fill = true;
             panel
@@ -269,7 +306,7 @@ impl Files {
     pub fn set_agent(&mut self, agent: Option<u32>, cx: &mut Context<Self>) {
         if self.agent != agent {
             self.agent = agent;
-            self.changes.clear();
+            self.changes = std::rc::Rc::default();
             self.diff_of = None;
             self.refresh(cx);
         }
@@ -399,41 +436,52 @@ impl Files {
     /// letter, and 'M' on every folder holding one.
     fn read_status(&mut self, cx: &mut Context<Self>) {
         let Some(root) = self.project.clone() else { return };
-        let read = cx.background_executor().spawn(async move {
-            let mut status = loom_core::files::git_status(&root);
-            let files: Vec<PathBuf> = status.keys().cloned().collect();
-            // git's changes as loomd's `changes` gives an agent's ({path, repo, diff}): the
-            // Changes tab lists them as the Agent tab does.
-            let listed: Vec<Value> = files
-                .iter()
-                .map(|file| {
-                    // A new file (untracked, or added) is listed as new, its text read as its diff.
-                    if status.get(file) == Some(&'A') {
-                        return json!({ "path": file.to_string_lossy(), "repo": root.to_string_lossy(), "mark": "created" });
+        let read = cx.background_executor().spawn({
+            let root = root.clone();
+            async move {
+                let mut status = loom_core::files::git_status(&root);
+                let mut files: Vec<PathBuf> = status.keys().cloned().collect();
+                files.sort();
+                let more = files.len().saturating_sub(MAX_REPO_CHANGES);
+                files.truncate(MAX_REPO_CHANGES);
+                // One `git diff HEAD` for the repository, cut per file (not a process per file);
+                // git failing reads as no diffs, its files still listed.
+                let whole = loom_core::files::git(&root, &["diff", "HEAD", "--no-color"]).unwrap_or_default();
+                let diffs = split_diff(&whole, &root);
+                // As loomd's `changes` gives an agent's ({path, repo, diff}): the Changes tab
+                // lists them as the Agent tab does; a new file's text is its diff.
+                let listed: Vec<Value> = files
+                    .iter()
+                    .map(|file| match status.get(file) {
+                        Some('A') => json!({ "path": file.to_string_lossy(), "repo": root.to_string_lossy(), "mark": "created" }),
+                        _ => json!({ "path": file.to_string_lossy(), "repo": root.to_string_lossy(), "diff": diffs.get(file).cloned().unwrap_or_default() }),
+                    })
+                    .collect();
+                let repo_changes = changes_of(&listed, Some(&root));
+                let all: Vec<PathBuf> = status.keys().cloned().collect();
+                for file in all {
+                    for dir in file.ancestors().skip(1).take_while(|d| d.starts_with(&root) && *d != root.as_path()) {
+                        status.entry(dir.to_owned()).or_insert('M');
                     }
-                    let diff = std::process::Command::new("git").arg("-C").arg(&root).args(["diff", "HEAD", "--"]).arg(file).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
-                    json!({ "path": file.to_string_lossy(), "repo": root.to_string_lossy(), "diff": diff })
-                })
-                .collect();
-            let repo_changes = changes_of(&listed, Some(&root));
-            for file in files {
-                for dir in file.ancestors().skip(1).take_while(|d| d.starts_with(&root) && *d != root.as_path()) {
-                    status.entry(dir.to_owned()).or_insert('M');
                 }
+                (status, repo_changes, more)
             }
-            (status, repo_changes)
         });
-        cx.spawn(async move |this, cx| {
-            let (status, repo_changes) = read.await;
+        self._status = Some(cx.spawn(async move |this, cx| {
+            let (status, repo_changes, more) = read.await;
             this.update(cx, |f, cx| {
-                f.status = status;
-                f.repo_changes = repo_changes;
-                cx.notify();
+                // Read for a project no longer shown: dropped.
+                if f.project.as_ref() == Some(&root) {
+                    f.status = status;
+                    f.repo_changes = std::rc::Rc::new(repo_changes);
+                    f.repo_more = more;
+                    cx.notify();
+                }
             })
             .ok();
-        })
-        .detach();
+        }));
     }
+
 
     /// The row `by` rows from the selected one selected (the first, if none is).
     fn tree_step(&mut self, by: isize, cx: &mut Context<Self>) {
@@ -512,39 +560,33 @@ impl Files {
     fn row_menu(&mut self, path: PathBuf, is_dir: bool, at: gpui::Point<gpui::Pixels>, fg: [u8; 3], window: &mut Window, cx: &mut Context<Self>) {
         self.tree_sel = Some(path.clone());
         let this = cx.entity().downgrade();
-        let on = move |f: Box<dyn Fn(&mut Files, &mut Window, &mut Context<Files>)>| {
-            let this = this.clone();
-            move |window: &mut Window, cx: &mut App| {
-                this.update(cx, |files, cx| f(files, window, cx)).ok();
-            }
-        };
         let in_project = self.project.as_ref().and_then(|root| path.strip_prefix(root).ok()).map(|p| p.display().to_string());
         let (p1, p2, p3, p4, p5, p6) = (path.clone(), path.clone(), path.clone(), path.clone(), path.clone(), path.display().to_string());
         let open = is_dir && self.open.contains_key(&path);
         let menu = cx.new(|cx| {
             let menu = loom_ui::menu::Menu::new(format!("{}'s menu", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()), window, cx);
             let menu = if is_dir {
-                menu.item(if open { "Fold" } else { "Unfold" }, on(Box::new(move |f, _, cx| f.toggle_dir(p1.clone(), cx))))
+                menu.item(if open { "Fold" } else { "Unfold" }, loom_ui::menu::on(&this, move |f, _, cx| f.toggle_dir(p1.clone(), cx)))
                     .section()
                     .item("Open in the file manager", move |_, cx| cx.open_with_system(&p2))
             } else {
                 let edit = p1.clone();
-                menu.item("Open", on(Box::new(move |f, _, cx| f.show(&p1, fg, cx))))
-                    .item("Edit", on(Box::new(move |_, _, cx| cx.emit(EditFile(edit.clone())))))
+                menu.item("Open", loom_ui::menu::on(&this, move |f, _, cx| f.show(&p1, fg, cx)))
+                    .item("Edit", loom_ui::menu::on(&this, move |_, _, cx| cx.emit(EditFile(edit.clone()))))
                     .item("Open in its app", move |_, cx| cx.open_with_system(&p2))
                     .section()
                     .item("Show in the file manager", move |_, cx| cx.reveal_path(&p3))
             };
-            let menu = menu.item("Mention in the chat", on(Box::new(move |_, _, cx| cx.emit(Mention(p4.clone())))));
+            let menu = menu.item("Mention in the chat", loom_ui::menu::on(&this, move |_, _, cx| cx.emit(Mention(p4.clone()))));
             let menu = menu.section().item("Copy its path", move |_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(p6.clone())));
             let menu = match in_project {
                 Some(rel) => menu.item("Copy its path in the project", move |_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(rel.clone()))),
                 None => menu,
             };
             menu.section()
-                .item("Rename…", on(Box::new(move |f, w, cx| f.ask_name(Naming::Rename(p5.clone()), w, cx))))
+                .item("Rename…", loom_ui::menu::on(&this, move |f, w, cx| f.ask_name(Naming::Rename(p5.clone()), w, cx)))
                 .hint("F2")
-                .item("Move to the trash", on(Box::new(|f, w, cx| f.confirm_trash(w, cx))))
+                .item("Move to the trash", loom_ui::menu::on(&this, |f, w, cx| f.confirm_trash(w, cx)))
                 .hint("Delete")
                 .danger()
         });
@@ -611,7 +653,7 @@ impl Files {
                 // An answer for the agent shown before is dropped (Revert would act on the
                 // wrong one).
                 if f.agent == Some(agent) {
-                    f.changes = changes;
+                    f.changes = std::rc::Rc::new(changes);
                     cx.notify();
                 }
             })
@@ -1106,10 +1148,12 @@ impl Files {
         if git && self.project.is_none() {
             return empty("Open a project: what git sees changed shows here.", theme);
         }
-        let changes: Vec<Change> = if git { self.repo_changes.clone() } else { self.changes.clone() };
+        // Shared, not copied: a render runs up to 30 times a second while an agent works.
+        let changes = if git { self.repo_changes.clone() } else { self.changes.clone() };
         if git && changes.is_empty() {
             return empty("No changes: the project is as its last commit.", theme);
         }
+        let more = if git { self.repo_more } else { 0 };
         let (added, removed) = changes.iter().fold((0, 0), |(a, r), c| (a + c.added, r + c.removed));
         let this = cx.entity().downgrade();
         let files = match changes.len() {
@@ -1142,7 +1186,7 @@ impl Files {
             .overflow_y_scroll()
             .map(|d| if reading { d.max_h(px(200.)).flex_shrink_0() } else { d.flex_1().min_h_0() });
         let mut group: Option<&Option<PathBuf>> = None;
-        for c in &changes {
+        for c in changes.iter() {
             if grouped && group != Some(&c.repo) {
                 group = Some(&c.repo);
                 let name = c.repo.as_ref().and_then(|r| r.file_name()).map_or_else(|| "Not in a repository".to_owned(), |n| n.to_string_lossy().into_owned());
@@ -1192,6 +1236,9 @@ impl Files {
                     .when(!c.diff.is_empty(), |d| d.child(div().flex_shrink_0().font(fonts::font(fonts::MONO, FontWeight::NORMAL)).text_size(px(12.)).child(counts(c.added, c.removed, theme)))),
             );
         }
+        if more > 0 {
+            list = list.child(div().px(px(8.)).py(px(6.)).text_size(px(12.)).text_color(theme.quiet).child(format!("and {more} more not listed")));
+        }
         div()
             .flex_1()
             .min_h_0()
@@ -1207,7 +1254,7 @@ impl Files {
     fn diff_reader(&mut self, theme: &Theme, fg: [u8; 3], cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let path = self.diff_of.clone()?;
         let mine = self.changes.iter().any(|c| c.path == path);
-        let change = self.changes.iter().chain(&self.repo_changes).find(|c| c.path == path)?;
+        let change = self.changes.iter().chain(self.repo_changes.iter()).find(|c| c.path == path)?;
         let (name, diff) = (change.name.clone(), change.diff.clone());
         let revert = path.clone();
         let err = theme.err;
@@ -1277,7 +1324,7 @@ impl Files {
             Some(Err(why)) => div().px(px(12.)).py(px(8.)).text_size(px(13.)).text_color(theme.quiet).child(format!("No graph: {why}")).into_any_element(),
             Some(Ok((commits, remotes))) => {
                 let this = cx.entity().downgrade();
-                let open: std::rc::Rc<dyn Fn(String, &mut gpui::App)> = std::rc::Rc::new(move |hash, cx| {
+                let open: OpenCommit = std::rc::Rc::new(move |hash, cx| {
                     this.update(cx, |f, cx| f.show_commit(hash, cx)).ok();
                 });
                 graph_list(commits, remotes, theme, open).pt(px(4.)).map(|d| if reading { d.max_h(px(240.)).flex_shrink_0() } else { d.flex_1().min_h_0() }).into_any_element()
@@ -1367,7 +1414,7 @@ const LANE_COLOURS: [u32; 7] = [0x7aa3f7, 0x9ecf6b, 0xe0b069, 0xf7758f, 0xba99f7
 /// The commits as rows: each one's lanes drawn at its left (the lines crossing it, curving
 /// between lanes at their ends; its dot, hollow for a merge), then its hash, branches and
 /// tags, subject and age.
-fn graph_list(commits: &[loom_core::lanes::GraphCommit], remotes: &[String], theme: &Theme, open: std::rc::Rc<dyn Fn(String, &mut gpui::App)>) -> gpui::Stateful<gpui::Div> {
+fn graph_list(commits: &[loom_core::lanes::GraphCommit], remotes: &[String], theme: &Theme, open: OpenCommit) -> gpui::Stateful<gpui::Div> {
     const ROW: f32 = 24.0;
     let pairs: Vec<(&str, Vec<&str>)> = commits.iter().map(|c| (c.hash.as_str(), c.parents.iter().map(String::as_str).collect())).collect();
     let layout = std::rc::Rc::new(loom_core::lanes::layout(&pairs));
@@ -1473,6 +1520,16 @@ fn paint_lanes(window: &mut Window, bounds: gpui::Bounds<gpui::Pixels>, layout: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_repository_diff_cuts_into_its_files() {
+        let whole = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-x\n+y\ndiff --git a/d/b.md b/d/b.md\n--- a/d/b.md\n+++ b/d/b.md\n@@ -1 +1,2 @@\n a\n+b\n";
+        let parts = split_diff(whole, Path::new("/r"));
+        assert_eq!(parts.len(), 2);
+        assert!(parts[Path::new("/r/a.rs")].ends_with("+y\n"));
+        assert!(parts[Path::new("/r/d/b.md")].starts_with("diff --git a/d/b.md"));
+        assert!(split_diff("", Path::new("/r")).is_empty());
+    }
 
     #[test]
     fn a_new_file_is_all_added_and_named_in_its_repository() {

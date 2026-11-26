@@ -18,7 +18,6 @@ pub const FOLDER_PLUS: &str = "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 
 pub const CHEVRON_DOWN: &str = "M6 9l6 6 6-6";
 pub const CHEVRON_RIGHT: &str = "M9 6l6 6-6 6";
 pub const UP: &str = "M6 15l6-6 6 6";
-pub const DOWN: &str = "M6 9l6 6 6-6";
 pub const CUP: &str = "M5 8h11v6a5 5 0 0 1-5 5h-1a5 5 0 0 1-5-5zM16 10h1.5a2.5 2.5 0 0 1 0 5H16M8 3v2M12 3v2";
 
 /// `#rrggbb` of a colour (its alpha as the stroke's opacity).
@@ -28,13 +27,30 @@ fn hex(c: Hsla) -> (String, f32) {
     (format!("#{:02x}{:02x}{:02x}", b(rgb.r), b(rgb.g), b(rgb.b)), c.a)
 }
 
+/// The icons made: by strokes, colour and opacity (‰).
+type Made = std::collections::HashMap<(&'static str, String, u32), Arc<Image>>;
+
+thread_local! {
+    /// Each icon made once per colour (drawn every frame, made the first time).
+    static MADE: std::cell::RefCell<Made> = std::cell::RefCell::new(Made::new());
+}
+
 /// The icon of strokes `path` in `colour`, `size` pixels square.
-pub fn icon(path: &str, colour: Hsla, size: f32) -> Img {
+pub fn icon(path: &'static str, colour: Hsla, size: f32) -> Img {
     let (fill, alpha) = hex(colour);
-    let svg = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="48" height="48"><path d="{path}" fill="none" stroke="{fill}" stroke-opacity="{alpha}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>"#
-    );
-    img(Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes()))).size(px(size)).flex_shrink_0()
+    let key = (path, fill, (alpha * 1000.0) as u32);
+    let image = MADE.with_borrow_mut(|made| {
+        made.entry(key.clone())
+            .or_insert_with(|| {
+                let svg = format!(
+                    r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="48" height="48"><path d="{path}" fill="none" stroke="{}" stroke-opacity="{alpha}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+                    key.1
+                );
+                Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes()))
+            })
+            .clone()
+    });
+    img(image).size(px(size)).flex_shrink_0()
 }
 
 #[cfg(test)]

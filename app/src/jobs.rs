@@ -86,12 +86,12 @@ impl Tray {
         tray
     }
 
-    /// The tray shows `project`'s jobs from now on.
     /// The focus goes back to `handle` after a command box closes.
     pub fn return_focus_to(&mut self, handle: gpui::FocusHandle) {
         self.return_focus = Some(handle);
     }
 
+    /// The tray shows `project`'s jobs from now on.
     pub fn set_project(&mut self, project: Option<PathBuf>, name: String, cx: &mut Context<Self>) {
         if self.project != project {
             self.project = project;
@@ -234,8 +234,6 @@ impl Tray {
         cx.notify();
     }
 
-    /// What came for the peeked terminal, fed to it: a screen (it starts over), or the bytes it
-    /// lacks; bytes past where it is mean some were missed, and a fresh screen is asked for.
     /// A job chip's right-click menu, as the GTK tray's.
     fn job_menu(&mut self, job: Value, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let id = job["id"].as_str().unwrap_or_default().to_owned();
@@ -268,8 +266,12 @@ impl Tray {
                 .enabled(!running)
                 .danger()
         });
-        cx.subscribe_in(&menu, window, |t, _, _: &gpui::DismissEvent, _, cx| {
+        cx.subscribe_in(&menu, window, |t, _, _: &gpui::DismissEvent, window, cx| {
             t.menu = None;
+            // The keys go back where they were before the menu (the shell's, the chat's).
+            if let Some(handle) = &t.return_focus {
+                handle.focus(window, cx);
+            }
             cx.notify();
         })
         .detach();
@@ -277,6 +279,8 @@ impl Tray {
         cx.notify();
     }
 
+    /// What came for the peeked terminal, fed to it: a screen (it starts over), or the bytes it
+    /// lacks; bytes past where it is mean some were missed, and a fresh screen is asked for.
     fn draw_peek(&mut self) {
         let Some(peek) = self.peek.as_mut() else { return };
         let mut ops = Vec::new();

@@ -181,6 +181,8 @@ pub struct Chat {
     _pacer: Option<Task<()>>,
     /// Messages that came while the chat was shown (index, when): they fade in, once.
     fresh: Rc<RefCell<std::collections::HashMap<usize, std::time::Instant>>>,
+    /// The Copied label's timer (a newer copy replaces it, so it can't clear that one early).
+    _copied: Option<Task<()>>,
 }
 
 impl Chat {
@@ -380,7 +382,7 @@ impl Chat {
         // reply streams in, until the user scrolls up (and again once they scroll back down).
         let list = ListState::new(0, ListAlignment::Bottom, px(1000.));
         list.set_follow_mode(FollowMode::Tail);
-        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, scale: 1.0, sel: SharedSel::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, agent: None, forms: Rc::default(), diagrams: Rc::default(), plan: None, crew: None, usage: None, draft_seen: String::new(), inputs: None, agents: None, history_at: None, history_draft: String::new(), completion: None, completing: None, option_menu: None, images: Vec::new(), finding: None, found: Vec::new(), found_at: 0, found_query: String::new(), _follow: None, pace: None, _pacer: None, fresh: Rc::default() }
+        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, scale: 1.0, sel: SharedSel::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, agent: None, forms: Rc::default(), diagrams: Rc::default(), plan: None, crew: None, usage: None, draft_seen: String::new(), inputs: None, agents: None, history_at: None, history_draft: String::new(), completion: None, completing: None, option_menu: None, images: Vec::new(), finding: None, found: Vec::new(), found_at: 0, found_query: String::new(), _follow: None, pace: None, _pacer: None, fresh: Rc::default(), _copied: None }
     }
 
     /// Applies what loomd sent: compared from the first message it changed.
@@ -686,15 +688,14 @@ impl Chat {
     fn show_copied(&mut self, key: String, cx: &mut Context<Self>) {
         render::set_copied(Some(key.clone()));
         cx.notify();
-        cx.spawn(async move |this, cx| {
+        self._copied = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(1200)).await;
             this.update(cx, |_, cx| {
                 render::set_copied(None);
                 cx.notify();
             })
             .ok();
-        })
-        .detach();
+        }));
     }
 
     /// Message `n`'s right-click menu, as the GTK chat's: what is selected copied, the message
@@ -728,8 +729,9 @@ impl Chat {
                 })
                 .enabled(self.composer.is_some())
         });
-        cx.subscribe_in(&menu, window, |chat, _, _: &gpui::DismissEvent, _, cx| {
+        cx.subscribe_in(&menu, window, |chat, _, _: &gpui::DismissEvent, window, cx| {
             chat.option_menu = None;
+            chat.focus(window, cx);
             cx.notify();
         })
         .detach();

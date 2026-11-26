@@ -281,7 +281,7 @@ pub struct Agents {
     terminal_folder: Option<PathBuf>,
     /// Each project's icon file (None: its logo still looked for), and whether a look again
     /// is due; the sidebar's two sections folded.
-    project_icons: HashMap<PathBuf, Option<PathBuf>>,
+    project_icons: HashMap<(PathBuf, bool), Option<PathBuf>>,
     icons_asked: bool,
     running_folded: bool,
     projects_folded: bool,
@@ -1081,7 +1081,6 @@ impl Agents {
         self.show_overlay(dialog, window, cx);
     }
 
-    /// The focused project's folder (else the first project's).
     /// `menu` shown at `at` until it is dismissed (then the window has the keys again).
     fn open_menu(&mut self, menu: Entity<loom_ui::menu::Menu>, at: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         cx.subscribe_in(&menu, window, |a, _, _: &gpui::DismissEvent, window, cx| {
@@ -1149,12 +1148,6 @@ impl Agents {
     fn project_menu(&mut self, path: PathBuf, at: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(p) = self.projects().into_iter().find(|p| p.path == path) else { return };
         let this = cx.entity().downgrade();
-        let with = move |f: Box<dyn Fn(&mut Agents, &mut Window, &mut Context<Agents>)>| {
-            let this = this.clone();
-            move |window: &mut Window, cx: &mut App| {
-                this.update(cx, |a, cx| f(a, window, cx)).ok();
-            }
-        };
         let id = path.to_string_lossy().into_owned();
         let (board, term, open, copy, fold, remove) = (path.clone(), path.clone(), path.clone(), id.clone(), id.clone(), id.clone());
         let collapsed = p.collapsed;
@@ -1163,11 +1156,11 @@ impl Agents {
         let menu = cx.new(|cx| {
             loom_ui::menu::Menu::new(format!("{}'s menu", p.name), window, cx)
                 .item("New agent here", move |_, _| conn::command("loom window", "new_agent", json!({ "folder": new_here })))
-                .item("Board and conversations…", with(Box::new(move |a, w, cx| a.open_board(board.clone(), w, cx))))
+                .item("Board and conversations…", loom_ui::menu::on(&this, move |a, w, cx| a.open_board(board.clone(), w, cx)))
                 .section()
                 .item("Open in the file manager", move |_, cx| cx.open_with_system(&open))
                 .item("Copy its path", move |_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy.clone())))
-                .item("Scratch terminal here", with(Box::new(move |a, w, cx| a.show_terminal(term.clone(), w, cx))))
+                .item("Scratch terminal here", loom_ui::menu::on(&this, move |a, w, cx| a.show_terminal(term.clone(), w, cx)))
                 .section()
                 .item("Move up", move |_, _| conn::command("loom window", "move_project", json!({ "project": up, "by": -1 })))
                 .item("Move down", move |_, _| conn::command("loom window", "move_project", json!({ "project": down, "by": 1 })))
@@ -1215,6 +1208,7 @@ impl Agents {
         self.open_menu(menu, at, window, cx);
     }
 
+    /// The focused project's folder (else the first project's).
     fn project_folder(&self) -> Option<PathBuf> {
         self.focused.and_then(|id| self.agents().into_iter().find(|a| a.id == id)).map(|a| a.project).or_else(|| self.projects().first().map(|p| p.path.clone()))
     }
@@ -1475,7 +1469,7 @@ impl Agents {
 
     /// A section's heading (Running, Projects): its chevron, name and count, folding it; the
     /// Projects one also moves the focused agent's project up and down.
-    fn section_head(&self, id: &'static str, name: &str, count: usize, folded: bool, moves: Option<()>, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn section_head(&self, id: &'static str, name: &str, count: usize, folded: bool, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let quiet = theme.quiet;
         div()
             .flex()
@@ -1507,30 +1501,6 @@ impl Agents {
                     .child(div().text_color(theme.fg.opacity(0.75)).child(format!("{name} ·")))
                     .child(div().font_weight(FontWeight::MEDIUM).child(count.to_string())),
             )
-            .child(div().flex_1())
-            .when(moves.is_some(), |d| {
-                let button = |id: &'static str, label: &'static str, path: &'static str, by: i64| {
-                    loom_ui::focus::ring(div(), theme)
-                        .id(id)
-                        .role(Role::Button)
-                        .aria_label(label)
-                        .tab_index(0)
-                        .p(px(2.))
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .hover(|d| d.bg(theme.fg.opacity(0.05)))
-                        .tooltip(loom_ui::tooltip::text(label))
-                        .on_click(cx.listener(move |a, _, _, _| a.move_project(by)))
-                        .child(crate::icons::icon(path, quiet, 14.))
-                };
-                d.child(button("project-up", "Move the focused agent's project up", crate::icons::UP, -1)).child(button("project-down", "Move it down", crate::icons::DOWN, 1))
-            })
-    }
-
-    /// The focused agent's project moved `by` places in the sidebar.
-    fn move_project(&mut self, by: i64) {
-        let Some(project) = self.focused().and_then(|id| self.agents().into_iter().find(|a| a.id == id)).map(|a| a.project) else { return };
-        conn::command("loom window", "move_project", json!({ "project": project.to_string_lossy(), "by": by }));
     }
 
     /// A project's icon (its file, or its first letter on a tile while it is looked for), with
@@ -1832,7 +1802,7 @@ impl Render for Agents {
         let paths: Vec<PathBuf> = all_projects.iter().map(|p| p.path.clone()).collect();
         let mut icons = HashMap::new();
         for p in &paths {
-            let icon = self.project_icons.entry(p.clone()).or_insert_with(|| loom_core::project_icon::ready(p, &paths, dark)).clone();
+            let icon = self.project_icons.entry((p.clone(), dark)).or_insert_with(|| loom_core::project_icon::ready(p, &paths, dark)).clone();
             if icon.is_none() && !self.icons_asked {
                 // Its logo is still looked for: asked again in a moment.
                 self.icons_asked = true;
@@ -1856,7 +1826,7 @@ impl Render for Agents {
         // Running: what works or waits, numbered for Alt+1…9.
         let running: Vec<&SideAgent> = self.running.iter().filter_map(|id| agents.iter().find(|a| a.id == *id)).collect();
         // Running is always there (what works or waits); a quiet line when nothing does.
-        list = list.child(self.section_head("running", "Running", running.len(), self.running_folded, None, &theme, cx));
+        list = list.child(self.section_head("running", "Running", running.len(), self.running_folded, &theme, cx));
         if !self.running_folded && running.is_empty() {
             list = list.child(div().px(px(24.)).pb(px(6.)).text_size(px(13.)).text_color(theme.quiet).child("Nothing running"));
         }
@@ -1866,7 +1836,7 @@ impl Render for Agents {
                 list = list.child(self.running_row(a, (i < 9).then_some(i + 1), focused == Some(a.id), icon, &theme, cx));
             }
         }
-        list = list.child(self.section_head("projects", "Projects", all_projects.len(), self.projects_folded, None, &theme, cx));
+        list = list.child(self.section_head("projects", "Projects", all_projects.len(), self.projects_folded, &theme, cx));
         if !self.projects_folded {
             if all_projects.is_empty() && synced {
                 list = list.child(div().px(px(24.)).py(px(8.)).text_color(theme.quiet).child("No projects yet: Ctrl+Shift+N opens a folder"));
