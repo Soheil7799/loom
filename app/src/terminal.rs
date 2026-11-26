@@ -8,9 +8,8 @@
 //!
 //! A wide character (CJK, emoji) keeps its two cells: libghostty puts a spacer cell after it,
 //! drawn as a space, and the glyph spills over it.
-//!
-//! shortcut: the selection is in the view's cells, so output that scrolls the screen leaves
-//! it over other text; move to libghostty's selection API when that bites.
+//! The selection's ends are libghostty's tracked cells: they stay on their text as output
+//! scrolls it, and copying (libghostty's formatter) joins wrapped lines back.
 
 use std::io::{Read, Write};
 use std::path::Path;
@@ -57,6 +56,8 @@ struct Screen {
     cells: ghostty_vt::render::CellIterator,
     keys: ghostty_vt::key::Encoder,
     mouse: ghostty_vt::mouse::Encoder,
+    /// The selection's ends, where the drag began and where it is.
+    selection: Option<(ghostty_vt::screen::TrackedGridRef, ghostty_vt::screen::TrackedGridRef)>,
 }
 
 /// A colour of libghostty's as GPUI's.
@@ -74,6 +75,7 @@ impl Screen {
             cells: ghostty_vt::render::CellIterator::new().map_err(e)?,
             keys: ghostty_vt::key::Encoder::new().map_err(e)?,
             mouse: ghostty_vt::mouse::Encoder::new().map_err(e)?,
+            selection: None,
         })
     }
 
@@ -101,6 +103,44 @@ impl Screen {
 
     fn scroll(&mut self, lines: isize) {
         self.vt.scroll_viewport(ghostty_vt::terminal::ScrollViewport::Delta(lines));
+    }
+
+    /// A selection begun at cell `at` (column, row of the view).
+    fn select_from(&mut self, at: (u16, u16)) {
+        let point = || ghostty_vt::terminal::Point::Viewport(ghostty_vt::terminal::PointCoordinate { x: at.0, y: u32::from(at.1) });
+        self.selection = self.vt.track_grid_ref(point()).ok().zip(self.vt.track_grid_ref(point()).ok());
+    }
+
+    /// The selection's moving end taken to cell `at`.
+    fn select_to(&mut self, at: (u16, u16)) {
+        if let Some((_, end)) = &mut self.selection {
+            let _ = end.set(&mut self.vt, ghostty_vt::terminal::Point::Viewport(ghostty_vt::terminal::PointCoordinate { x: at.0, y: u32::from(at.1) }));
+        }
+    }
+
+    /// Both ends of the selection (column, row of the whole screen, scrollback included).
+    fn selection_ends(&self) -> Option<((u16, u32), (u16, u32))> {
+        let (a, b) = self.selection.as_ref()?;
+        let at = |t: &ghostty_vt::screen::TrackedGridRef| t.point(ghostty_vt::terminal::PointSpace::Screen).ok().flatten().map(|p| (p.x, p.y));
+        Some((at(a)?, at(b)?))
+    }
+
+    /// The selected columns of each row in view: (row, first column, last column).
+    fn selected_spans(&self) -> Vec<(u16, u16, u16)> {
+        let Some(ends) = self.selection_ends() else { return Vec::new() };
+        let origin = ghostty_vt::terminal::Point::Viewport(ghostty_vt::terminal::PointCoordinate { x: 0, y: 0 });
+        let Some(top) = self.vt.grid_ref(origin).ok().and_then(|g| self.vt.point_from_grid_ref(&g, ghostty_vt::terminal::PointSpace::Screen).ok().flatten()) else { return Vec::new() };
+        let (cols, rows) = self.size();
+        spans(ends, cols, top.y, rows)
+    }
+
+    /// The selected text, wrapped lines joined and line ends trimmed (None: nothing selected).
+    fn selected_text(&self) -> Option<String> {
+        let (a, b) = self.selection.as_ref()?;
+        let sel = ghostty_vt::selection::Selection::new(a.snapshot(&self.vt).ok()??, b.snapshot(&self.vt).ok()??, false);
+        let sel = sel.to_ordered(&self.vt, ghostty_vt::selection::Order::Forward).ok()?;
+        let bytes = self.vt.format_selection_alloc(ghostty_vt::selection::FormatOptions::new().with_selection(&sel).with_unwrap(true).with_trim(true)).ok()??;
+        Some(String::from_utf8_lossy(&bytes).into_owned())
     }
 
     /// Whether the program running asks for mouse events.
@@ -260,8 +300,6 @@ pub struct Terminal {
     /// A cell's size as last measured, and where the grid's first cell was drawn.
     cell: (Pixels, Pixels),
     origin: Point<Pixels>,
-    /// The cells selected by dragging: where the drag began and where it is (column, row).
-    selection: Option<((u16, u16), (u16, u16))>,
     _read: Task<()>,
 }
 
@@ -355,7 +393,6 @@ impl Terminal {
             exited: false,
             cell: (px(FONT_SIZE * 0.6), px(FONT_SIZE * 1.35)),
             origin: Point::default(),
-            selection: None,
             _read: read,
         }
     }
@@ -373,7 +410,7 @@ impl Terminal {
 
     fn write(&mut self, bytes: Vec<u8>) {
         let _ = self.to_shell.send(bytes);
-        self.selection = None;
+        self.screen.selection = None;
         // Typing brings the view back to the prompt.
         self.screen.vt.scroll_viewport(ghostty_vt::terminal::ScrollViewport::Bottom);
     }
@@ -406,9 +443,12 @@ impl Terminal {
 
     /// Ctrl+Shift+C: the selected cells copied, or the whole screen when none are.
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        let (rows, _, _) = self.screen.snapshot(gpui::white());
-        let rows: Vec<Vec<char>> = rows.iter().map(|r| r.iter().flat_map(|run| run.text.chars()).collect()).collect();
-        cx.write_to_clipboard(ClipboardItem::new_string(selected_text(&rows, self.selection)));
+        let text = self.screen.selected_text().unwrap_or_else(|| {
+            let (rows, _, _) = self.screen.snapshot(gpui::white());
+            let rows: Vec<String> = rows.iter().map(|r| r.iter().map(|run| run.text.as_str()).collect::<String>().trim_end().to_owned()).collect();
+            rows.join("\n").trim_end().to_owned()
+        });
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
     }
 
     /// The cell under a point of the window (clamped to the grid).
@@ -436,7 +476,7 @@ impl Terminal {
         if !bytes.is_empty() {
             let _ = self.to_shell.send(bytes);
         }
-        self.selection = None;
+        self.screen.selection = None;
         true
     }
 
@@ -465,7 +505,6 @@ impl Terminal {
             return;
         }
         self.screen.scroll(-lines);
-        self.selection = None;
         cx.notify();
     }
 }
@@ -490,7 +529,7 @@ impl Render for Terminal {
                 }
                 if e.button == gpui::MouseButton::Left {
                     let at = t.cell_at(e.position);
-                    t.selection = Some((at, at));
+                    t.screen.select_from(at);
                     cx.notify();
                 }
             }))
@@ -498,10 +537,9 @@ impl Render for Terminal {
                 if t.to_program(ghostty_vt::mouse::Action::Motion, e.pressed_button, e.position, &e.modifiers, e.pressed_button.is_some()) {
                     return;
                 }
-                if e.pressed_button == Some(gpui::MouseButton::Left)
-                    && let Some((from, _)) = t.selection
-                {
-                    t.selection = Some((from, t.cell_at(e.position)));
+                if e.pressed_button == Some(gpui::MouseButton::Left) && t.screen.selection.is_some() {
+                    let at = t.cell_at(e.position);
+                    t.screen.select_to(at);
                     cx.notify();
                 }
             }))
@@ -510,8 +548,8 @@ impl Render for Terminal {
                     return;
                 }
                 // A click without a drag selects nothing.
-                if e.button == gpui::MouseButton::Left && t.selection.is_some_and(|(a, b)| a == b) {
-                    t.selection = None;
+                if e.button == gpui::MouseButton::Left && t.screen.selection_ends().is_some_and(|(a, b)| a == b) {
+                    t.screen.selection = None;
                     cx.notify();
                 }
             }))
@@ -534,26 +572,15 @@ struct Painted {
     selected: Vec<Bounds<Pixels>>,
 }
 
-/// A selection's ends in reading order: first cell, last cell (column, row).
-fn ordered(((ac, ar), (bc, br)): ((u16, u16), (u16, u16))) -> ((u16, u16), (u16, u16)) {
-    if (ar, ac) <= (br, bc) { ((ac, ar), (bc, br)) } else { ((bc, br), (ac, ar)) }
-}
-
-/// The selected columns of each row, in reading order: (row, first column, last column).
-fn spans(selection: ((u16, u16), (u16, u16)), cols: u16) -> Vec<(u16, u16, u16)> {
-    let ((c0, r0), (c1, r1)) = ordered(selection);
-    (r0..=r1).map(|r| (r, if r == r0 { c0 } else { 0 }, if r == r1 { c1 } else { cols.saturating_sub(1) })).collect()
-}
-
-/// The text of the selected cells (rows of cells; each row's end trimmed), or of all of them.
-fn selected_text(rows: &[Vec<char>], selection: Option<((u16, u16), (u16, u16))>) -> String {
-    let cols = rows.iter().map(Vec::len).max().unwrap_or(0) as u16;
-    let spans = selection.map_or_else(|| (0..rows.len() as u16).map(|r| (r, 0, cols.saturating_sub(1))).collect(), |s| spans(s, cols));
-    let lines: Vec<String> = spans
-        .iter()
-        .map(|&(r, c0, c1)| rows.get(usize::from(r)).map_or_else(String::new, |row| row.iter().skip(usize::from(c0)).take(usize::from(c1 - c0) + 1).collect::<String>().trim_end().to_owned()))
-        .collect();
-    lines.join("\n").trim_end().to_owned()
+/// A selection's selected columns in the rows in view: its ends (column, screen row) in
+/// either order, the view's width, its first screen row and its height; (view row, first
+/// column, last column) for each selected row that shows.
+fn spans(ends: ((u16, u32), (u16, u32)), cols: u16, top: u32, rows: u16) -> Vec<(u16, u16, u16)> {
+    let ((c0, r0), (c1, r1)) = if (ends.0.1, ends.0.0) <= (ends.1.1, ends.1.0) { ends } else { (ends.1, ends.0) };
+    let last = top + u32::from(rows) - 1;
+    (r0.max(top)..=r1.min(last))
+        .map(|r| ((r - top) as u16, if r == r0 { c0 } else { 0 }, if r == r1 { c1 } else { cols.saturating_sub(1) }))
+        .collect()
 }
 
 impl Element for Grid {
@@ -589,11 +616,9 @@ impl Element for Grid {
             t.fit(cols, rows, (cell_w, cell_h));
             t.origin = bounds.origin;
             let (lines, cursor, _) = t.screen.snapshot(theme.fg);
-            (lines, cursor, t.selection)
+            (lines, cursor, t.screen.selected_spans())
         });
-        let selected = selection
-            .map(|s| spans(s, cols).into_iter().map(|(r, c0, c1)| Bounds::new(point(bounds.origin.x + cell_w * f32::from(c0), bounds.origin.y + cell_h * f32::from(r)), size(cell_w * f32::from(c1 - c0 + 1), cell_h))).collect())
-            .unwrap_or_default();
+        let selected = selection.into_iter().map(|(r, c0, c1)| Bounds::new(point(bounds.origin.x + cell_w * f32::from(c0), bounds.origin.y + cell_h * f32::from(r)), size(cell_w * f32::from(c1 - c0 + 1), cell_h))).collect();
         let mut shaped = Vec::new();
         let mut backgrounds = Vec::new();
         for (y, runs) in lines.iter().enumerate() {
@@ -656,16 +681,27 @@ impl Element for Grid {
 mod tests {
     use super::*;
 
-    fn rows(lines: &[&str]) -> Vec<Vec<char>> {
-        lines.iter().map(|l| l.chars().collect()).collect()
+    #[test]
+    fn spans_read_in_order_and_clip_to_the_view() {
+        // Either drag direction, one view of 10 rows from screen row 0.
+        assert_eq!(spans(((6, 0), (5, 1)), 80, 0, 10), vec![(0, 6, 79), (1, 0, 5)]);
+        assert_eq!(spans(((5, 1), (6, 0)), 80, 0, 10), vec![(0, 6, 79), (1, 0, 5)]);
+        // Begun above the view (scrolled off): its rows in view only, from column 0.
+        assert_eq!(spans(((3, 2), (4, 6)), 80, 5, 10), vec![(0, 0, 79), (1, 0, 4)]);
+        // All of it scrolled off.
+        assert!(spans(((0, 0), (4, 1)), 80, 5, 10).is_empty());
     }
 
     #[test]
-    fn selection_reads_in_order_either_way() {
-        let r = rows(&["hello world  ", "second line  ", "third        "]);
-        assert_eq!(selected_text(&r, Some(((6, 0), (5, 1)))), "world\nsecond");
-        assert_eq!(selected_text(&r, Some(((5, 1), (6, 0)))), "world\nsecond");
-        assert_eq!(selected_text(&r, Some(((0, 2), (2, 2)))), "thi");
-        assert_eq!(selected_text(&r, None), "hello world\nsecond line\nthird");
+    fn selection_follows_its_text_and_copies_it() {
+        let mut screen = Screen::new(20, 3).unwrap();
+        screen.feed(b"hello world\r\n");
+        screen.select_from((0, 0));
+        screen.select_to((4, 0));
+        assert_eq!(screen.selected_text().as_deref(), Some("hello"));
+        // Three more lines push "hello" off the top: the selection goes with it.
+        screen.feed(b"a\r\nb\r\nc\r\n");
+        assert_eq!(screen.selected_text().as_deref(), Some("hello"));
+        assert!(screen.selected_spans().is_empty());
     }
 }
