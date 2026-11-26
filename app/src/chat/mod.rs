@@ -97,6 +97,11 @@ pub struct OpenSubagent(pub u32, pub String, pub String);
 
 impl gpui::EventEmitter<OpenSubagent> for Chat {}
 
+/// Every change asked for in one view (the list above the composer's Review all).
+pub struct OpenReview;
+
+impl gpui::EventEmitter<OpenReview> for Chat {}
+
 /// A changed file's diff asked for (from the list above the composer): its path.
 pub struct OpenChange(pub String);
 
@@ -913,7 +918,15 @@ impl Chat {
                         .text_color(theme.quiet)
                         .child(format!("Changed · {files}"))
                         .child(div().text_color(theme.ok).child(format!("+{added}")))
-                        .child(div().text_color(theme.err).child(format!("−{removed}"))),
+                        .child(div().text_color(theme.err).child(format!("−{removed}")))
+                        .child(div().flex_1())
+                        .child({
+                            let this = this.clone();
+                            loom_ui::button::small("review-all", "Review all", theme, move |_, cx| {
+                                this.update(cx, |_, cx| cx.emit(OpenReview)).ok();
+                            })
+                            .text_size(px(11.))
+                        }),
                 )
                 .children(self.edited.iter().take(SHOWN).enumerate().map(|(i, (full, repo, a, r))| {
                     let (this, open) = (this.clone(), full.clone());

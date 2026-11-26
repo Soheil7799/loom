@@ -15,6 +15,7 @@ mod jobs;
 mod notes;
 mod overview;
 mod picker;
+mod review;
 mod scribe;
 mod settings;
 
@@ -96,6 +97,7 @@ fn main() {
         notes::bind_keys(cx);
         editor::bind_keys(cx);
         files::bind_keys(cx);
+        review::bind_keys(cx);
         cx.bind_keys([KeyBinding::new("ctrl-q", Quit, None)]);
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.on_window_closed(|cx, _| {

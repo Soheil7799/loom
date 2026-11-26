@@ -68,6 +68,7 @@ actions!(
         SendToBackground,
         ClearConversation,
         ExportConversation,
+        ReviewChanges,
         OpenFile,
         OpenElsewhere
     ]
@@ -195,6 +196,7 @@ const PALETTE: &[(&str, Make)] = &[
     ("Open the file shown in another editor (Ctrl+Shift+O)", || Box::new(OpenElsewhere)),
     ("Clear: a fresh conversation here (/clear)", || Box::new(ClearConversation)),
     ("Export the conversation as markdown…", || Box::new(ExportConversation)),
+    ("Review every change the agent made", || Box::new(ReviewChanges)),
     ("Zoom: hide the side panels, and back (Ctrl+B z)", || Box::new(Zoom)),
     ("Sidebar, hidden or shown (Ctrl+B b)", || Box::new(ToggleSidebar)),
     ("What the agent runs now goes on in the background (Ctrl+B d)", || Box::new(SendToBackground)),
@@ -819,6 +821,8 @@ impl Agents {
             return chat.clone();
         }
         let chat = cx.new(|cx| Chat::follow(agent, window, cx));
+        // Review all, above the composer: every change in one view.
+        cx.subscribe_in(&chat, window, |a, _, _: &crate::chat::OpenReview, window, cx| a.open_review(window, cx)).detach();
         // A changed file picked above the composer: its diff in the files panel.
         cx.subscribe(&chat, |a, _, crate::chat::OpenChange(path): &crate::chat::OpenChange, cx| {
             let path = path.clone();
@@ -984,6 +988,22 @@ impl Agents {
             }
         })
         .detach();
+    }
+
+    /// Every change the focused agent made, in one view in place of the chat.
+    fn open_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(agent) = self.focused else {
+            return self.show_toast("Open an agent first: its changes are reviewed".into(), cx);
+        };
+        let page = cx.new(|cx| crate::review::ReviewPage::new(agent, window, cx));
+        cx.subscribe_in(&page, window, |a, _, _: &crate::review::Close, window, cx| {
+            a.page = None;
+            a.close_overlay(window, cx);
+        })
+        .detach();
+        self.page = Some(page.into());
+        self.notes_shown = false;
+        cx.notify();
     }
 
     /// `path` opened to edit, in place of the chat (Close, or picking an agent, leaves it).
@@ -1437,6 +1457,7 @@ impl Render for Agents {
             }))
             .on_action(cx.listener(|a, _: &OpenFile, w, cx| a.open_file_dialog(w, cx)))
             .on_action(cx.listener(|a, _: &ExportConversation, w, cx| a.export_conversation(w, cx)))
+            .on_action(cx.listener(|a, _: &ReviewChanges, w, cx| a.open_review(w, cx)))
             .on_action(cx.listener(|a, _: &OpenElsewhere, _, cx| match a.files.read(cx).shown_path() {
                 Some(path) => conn::command("loom window", "edit_file", json!({ "path": path })),
                 None => a.show_toast("Open a file first (Ctrl+O, Ctrl+P or the files panel)".into(), cx),
