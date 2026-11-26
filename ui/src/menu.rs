@@ -158,13 +158,14 @@ impl Render for Menu {
             .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)))
             .flex()
             .flex_col()
-            .min_w(px(180.))
+            .min_w(px(220.))
             .p(px(4.))
-            .rounded(px(10.))
+            .rounded(px(8.))
             .border_1()
-            .border_color(theme.line)
+            // A pane-coloured menu over the pane-coloured island: the edge and shadow lift it.
+            .border_color(theme.fg.opacity(0.12))
             .bg(theme.pane)
-            .shadow_md()
+            .shadow_lg()
             .children(self.items.iter().enumerate().map(|(i, item)| {
                 let row = div()
                     .id(i)
@@ -177,21 +178,21 @@ impl Render for Menu {
                     .items_center()
                     .gap(px(16.))
                     .px(px(12.))
-                    .py(px(6.))
-                    .rounded(px(6.))
+                    .py(px(8.))
+                    .rounded(px(4.))
                     .when(item.danger, |d| d.text_color(theme.err))
                     .child(div().flex_1().child(item.label.clone()))
                     .children(item.hint.clone().map(|k| div().text_size(px(12.)).text_color(theme.quiet).child(k)));
                 let row = if item.enabled {
                     row.cursor_pointer()
-                        .when(i == self.selected, |d| d.bg(theme.bubble))
-                        .hover(|d| d.bg(theme.bubble))
+                        .when(i == self.selected, |d| d.bg(theme.accent.opacity(0.14)))
+                        .hover(|d| d.bg(theme.accent.opacity(0.14)))
                         .on_click(cx.listener(move |m, _, window, cx| m.run(i, window, cx)))
                 } else {
                     row.aria_description("not available now").opacity(0.45)
                 };
                 div()
-                    .when(item.after_line, |d| d.mt(px(4.)).pt(px(4.)).border_t_1().border_color(theme.line))
+                    .when(item.after_line, |d| d.child(div().mx(px(8.)).my(px(4.)).h(px(1.)).bg(theme.fg.opacity(0.1))))
                     .child(row)
             }))
     }
