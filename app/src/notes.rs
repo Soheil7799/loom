@@ -61,6 +61,9 @@ impl Notes {
                     for f in [&n.chats, &n.vault].into_iter().flatten().chain(n.folders.values()) {
                         f.update();
                     }
+                    // A folder gone from the list (deleted, or its parent closed) is followed no more.
+                    let listed: Vec<String> = n.vault_rows().iter().filter_map(|(_, e)| e["path"].as_str().map(str::to_owned)).collect();
+                    n.folders.retain(|path, _| listed.contains(path));
                     cx.notify();
                 });
                 if alive.is_err() {
