@@ -1057,7 +1057,8 @@ impl Chat {
             .gap(px(6.))
             .px(px(8.))
             .pb(px(8.))
-            .children(mode.map(|mode| {
+            // The controls wrap in a narrow composer (the files panel open); Send keeps its place.
+            .child(div().flex_1().min_w_0().flex().flex_wrap().items_center().gap(px(6.)).children(mode.map(|mode| {
                 let this = this.clone();
                 let mut letters = mode.chars();
                 let shown = letters.next().map(|c| c.to_uppercase().chain(letters).collect::<String>()).unwrap_or_default();
@@ -1077,8 +1078,7 @@ impl Chat {
                     let option = option.clone();
                     this.update(cx, |c, cx| c.open_option_menu(option, at, window, cx)).ok();
                 })
-            }))
-            .child(div().flex_1())
+            })))
             .child(
                 loom_ui::focus::ring(div(), theme)
                     .id("send")
@@ -1086,6 +1086,7 @@ impl Chat {
                     .aria_label(if busy { "Stop the turn (Esc)" } else { "Send (Enter)" })
                     .tab_index(0)
                     .size(px(32.))
+                    .flex_shrink_0()
                     .flex()
                     .items_center()
                     .justify_center()
