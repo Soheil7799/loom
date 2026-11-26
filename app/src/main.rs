@@ -48,7 +48,7 @@ fn main() {
         eprintln!("loom: handed over to the window already running");
         return;
     }
-    gpui_platform::application().run(move |cx: &mut App| {
+    gpui_platform::application().with_assets(icons::Assets).run(move |cx: &mut App| {
         // Less motion when the desktop asks for it (GNOME's enable-animations): loom's small motions stop.
         loom_ui::motion::follow_desktop(cx);
         // The core's futures and timers run on this thread, in GPUI's loop.

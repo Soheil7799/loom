@@ -2012,7 +2012,7 @@ impl Render for Agents {
             .gap(px(2.))
             .pb(px(4.))
             .child(nav_row("overview-button", "Overview", "every agent at a glance", crate::icons::GRID, false, Box::new(|| Box::new(ShowOverview))))
-            .child(nav_row("notes-button", "Notes", "Ctrl+Shift+M", crate::icons::BOOK, notes_shown, Box::new(|| Box::new(ToggleNotes))));
+            .child(nav_row("notes-button", "Notes", "Ctrl+Shift+M", crate::icons::NOTES, notes_shown, Box::new(|| Box::new(ToggleNotes))));
         // Away mode on: said at the top of the sidebar, a click ends it.
         let away_until = self.settings()["away_until"].as_u64().unwrap_or(0);
         let away_banner = (away_until > Self::now()).then(|| {
