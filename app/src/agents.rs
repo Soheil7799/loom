@@ -881,14 +881,6 @@ impl Agents {
         cx.subscribe_in(&chat, window, |a, _, crate::chat::Rewind(agent, entry): &crate::chat::Rewind, window, cx| a.ask_rewind(*agent, entry.clone(), window, cx)).detach();
         // Review all, above the composer: every change in one view.
         cx.subscribe_in(&chat, window, |a, _, _: &crate::chat::OpenReview, window, cx| a.open_review(window, cx)).detach();
-        // A changed file picked above the composer: its diff in the files panel.
-        cx.subscribe(&chat, |a, _, crate::chat::OpenChange(path): &crate::chat::OpenChange, cx| {
-            let path = path.clone();
-            a.files.update(cx, |f, cx| f.show_change(path, cx));
-            a.files_open = true;
-            cx.notify();
-        })
-        .detach();
         // A file a call worked on: shown in the files panel.
         cx.subscribe(&chat, |a, _, crate::chat::OpenFile(path): &crate::chat::OpenFile, cx| {
             let fg = Theme::of(cx).fg.to_rgb();
@@ -1677,7 +1669,21 @@ impl Agents {
             .flex_col()
             .gap(px(4.))
             .child(head)
-            .when(!collapsed, |d| d.children(mine.iter().map(|a| self.row(a, many, focused == Some(a.id), theme, cx))))
+            // Its sessions, set in under the project with a quiet guide: they belong to it.
+            .when(!collapsed && !mine.is_empty(), |d| {
+                d.child(
+                    div()
+                        .ml(px(19.))
+                        .pl(px(9.))
+                        .mb(px(4.))
+                        .border_l_2()
+                        .border_color(theme.fg.opacity(0.1))
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .children(mine.iter().map(|a| self.row(a, many, focused == Some(a.id), theme, cx))),
+                )
+            })
     }
 
     fn row(&self, a: &SideAgent, show_used: bool, focused: bool, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1911,8 +1917,39 @@ impl Render for Agents {
                     .child(gpui::img(wordmark(dark)).h(px(30.)).w(px(92.)).object_fit(gpui::ObjectFit::Contain))
                     .child(div().text_size(px(12.)).text_color(theme.quiet).child("by shirvani.dev")),
             )
-            .child(div().flex_1())
-            .child(icon_button("overview-button", "The overview of every agent", crate::icons::GRID, Box::new(|| Box::new(ShowOverview))));
+            .child(div().flex_1());
+        // Above the agents: the places that aren't one agent (the overview, the Notes).
+        let notes_shown = self.notes_shown;
+        let nav_row = |id: &'static str, label: &'static str, keys: &'static str, path: &'static str, on: bool, action: Box<dyn Fn() -> Box<dyn gpui::Action>>| {
+            div()
+                .id(id)
+                .role(Role::Button)
+                .aria_label(format!("{label}: {keys}"))
+                .aria_selected(on)
+                .tab_index(0)
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .mx(px(8.))
+                .px(px(10.))
+                .py(px(6.))
+                .rounded(px(8.))
+                .cursor_pointer()
+                .when(on, |d| d.bg(theme.accent.opacity(0.14)))
+                .when(!on, |d| d.hover(|d| d.bg(theme.fg.opacity(0.06))))
+                .focus_visible(|d| d.bg(theme.fg.opacity(0.06)))
+                .tooltip(loom_ui::tooltip::text(keys))
+                .on_click(move |_, window, cx| window.dispatch_action(action(), cx))
+                .child(crate::icons::icon(path, if on { theme.accent } else { theme.fg.opacity(0.8) }, 16.))
+                .child(div().flex_1().text_color(if on { theme.fg } else { theme.fg.opacity(0.85) }).child(label))
+        };
+        let nav = div()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .pb(px(4.))
+            .child(nav_row("overview-button", "Overview", "every agent at a glance", crate::icons::GRID, false, Box::new(|| Box::new(ShowOverview))))
+            .child(nav_row("notes-button", "Notes", "Ctrl+Shift+M", crate::icons::BOOK, notes_shown, Box::new(|| Box::new(ToggleNotes))));
         // Away mode on: said at the top of the sidebar, a click ends it.
         let away_until = self.settings()["away_until"].as_u64().unwrap_or(0);
         let away_banner = (away_until > Self::now()).then(|| {
@@ -2057,6 +2094,7 @@ impl Render for Agents {
                     .flex_col()
                     .bg(theme.sidebar)
                     .child(brand)
+                    .child(nav)
                     .child(
                         div()
                             .id("sidebar")
