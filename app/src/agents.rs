@@ -64,7 +64,8 @@ actions!(
         TextSmaller,
         TextReset,
         ChooseAway,
-        FindByMeaning
+        FindByMeaning,
+        SendToBackground
     ]
 );
 
@@ -144,6 +145,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-b k", PreviousAgent, Some("Agents")),
         KeyBinding::new("ctrl-b c", NewAgent, Some("Agents")),
         KeyBinding::new("ctrl-b x", CloseAgent, Some("Agents")),
+        KeyBinding::new("ctrl-b d", SendToBackground, Some("Agents")),
         KeyBinding::new("ctrl-=", TextBigger, Some("Agents")),
         KeyBinding::new("ctrl-+", TextBigger, Some("Agents")),
         KeyBinding::new("ctrl--", TextSmaller, Some("Agents")),
@@ -171,6 +173,7 @@ const PALETTE: &[(&str, Make)] = &[
     ("Files panel (Ctrl+E)", || Box::new(ToggleFiles)),
     ("Zoom: hide the side panels, and back (Ctrl+B z)", || Box::new(Zoom)),
     ("Sidebar, hidden or shown (Ctrl+B b)", || Box::new(ToggleSidebar)),
+    ("What the agent runs now goes on in the background (Ctrl+B d)", || Box::new(SendToBackground)),
     ("Bigger text (Ctrl+=)", || Box::new(TextBigger)),
     ("Smaller text (Ctrl+-)", || Box::new(TextSmaller)),
     ("Text at its normal size (Ctrl+0)", || Box::new(TextReset)),
@@ -1319,6 +1322,11 @@ impl Render for Agents {
             .on_action(cx.listener(|_, _: &TextReset, _, _| zoom_text(0.0, 1.0)))
             .on_action(cx.listener(|a, _: &ChooseAway, w, cx| a.choose_away(w, cx)))
             .on_action(cx.listener(|a, _: &FindByMeaning, w, cx| a.find_by_meaning(w, cx)))
+            .on_action(cx.listener(|a, _: &SendToBackground, _, _| {
+                if let Some(agent) = a.focused() {
+                    conn::command("loom window", "background", json!({ "agent": agent.to_string() }));
+                }
+            }))
             .on_action(cx.listener(|a, _: &OpenSettings, w, cx| {
                 let settings = cx.new(|cx| crate::settings::Settings::new(w, cx));
                 a.show_overlay(settings, w, cx);

@@ -109,7 +109,7 @@ test app id, `test` a unit or end-to-end test.
 | X | Close the agent | done | 18 | control (`key`) |
 | Z | Zoom | done | 18 | control (`key`) |
 | B | Sidebar | done | 18 | control (`key`) |
-| D | Send what runs to the background | todo | 18 | control (`key`) |
+| D | Send what runs to the background | done | 18 | control (`key`) |
 | F | Files | todo | 18 | control (`key`) |
 | T | Scratch terminal | todo | 18 | control (`key`) |
 | R | Run a command | todo | 18 | control (`key`) |
