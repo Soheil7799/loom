@@ -23,6 +23,7 @@ use crate::chat::Chat;
 use crate::picker::{Picked, Picker};
 use crate::files::Files;
 use crate::jobs::{self, Tray};
+use crate::overview::{Open, Overview};
 
 actions!(
     agents,
@@ -51,7 +52,8 @@ actions!(
         OpenFolder,
         OpenSettings,
         Inbox,
-        Palette
+        Palette,
+        ShowOverview
     ]
 );
 
@@ -95,6 +97,7 @@ const PALETTE: &[(&str, Make)] = &[
     ("Open a project folder (Ctrl+Shift+N)", || Box::new(OpenFolder)),
     ("Go to an agent (Ctrl+K)", || Box::new(GoToAgent)),
     ("Questions from every agent (Ctrl+I)", || Box::new(Inbox)),
+    ("The overview of every agent", || Box::new(ShowOverview)),
     ("Next agent (Ctrl+Tab)", || Box::new(NextAgent)),
     ("Previous agent (Ctrl+Shift+Tab)", || Box::new(PreviousAgent)),
     ("Reopen the last closed agent (Ctrl+Shift+T)", || Box::new(ReopenClosed)),
@@ -141,8 +144,9 @@ pub struct Agents {
     edited: usize,
     /// The asks already handled.
     asks_done: std::collections::HashSet<String>,
-    /// A project's page (its board, its past conversations), shown in place of the chat.
-    page: Option<Entity<Board>>,
+    /// A page shown in place of the chat: a project's (its board, its past conversations), or
+    /// the overview.
+    page: Option<gpui::AnyView>,
     /// What floats over the window: the cheatsheet, a picker, the about dialog.
     overlay: Option<gpui::AnyView>,
     /// A notice at the bottom (a refusal from loomd).
@@ -449,7 +453,15 @@ impl Agents {
             a.run_then_focus("resume", json!({ "session": session, "folder": folder, "title": title }), window, cx);
         })
         .detach();
-        self.page = Some(board);
+        self.page = Some(board.into());
+        cx.notify();
+    }
+
+    /// The overview of every agent, in place of the chat.
+    pub fn open_overview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let overview = cx.new(Overview::new);
+        cx.subscribe_in(&overview, window, |a, _, Open(id), window, cx| a.focus(*id, window, cx)).detach();
+        self.page = Some(overview.into());
         cx.notify();
     }
 
@@ -643,7 +655,23 @@ impl Render for Agents {
         let heading = |id: SharedString, text: String| {
             div().id(id).role(Role::Heading).px(px(10.)).pt(px(12.)).pb(px(4.)).text_size(px(12.)).text_color(theme.quiet).child(text)
         };
-        let mut list = div().id("agents").role(Role::List).aria_label("Agents").flex().flex_col().gap(px(2.));
+        let mut list = div().id("agents").role(Role::List).aria_label("Agents").flex().flex_col().gap(px(2.)).child(
+            div()
+                .id("overview-button")
+                .role(Role::Button)
+                .aria_label("The overview of every agent")
+                .tab_index(0)
+                .px(px(10.))
+                .py(px(4.))
+                .rounded(px(6.))
+                .text_size(px(12.))
+                .text_color(theme.quiet)
+                .cursor_pointer()
+                .hover(|d| d.bg(theme.pane).text_color(theme.fg))
+                .focus_visible(|d| d.bg(theme.pane))
+                .on_click(cx.listener(|a, _, window, cx| a.open_overview(window, cx)))
+                .child("Overview"),
+        );
         if agents.is_empty() {
             let note = if synced { "No agents yet" } else { "Connecting to loomd…" };
             list = list.child(div().p(px(12.)).text_color(theme.quiet).child(note));
@@ -726,6 +754,7 @@ impl Render for Agents {
             .on_action(cx.listener(|a, _: &NewAgent, w, cx| a.new_agent(w, cx)))
             .on_action(cx.listener(|a, _: &Inbox, w, cx| a.inbox(w, cx)))
             .on_action(cx.listener(|a, _: &Palette, w, cx| a.palette(w, cx)))
+            .on_action(cx.listener(|a, _: &ShowOverview, w, cx| a.open_overview(w, cx)))
             .on_action(cx.listener(|a, _: &OpenSettings, w, cx| {
                 let settings = cx.new(|cx| crate::settings::Settings::new(w, cx));
                 a.show_overlay(settings, w, cx);

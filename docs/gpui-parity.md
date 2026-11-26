@@ -151,7 +151,7 @@ All land in ticket 22 unless noted; checked by hand, and by `control` for what a
 | A client of loomd; starts it when needed; reconnects | todo | 07 | test |
 | Agents with a status (working, needs you, done, idle); suspended agents wake on open | wip (dots live; waking on open is loomd's) | 17 | by hand |
 | Sidebar of projects with a Running list; drag to reorder; the cup keeps one awake | wip (Running list, projects fold, ☕ shown, keyboard reorder; drag and the cup's menu: 18) | 17 | control (`key:`), by hand |
-| Overview of every agent, with scheduled prompts | todo | 18 | control (`overview`) |
+| Overview of every agent, with scheduled prompts | wip (cards sorted by what needs you, questions answerable on them; schedules not yet) | 18 | control (`overview`) |
 | Chat: markdown, code blocks, tables, Persian and right-to-left | done | 11 | control (`fixture:` with the bench's Persian chat), by hand |
 | Streaming replies | done | 12 | control (`fakestream`): p50 16.67 ms, 0.48 % over 25 ms on the full fixture; a real turn |
 | Tool cards and subagents | wip (tool rows, groups, detail, diffs done; subagents and crew: later in 13's follow-ups) | 13 | control (`fixture:` with tool items, `key:`) |

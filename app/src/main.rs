@@ -9,6 +9,7 @@ mod files;
 mod gallery;
 mod instance;
 mod jobs;
+mod overview;
 mod picker;
 mod settings;
 
