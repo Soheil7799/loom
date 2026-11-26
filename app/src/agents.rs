@@ -1672,7 +1672,7 @@ impl Agents {
             .mt(px(8.))
             .p(px(4.))
             .rounded(px(10.))
-            .bg(gpui::black().opacity(0.16))
+            .bg(gpui::black().opacity(0.3))
             .flex()
             .flex_col()
             .gap(px(4.))
@@ -1940,7 +1940,7 @@ impl Render for Agents {
                 .bg(theme.wait.opacity(0.18))
                 .text_size(px(12.))
                 .cursor_pointer()
-                .focus_visible(|d| d.border_1().border_color(theme.fg))
+                .focus_visible(|d| d.border_1().border_color(theme.accent.opacity(0.7)))
                 .on_click(|_, _, _| conn::command("loom window", "set_settings", json!({ "changes": { "away_until": 0 } })))
                 .child(format!("Away until {}: agents decide · End", loom_core::settings::clock(away_until)))
         });

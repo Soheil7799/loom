@@ -304,7 +304,7 @@ impl Render for Overview {
                                     .border_color(theme.line)
                                     .text_size(px(12.))
                                     .cursor_pointer()
-                                    .focus_visible(|d| d.border_color(theme.fg))
+                                    .focus_visible(|d| d.border_color(theme.accent.opacity(0.7)))
                                     .on_click(move |_, _, _| conn::command("loom window", "answer", json!({ "agent": id.to_string(), "entry": entry, "option": option })))
                                     .child(name)
                             })))

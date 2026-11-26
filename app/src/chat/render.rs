@@ -680,7 +680,7 @@ fn card_button(id: SharedString, label: String, selected: bool, act: &Do, what: 
         .text_color(if selected { accent(1.0) } else { fg(1.0) })
         .cursor_pointer()
         .hover(|s| s.bg(fg(0.06)))
-        .focus_visible(|s| s.border_color(fg(1.0)))
+        .focus_visible(|s| s.border_color(theme().accent.opacity(0.7)))
         .on_click(move |_, window, cx| on_click(what(), window, cx))
         .child(label)
         .into_any_element()

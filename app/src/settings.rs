@@ -237,7 +237,7 @@ fn choice_row(name: &'static str, label: &'static str, choices: Vec<(String, Str
                 .border_color(if chosen { theme.accent } else { theme.line })
                 .text_color(if chosen { theme.accent } else { theme.fg })
                 .cursor_pointer()
-                .focus_visible(|d| d.border_color(theme.fg))
+                .focus_visible(|d| d.border_color(theme.accent.opacity(0.7)))
                 .on_click(move |_, _, _| Settings::set(name, json!(click)))
                 .child(text)
         })))

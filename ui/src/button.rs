@@ -64,7 +64,7 @@ impl RenderOnce for Button {
             .text_color(fg)
             .cursor_pointer()
             .hover(move |s| s.bg(hover))
-            .focus_visible(move |s| s.border_color(theme.fg))
+            .focus_visible(move |s| s.border_color(theme.accent.opacity(0.7)))
             .child(self.label)
     }
 }
@@ -91,6 +91,6 @@ pub fn small(id: impl Into<ElementId>, label: impl Into<SharedString>, theme: &T
         .border_color(theme.line)
         .cursor_pointer()
         .hover(|d| d.bg(theme.pane))
-        .focus_visible(|d| d.border_color(theme.fg))
+        .focus_visible(|d| d.border_color(theme.accent.opacity(0.7)))
         .child(label)
 }
