@@ -2,6 +2,7 @@
 //! out), selection across messages, copy in reading order, and the composer below. A streaming
 //! reply re-cuts only its own rows; the list follows the end while it is scrolled there.
 
+pub mod find;
 pub mod model;
 pub mod render;
 pub mod rows;
@@ -28,7 +29,14 @@ use render::{CHAT_PADDING, COLUMN_MAX, FONT_PX, LINE_HEIGHT, MESSAGE_GAP, Segs};
 use rows::RowIndex;
 use select::{Pos, Selection, SharedSel};
 
-actions!(chat, [CopySelection, Allow, Deny, SendForm, Stop, SendNow, NextMode, TakeSuggestion, Older, Newer]);
+actions!(
+    chat,
+    [
+        CopySelection, Allow, Deny, SendForm, Stop, SendNow, NextMode, TakeSuggestion, Older, Newer, Top, End, PageUp,
+        PageDown, PreviousMine, NextMine, NextAttention, PreviousAttention, BackToInput, Find, FindNext, FindPrevious,
+        CloseFind
+    ]
+);
 
 /// Picks option n (from 1) of the waiting question.
 #[derive(Clone, Debug, PartialEq, gpui::Action, serde::Deserialize, schemars::JsonSchema)]
@@ -54,6 +62,20 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("tab", TakeSuggestion, Some("Chat")),
         KeyBinding::new("up", Older, Some("Chat")),
         KeyBinding::new("down", Newer, Some("Chat")),
+        KeyBinding::new("ctrl-home", Top, Some("Chat")),
+        KeyBinding::new("ctrl-end", End, Some("Chat")),
+        KeyBinding::new("pageup", PageUp, Some("Chat")),
+        KeyBinding::new("pagedown", PageDown, Some("Chat")),
+        KeyBinding::new("ctrl-up", PreviousMine, Some("Chat")),
+        KeyBinding::new("ctrl-down", NextMine, Some("Chat")),
+        KeyBinding::new("f8", NextAttention, Some("Chat")),
+        KeyBinding::new("shift-f8", PreviousAttention, Some("Chat")),
+        KeyBinding::new("ctrl-l", BackToInput, Some("Chat")),
+        KeyBinding::new("ctrl-f", Find, Some("Chat")),
+        // At the find box itself, ahead of the text input's own Enter (send) and Shift+Enter.
+        KeyBinding::new("enter", FindNext, Some("Find > TextInput")),
+        KeyBinding::new("shift-enter", FindPrevious, Some("Find > TextInput")),
+        KeyBinding::new("escape", CloseFind, Some("Find")),
     ]);
     const DIGITS: [&str; 9] = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
     const ALT_DIGITS: [&str; 9] = ["alt-1", "alt-2", "alt-3", "alt-4", "alt-5", "alt-6", "alt-7", "alt-8", "alt-9"];
@@ -92,6 +114,10 @@ pub struct Chat {
     /// one's mode, whether a turn is under way).
     inputs: Option<Feed>,
     agents: Option<Feed>,
+    /// Ctrl+F: the find box, the matches, and which one is shown.
+    finding: Option<Entity<TextInput>>,
+    found: Vec<select::Selection>,
+    found_at: usize,
     /// ↑/↓ through the messages sent: which one is shown, and what was typed before.
     history_at: Option<usize>,
     history_draft: String,
@@ -175,7 +201,7 @@ impl Chat {
         // reply streams in, until the user scrolls up (and again once they scroll back down).
         let list = ListState::new(0, ListAlignment::Bottom, px(1000.));
         list.set_follow_mode(FollowMode::Tail);
-        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, sel: SharedSel::default(), fixed: Vec::new(), composer: None, agent: None, forms: Rc::default(), plan: None, inputs: None, agents: None, history_at: None, history_draft: String::new(), _follow: None }
+        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, sel: SharedSel::default(), fixed: Vec::new(), composer: None, agent: None, forms: Rc::default(), plan: None, inputs: None, agents: None, history_at: None, history_draft: String::new(), finding: None, found: Vec::new(), found_at: 0, _follow: None }
     }
 
     /// Applies what loomd sent: compared from the first message it changed.
@@ -551,6 +577,99 @@ impl Chat {
         )
     }
 
+    /// The first list row of message `msg`, brought into view.
+    fn reveal(&self, msg: usize) {
+        if let Some(&row) = self.index.borrow().first.get(msg) {
+            self.list.scroll_to_reveal_item(row);
+        }
+    }
+
+    /// The message at the top of the view.
+    fn message_in_view(&self) -> usize {
+        let row = self.list.logical_scroll_top().item_ix;
+        let index = self.index.borrow();
+        index.rows.get(row.min(index.len().saturating_sub(1))).map_or(0, |(msg, _)| *msg)
+    }
+
+    /// The nearest message before (`down` false) or after the one in view that `wanted` picks.
+    fn jump(&mut self, down: bool, wanted: impl Fn(&Message) -> bool, cx: &mut Context<Self>) {
+        let here = self.message_in_view();
+        let messages = self.messages.borrow();
+        let found = if down {
+            messages.iter().enumerate().skip(here + 1).find(|(_, m)| wanted(m)).map(|(i, _)| i)
+        } else {
+            messages.iter().enumerate().take(here).rev().find(|(_, m)| wanted(m)).map(|(i, _)| i)
+        };
+        drop(messages);
+        if let Some(msg) = found {
+            self.reveal(msg);
+            cx.notify();
+        }
+    }
+
+    /// A page up or down: most of a screen.
+    fn page(&mut self, down: bool, cx: &mut Context<Self>) {
+        let step = self.list.viewport_bounds().size.height * 0.85;
+        // From a bottom-aligned list's "at the end" anchor, scroll_by doesn't move: go by the
+        // scrollbar's offset instead.
+        let above = -self.list.scroll_px_offset_for_scrollbar().y;
+        let to = if down { above + step } else { (above - step).max(px(0.)) };
+        self.list.set_offset_from_scrollbar(point(px(0.), -to));
+        cx.notify();
+    }
+
+    /// Ctrl+F: the find box (focused), or the next match when it is open.
+    fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = match &self.finding {
+            Some(input) => input.clone(),
+            None => {
+                let input = cx.new(|cx| TextInput::new("Find in the conversation", "Find… (Enter: next, Shift+Enter: previous, Esc: close)", cx));
+                cx.observe(&input, |chat, input, cx| {
+                    let query = input.read(cx).content.to_string();
+                    let messages = chat.messages.borrow().clone();
+                    chat.found = find::matches(messages.len(), |m| render::segment_texts(&messages[m]), &query);
+                    // The match nearest the end, where the conversation is read from.
+                    chat.found_at = chat.found.len().saturating_sub(1);
+                    chat.show_found(cx);
+                })
+                .detach();
+                self.finding = Some(input.clone());
+                input
+            }
+        };
+        let focus = input.read(cx).focus_handle.clone();
+        focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn find_step(&mut self, by: isize, cx: &mut Context<Self>) {
+        if self.found.is_empty() {
+            return;
+        }
+        self.found_at = (self.found_at as isize + by).rem_euclid(self.found.len() as isize) as usize;
+        self.show_found(cx);
+    }
+
+    /// The current match selected (Ctrl+C copies it) and brought into view.
+    fn show_found(&mut self, cx: &mut Context<Self>) {
+        let found = self.found.get(self.found_at).copied();
+        self.sel.borrow_mut().selection = found;
+        if let Some(found) = found {
+            self.reveal(found.anchor.msg);
+        }
+        cx.notify();
+    }
+
+    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finding = None;
+        self.found.clear();
+        if let Some(composer) = &self.composer {
+            let focus = composer.read(cx).focus_handle.clone();
+            focus.focus(window, cx);
+        }
+        cx.notify();
+    }
+
     /// The plan card above the composer, while the plan has steps left.
     fn plan_card(&self, theme: &Theme) -> Option<impl IntoElement + use<>> {
         let plan = self.plan.as_ref()?;
@@ -779,6 +898,30 @@ impl Render for Chat {
             .on_action(cx.listener(Self::send_now))
             .on_action(cx.listener(Self::next_mode))
             .on_action(cx.listener(Self::take_suggestion))
+            .on_action(cx.listener(|c, _: &Top, _, cx| {
+                c.list.scroll_to(gpui::ListOffset { item_ix: 0, offset_in_item: px(0.) });
+                cx.notify();
+            }))
+            .on_action(cx.listener(|c, _: &End, _, cx| {
+                c.list.scroll_to_end();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|c, _: &PageUp, _, cx| c.page(false, cx)))
+            .on_action(cx.listener(|c, _: &PageDown, _, cx| c.page(true, cx)))
+            .on_action(cx.listener(|c, _: &PreviousMine, _, cx| c.jump(false, |m| m.role == model::Role::User, cx)))
+            .on_action(cx.listener(|c, _: &NextMine, _, cx| c.jump(true, |m| m.role == model::Role::User, cx)))
+            .on_action(cx.listener(|c, _: &NextAttention, _, cx| c.jump(true, needs_attention, cx)))
+            .on_action(cx.listener(|c, _: &PreviousAttention, _, cx| c.jump(false, needs_attention, cx)))
+            .on_action(cx.listener(|c, _: &BackToInput, window, cx| {
+                if let Some(composer) = &c.composer {
+                    let focus = composer.read(cx).focus_handle.clone();
+                    focus.focus(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|c, _: &Find, window, cx| c.open_find(window, cx)))
+            .on_action(cx.listener(|c, _: &FindNext, _, cx| c.find_step(1, cx)))
+            .on_action(cx.listener(|c, _: &FindPrevious, _, cx| c.find_step(-1, cx)))
+            .on_action(cx.listener(|c, _: &CloseFind, window, cx| c.close_find(window, cx)))
             .on_action(cx.listener(|c, _: &Older, _, cx| c.recall(true, cx)))
             .on_action(cx.listener(|c, _: &Newer, _, cx| c.recall(false, cx)))
             .size_full()
@@ -789,6 +932,20 @@ impl Render for Chat {
             .text_size(px(FONT_PX))
             .line_height(relative(LINE_HEIGHT))
             .text_color(theme.fg)
+            .children(self.finding.clone().map(|input| {
+                let count = if self.found.is_empty() { "No matches".to_owned() } else { format!("{} of {}", self.found_at + 1, self.found.len()) };
+                div()
+                    .key_context("Find")
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(CHAT_PADDING[1]))
+                    .py(px(6.))
+                    .border_b_1()
+                    .border_color(theme.line)
+                    .child(div().flex_1().child(input))
+                    .child(div().id("find-count").role(A11yRole::Status).aria_label(count.clone()).text_size(px(12.)).text_color(theme.quiet).child(count))
+            }))
             .child(rows)
             .children(self.plan_card(&theme))
             .children(self.input_bar(&theme, cx))
@@ -810,4 +967,9 @@ impl Render for Chat {
                 .size_0(),
             )
     }
+}
+
+/// What F8 stops at: a question, or a tool call that failed.
+fn needs_attention(m: &Message) -> bool {
+    m.question.is_some() || m.tools.iter().any(|t| matches!(t.status.as_str(), "failed" | "cancelled"))
 }

@@ -45,11 +45,11 @@ test app id, `test` a unit or end-to-end test.
 | Shift+Enter | New line | done | 12 | unit tests (text input) |
 | ↑ / ↓ | Earlier messages you sent | done | 16 | control (`key:`) |
 | Esc | Stop the turn (or a ! command) | done | 16 | control (`key:`), a real turn |
-| Ctrl+F | Find in the conversation | todo | 15 | control (`key`) |
-| Page Up / Page Down | Scroll the conversation | todo | 15 | control (`key`) |
-| Ctrl+↑ / Ctrl+↓ | Your previous / next message | todo | 15 | control (`key`) |
-| F8 / Shift+F8 | The next / previous question or failure | todo | 15 | control (`key`) |
-| Ctrl+Home / Ctrl+End | Top / latest | todo | 15 | control (`key`) |
+| Ctrl+F | Find in the conversation | done | 15 | control (`key:`, `type:`) |
+| Page Up / Page Down | Scroll the conversation | done | 15 | code; not seen scrolling yet |
+| Ctrl+↑ / Ctrl+↓ | Your previous / next message | done | 15 | code; not seen scrolling yet |
+| F8 / Shift+F8 | The next / previous question or failure | done | 15 | code; not seen scrolling yet |
+| Ctrl+Home / Ctrl+End | Top / latest | done | 15 | code; not seen scrolling yet |
 | Ctrl+V | Paste an image | todo | 16 | control (`key`) |
 | /clear | A fresh conversation here | todo | 16 | control (`key`) |
 | Shift+Tab | Next permission mode | done | 16 | control (`key:`), loomd's mode read back |
@@ -57,7 +57,7 @@ test app id, `test` a unit or end-to-end test.
 | / | Claude Code's commands | todo | 16 | control (`key`) |
 | ! | Run a command; its output goes to Claude when it ends | done | 16 | loomd runs it (core); the window sends the text |
 | Ctrl+C | Copy the text selected in the chat | done | 11 | control (`select:`), unit tests |
-| Ctrl+L | Back to the input | todo | 16 | control (`key`) |
+| Ctrl+L | Back to the input | done | 15 | code |
 
 ### Questions and permissions
 
