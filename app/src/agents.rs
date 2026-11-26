@@ -1647,7 +1647,7 @@ impl Agents {
                 a.project_menu(menu_path.clone(), e.position, window, cx);
             }))
             .child(Self::project_icon(&p.name, icon, 24., None, theme))
-            .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(p.name.clone()))
+            .child(div().flex_1().min_w_0().truncate().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(p.name.clone()))
             .child(div().text_size(px(12.)).text_color(theme.quiet).child(if collapsed { format!("{} hidden", mine.len()) } else { mine.len().to_string() }))
             .child(
                 loom_ui::focus::ring(div(), theme)
@@ -1684,24 +1684,19 @@ impl Agents {
         div()
             .mx(px(8.))
             // Flat: the project's name over its sessions, set in; no card around them.
-            .mt(px(10.))
+            .mt(px(16.))
             .px(px(4.))
             .flex()
             .flex_col()
-            .gap(px(4.))
+            .gap(px(2.))
             .child(head)
-            // Its sessions, set in under the project with a quiet guide: they belong to it.
+            // Its sessions hang from the project's icon: their marks under it, their titles under its name.
             .when(!collapsed && !mine.is_empty(), |d| {
                 d.child(
                     div()
-                        .ml(px(19.))
-                        .pl(px(9.))
-                        .mb(px(4.))
-                        .border_l_2()
-                        .border_color(theme.fg.opacity(0.1))
                         .flex()
                         .flex_col()
-                        .gap(px(4.))
+                        .gap(px(2.))
                         .children(mine.iter().map(|a| self.row(a, many, focused == Some(a.id), theme, cx))),
                 )
             })
@@ -1731,9 +1726,10 @@ impl Agents {
             .flex()
             .items_center()
             .relative()
-            .gap(px(10.))
-            .px(px(10.))
-            .py(px(6.))
+            .gap(px(15.))
+            .pl(px(16.))
+            .pr(px(8.))
+            .py(px(5.))
             .rounded(px(6.))
             // Flat until it matters: a waiting or failed agent, the focused one, the pointer.
             .map(|row| match (a.status, focused) {
@@ -1747,7 +1743,7 @@ impl Agents {
             .when(!focused, |row| row.hover(|s| s.bg(theme.fg.opacity(0.05))).active(|s| s.bg(theme.fg.opacity(0.1))))
             // The focused row's bar on its left edge, coming in as the focus moves to it.
             .when(focused, |row| {
-                row.child(loom_ui::motion::enter(div().absolute().left(px(-2.)).top(px(8.)).bottom(px(8.)).w(px(3.)).rounded_full().bg(theme.accent), ("focus-bar", id as usize), 160, 4.))
+                row.child(loom_ui::motion::enter(div().absolute().left(px(2.)).top(px(8.)).bottom(px(8.)).w(px(3.)).rounded_full().bg(theme.accent), ("focus-bar", id as usize), 160, 4.))
             })
             .cursor_pointer()
             .on_click(cx.listener(move |agents, _, window, cx| agents.focus(id, window, cx)))
@@ -1859,9 +1855,10 @@ impl Render for Agents {
         }
         // Running: what works or waits, numbered for Alt+1…9.
         let running: Vec<&SideAgent> = self.running.iter().filter_map(|id| agents.iter().find(|a| a.id == *id)).collect();
-        // Running shows only when something runs: the projects come up when nothing does.
-        if !running.is_empty() {
-            list = list.child(self.section_head("running", "Running", running.len(), self.running_folded, None, &theme, cx));
+        // Running is always there (what works or waits); a quiet line when nothing does.
+        list = list.child(self.section_head("running", "Running", running.len(), self.running_folded, None, &theme, cx));
+        if !self.running_folded && running.is_empty() {
+            list = list.child(div().px(px(24.)).pb(px(6.)).text_size(px(13.)).text_color(theme.quiet).child("Nothing running"));
         }
         if !self.running_folded {
             for (i, a) in running.iter().enumerate() {
@@ -2162,11 +2159,13 @@ impl Render for Agents {
                     .flex_col()
                     .pt(px(8.))
                     .pr(px(8.))
-                    .child(
+                    // The chat's island and the files panel's side by side, ending on one line
+                    // above the tray (which runs under both).
+                    .child(div().flex_1().min_h_0().flex().child(
                         div()
                             .relative()
                             .flex_1()
-                            .min_h_0()
+                            .min_w_0()
                             .child(
                                 div()
                                     .size_full()
@@ -2222,10 +2221,9 @@ impl Render for Agents {
                                     -8.,
                                 )
                             })),
-                    )
+                    ).when(files_shown, |d| d.child(self.files.clone())))
                     .child(self.dock(cx)),
             )
-            .when(files_shown, |d| d.child(self.files.clone()))
             .children(self.overlay.clone().map(|view| {
                 loom_ui::motion::fade_in(div().id("overlay").absolute().inset_0().flex().justify_center().pt(px(80.)).bg(gpui::hsla(0., 0., 0., 0.3)).occlude().child(view), "overlay-in", 150)
             }))

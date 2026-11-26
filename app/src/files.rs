@@ -1341,9 +1341,7 @@ impl Render for Files {
             .w(px(468.))
             .h_full()
             .flex_shrink_0()
-            .pt(px(8.))
-            .pr(px(8.))
-            .pb(px(8.))
+            .pl(px(8.))
             // An island as the chat's: raised on the window's colour, no edge line.
             .child(
                 div()
