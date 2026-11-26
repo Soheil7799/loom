@@ -175,6 +175,26 @@ fn new_file_diff(text: &str) -> String {
     diff
 }
 
+// The panel, for the test hook's `fakechanges` (debug builds only).
+#[cfg(debug_assertions)]
+thread_local! {
+    static PANEL: std::cell::RefCell<Option<gpui::WeakEntity<Files>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The panel lists `files` (as loomd's `changes` gives them) as the agent's changes (debug:
+/// the test hook's way to show changes no agent made).
+#[cfg(debug_assertions)]
+pub fn fake_changes(files: Vec<Value>, cx: &mut App) {
+    if let Some(panel) = PANEL.with(|p| p.borrow().clone()) {
+        panel
+            .update(cx, |f, cx| {
+                f.changes = changes_of(&files, f.project.as_deref());
+                cx.notify();
+            })
+            .ok();
+    }
+}
+
 pub struct Files {
     agent: Option<u32>,
     /// The project's folder, its tree's root.
@@ -218,6 +238,8 @@ pub struct Files {
 
 impl Files {
     pub fn new(cx: &mut Context<Self>) -> Files {
+        #[cfg(debug_assertions)]
+        PANEL.with(|p| *p.borrow_mut() = Some(cx.weak_entity()));
         let tab_focus = [cx.focus_handle(), cx.focus_handle(), cx.focus_handle()];
         Files { menu: None, tree_focus: cx.focus_handle(), tree_sel: None, status: std::collections::HashMap::new(), naming: None, agent: None, project: None, open: std::collections::HashMap::new(), tab: Tab::Files, tab_focus, focus: cx.focus_handle(), graph: None, diff_hunks: None, commit: None, changes: Vec::new(), diff_of: None, shown: None, scroll: UniformListScrollHandle::new(), go_to: None, reading: None, confirming: None }
     }
