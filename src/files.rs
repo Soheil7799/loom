@@ -2,6 +2,7 @@
 //! document it wrote) or the whole project as a tree, and an editor to open them in without
 //! leaving the app.
 
+use loom_core::lanes::{GRAPH_PAGE, GraphCommit, read_graph};
 use loom_core::files::{copy_all, free_name, ignored_in, ref_badges, to_trash};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -2597,37 +2598,9 @@ fn tree_factory() -> gtk::SignalListItemFactory {
     factory
 }
 
-/// The lanes of `git log --graph` in colour: each column its own, commits as dots.
-/// A commit of the graph, as git log gives it.
-#[derive(Clone)]
-struct GraphCommit {
-    hash: String,
-    refs: String,
-    subject: String,
-    author: String,
-    age: String,
-    parents: Vec<String>,
-}
-
-/// Commits read at a time.
-const GRAPH_PAGE: usize = 400;
 /// A lane's width, in pixels.
 const LANE: f64 = 12.0;
 const LANE_COLOURS: &[(f64, f64, f64)] = &[(0.48, 0.64, 0.97), (0.62, 0.81, 0.42), (0.88, 0.69, 0.41), (0.97, 0.46, 0.56), (0.73, 0.60, 0.97), (0.49, 0.81, 1.0), (1.0, 0.62, 0.39)];
-
-/// Every branch's commits, newest first, each after its children (the lanes need it), from `skip` on.
-fn read_graph(repo: &Path, skip: usize) -> Result<Vec<GraphCommit>, String> {
-    let (n, skip) = (GRAPH_PAGE.to_string(), format!("--skip={skip}"));
-    let log = loom_core::files::git(repo, &["-c", "core.quotePath=false", "log", "--all", "--date-order", "-n", &n, &skip, "--format=%h%x1f%D%x1f%s%x1f%an%x1f%ar%x1f%p"])?;
-    Ok(log
-        .lines()
-        .filter_map(|l| {
-            let f: Vec<&str> = l.split('\x1f').collect();
-            let [hash, refs, subject, author, age, parents] = f[..] else { return None };
-            Some(GraphCommit { hash: hash.into(), refs: refs.into(), subject: subject.into(), author: author.into(), age: age.into(), parents: parents.split_whitespace().map(str::to_owned).collect() })
-        })
-        .collect())
-}
 
 /// `commits` as rows of `list`: the lanes drawn at the left of each (the lines crossing it,
 /// its commit's dot: hollow for a merge), then its hash, branches and tags, subject and age;

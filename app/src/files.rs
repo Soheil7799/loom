@@ -50,6 +50,10 @@ pub struct Files {
     /// The folders of the tree opened, and their entries as loomd listed them (name, path, dir).
     open: std::collections::HashMap<PathBuf, Vec<(String, PathBuf, bool)>>,
     tree_open: bool,
+    /// The project's commit graph, opened by its heading: every branch's commits as git read
+    /// them (with the remotes, for the badges), or why it couldn't.
+    graph: Option<Result<(Vec<loom_core::lanes::GraphCommit>, Vec<String>), String>>,
+    graph_open: bool,
     /// The agent's changed files (`changes`), as loomd last answered.
     changes: Vec<Value>,
     /// The changed file whose diff is open.
@@ -64,7 +68,7 @@ pub struct Files {
 
 impl Files {
     pub fn new() -> Files {
-        Files { agent: None, project: None, open: std::collections::HashMap::new(), tree_open: true, changes: Vec::new(), diff_of: None, shown: None, scroll: UniformListScrollHandle::new(), go_to: None, confirming: None }
+        Files { agent: None, project: None, open: std::collections::HashMap::new(), tree_open: true, graph: None, graph_open: false, changes: Vec::new(), diff_of: None, shown: None, scroll: UniformListScrollHandle::new(), go_to: None, confirming: None }
     }
 
     /// The panel follows `agent` from now on (its changes asked for again).
@@ -203,6 +207,27 @@ impl Files {
         .detach();
     }
 
+    /// The graph opened (read again, off the window's thread) or closed.
+    fn toggle_graph(&mut self, cx: &mut Context<Self>) {
+        self.graph_open = !self.graph_open;
+        cx.notify();
+        let Some(repo) = self.project.clone().filter(|_| self.graph_open) else { return };
+        let read = cx.background_executor().spawn(async move {
+            let commits = loom_core::lanes::read_graph(&repo, 0)?;
+            let remotes = loom_core::files::git(&repo, &["remote"]).unwrap_or_default().lines().map(str::to_owned).collect();
+            Ok((commits, remotes))
+        });
+        cx.spawn(async move |this, cx| {
+            let read = read.await;
+            this.update(cx, |f, cx| {
+                f.graph = Some(read);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Shows `path` (as `show`) at `line` (from 1).
     pub fn show_at(&mut self, path: &Path, line: usize, fg: [u8; 3], cx: &mut Context<Self>) {
         self.show(path, fg, cx);
@@ -334,6 +359,32 @@ impl Render for Files {
                 })));
             }
         }
+        if self.project.is_some() {
+            panel = panel.child(
+                div()
+                    .id("graph-heading")
+                    .role(Role::Button)
+                    .aria_label("Commit graph")
+                    .aria_expanded(self.graph_open)
+                    .tab_index(0)
+                    .px(px(10.))
+                    .pt(px(8.))
+                    .text_size(px(12.))
+                    .text_color(theme.quiet)
+                    .cursor_pointer()
+                    .hover(|d| d.text_color(theme.fg))
+                    .focus_visible(|d| d.text_color(theme.fg))
+                    .on_click(cx.listener(|f, _, _, cx| f.toggle_graph(cx)))
+                    .child(format!("{} Graph", if self.graph_open { "▾" } else { "▸" })),
+            );
+            if self.graph_open {
+                panel = panel.child(match &self.graph {
+                    None => div().px(px(10.)).text_size(px(12.)).text_color(theme.quiet).child("Reading…").into_any_element(),
+                    Some(Err(why)) => div().px(px(10.)).text_size(px(12.)).text_color(theme.quiet).child(format!("No graph: {why}")).into_any_element(),
+                    Some(Ok((commits, remotes))) => graph_list(commits, remotes, &theme).into_any_element(),
+                });
+            }
+        }
         let diff_of = self.diff_of.clone();
         panel = panel.child(
             div().id("changes").role(Role::List).aria_label("Changed files").flex().flex_col().max_h(px(220.)).overflow_y_scroll().children(self.changes.iter().map(|file| {
@@ -450,5 +501,109 @@ impl Render for Files {
                 );
         }
         panel.children(self.confirming.clone())
+    }
+}
+
+/// A lane's width, and its colours (as the GTK window's graph).
+const LANE: f32 = 12.0;
+const LANE_COLOURS: [u32; 7] = [0x7aa3f7, 0x9ecf6b, 0xe0b069, 0xf7758f, 0xba99f7, 0x7dcfff, 0xff9e64];
+
+/// The commits as rows: each one's lanes drawn at its left (the lines crossing it, curving
+/// between lanes at their ends; its dot, hollow for a merge), then its hash, branches and
+/// tags, subject and age.
+fn graph_list(commits: &[loom_core::lanes::GraphCommit], remotes: &[String], theme: &Theme) -> impl IntoElement {
+    const ROW: f32 = 22.0;
+    let pairs: Vec<(&str, Vec<&str>)> = commits.iter().map(|c| (c.hash.as_str(), c.parents.iter().map(String::as_str).collect())).collect();
+    let layout = std::rc::Rc::new(loom_core::lanes::layout(&pairs));
+    let rows = commits.len();
+    let mut crossing: Vec<Vec<usize>> = vec![Vec::new(); rows];
+    for (i, e) in layout.edges.iter().enumerate() {
+        for row in crossing.iter_mut().take(e.to.unwrap_or(rows.saturating_sub(1)).min(rows.saturating_sub(1)) + 1).skip(e.row) {
+            row.push(i);
+        }
+    }
+    let width = layout.width as f32 * LANE + 4.0;
+    div().id("graph").role(Role::List).aria_label("Commits, newest first").max_h(px(320.)).overflow_y_scroll().flex().flex_col().children(commits.iter().enumerate().map(|(r, c)| {
+        let (layout, edges, merge, under) = (layout.clone(), std::mem::take(&mut crossing[r]), c.parents.len() > 1, theme.sidebar);
+        let badges = loom_core::files::ref_badges(&c.refs, remotes);
+        div()
+            .id(("commit", r))
+            .role(Role::ListItem)
+            .aria_label(format!("{} {}, {}, {}", c.hash, c.subject, c.author, c.age))
+            .h(px(ROW))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .px(px(10.))
+            .text_size(px(12.))
+            .child(gpui::canvas(|_, _, _| {}, move |bounds, _, window, _| paint_lanes(window, bounds, &layout, &edges, (r, rows), merge, under)).w(px(width)).h_full().flex_shrink_0())
+            .child(div().font_family(loom_ui::fonts::MONO).text_color(theme.quiet).child(c.hash.clone()))
+            .children(badges.into_iter().map(|(name, kind)| div().px(px(4.)).rounded(px(4.)).text_size(px(11.)).bg(if kind == "head" { theme.accent.opacity(0.25) } else { theme.pane }).child(name)))
+            .child(div().flex_1().min_w_0().truncate().child(c.subject.clone()))
+            .child(div().text_color(theme.quiet).child(short_age(&c.age)))
+    }))
+}
+
+/// "4 minutes ago" as "4 min".
+fn short_age(age: &str) -> String {
+    let mut short = age.replace(" ago", "");
+    for (long, s) in [(" minutes", " min"), (" minute", " min"), (" hours", " h"), (" hour", " h"), (" days", " d"), (" day", " d"), (" weeks", " w"), (" week", " w"), (" months", " mo"), (" month", " mo"), (" years", " y"), (" year", " y")] {
+        short = short.replace(long, s);
+    }
+    short
+}
+
+/// Row `r`'s slice of the graph (of `rows`), in `bounds`: the lines crossing it, then its
+/// commit's dot.
+fn paint_lanes(window: &mut Window, bounds: gpui::Bounds<gpui::Pixels>, layout: &loom_core::lanes::Layout, edges: &[usize], (r, rows): (usize, usize), merge: bool, under: Hsla) {
+    let h = f32::from(bounds.size.height);
+    let (ox, oy) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+    let x = |lane: usize| ox + lane as f32 * LANE + LANE / 2.0 + 2.0;
+    let y = |row: usize| oy + (row as f32 - r as f32) * h + h / 2.0;
+    let at = |x: f32, y: f32| gpui::point(px(x), px(y));
+    let colour = |lane: usize| gpui::rgb(LANE_COLOURS[lane % LANE_COLOURS.len()]);
+    for &i in edges {
+        let e = layout.edges[i];
+        let (x1, y1, xl) = (x(e.from), y(e.row), x(e.lane));
+        let mut path = gpui::PathBuilder::stroke(px(2.));
+        path.move_to(at(x1, y1));
+        match e.to {
+            None => {
+                if e.from != e.lane {
+                    path.cubic_bezier_to(at(xl, y1 + h), at(x1, y1 + h / 2.0), at(xl, y1 + h / 2.0));
+                }
+                path.line_to(at(xl, oy + (rows as f32 - r as f32) * h));
+            }
+            Some(to) => {
+                let (x2, y2) = (x(e.at), y(to));
+                if to == e.row + 1 || (e.from == e.lane && e.lane == e.at) {
+                    if e.from == e.at {
+                        path.line_to(at(x2, y2));
+                    } else {
+                        path.cubic_bezier_to(at(x2, y2), at(x1, y1 + h / 2.0), at(x2, y2 - h / 2.0));
+                    }
+                } else {
+                    if e.from != e.lane {
+                        path.cubic_bezier_to(at(xl, y1 + h), at(x1, y1 + h / 2.0), at(xl, y1 + h / 2.0));
+                    }
+                    path.line_to(at(xl, if e.lane == e.at { y2 } else { y2 - h }));
+                    if e.lane != e.at {
+                        path.cubic_bezier_to(at(x2, y2), at(xl, y2 - h / 2.0), at(x2, y2 - h / 2.0));
+                    }
+                }
+            }
+        }
+        if let Ok(path) = path.build() {
+            window.paint_path(path, colour(e.lane).opacity(0.9));
+        }
+    }
+    let lane = layout.lanes[r];
+    let (cx, cy, radius) = (x(lane), oy + h / 2.0, if merge { 3.5 } else { 4.0 });
+    let dot = gpui::Bounds::new(at(cx - radius, cy - radius), gpui::size(px(radius * 2.0), px(radius * 2.0)));
+    if merge {
+        // hollow: a ring, the panel's colour inside (over the lines)
+        window.paint_quad(gpui::quad(dot, px(radius), under, px(1.5), colour(lane), gpui::BorderStyle::Solid));
+    } else {
+        window.paint_quad(gpui::fill(dot, colour(lane)).corner_radii(px(radius)));
     }
 }

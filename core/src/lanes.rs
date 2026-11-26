@@ -67,6 +67,34 @@ pub fn layout<S: AsRef<str>>(commits: &[(S, Vec<S>)]) -> Layout {
     out
 }
 
+/// A commit of the graph, as git log gives it.
+#[derive(Clone)]
+pub struct GraphCommit {
+    pub hash: String,
+    pub refs: String,
+    pub subject: String,
+    pub author: String,
+    pub age: String,
+    pub parents: Vec<String>,
+}
+
+/// Commits read at a time.
+pub const GRAPH_PAGE: usize = 400;
+
+/// Every branch's commits, newest first, each after its children (the lanes need it), from `skip` on.
+pub fn read_graph(repo: &std::path::Path, skip: usize) -> Result<Vec<GraphCommit>, String> {
+    let (n, skip) = (GRAPH_PAGE.to_string(), format!("--skip={skip}"));
+    let log = crate::files::git(repo, &["-c", "core.quotePath=false", "log", "--all", "--date-order", "-n", &n, &skip, "--format=%h%x1f%D%x1f%s%x1f%an%x1f%ar%x1f%p"])?;
+    Ok(log
+        .lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split('\x1f').collect();
+            let [hash, refs, subject, author, age, parents] = f[..] else { return None };
+            Some(GraphCommit { hash: hash.into(), refs: refs.into(), subject: subject.into(), author: author.into(), age: age.into(), parents: parents.split_whitespace().map(str::to_owned).collect() })
+        })
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

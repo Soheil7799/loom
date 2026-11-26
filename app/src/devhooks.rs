@@ -23,6 +23,7 @@
 //!   `SCROLL frames=… p50=…ms over25=…%` (the perf gate: under 1 % of frames over 25 ms)
 //! - `resize:<width>x<height>`: the window resized (narrow windows' layout)
 //! - `findcode:<words>`: meaning search in the focused agent's project, as the palette's
+//! - `click:<x>,<y>`: a left click there (window pixels)
 //! - `drag:<x1>,<y1>,<x2>,<y2>`: the mouse pressed at one point (window pixels), moved to the
 //!   other in steps, and released there (a card dragged to another lane)
 //! - `drop:<path>,<path>…`: files dropped on the shown chat (as from a file manager)
@@ -68,6 +69,18 @@ fn run(line: &str, any: AnyWindowHandle, cx: &mut AsyncApp) -> Result<(), String
     match command {
         "quit" => cx.update_window(any, |_, window, _| window.remove_window()).map_err(|e| e.to_string()),
         "snap" => snap(Path::new(argument)),
+        "click" => {
+            let n: Vec<f32> = argument.split(',').filter_map(|v| v.trim().parse().ok()).collect();
+            let [x, y] = n[..] else { return Err("click:<x>,<y>".into()) };
+            cx.update_window(any, |_, window, cx| {
+                use gpui::{MouseButton, PlatformInput, point, px};
+                let position = point(px(x), px(y));
+                window.dispatch_event(PlatformInput::MouseMove(gpui::MouseMoveEvent { position, pressed_button: None, modifiers: Default::default() }), cx);
+                window.dispatch_event(PlatformInput::MouseDown(gpui::MouseDownEvent { button: MouseButton::Left, position, modifiers: Default::default(), click_count: 1, first_mouse: false }), cx);
+                window.dispatch_event(PlatformInput::MouseUp(gpui::MouseUpEvent { button: MouseButton::Left, position, modifiers: Default::default(), click_count: 1 }), cx);
+            })
+            .map_err(|e| e.to_string())
+        }
         "drag" => {
             let n: Vec<f32> = argument.split(',').filter_map(|v| v.trim().parse().ok()).collect();
             let [x1, y1, x2, y2] = n[..] else { return Err("drag:<x1>,<y1>,<x2>,<y2>".into()) };
