@@ -1754,25 +1754,13 @@ impl Render for DraggedAgent {
 }
 
 impl Agents {
-    /// The dock under the island: the scratch terminal (a fixed height: the chat above keeps
-    /// its place as it opens and closes), the job tray, and the keys for them.
-    fn dock(&self, terminal: Option<Entity<crate::terminal::Terminal>>, theme: &Theme, _cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// Under the island: the job tray (its bar always there, so the chat keeps its place).
+    fn dock(&self, _cx: &mut Context<Self>) -> impl IntoElement + use<> {
         div()
             .flex_shrink_0()
             .flex()
             .flex_col()
-            .children(terminal.map(|t| div().mt(px(8.)).h(px(280.)).rounded(px(12.)).overflow_hidden().bg(theme.pane).shadow_md().child(t)))
             .child(self.tray.clone())
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .px(px(8.))
-                    .py(px(4.))
-                    .text_size(px(12.))
-                    .text_color(theme.quiet)
-                    .child("Ctrl+J run · Ctrl+Shift+J peek · Ctrl+` scratch"),
-            )
     }
 }
 
@@ -2096,19 +2084,43 @@ impl Render for Agents {
                     .pr(px(8.))
                     .child(
                         div()
+                            .relative()
                             .flex_1()
                             .min_h_0()
-                            .rounded(px(12.))
-                            .bg(theme.pane)
-                            .shadow_md()
-                            .overflow_hidden()
-                            .map(|d| match (self.page.clone(), self.split.clone()) {
-                                (Some(page), _) => d.child(page),
-                                (None, Some(split)) => d.child(split),
-                                (None, None) => d.children(self.shown.clone()),
-                            }),
+                            .child(
+                                div()
+                                    .size_full()
+                                    .rounded(px(12.))
+                                    .bg(theme.pane)
+                                    .shadow_md()
+                                    .overflow_hidden()
+                                    .map(|d| match (self.page.clone(), self.split.clone()) {
+                                        (Some(page), _) => d.child(page),
+                                        (None, Some(split)) => d.child(split),
+                                        (None, None) => d.children(self.shown.clone()),
+                                    }),
+                            )
+                            // The scratch terminal slides down over the island's top-right
+                            // corner (as GTK's scratchpad): nothing under it moves.
+                            .children(terminal.map(|t| {
+                                div()
+                                    .absolute()
+                                    .top(px(8.))
+                                    .right(px(8.))
+                                    .w(gpui::relative(0.55))
+                                    .min_w(px(420.))
+                                    .h(px(320.))
+                                    .rounded(px(10.))
+                                    .bg(theme.pane)
+                                    .border_1()
+                                    .border_color(theme.line)
+                                    .shadow_lg()
+                                    .overflow_hidden()
+                                    .occlude()
+                                    .child(t)
+                            })),
                     )
-                    .child(self.dock(terminal, &theme, cx)),
+                    .child(self.dock(cx)),
             )
             .when(files_shown, |d| d.child(self.files.clone()))
             .children(self.overlay.clone().map(|view| {

@@ -59,6 +59,8 @@ pub struct Tray {
     /// Where the focus goes back to once the command is run or dropped (the shell's).
     return_focus: Option<gpui::FocusHandle>,
     wake: async_channel::Sender<()>,
+    /// The peeked job docked above the tray (it pushes the chat up), not floating over it.
+    pinned: bool,
     /// A job chip's right-click menu, and where.
     menu: Option<(Entity<loom_ui::menu::Menu>, gpui::Point<gpui::Pixels>)>,
     _follow: Task<()>,
@@ -79,15 +81,9 @@ impl Tray {
                 }
             }
         });
-        let mut tray = Tray { jobs, browsers, shown: HashMap::new(), project: None, project_name: String::new(), peek: None, seen: HashMap::new(), command: None, return_focus: None, wake, menu: None, _follow: follow };
+        let mut tray = Tray { jobs, browsers, shown: HashMap::new(), project: None, project_name: String::new(), peek: None, seen: HashMap::new(), command: None, return_focus: None, wake, pinned: false, menu: None, _follow: follow };
         tray.update(cx);
         tray
-    }
-
-    fn has_browser(&self) -> bool {
-        let Some(project) = &self.project else { return false };
-        let project = project.to_string_lossy();
-        self.browsers.as_ref().is_some_and(|f| f.items().iter().any(|b| b["id"].as_str() == Some(project.as_ref())))
     }
 
     /// The tray shows `project`'s jobs from now on.
@@ -174,6 +170,7 @@ impl Tray {
     pub fn toggle_peek(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.peek.as_ref().is_some_and(|p| p.id == id) {
             self.peek = None;
+            self.pinned = false;
             return cx.notify();
         }
         let wake = self.wake.clone();
@@ -195,6 +192,15 @@ impl Tray {
             }
             self.toggle_peek(&id, cx);
         }
+    }
+
+    /// Job `id`'s output docked above the tray, or floating again (its peek, as GTK's pin).
+    pub fn set_pinned(&mut self, id: &str, pin: bool, cx: &mut Context<Self>) {
+        if self.peek.as_ref().is_none_or(|p| p.id != id) {
+            self.toggle_peek(id, cx);
+        }
+        self.pinned = pin;
+        cx.notify();
     }
 
     /// Ctrl+Shift+X: the project's finished jobs out of the tray.
@@ -237,11 +243,16 @@ impl Tray {
         let command = job["command"].as_str().unwrap_or_default().to_owned();
         let output = self.peek.as_ref().filter(|p| p.id == id).map(|p| p.parser.screen().contents());
         let this = cx.entity().downgrade();
-        let (show, again, stop, remove) = (id.clone(), id.clone(), id.clone(), id.clone());
+        let (show, again, stop, remove, pin) = (id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
+        let pinned = self.pinned && self.peek.as_ref().is_some_and(|p| p.id == id);
+        let pin_this = cx.entity().downgrade();
         let menu = cx.new(|cx| {
             let menu = loom_ui::menu::Menu::new(format!("{}'s menu", job["name"].as_str().unwrap_or("The job")), window, cx)
                 .item("Show its output", move |_, cx| {
                     this.update(cx, |t, cx| t.toggle_peek(&show, cx)).ok();
+                })
+                .item(if pinned { "Unpin from above the tray" } else { "Pin above the tray" }, move |_, cx| {
+                    pin_this.update(cx, |t, cx| t.set_pinned(&pin, !pinned, cx)).ok();
                 })
                 .item("Run again", move |_, _| conn::command("loom window", "restart_job", json!({ "job": again })))
                 .item("Stop", move |_, _| conn::command("loom window", "stop_job", json!({ "job": stop })))
@@ -369,8 +380,9 @@ impl Render for Tray {
                 .items_center()
                 .gap(px(6.))
                 .px(px(10.))
-                .py(px(3.))
+                .py(px(2.))
                 .rounded_full()
+                .text_size(px(12.))
                 .border_1()
                 .border_color(if open { theme.accent } else { theme.line })
                 .cursor_pointer()
@@ -382,56 +394,76 @@ impl Render for Tray {
                 .child(name)
         });
         let peek = self.peek.as_ref().and_then(|p| jobs.iter().find(|j| j["id"].as_str() == Some(p.id.as_str())).map(|job| (p, job.clone())));
+        let pinned = self.pinned;
+        let panel = peek.map(|(p, job)| {
+            let id = p.id.clone();
+            let (stop, restart, remove, pin) = (id.clone(), id.clone(), id.clone(), id.clone());
+            let running = job["status"] != "exited";
+            let button = |label: &'static str| div().id(label).role(Role::Button).aria_label(label).tab_index(0).px(px(8.)).rounded(px(6.)).cursor_pointer().text_color(theme.quiet).hover(|s| s.text_color(theme.fg).bg(theme.fg.opacity(0.08))).child(label);
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .p(px(8.))
+                .rounded(px(10.))
+                .bg(theme.pane)
+                .border_1()
+                .border_color(theme.line)
+                .shadow_lg()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .child(div().flex_1().font_weight(FontWeight::MEDIUM).truncate().child(format!("{} · {}", job["name"].as_str().unwrap_or("job"), job["command"].as_str().unwrap_or_default())))
+                        .when(running, |d| d.child(button("Stop").on_click(move |_, _, _| conn::command("loom window", "stop_job", json!({ "job": stop })))))
+                        .child(button("Restart").on_click(move |_, _, _| conn::command("loom window", "restart_job", json!({ "job": restart }))))
+                        .when(!running, |d| d.child(button("Remove").on_click(move |_, _, _| conn::command("loom window", "remove_job", json!({ "job": remove })))))
+                        .child(button(if pinned { "Unpin" } else { "Pin" }).on_click(cx.listener(move |tray, _, _, cx| tray.set_pinned(&pin, !pinned, cx))))
+                        .child(button("Close").on_click(cx.listener(move |tray, _, _, cx| tray.toggle_peek(&id, cx)))),
+                )
+                .child(
+                    div()
+                        .id("terminal")
+                        .role(Role::Terminal)
+                        .aria_label("Job output")
+                        .h(px(220.))
+                        .overflow_y_scroll()
+                        .font(fonts::font(fonts::MONO, FontWeight::NORMAL))
+                        .text_size(px(12.))
+                        .children(p.parser.screen().rows(0, p.parser.screen().size().1).map(|row| div().h(px(16.)).whitespace_nowrap().child(row))),
+                )
+        });
+        // A peek or the command box float over the chat above the bar (the chat stays where
+        // it is, as GTK's popovers); a pinned peek takes its own place above the bar.
+        let (docked, floating) = if pinned { (panel, None) } else { (None, panel) };
+        let floating = floating.or_else(|| {
+            self.command.clone().map(|input| div().p(px(8.)).rounded(px(10.)).bg(theme.pane).border_1().border_color(theme.line).shadow_lg().key_context("Command").child(input))
+        });
         div()
             .id("tray")
             .on_action(cx.listener(|t, _: &CancelCommand, window, cx| t.close_command(window, cx)))
             .role(Role::Region)
             .aria_label("Jobs")
+            .flex_shrink_0()
             .flex()
             .flex_col()
-            .gap(px(6.))
-            .px(px(16.))
-            .pb(px(8.))
-            .when(jobs.is_empty() && self.command.is_none() && !self.has_browser(), |d| d.hidden())
-            .children(peek.map(|(p, job)| {
-                let id = p.id.clone();
-                let (stop, restart, remove) = (id.clone(), id.clone(), id.clone());
-                let running = job["status"] != "exited";
-                let button = |label: &'static str| div().id(label).role(Role::Button).aria_label(label).px(px(8.)).rounded(px(6.)).cursor_pointer().text_color(theme.quiet).hover(|s| s.text_color(theme.fg)).child(label);
+            .children(docked.map(|d| div().pt(px(8.)).child(d)))
+            .child(
+                // The tray's own place, always there: chips added or gone don't move the chat.
                 div()
+                    .relative()
+                    .h(px(34.))
                     .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .p(px(8.))
-                    .rounded(px(8.))
-                    .bg(theme.pane)
-                    .border_1()
-                    .border_color(theme.line)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(4.))
-                            .child(div().flex_1().font_weight(FontWeight::BOLD).truncate().child(format!("{} · {}", job["name"].as_str().unwrap_or("job"), job["command"].as_str().unwrap_or_default())))
-                            .when(running, |d| d.child(button("Stop").on_click(move |_, _, _| conn::command("loom window", "stop_job", json!({ "job": stop })))))
-                            .child(button("Restart").on_click(move |_, _, _| conn::command("loom window", "restart_job", json!({ "job": restart }))))
-                            .when(!running, |d| d.child(button("Remove").on_click(move |_, _, _| conn::command("loom window", "remove_job", json!({ "job": remove })))))
-                            .child(button("Close").on_click(cx.listener(move |tray, _, _, cx| tray.toggle_peek(&id, cx)))),
-                    )
-                    .child(
-                        div()
-                            .id("terminal")
-                            .role(Role::Terminal)
-                            .aria_label("Job output")
-                            .max_h(px(260.))
-                            .overflow_y_scroll()
-                            .font(fonts::font(fonts::MONO, FontWeight::NORMAL))
-                            .text_size(px(12.))
-                            .children(p.parser.screen().rows(0, p.parser.screen().size().1).map(|row| div().h(px(16.)).whitespace_nowrap().child(row))),
-                    )
-            }))
-            .children(self.command.clone().map(|input| div().key_context("Command").child(input)))
-            .child(div().flex().flex_wrap().gap(px(6.)).children(chips).children(self.browser_chip(&theme, cx)))
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(8.))
+                    .children(chips)
+                    .children(self.browser_chip(&theme, cx))
+                    .child(div().flex_1())
+                    .child(div().flex_shrink_0().text_size(px(12.)).text_color(theme.quiet).child("Ctrl+J run · Ctrl+Shift+J peek · Ctrl+` scratch"))
+                    .children(floating.map(|f| div().absolute().bottom(px(36.)).left(px(8.)).w(px(620.)).max_w(gpui::relative(0.9)).child(f))),
+            )
             .children(self.menu.as_ref().map(|(menu, at)| loom_ui::popover::at(*at, menu.clone())))
     }
 }

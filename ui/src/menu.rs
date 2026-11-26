@@ -61,6 +61,9 @@ impl Menu {
     pub fn new(label: impl Into<SharedString>, window: &mut Window, cx: &mut Context<Self>) -> Menu {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
+        // Opened from a press on something focusable (a chip): that press focuses it after
+        // this; the menu takes the keys back once the press is handled.
+        cx.defer_in(window, |m: &mut Menu, window, cx| m.focus_handle.focus(window, cx));
         Menu { label: label.into(), items: Vec::new(), section: false, selected: 0, focus_handle }
     }
 
