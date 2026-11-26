@@ -210,6 +210,45 @@ impl Render for Settings {
                 body = switches(body, AGENTS);
             }
             "Add-ons" => body = switches(body, ADDONS),
+            "Notes" => {
+                let vault = values["notes_vault"].as_str().unwrap_or_default().to_owned();
+                body = body
+                    .child(group("Vault"))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .px(px(10.))
+                            .py(px(6.))
+                            .child(div().flex_1().truncate().text_color(if vault.is_empty() { theme.quiet } else { theme.fg }).child(if vault.is_empty() { "None chosen".to_owned() } else { vault }))
+                            .child(
+                                div()
+                                    .id("choose-vault")
+                                    .role(Role::Button)
+                                    .aria_label("Choose the vault's folder")
+                                    .tab_index(0)
+                                    .px(px(10.))
+                                    .py(px(3.))
+                                    .rounded(px(6.))
+                                    .border_1()
+                                    .border_color(theme.line)
+                                    .cursor_pointer()
+                                    .focus_visible(|d| d.border_color(theme.fg))
+                                    .on_click(cx.listener(|_, _, window, cx| choose_vault(window, cx)))
+                                    .child("Choose…"),
+                            ),
+                    )
+                    .child(group("Scribe"))
+                    .child(choice_row("scribe_model", "Model", vec![("haiku".into(), "Haiku".into()), ("sonnet".into(), "Sonnet".into())], values["scribe_model"].as_str().unwrap_or("haiku"), &theme))
+                    .child(choice_row(
+                        "scribe_effort",
+                        "Effort",
+                        [("", "Default"), ("low", "Low"), ("medium", "Medium"), ("high", "High"), ("xhigh", "Extra high"), ("max", "Max")].map(|(v, n)| (v.to_owned(), n.to_owned())).to_vec(),
+                        values["scribe_effort"].as_str().unwrap_or(""),
+                        &theme,
+                    ));
+            }
             "Advanced" => body = switches(body, ADVANCED),
             page => body = body.child(div().p(px(10.)).text_color(theme.quiet).child(format!("{page} isn't in the GPUI window yet: change it in the GTK window's settings (Ctrl+,)."))),
         }
@@ -259,4 +298,17 @@ impl Render for Settings {
             )
             .child(body)
     }
+}
+
+/// The vault's folder from the system's dialog, saved.
+fn choose_vault(window: &mut Window, cx: &mut Context<Settings>) {
+    let paths = cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Use it".into()) });
+    cx.spawn_in(window, async move |_, _| {
+        if let Ok(Ok(Some(paths))) = paths.await
+            && let Some(folder) = paths.into_iter().next()
+        {
+            Settings::set("notes_vault", json!(folder));
+        }
+    })
+    .detach();
 }
