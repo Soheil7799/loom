@@ -252,7 +252,7 @@ fn choice_row(name: &'static str, label: &'static str, choices: Vec<(String, Str
                 .px(px(10.))
                 .py(px(2.))
                 .rounded(px(8.))
-                .bg(if chosen { theme.accent.opacity(0.14) } else { theme.fg.opacity(0.05) })
+                .bg(if chosen { theme.selected() } else { theme.fg.opacity(0.05) })
                 .text_color(if chosen { theme.accent } else { theme.fg })
                 .when(chosen, |d| d.font_weight(FontWeight::MEDIUM))
                 .cursor_pointer()
@@ -388,7 +388,7 @@ impl Render for Settings {
                 .rounded(px(8.))
                 .cursor_pointer()
                 .text_color(if selected { theme.fg } else { theme.quiet })
-                .when(selected, |d| d.bg(theme.accent.opacity(0.14)).font_weight(FontWeight::MEDIUM))
+                .when(selected, |d| d.bg(theme.selected()).font_weight(FontWeight::MEDIUM))
                 .when(!selected, |d| d.hover(|d| d.bg(theme.fg.opacity(0.06)).text_color(theme.fg)))
                 .on_click(cx.listener(move |s, _, _, cx| s.show_page(i, cx)))
                 .child(name);

@@ -106,7 +106,7 @@ impl Notes {
 
     /// `notes_open` with `params` (a past chat's session, a topic to talk about, or neither:
     /// a new chat), and the chat it opens shown.
-    fn open_with(&self, params: Value, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_with(&self, params: Value, window: &mut Window, cx: &mut Context<Self>) {
         let (done, answer) = async_channel::bounded::<Option<u32>>(1);
         conn::command_then("loom window", "notes_open", params, move |result| {
             let _ = done.try_send(result.and_then(|r| r["agent"].as_str().and_then(|a| a.parse().ok())));

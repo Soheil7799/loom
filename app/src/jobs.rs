@@ -370,7 +370,8 @@ impl Render for Tray {
             let open = peeked.as_deref() == Some(id.as_str());
             let click = id.clone();
             let for_menu = job.clone();
-            div()
+            let came = SharedString::from(format!("job-in-{id}"));
+            let chip = div()
                 .id(SharedString::from(format!("job-{id}")))
                 .role(Role::Button)
                 .aria_label(format!("{name}, {status}"))
@@ -391,7 +392,9 @@ impl Render for Tray {
                 .on_click(cx.listener(move |tray, _, _, cx| tray.toggle_peek(&click, cx)))
                 .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |tray, e: &gpui::MouseDownEvent, window, cx| tray.job_menu(for_menu.clone(), e.position, window, cx)))
                 .child(div().size(px(7.)).rounded_full().bg(status_color(job, &theme)))
-                .child(name)
+                .child(name);
+            // A job's chip fades in as it joins the tray.
+            loom_ui::motion::fade_in(chip, came, 180)
         });
         let peek = self.peek.as_ref().and_then(|p| jobs.iter().find(|j| j["id"].as_str() == Some(p.id.as_str())).map(|job| (p, job.clone())));
         let pinned = self.pinned;
@@ -461,7 +464,9 @@ impl Render for Tray {
                     .children(chips)
                     .children(self.browser_chip(&theme, cx))
                     .child(div().flex_1())
-                    .children(floating.map(|f| loom_ui::motion::enter(div().absolute().bottom(px(36.)).left(px(8.)).w(px(620.)).max_w(gpui::relative(0.9)).child(f), "peek-in", 160, 8.))),
+                    // Over the messages, clear of the composer (about 110 px above the bar), so
+                    // typing goes on while the output shows.
+                    .children(floating.map(|f| loom_ui::motion::enter(div().absolute().bottom(px(150.)).left(px(8.)).w(px(620.)).max_w(gpui::relative(0.9)).child(f), "peek-in", 160, 8.))),
             )
             .children(self.menu.as_ref().map(|(menu, at)| loom_ui::popover::at(*at, menu.clone())))
     }

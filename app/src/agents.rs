@@ -355,6 +355,24 @@ impl Agents {
             let files = cx.new(Files::new);
             // The viewer's Edit: the file opened to edit in place of the chat.
             cx.subscribe_in(&files, window, |a, _, crate::files::EditFile(path): &crate::files::EditFile, window, cx| a.open_editor(path.clone(), window, cx)).detach();
+            // The Notes tab's Scribe: a chat about one of its items opens in the Notes view.
+            let scribe = files.read(cx).scribe.clone();
+            cx.subscribe_in(&scribe, window, |a, _, crate::scribe::ChatAbout(topic): &crate::scribe::ChatAbout, window, cx| {
+                let notes = cx.new(|cx| crate::notes::Notes::new(window, cx));
+                notes.update(cx, |n, cx| n.open_with(json!({ "topic": topic }), window, cx));
+                a.page = Some(notes.into());
+                a.notes_shown = true;
+                cx.notify();
+            })
+            .detach();
+            // shortcut: its history opens the Notes view, not straight on its history page.
+            cx.subscribe_in(&scribe, window, |a, _, _: &crate::scribe::ShowHistory, window, cx| {
+                let notes = cx.new(|cx| crate::notes::Notes::new(window, cx));
+                a.page = Some(notes.into());
+                a.notes_shown = true;
+                cx.notify();
+            })
+            .detach();
             // The Changes tab's Review all: every change, in one view.
             cx.subscribe_in(&files, window, |a, _, _: &crate::files::ReviewAll, window, cx| a.open_review(window, cx)).detach();
             // "Mention in the chat": the file's path, as `@path`, into the shown chat's message box.
@@ -1568,7 +1586,7 @@ impl Agents {
             .px(px(6.))
             .py(px(4.))
             .rounded(px(8.))
-            .when(focused, |d| d.bg(theme.accent.opacity(0.18)))
+            .when(focused, |d| d.bg(theme.selected()))
             .when(!focused, |d| d.hover(|d| d.bg(theme.fg.opacity(0.05))))
             .cursor_pointer()
             .on_click(cx.listener(move |agents, _, window, cx| agents.focus(id, window, cx)))
@@ -1723,7 +1741,7 @@ impl Agents {
                 // A waiting agent keeps its colour when focused: the wait is the news.
                 (Status::Blocked, true) => row.bg(theme.wait.opacity(0.36)),
                 (Status::Blocked, false) => row.bg(theme.wait.opacity(0.26)),
-                (_, true) => row.bg(theme.accent.opacity(0.2)),
+                (_, true) => row.bg(theme.selected()),
                 (Status::Failed, false) => row.bg(theme.err.opacity(0.16)),
                 _ => row,
             })
@@ -1952,7 +1970,7 @@ impl Render for Agents {
                 .py(px(6.))
                 .rounded(px(8.))
                 .cursor_pointer()
-                .when(on, |d| d.bg(theme.accent.opacity(0.14)))
+                .when(on, |d| d.bg(theme.selected()))
                 .when(!on, |d| d.hover(|d| d.bg(theme.fg.opacity(0.06))))
                 .focus_visible(|d| d.bg(theme.fg.opacity(0.06)))
                 .tooltip(loom_ui::tooltip::text(keys))

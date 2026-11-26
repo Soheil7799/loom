@@ -53,6 +53,12 @@ impl Theme {
         }
     }
 
+    /// What is selected or focused in a list, a menu or a nav: the one strength the whole
+    /// window uses (24 % accent: 1.7:1 off the surface, text on it well above 4.5:1).
+    pub fn selected(&self) -> Hsla {
+        self.accent.opacity(0.24)
+    }
+
     /// The app's theme (set at start with `cx.set_global`).
     pub fn of(cx: &App) -> Theme {
         *cx.global::<Theme>()

@@ -12,27 +12,36 @@ use loom_ui::text_input::{Submit, TextInput};
 
 actions!(file_tree, [TreeUp, TreeDown, TreeIn, TreeOut, TreeOpen, TreeRename, TreeTrash, TreeCancel]);
 actions!(files_panel, [
+    /// The Agent tab shown (the files the agent wrote).
+    ShowAgentTab,
     /// The Files tab shown.
     ShowFilesTab,
-    /// The Changes tab shown.
+    /// The Changes tab shown (git's, of the project's repositories).
     ShowChangesTab,
     /// The Graph tab shown.
     ShowGraphTab,
+    /// The Notes tab shown (Scribe's panel).
+    ShowNotesTab,
+    /// The Widgets tab shown.
+    ShowWidgetsTab,
     /// The next tab shown (from a focused tab).
     NextTab,
     /// The tab before shown (from a focused tab).
     PreviousTab
 ]);
 
-/// The panel's keys: its tabs (Ctrl+1, 2, 3 anywhere in it; arrows on a focused tab), and the
+/// The panel's keys: its tabs (Ctrl+1 to 6 anywhere in it; arrows on a focused tab), and the
 /// tree's, once it has focus (a row clicked, or Tab to it). Ctrl+1… in the panel beat the
 /// agents' (a deeper key context wins).
 pub fn bind_keys(cx: &mut App) {
     let c = Some("FileTree");
     cx.bind_keys([
-        KeyBinding::new("ctrl-1", ShowFilesTab, Some("Files")),
-        KeyBinding::new("ctrl-2", ShowChangesTab, Some("Files")),
-        KeyBinding::new("ctrl-3", ShowGraphTab, Some("Files")),
+        KeyBinding::new("ctrl-1", ShowAgentTab, Some("Files")),
+        KeyBinding::new("ctrl-2", ShowFilesTab, Some("Files")),
+        KeyBinding::new("ctrl-3", ShowChangesTab, Some("Files")),
+        KeyBinding::new("ctrl-4", ShowGraphTab, Some("Files")),
+        KeyBinding::new("ctrl-5", ShowNotesTab, Some("Files")),
+        KeyBinding::new("ctrl-6", ShowWidgetsTab, Some("Files")),
         KeyBinding::new("right", NextTab, Some("FileTabs")),
         KeyBinding::new("left", PreviousTab, Some("FileTabs")),
         KeyBinding::new("up", TreeUp, c),
@@ -108,14 +117,18 @@ impl gpui::EventEmitter<ReviewAll> for Files {}
 /// The panel's tabs, in their order.
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
+    Agent,
     Files,
     Changes,
     Graph,
+    Notes,
+    Widgets,
 }
 
-const TABS: [Tab; 3] = [Tab::Files, Tab::Changes, Tab::Graph];
+const TABS: [Tab; 6] = [Tab::Agent, Tab::Files, Tab::Changes, Tab::Graph, Tab::Notes, Tab::Widgets];
 
-/// One file the agent changed, as the Changes tab lists it.
+/// One changed file, as the Agent and Changes tabs list it.
+#[derive(Clone)]
 struct Change {
     /// As loomd names it (absolute): what `show_change` and Revert take.
     path: String,
@@ -203,7 +216,7 @@ pub struct Files {
     open: std::collections::HashMap<PathBuf, Vec<(String, PathBuf, bool)>>,
     /// The tab shown, and each tab's focus (only the shown one is in the Tab order).
     tab: Tab,
-    tab_focus: [FocusHandle; 3],
+    tab_focus: [FocusHandle; TABS.len()],
     /// The panel's own focus (not a Tab stop): a click on its empty space keeps its keys.
     focus: FocusHandle,
     /// The tree's own focus (its keys), the row selected in it, each changed file's git
@@ -224,6 +237,10 @@ pub struct Files {
     commit: Option<(String, String)>,
     /// The agent's changed files (`changes`), as loomd last answered.
     changes: Vec<Change>,
+    /// What git says changed in the project's repository (the Changes tab).
+    repo_changes: Vec<Change>,
+    /// Scribe's panel (the Notes tab).
+    pub scribe: Entity<crate::scribe::ScribePanel>,
     /// The changed file whose diff is open.
     diff_of: Option<String>,
     shown: Option<Shown>,
@@ -240,8 +257,12 @@ impl Files {
     pub fn new(cx: &mut Context<Self>) -> Files {
         #[cfg(debug_assertions)]
         PANEL.with(|p| *p.borrow_mut() = Some(cx.weak_entity()));
-        let tab_focus = [cx.focus_handle(), cx.focus_handle(), cx.focus_handle()];
-        Files { menu: None, tree_focus: cx.focus_handle(), tree_sel: None, status: std::collections::HashMap::new(), naming: None, agent: None, project: None, open: std::collections::HashMap::new(), tab: Tab::Files, tab_focus, focus: cx.focus_handle(), graph: None, diff_hunks: None, commit: None, changes: Vec::new(), diff_of: None, shown: None, scroll: UniformListScrollHandle::new(), go_to: None, reading: None, confirming: None }
+        let tab_focus = std::array::from_fn(|_| cx.focus_handle());
+        Files { menu: None, tree_focus: cx.focus_handle(), tree_sel: None, status: std::collections::HashMap::new(), naming: None, agent: None, project: None, open: std::collections::HashMap::new(), tab: Tab::Agent, tab_focus, focus: cx.focus_handle(), graph: None, diff_hunks: None, commit: None, changes: Vec::new(), repo_changes: Vec::new(), scribe: cx.new(|cx| {
+            let mut panel = crate::scribe::ScribePanel::new(cx);
+            panel.fill = true;
+            panel
+        }), diff_of: None, shown: None, scroll: UniformListScrollHandle::new(), go_to: None, reading: None, confirming: None }
     }
 
     /// The panel follows `agent` from now on (its changes asked for again).
@@ -381,17 +402,32 @@ impl Files {
         let read = cx.background_executor().spawn(async move {
             let mut status = loom_core::files::git_status(&root);
             let files: Vec<PathBuf> = status.keys().cloned().collect();
+            // git's changes as loomd's `changes` gives an agent's ({path, repo, diff}): the
+            // Changes tab lists them as the Agent tab does.
+            let listed: Vec<Value> = files
+                .iter()
+                .map(|file| {
+                    // A new file (untracked, or added) is listed as new, its text read as its diff.
+                    if status.get(file) == Some(&'A') {
+                        return json!({ "path": file.to_string_lossy(), "repo": root.to_string_lossy(), "mark": "created" });
+                    }
+                    let diff = std::process::Command::new("git").arg("-C").arg(&root).args(["diff", "HEAD", "--"]).arg(file).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+                    json!({ "path": file.to_string_lossy(), "repo": root.to_string_lossy(), "diff": diff })
+                })
+                .collect();
+            let repo_changes = changes_of(&listed, Some(&root));
             for file in files {
                 for dir in file.ancestors().skip(1).take_while(|d| d.starts_with(&root) && *d != root.as_path()) {
                     status.entry(dir.to_owned()).or_insert('M');
                 }
             }
-            status
+            (status, repo_changes)
         });
         cx.spawn(async move |this, cx| {
-            let status = read.await;
+            let (status, repo_changes) = read.await;
             this.update(cx, |f, cx| {
                 f.status = status;
+                f.repo_changes = repo_changes;
                 cx.notify();
             })
             .ok();
@@ -796,7 +832,7 @@ fn reader(theme: &Theme) -> gpui::Div {
 impl Files {
     /// The tabs: Files, Changes (with their count), Graph.
     fn tab_list(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let count = self.changes.len();
+        let (count, repo_count) = (self.changes.len(), self.repo_changes.len());
         div()
             .id("files-tabs")
             .role(Role::TabList)
@@ -813,16 +849,23 @@ impl Files {
             .children(TABS.iter().enumerate().map(|(i, &tab)| {
                 let on = self.tab == tab;
                 let (label, key) = match tab {
-                    Tab::Files => ("Files", "Ctrl+1"),
-                    Tab::Changes => ("Changes", "Ctrl+2"),
-                    Tab::Graph => ("Graph", "Ctrl+3"),
+                    Tab::Files => ("Files", "Ctrl+2"),
+                    Tab::Agent => ("Agent", "Ctrl+1"),
+                    Tab::Changes => ("Changes", "Ctrl+3"),
+                    Tab::Notes => ("Notes", "Ctrl+5"),
+                    Tab::Graph => ("Graph", "Ctrl+4"),
+                    Tab::Widgets => ("Widgets", "Ctrl+6"),
                 };
                 let hover = theme.fg.opacity(0.06);
                 let fg = theme.fg;
                 loom_ui::focus::ring(div(), theme)
                     .id(("files-tab", i))
                     .role(Role::Tab)
-                    .aria_label(if tab == Tab::Changes { format!("Changes, {count} files") } else { label.to_owned() })
+                    .aria_label(match tab {
+                        Tab::Agent => format!("Agent, {count} files"),
+                        Tab::Changes => format!("Changes, {repo_count} files"),
+                        _ => label.to_owned(),
+                    })
                     .aria_selected(on)
                     .aria_keyshortcuts(key)
                     .track_focus(&self.tab_focus[i])
@@ -838,12 +881,13 @@ impl Files {
                     .text_size(px(13.))
                     .cursor_pointer()
                     .text_color(if on { theme.fg } else { theme.quiet })
-                    .when(on, |d| d.bg(theme.accent.opacity(0.14)))
+                    .when(on, |d| d.bg(theme.selected()))
                     .when(!on, |d| d.hover(move |d| d.bg(hover).text_color(fg)))
                     .tooltip(loom_ui::tooltip::text(format!("{label} ({key})")))
                     .on_click(cx.listener(move |f, _, window, cx| f.pick_tab(tab, window, cx)))
                     .child(label)
-                    .when(tab == Tab::Changes && count > 0, |d| d.child(div().text_size(px(12.)).text_color(theme.quiet).child(count.to_string())))
+                    .when(tab == Tab::Agent && count > 0, |d| d.child(div().text_size(px(12.)).text_color(theme.quiet).child(count.to_string())))
+                    .when(tab == Tab::Changes && repo_count > 0, |d| d.child(div().text_size(px(12.)).text_color(theme.quiet).child(repo_count.to_string())))
             }))
     }
 
@@ -946,7 +990,7 @@ impl Files {
                                 .text_size(px(13.))
                                 .text_color(colour)
                                 .cursor_pointer()
-                                .when(selected, |d| d.bg(theme.accent.opacity(0.14)))
+                                .when(selected, |d| d.bg(theme.selected()))
                                 .when(!selected, |d| d.hover(|d| d.bg(theme.fg.opacity(0.06))))
                                 .on_mouse_down(gpui::MouseButton::Right, move |e: &gpui::MouseDownEvent, window, cx| {
                                     menu_this.update(cx, |f, cx| f.row_menu(menu_path.clone(), is_dir, e.position, fg, window, cx)).ok();
@@ -1047,13 +1091,22 @@ impl Files {
 
     /// The agent's changed files, by repository when there are several, each with its mark
     /// and lines added and removed; Review all; the diff of the one opened below.
-    fn changes_tab(&mut self, theme: &Theme, fg: [u8; 3], cx: &mut Context<Self>) -> gpui::AnyElement {
-        if self.agent.is_none() {
-            return empty("Open an agent: the files it changes show here.", theme);
+    /// The agent's changed files (`git`: false) or git's for the project (true), each opening
+    /// its diff below; Review all for the agent's.
+    fn changes_tab(&mut self, git: bool, theme: &Theme, fg: [u8; 3], cx: &mut Context<Self>) -> gpui::AnyElement {
+        if !git && self.agent.is_none() {
+            return empty("Open an agent: the files it writes show here.", theme);
         }
-        let (added, removed) = self.changes.iter().fold((0, 0), |(a, r), c| (a + c.added, r + c.removed));
+        if git && self.project.is_none() {
+            return empty("Open a project: what git sees changed shows here.", theme);
+        }
+        let changes: Vec<Change> = if git { self.repo_changes.clone() } else { self.changes.clone() };
+        if git && changes.is_empty() {
+            return empty("No changes: the project is as its last commit.", theme);
+        }
+        let (added, removed) = changes.iter().fold((0, 0), |(a, r), c| (a + c.added, r + c.removed));
         let this = cx.entity().downgrade();
-        let files = match self.changes.len() {
+        let files = match changes.len() {
             0 => "No changes yet".to_owned(),
             1 => "1 file".to_owned(),
             n => format!("{n} files"),
@@ -1062,7 +1115,7 @@ impl Files {
             .child(div().child(files))
             .when(added + removed > 0, |d| d.child(div().font(fonts::font(fonts::MONO, FontWeight::NORMAL)).child(counts(added, removed, theme))))
             .child(div().flex_1())
-            .when(!self.changes.is_empty(), |d| {
+            .when(!git && !changes.is_empty(), |d| {
                 d.child(
                     loom_ui::button::small("review-all", "Review all", theme, move |_, cx| {
                         this.update(cx, |_, cx| cx.emit(ReviewAll)).ok();
@@ -1071,7 +1124,7 @@ impl Files {
                     .text_color(theme.fg),
                 )
             });
-        let grouped = self.changes.iter().map(|c| &c.repo).collect::<std::collections::HashSet<_>>().len() > 1;
+        let grouped = changes.iter().map(|c| &c.repo).collect::<std::collections::HashSet<_>>().len() > 1;
         let reading = self.diff_of.is_some();
         let mut list = div()
             .id("changes")
@@ -1083,7 +1136,7 @@ impl Files {
             .overflow_y_scroll()
             .map(|d| if reading { d.max_h(px(200.)).flex_shrink_0() } else { d.flex_1().min_h_0() });
         let mut group: Option<&Option<PathBuf>> = None;
-        for c in &self.changes {
+        for c in &changes {
             if grouped && group != Some(&c.repo) {
                 group = Some(&c.repo);
                 let name = c.repo.as_ref().and_then(|r| r.file_name()).map_or_else(|| "Not in a repository".to_owned(), |n| n.to_string_lossy().into_owned());
@@ -1126,7 +1179,7 @@ impl Files {
                     .rounded(px(6.))
                     .text_size(px(13.))
                     .cursor_pointer()
-                    .when(open, |d| d.bg(theme.accent.opacity(0.14)))
+                    .when(open, |d| d.bg(theme.selected()))
                     .when(!open, |d| d.hover(move |d| d.bg(hover)))
                     .child(div().w(px(12.)).flex_shrink_0().font(fonts::font(fonts::MONO, FontWeight::BOLD)).text_size(px(12.)).text_color(colour).child(c.mark.to_string()))
                     .child(div().flex_1().min_w_0().truncate().child(c.name.clone()))
@@ -1147,11 +1200,13 @@ impl Files {
     /// The opened change's diff, with Revert.
     fn diff_reader(&mut self, theme: &Theme, fg: [u8; 3], cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let path = self.diff_of.clone()?;
-        let change = self.changes.iter().find(|c| c.path == path)?;
+        let mine = self.changes.iter().any(|c| c.path == path);
+        let change = self.changes.iter().chain(&self.repo_changes).find(|c| c.path == path)?;
         let (name, diff) = (change.name.clone(), change.diff.clone());
         let revert = path.clone();
         let err = theme.err;
-        let header = header_row(theme).child(div().flex_1().min_w_0().truncate().child(name.clone())).child(
+        // Revert goes through loomd's agent revert: only for the agent's own changes.
+        let header = header_row(theme).child(div().flex_1().min_w_0().truncate().child(name.clone())).when(mine, |d| d.child(
             loom_ui::focus::ring(div(), theme)
                 .id("revert")
                 .role(Role::Button)
@@ -1171,7 +1226,7 @@ impl Files {
                 .hover(move |d| d.bg(err.opacity(0.12)))
                 .on_click(cx.listener(move |f, _, window, cx| f.confirm_revert(revert.clone(), window, cx)))
                 .child("Revert file"),
-        );
+        ));
         // Parsed and coloured when the diff is new, not on every frame.
         let key = (path.clone(), diff.len());
         if self.diff_hunks.as_ref().map(|(k, _)| k) != Some(&key) {
@@ -1258,8 +1313,12 @@ impl Render for Files {
         let fg = [fg.r, fg.g, fg.b].map(|c| (c * 255.0).round() as u8);
         let (body, label) = match self.tab {
             Tab::Files => (self.files_tab(&theme, fg, cx), "Files"),
-            Tab::Changes => (self.changes_tab(&theme, fg, cx), "Changes"),
+            Tab::Agent => (self.changes_tab(false, &theme, fg, cx), "Agent"),
+            Tab::Changes => (self.changes_tab(true, &theme, fg, cx), "Changes"),
+            Tab::Notes => (div().flex_1().min_h_0().child(self.scribe.clone()).into_any_element(), "Notes"),
             Tab::Graph => (self.graph_tab(&theme, cx), "Graph"),
+            // shortcut: an empty tab, its place kept until the widgets come.
+            Tab::Widgets => (div().p(px(16.)).text_color(theme.quiet).child("Widgets will live here.").into_any_element(), "Widgets"),
         };
         div()
             .id("files")
@@ -1268,8 +1327,11 @@ impl Render for Files {
             .key_context("Files")
             .track_focus(&self.focus)
             .on_action(cx.listener(|f, _: &ShowFilesTab, window, cx| f.pick_tab(Tab::Files, window, cx)))
+            .on_action(cx.listener(|f, _: &ShowAgentTab, window, cx| f.pick_tab(Tab::Agent, window, cx)))
             .on_action(cx.listener(|f, _: &ShowChangesTab, window, cx| f.pick_tab(Tab::Changes, window, cx)))
+            .on_action(cx.listener(|f, _: &ShowNotesTab, window, cx| f.pick_tab(Tab::Notes, window, cx)))
             .on_action(cx.listener(|f, _: &ShowGraphTab, window, cx| f.pick_tab(Tab::Graph, window, cx)))
+            .on_action(cx.listener(|f, _: &ShowWidgetsTab, window, cx| f.pick_tab(Tab::Widgets, window, cx)))
             .w(px(468.))
             .h_full()
             .flex_shrink_0()

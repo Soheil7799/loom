@@ -15,18 +15,26 @@ pub fn fade_in<E: Styled + IntoElement + 'static>(el: E, id: impl Into<ElementId
     el.with_animation(id, Animation::new(Duration::from_millis(ms)).with_easing(ease_out_quint()), |el, t| el.opacity(t))
 }
 
-/// `el` breathing while something works: its opacity between 45 % and full, every working
+/// `el` breathing while something works: its opacity between 60 % and full (its mark stays above 3:1), every working
 /// thing in step with the others (1.6 s, at most 30 frames a second).
 pub fn breathe<E: Styled + IntoElement + 'static>(el: E, id: impl Into<ElementId>) -> AnimationElement<E> {
-    el.with_animation(id, Animation::new(Duration::from_millis(1600)).repeat_synced().with_max_fps(30.).with_easing(pulsating_between(0.45, 1.0)), |el, t| el.opacity(t))
+    el.with_animation(id, Animation::new(Duration::from_millis(1600)).repeat_synced().with_max_fps(30.).with_easing(pulsating_between(0.6, 1.0)), |el, t| el.opacity(t))
 }
 
-/// Whether the desktop asks for less motion (GNOME's enable-animations off), read once at start.
-pub fn desktop_reduces_motion() -> bool {
-    std::process::Command::new("gsettings")
-        .args(["get", "org.gnome.desktop.interface", "enable-animations"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .is_some_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "false")
+/// Follows the desktop's wish for less motion (GNOME's enable-animations): asked once in the
+/// background at start (no process spawn on the UI thread), then GPUI told.
+pub fn follow_desktop(cx: &mut gpui::App) {
+    let task = cx.background_executor().spawn(async {
+        std::process::Command::new("gsettings")
+            .args(["get", "org.gnome.desktop.interface", "enable-animations"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .is_some_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "false")
+    });
+    cx.spawn(async move |cx| {
+        let reduce = task.await;
+        cx.update(|cx| cx.set_reduce_motion(reduce));
+    })
+    .detach();
 }

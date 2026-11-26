@@ -1089,7 +1089,7 @@ impl Chat {
                     .justify_center()
                     .rounded_full()
                     .bg(if busy || empty { theme.fg.opacity(0.08) } else { theme.accent })
-                    .cursor_pointer()
+                    .when(!empty || busy, |d| d.cursor_pointer())
                     .when(empty && !busy, |d| d.aria_description("nothing to send yet"))
                     .when(!empty && !busy, |d| d.hover(|d| d.bg(theme.accent.opacity(0.85))).active(|d| d.bg(theme.accent.opacity(0.7))))
                     .when(busy, |d| d.hover(|d| d.bg(theme.fg.opacity(0.14))).active(|d| d.bg(theme.fg.opacity(0.2))))

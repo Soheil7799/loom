@@ -188,8 +188,8 @@ impl Render for Menu {
                     .children(item.hint.clone().map(|k| div().text_size(px(12.)).text_color(theme.quiet).child(k)));
                 let row = if item.enabled {
                     row.cursor_pointer()
-                        .when(i == self.selected, |d| d.bg(theme.accent.opacity(0.24)))
-                        .hover(|d| d.bg(theme.accent.opacity(0.24)))
+                        .when(i == self.selected, |d| d.bg(theme.selected()))
+                        .hover(|d| d.bg(theme.selected()))
                         .active(|d| d.bg(theme.accent.opacity(0.32)))
                         .on_click(cx.listener(move |m, _, window, cx| m.run(i, window, cx)))
                 } else {

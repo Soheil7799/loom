@@ -19,6 +19,8 @@ pub struct ChatAbout(pub String);
 impl EventEmitter<ChatAbout> for ScribePanel {}
 
 pub struct ScribePanel {
+    /// Fills where it is put (the files panel's Notes tab), no width, colour or edge of its own.
+    pub fill: bool,
     scribe: Option<Feed>,
     /// The vault's topics (`topics`), as last asked.
     topics: Vec<Value>,
@@ -48,7 +50,7 @@ impl ScribePanel {
                 }
             }
         });
-        let mut panel = ScribePanel { scribe, topics: Vec::new(), showing_topics: false, boxes: HashMap::new(), this: cx.entity().downgrade(), _follow: follow };
+        let mut panel = ScribePanel { fill: false, scribe, topics: Vec::new(), showing_topics: false, boxes: HashMap::new(), this: cx.entity().downgrade(), _follow: follow };
         panel.read_topics(cx);
         panel
     }
@@ -310,14 +312,11 @@ impl Render for ScribePanel {
             .id("scribe-panel")
             .role(Role::Region)
             .aria_label("Scribe and topics")
-            .w(px(340.))
-            .flex_shrink_0()
+            .when(!self.fill, |d| d.w(px(340.)).flex_shrink_0().bg(theme.sidebar).border_l_1().border_color(theme.line))
+            .when(self.fill, |d| d.size_full())
             .h_full()
             .flex()
             .flex_col()
-            .bg(theme.sidebar)
-            .border_l_1()
-            .border_color(theme.line)
             .child(
                 div()
                     .id("scribe-tabs")
