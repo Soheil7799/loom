@@ -15,6 +15,7 @@ pub const CHEVRON_DOWN: &str = "M6 9l6 6 6-6";
 pub const CHEVRON_RIGHT: &str = "M9 6l6 6-6 6";
 pub const UP: &str = "M6 15l6-6 6 6";
 pub const DOWN: &str = "M6 9l6 6 6-6";
+pub const CUP: &str = "M5 8h11v6a5 5 0 0 1-5 5h-1a5 5 0 0 1-5-5zM16 10h1.5a2.5 2.5 0 0 1 0 5H16M8 3v2M12 3v2";
 
 /// `#rrggbb` of a colour (its alpha as the stroke's opacity).
 fn hex(c: Hsla) -> (String, f32) {

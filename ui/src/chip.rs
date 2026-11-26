@@ -55,7 +55,7 @@ impl RenderOnce for Chip {
                     .tab_index(0)
                     .cursor_pointer()
                     .hover(|s| s.bg(theme.pane))
-                    .focus_visible(move |s| s.border_color(theme.fg))
+                    .focus_visible(move |s| s.border_color(theme.accent.opacity(0.7)))
                     .on_click(move |_, window, cx| f(window, cx))
                     .on_key_down(move |e, window, cx| {
                         if matches!(e.keystroke.key.as_str(), "enter" | "space") {

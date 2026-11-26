@@ -1467,10 +1467,10 @@ impl Agents {
             .flex()
             .items_center()
             .mx(px(8.))
-            .mt(px(10.))
+            .mt(px(12.))
             .mb(px(4.))
             .child(
-                div()
+                loom_ui::focus::ring(div(), theme)
                     .id(id)
                     .role(Role::Button)
                     .aria_label(format!("{name}, {count}"))
@@ -1479,8 +1479,8 @@ impl Agents {
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .px(px(4.))
-                    .py(px(4.))
+                    .px(px(2.))
+                    .py(px(2.))
                     .rounded(px(6.))
                     .text_size(px(12.))
                     .cursor_pointer()
@@ -1496,16 +1496,15 @@ impl Agents {
             .child(div().flex_1())
             .when(moves.is_some(), |d| {
                 let button = |id: &'static str, label: &'static str, path: &'static str, by: i64| {
-                    div()
+                    loom_ui::focus::ring(div(), theme)
                         .id(id)
                         .role(Role::Button)
                         .aria_label(label)
                         .tab_index(0)
-                        .p(px(4.))
+                        .p(px(2.))
                         .rounded(px(6.))
-                        .opacity(0.6)
                         .cursor_pointer()
-                        .hover(|d| d.opacity(1.).bg(theme.fg.opacity(0.05)))
+                        .hover(|d| d.bg(theme.fg.opacity(0.05)))
                         .tooltip(loom_ui::tooltip::text(label))
                         .on_click(cx.listener(move |a, _, _, _| a.move_project(by)))
                         .child(crate::icons::icon(path, quiet, 14.))
@@ -1560,20 +1559,21 @@ impl Agents {
     fn running_row(&self, a: &SideAgent, number: Option<usize>, focused: bool, icon: Option<PathBuf>, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let id = a.id;
         let doing = Self::doing(a);
-        div()
+        loom_ui::focus::ring(div(), theme)
             .id(("running", a.id as usize))
             .role(Role::ListItem)
-            .aria_label(format!("{}, {}, {doing}", a.title, a.project_name))
+            .aria_label(format!("{}, {}, {doing}{}", a.title, a.project_name, if a.awake { ", kept awake" } else { "" }))
             .aria_selected(focused)
+            .tab_index(0)
             .flex()
             .items_center()
             .gap(px(10.))
             .mx(px(8.))
-            .px(px(8.))
-            .py(px(6.))
+            .px(px(6.))
+            .py(px(4.))
             .rounded(px(8.))
-            .when(focused, |d| d.bg(theme.accent.opacity(0.18)).shadow_sm())
-            .hover(|d| d.bg(theme.fg.opacity(0.05)))
+            .when(focused, |d| d.bg(theme.accent.opacity(0.18)))
+            .when(!focused, |d| d.hover(|d| d.bg(theme.fg.opacity(0.05))))
             .cursor_pointer()
             .on_click(cx.listener(move |agents, _, window, cx| agents.focus(id, window, cx)))
             .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |agents, e: &gpui::MouseDownEvent, window, cx| {
@@ -1605,7 +1605,7 @@ impl Agents {
                             .children(number.map(|n| div().font(fonts::font(fonts::MONO, FontWeight::NORMAL)).text_color(theme.quiet).child(n.to_string()))),
                     ),
             )
-            .when(a.awake, |row| row.child(div().text_color(theme.wait).child("☕")))
+            .when(a.awake, |row| row.child(crate::icons::icon(crate::icons::CUP, theme.wait, 14.)))
     }
 
     /// A project's card: its icon and name over its agents' cards.
@@ -1636,15 +1636,14 @@ impl Agents {
             .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(p.name.clone()))
             .child(div().text_size(px(12.)).text_color(theme.quiet).child(if collapsed { format!("{} hidden", mine.len()) } else { mine.len().to_string() }))
             .child(
-                div()
+                loom_ui::focus::ring(div(), theme)
                     .id(SharedString::from(format!("board-{}", board_of.display())))
                     .role(Role::Button)
                     .aria_label(format!("{}'s board and past conversations", p.name))
                     .tab_index(0)
-                    .p(px(3.))
+                    .p(px(1.))
                     .rounded(px(6.))
-                    .opacity(0.6)
-                    .hover(|d| d.opacity(1.).bg(theme.fg.opacity(0.08)))
+                    .hover(|d| d.bg(theme.fg.opacity(0.08)))
                     .tooltip(loom_ui::tooltip::text("Board and conversations"))
                     .on_click(cx.listener(move |a, _, window, cx| {
                         cx.stop_propagation();
@@ -1653,15 +1652,14 @@ impl Agents {
                     .child(crate::icons::icon(crate::icons::GRID, theme.quiet, 14.)),
             )
             .child(
-                div()
+                loom_ui::focus::ring(div(), theme)
                     .id(SharedString::from(format!("new-in-{new_in}")))
                     .role(Role::Button)
                     .aria_label(format!("New agent in {}", p.name))
                     .tab_index(0)
-                    .p(px(3.))
+                    .p(px(1.))
                     .rounded(px(6.))
-                    .opacity(0.6)
-                    .hover(|d| d.opacity(1.).bg(theme.fg.opacity(0.08)))
+                    .hover(|d| d.bg(theme.fg.opacity(0.08)))
                     .tooltip(loom_ui::tooltip::text("New agent here"))
                     .on_click(move |_, _, cx| {
                         cx.stop_propagation();
@@ -1674,8 +1672,7 @@ impl Agents {
             .mt(px(8.))
             .p(px(4.))
             .rounded(px(10.))
-            .bg(theme.fg.opacity(0.05))
-            .shadow_sm()
+            .bg(gpui::black().opacity(0.3))
             .flex()
             .flex_col()
             .gap(px(4.))
@@ -1685,36 +1682,40 @@ impl Agents {
 
     fn row(&self, a: &SideAgent, show_used: bool, focused: bool, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let id = a.id;
-        let label: SharedString = format!("{}, {}, {}{}", a.title, a.project_name, a.status.css(), if a.unseen { ", new" } else { "" }).into();
+        let label: SharedString = format!("{}, {}, {}{}{}", a.title, a.project_name, a.status.css(), if a.unseen { ", new" } else { "" }, if a.awake { ", kept awake" } else { "" }).into();
         let renaming = self.renaming.as_ref().filter(|(r, _)| *r == id).map(|(_, input)| input.clone());
         let resting = a.status == Status::Suspended;
+        // On the focused row's accent tint the quiet colour falls under 4.5:1.
+        let meta = if focused { theme.fg.opacity(0.8) } else { theme.quiet };
         let title = div()
             .flex()
             .items_center()
             .gap(px(6.))
             .min_w_0()
-            .child(div().min_w_0().truncate().font_weight(if a.unseen { FontWeight::BOLD } else { FontWeight::MEDIUM }).when(resting && !focused, |t| t.opacity(0.6)).child(a.title.clone()))
-            .when(show_used && a.used > 0, |t| t.child(div().flex_shrink_0().text_size(px(12.)).text_color(theme.quiet).child(format!("· {}", loom_core::paths::ago(Self::now().saturating_sub(a.used))))));
-        let title = div().flex_1().min_w_0().flex().flex_col().child(title).when(!a.place.is_empty(), |d| d.child(div().truncate().text_size(px(12.)).text_color(theme.quiet).child(a.place.clone())));
-        div()
+            .child(div().min_w_0().truncate().font_weight(if a.unseen { FontWeight::BOLD } else { FontWeight::MEDIUM }).when(resting && !focused, |t| t.text_color(theme.quiet)).child(a.title.clone()))
+            .when(show_used && a.used > 0, |t| t.child(div().flex_shrink_0().text_size(px(12.)).text_color(meta).child(format!("· {}", loom_core::paths::ago(Self::now().saturating_sub(a.used))))));
+        let title = div().flex_1().min_w_0().flex().flex_col().child(title).when(!a.place.is_empty(), |d| d.child(div().truncate().text_size(px(12.)).text_color(meta).child(a.place.clone())));
+        loom_ui::focus::ring(div(), theme)
             .id(("agent", a.id as usize))
             .role(Role::ListItem)
             .aria_label(label)
             .aria_selected(focused)
+            .tab_index(0)
             .flex()
             .items_center()
             .gap(px(10.))
-            .px(px(12.))
-            .py(px(8.))
+            .px(px(10.))
+            .py(px(6.))
             .rounded(px(6.))
-            .bg(match a.status {
-                Status::Blocked => theme.wait.opacity(0.26),
-                Status::Failed => theme.err.opacity(0.16),
-                Status::Suspended => theme.fg.opacity(0.03),
-                _ => theme.fg.opacity(0.07),
+            .bg(match (a.status, focused) {
+                // A waiting agent keeps its colour when focused: the wait is the news.
+                (Status::Blocked, true) => theme.wait.opacity(0.36),
+                (Status::Blocked, false) => theme.wait.opacity(0.26),
+                (_, true) => theme.accent.opacity(0.28),
+                (Status::Failed, false) => theme.err.opacity(0.16),
+                _ => theme.pane,
             })
-            .when(focused, |row| row.bg(theme.accent.opacity(0.28)).shadow_md())
-            .hover(|s| s.bg(theme.fg.opacity(0.12)))
+            .when(!focused, |row| row.hover(|s| s.bg(theme.line)))
             .cursor_pointer()
             .on_click(cx.listener(move |agents, _, window, cx| agents.focus(id, window, cx)))
             .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |agents, e: &gpui::MouseDownEvent, window, cx| {
@@ -1733,7 +1734,7 @@ impl Agents {
                 Some(input) => div().flex_1().key_context("Rename").child(input).into_any_element(),
                 None => title.into_any_element(),
             })
-            .when(a.awake, |row| row.child(div().text_color(theme.wait).child("☕")))
+            .when(a.awake, |row| row.child(crate::icons::icon(crate::icons::CUP, theme.wait, 14.)))
     }
 }
 
@@ -1844,16 +1845,15 @@ impl Render for Agents {
         // The footer: loomd's state (a dot, a word; the whole story in its tooltip and label).
         let (state, words, tip) = self.loomd_sign.clone();
         let icon_button = |id: &'static str, label: &'static str, path: &'static str, action: Box<dyn Fn() -> Box<dyn gpui::Action>>| {
-            div()
+            loom_ui::focus::ring(div(), &theme)
                 .id(id)
                 .role(Role::Button)
                 .aria_label(label)
                 .tab_index(0)
-                .p(px(4.))
+                .p(px(2.))
                 .rounded(px(6.))
                 .cursor_pointer()
                 .hover(|d| d.bg(theme.fg.opacity(0.08)))
-                .focus_visible(|d| d.bg(theme.fg.opacity(0.08)))
                 .tooltip(loom_ui::tooltip::text(label))
                 .on_click(move |_, window, cx| window.dispatch_action(action(), cx))
                 .child(crate::icons::icon(path, theme.fg.opacity(0.8), 16.))
@@ -1868,7 +1868,7 @@ impl Render for Agents {
             .child(icon_button("footer-terminal", "Scratch terminal (Ctrl+`)", crate::icons::TERMINAL, Box::new(|| Box::new(ToggleTerminal))))
             .child(icon_button("footer-run", "Run a command (Ctrl+J)", crate::icons::RUN, Box::new(|| Box::new(jobs::RunCommand))))
             .child(
-                div()
+                loom_ui::focus::ring(div(), &theme)
                     .id("loomd")
                     .role(Role::Button)
                     .aria_label(if tip.is_empty() { words.clone() } else { tip.clone() })
@@ -1878,14 +1878,13 @@ impl Render for Agents {
                     .items_center()
                     .gap(px(6.))
                     .ml(px(6.))
-                    .px(px(6.))
-                    .py(px(3.))
+                    .px(px(4.))
+                    .py(px(1.))
                     .rounded(px(6.))
                     .text_size(px(13.))
                     .font_weight(FontWeight::MEDIUM)
                     .cursor_pointer()
                     .hover(|d| d.bg(theme.fg.opacity(0.08)))
-                    .focus_visible(|d| d.bg(theme.fg.opacity(0.08)))
                     .on_click(cx.listener(|a, _, window, cx| a.loomd_clicked(window, cx)))
                     .child(div().size(px(8.)).rounded_full().bg(match state {
                         "done" => theme.ok,
@@ -1929,7 +1928,7 @@ impl Render for Agents {
                 .bg(theme.wait.opacity(0.18))
                 .text_size(px(12.))
                 .cursor_pointer()
-                .focus_visible(|d| d.border_1().border_color(theme.fg))
+                .focus_visible(|d| d.border_1().border_color(theme.accent.opacity(0.7)))
                 .on_click(|_, _, _| conn::command("loom window", "set_settings", json!({ "changes": { "away_until": 0 } })))
                 .child(format!("Away until {}: agents decide · End", loom_core::settings::clock(away_until)))
         });

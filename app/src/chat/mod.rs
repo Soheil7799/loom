@@ -667,6 +667,7 @@ impl Chat {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(source.text.clone()));
                 }
             }
+            Act::CopyText(text) => cx.write_to_clipboard(gpui::ClipboardItem::new_string(text)),
             Act::Menu(..) => {}
         }
     }
@@ -1015,7 +1016,7 @@ impl Chat {
         let options: Vec<Value> = me.as_ref().and_then(|m| m["options"].as_array().cloned()).unwrap_or_default().into_iter().filter(|o| o["id"] != "mode" && !Self::option_values(o).is_empty()).collect();
         let this = cx.entity().downgrade();
         let pill = |id: gpui::ElementId, name: String, value: String, strong: bool| {
-            div()
+            loom_ui::focus::ring(div(), theme)
                 .id(id)
                 .role(A11yRole::Button)
                 .aria_label(format!("{name}: {value}"))
@@ -1023,19 +1024,19 @@ impl Chat {
                 .flex()
                 .items_center()
                 .gap(px(6.))
-                .px(px(10.))
-                .py(px(4.))
+                .px(px(8.))
+                .py(px(2.))
                 .rounded(px(6.))
                 .text_size(px(13.))
                 .cursor_pointer()
                 .when(strong, |d| d.bg(theme.accent.opacity(0.16)))
                 .hover(|d| d.bg(theme.fg.opacity(0.08)))
-                .focus_visible(|d| d.bg(theme.fg.opacity(0.08)))
                 .child(div().text_color(if strong { theme.accent } else { theme.quiet }).child(name))
-                .child(div().font_weight(gpui::FontWeight::SEMIBOLD).text_color(if strong { theme.accent } else { theme.fg }).child(value))
+                .child(div().font_weight(gpui::FontWeight::MEDIUM).text_color(if strong { theme.accent } else { theme.fg }).child(value))
                 .child(crate::icons::icon(crate::icons::CHEVRON_DOWN, theme.quiet, 12.))
         };
         let send_this = this.clone();
+        let empty = self.composer.as_ref().is_none_or(|i| i.read(cx).content.is_empty());
         div()
             .flex()
             .items_center()
@@ -1064,7 +1065,7 @@ impl Chat {
             }))
             .child(div().flex_1())
             .child(
-                div()
+                loom_ui::focus::ring(div(), theme)
                     .id("send")
                     .role(A11yRole::Button)
                     .aria_label(if busy { "Stop the turn (Esc)" } else { "Send (Enter)" })
@@ -1074,9 +1075,10 @@ impl Chat {
                     .items_center()
                     .justify_center()
                     .rounded_full()
-                    .bg(if busy { theme.fg.opacity(0.12) } else { theme.accent.opacity(0.85) })
+                    .bg(if busy { theme.fg.opacity(0.12) } else { theme.bubble })
                     .cursor_pointer()
-                    .hover(|d| d.opacity(0.85))
+                    .when(empty && !busy, |d| d.opacity(0.35))
+                    .hover(|d| d.bg(theme.accent.opacity(0.3)))
                     .tooltip(loom_ui::tooltip::text(if busy { "Stop the turn (Esc)" } else { "Send (Enter)" }))
                     .on_click(move |_, window, cx| {
                         send_this
@@ -1092,7 +1094,7 @@ impl Chat {
                     .child(if busy {
                         div().size(px(10.)).rounded(px(2.)).bg(theme.fg).into_any_element()
                     } else {
-                        crate::icons::icon(crate::icons::UP, theme.on_accent, 16.).into_any_element()
+                        crate::icons::icon(crate::icons::UP, theme.accent, 16.).into_any_element()
                     }),
             )
     }
@@ -1257,8 +1259,7 @@ impl Chat {
                 .tooltip(loom_ui::tooltip::text(tip))
                 .px(px(8.))
                 .rounded(px(10.))
-                .border_1()
-                .border_color(if warn { theme.wait } else { theme.line })
+                .bg(theme.fg.opacity(0.06))
                 .text_color(if warn { theme.wait } else { theme.quiet })
                 .child(format!("{} / {} · {pct} %", k(used), k(size))),
         )
@@ -1907,7 +1908,7 @@ impl Render for Chat {
                             .flex_col()
                             .rounded(px(12.))
                             .border_1()
-                            .border_color(if focused { theme.accent } else { theme.line })
+                            .border_color(if focused { theme.accent.opacity(0.55) } else { theme.fg.opacity(0.09) })
                             .bg(theme.fg.opacity(0.04))
                             .child(div().min_h(px(52.)).pt(px(4.)).when(completing, |d| d.key_context("Completing")).child(composer))
                             .children(controls),

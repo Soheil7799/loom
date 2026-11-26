@@ -334,7 +334,7 @@ impl Tray {
                 .border_color(theme.accent)
                 .text_color(theme.accent)
                 .cursor_pointer()
-                .focus_visible(|s| s.border_color(theme.fg))
+                .focus_visible(|s| s.border_color(theme.accent.opacity(0.7)))
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenBrowser(port))))
                 .child(format!("Browser · {name}")),
         )
@@ -387,7 +387,7 @@ impl Render for Tray {
                 .border_color(if open { theme.accent } else { theme.line })
                 .cursor_pointer()
                 .hover(|s| s.bg(theme.pane))
-                .focus_visible(|s| s.border_color(theme.fg))
+                .focus_visible(|s| s.border_color(theme.accent.opacity(0.7)))
                 .on_click(cx.listener(move |tray, _, _, cx| tray.toggle_peek(&click, cx)))
                 .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |tray, e: &gpui::MouseDownEvent, window, cx| tray.job_menu(for_menu.clone(), e.position, window, cx)))
                 .child(div().size(px(7.)).rounded_full().bg(status_color(job, &theme)))

@@ -31,7 +31,6 @@ const USER_BG_ALPHA: f32 = 0.055;
 const CODE_BG_ALPHA: f32 = 0.07;
 const TABLE_BG_ALPHA: f32 = 0.03;
 const TABLE_HEAD_ALPHA: f32 = 0.06;
-const TABLE_BORDER_ALPHA: f32 = 0.14;
 const TABLE_ROW_LINE_ALPHA: f32 = 0.10;
 const QUOTE_BAR_ALPHA: f32 = 0.35;
 const RULE_ALPHA: f32 = 0.20;
@@ -229,13 +228,15 @@ fn text_line(line: &Line, text_color: Hsla, segs: &mut Segs) -> AnyElement {
     }
 }
 
-/// One chunk of a code box (`part`): the header on the first, the box's rounding split
-/// between the first and last, so the chunks draw as one box.
+/// One chunk of a code box (`part`): the header (language, Copy for the whole `code`) on the
+/// first, the box's rounding split between the first and last, so the chunks draw as one box.
 fn code_block(
     lang: &str,
+    code: &str,
     lines: &[Vec<loom_proto::blocks::Run>],
     part: &Part,
     segs: &mut Segs,
+    act: &Do,
 ) -> AnyElement {
     let mut text = String::new();
     let mut runs = Vec::new();
@@ -266,27 +267,46 @@ fn code_block(
     let quiet = quiet();
     let (first, last) = (part.first_chunk(), part.last_chunk());
     div()
-        .when(last, |d| d.mb(px(14.0)))
+        .when(first, |d| d.mt(px(12.0)))
+        .when(last, |d| d.mb(px(12.0)))
         .flex()
         .flex_col()
+        .bg(fg(CODE_BG_ALPHA))
         .when(first, |d| {
-            d.child(
+            // The language and Copy sit inside the box, at its top right, as in the GTK window.
+            let (on_click, code) = (act.clone(), code.to_owned());
+            let theme = theme();
+            d.rounded_t(px(8.0)).child(
                 div()
                     .flex()
-                    .flex_row()
-                    .justify_between()
-                    .pb(px(4.0))
+                    .justify_end()
+                    .items_center()
+                    .gap(px(4.0))
+                    .px(px(8.0))
+                    .pt(px(6.0))
                     .text_size(px(font_px() * 0.85))
                     .text_color(quiet)
                     .child(lang.to_owned())
-                    .child("Copy"),
+                    .child(
+                        loom_ui::focus::ring(div(), &theme)
+                            .id(SharedString::from(format!("copy-code-{}-{}", part.block, part.seg0)))
+                            .role(A11yRole::Button)
+                            .aria_label("Copy this code")
+                            .tab_index(0)
+                            .px(px(4.0))
+                            .rounded(px(4.0))
+                            .cursor_pointer()
+                            .hover(|s| s.text_color(fg(1.0)).bg(fg(0.06)))
+                            .on_click(move |_, window, cx| on_click(Act::CopyText(code.clone()), window, cx))
+                            .child("Copy"),
+                    ),
             )
         })
+        .when(last, |d| d.rounded_b(px(8.0)))
         .child(
             div()
-                .bg(fg(CODE_BG_ALPHA))
-                .when(first, |d| d.rounded_t(px(8.0)).pt(px(8.0)))
-                .when(last, |d| d.rounded_b(px(8.0)).pb(px(8.0)))
+                .when(first, |d| d.pt(px(2.0)))
+                .when(last, |d| d.pb(px(8.0)))
                 .px(px(12.0))
                 .overflow_hidden()
                 .whitespace_nowrap()
@@ -321,11 +341,8 @@ fn table(
         .flex()
         .flex_col()
         .bg(fg(TABLE_BG_ALPHA))
-        .border_l_1()
-        .border_r_1()
-        .when(first, |d| d.mt(px(4.0)).border_t_1().rounded_t(px(8.0)))
-        .when(last, |d| d.mb(px(4.0)).border_b_1().rounded_b(px(8.0)))
-        .border_color(fg(TABLE_BORDER_ALPHA))
+        .when(first, |d| d.mt(px(8.0)).rounded_t(px(8.0)))
+        .when(last, |d| d.mb(px(12.0)).rounded_b(px(8.0)))
         .overflow_hidden();
     for (i, row) in rows.iter().enumerate().skip(part.range.start).take(part.range.len()) {
         let head = i == 0;
@@ -439,6 +456,8 @@ pub enum Act {
     OpenFile(String),
     /// Copy message `n`'s text (an agent's reply, as markdown).
     CopyMessage(usize),
+    /// Copy this text (a code box's code).
+    CopyText(String),
     /// Edit message `n` (one of the user's): the conversation copied from before it.
     Rewind(usize),
     /// Message `n`'s right-click menu, at this point of the window.
@@ -490,7 +509,7 @@ fn diagram_row(lang: &str, code: &str, lines: &[Vec<loom_proto::blocks::Run>], p
         .child(if toggled { "Diagram" } else { "Code" });
     if toggled {
         // The code box has its own header (language, Copy): only the switch above it.
-        return div().flex().flex_col().child(div().flex().justify_end().child(switch)).child(code_block(lang, lines, part, segs)).into_any_element();
+        return div().flex().flex_col().child(div().flex().justify_end().child(switch)).child(code_block(lang, code, lines, part, segs, act)).into_any_element();
     }
     let head = div().flex().justify_between().items_center().pb(px(4.0)).text_size(px(font_px() * 0.85)).text_color(quiet()).child(lang.to_owned()).child(switch);
     segs.skip();
@@ -661,7 +680,7 @@ fn card_button(id: SharedString, label: String, selected: bool, act: &Do, what: 
         .text_color(if selected { accent(1.0) } else { fg(1.0) })
         .cursor_pointer()
         .hover(|s| s.bg(fg(0.06)))
-        .focus_visible(|s| s.border_color(fg(1.0)))
+        .focus_visible(|s| s.border_color(theme().accent.opacity(0.7)))
         .on_click(move |_, window, cx| on_click(what(), window, cx))
         .child(label)
         .into_any_element()
@@ -681,9 +700,7 @@ fn question_row(q: &Question, act: &Do, forms: &Forms) -> AnyElement {
         .gap(px(8.0))
         .p(px(12.0))
         .rounded(px(8.0))
-        .border_1()
-        .border_color(theme().wait)
-        .bg(theme().wait.opacity(0.06))
+        .bg(theme().wait.opacity(0.14))
         .child(div().font_weight(FontWeight::BOLD).child(q.title.clone()))
         .when(!q.detail.is_empty(), |c| c.child(div().text_color(quiet()).child(q.detail.clone())));
     if !q.options.is_empty() {
@@ -766,8 +783,8 @@ pub fn row_body(m: &Message, part: &Part, first: bool, last: bool, segs: &mut Se
                     let show_code = m.streaming || ctx.toggled.contains(&key);
                     diagram_row(lang, code, lines, part, segs, act, ctx.diagrams, show_code)
                 }
-                Some(Block::Code { lang, lines, .. }) => {
-                    code_block(lang, &lines[part.range.clone()], part, segs)
+                Some(Block::Code { lang, code, lines }) => {
+                    code_block(lang, code, &lines[part.range.clone()], part, segs, act)
                 }
                 Some(Block::Table { rows }) => {
                     let label = if part.first_chunk() { "Table" } else { "Table, continued" };
