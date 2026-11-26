@@ -15,7 +15,7 @@ test app id, `test` a unit or end-to-end test.
 
 | Keys | What | Status | Ticket | Check |
 |---|---|---|---|---|
-| Ctrl+Shift+P | Command palette: every action by name | todo | 18 | control (`key`) |
+| Ctrl+Shift+P | Command palette: every action by name | done | 18 | control (`key:`, `type:`) |
 | Ctrl+N | New agent, or resume a past conversation | done | 17 | control (`key:`): a new agent, focused; resuming not tried |
 | Ctrl+Shift+N | Open a project folder | wip (the system's folder dialog; not tried headless) | 17 | code |
 | Ctrl+K | Go to an agent | done | 18 | control (`key:`, `type:`) |
@@ -68,7 +68,7 @@ test app id, `test` a unit or end-to-end test.
 | Alt+Y | Allow | done | 14 | control (`fixture:` with questions, `key:`) |
 | Alt+N | Deny | done | 14 | control (`fixture:` with questions, `key:`) |
 | Alt+Enter | Send the answers to Claude's question | done | 14 | control (`fixture:` with questions, `key:`) |
-| Ctrl+I | Questions from every agent | todo | 14 | control (`key`) |
+| Ctrl+I | Questions from every agent | done | 18 | control (`key:`) |
 
 ### Split view
 

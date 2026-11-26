@@ -49,7 +49,9 @@ actions!(
         ToggleFiles,
         NewAgent,
         OpenFolder,
-        OpenSettings
+        OpenSettings,
+        Inbox,
+        Palette
     ]
 );
 
@@ -81,8 +83,32 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-n", NewAgent, None),
         KeyBinding::new("ctrl-shift-n", OpenFolder, None),
         KeyBinding::new("ctrl-,", OpenSettings, None),
+        KeyBinding::new("ctrl-i", Inbox, None),
+        KeyBinding::new("ctrl-shift-p", Palette, None),
     ]);
 }
+
+/// The palette's actions: what each is called, and the action itself.
+type Make = fn() -> Box<dyn gpui::Action>;
+const PALETTE: &[(&str, Make)] = &[
+    ("New agent, or resume a past conversation (Ctrl+N)", || Box::new(NewAgent)),
+    ("Open a project folder (Ctrl+Shift+N)", || Box::new(OpenFolder)),
+    ("Go to an agent (Ctrl+K)", || Box::new(GoToAgent)),
+    ("Questions from every agent (Ctrl+I)", || Box::new(Inbox)),
+    ("Next agent (Ctrl+Tab)", || Box::new(NextAgent)),
+    ("Previous agent (Ctrl+Shift+Tab)", || Box::new(PreviousAgent)),
+    ("Reopen the last closed agent (Ctrl+Shift+T)", || Box::new(ReopenClosed)),
+    ("Rename the agent (F2)", || Box::new(Rename)),
+    ("Close the agent (Ctrl+W)", || Box::new(CloseAgent)),
+    ("Move the agent up (Alt+Shift+↑)", || Box::new(MoveUp)),
+    ("Move the agent down (Alt+Shift+↓)", || Box::new(MoveDown)),
+    ("Files panel (Ctrl+E)", || Box::new(ToggleFiles)),
+    ("Run a command in the tray (Ctrl+J)", || Box::new(jobs::RunCommand)),
+    ("Peek at the newest job (Ctrl+Shift+J)", || Box::new(jobs::PeekNewest)),
+    ("Clear finished jobs (Ctrl+Shift+X)", || Box::new(jobs::ClearFinished)),
+    ("Settings (Ctrl+,)", || Box::new(OpenSettings)),
+    ("Keyboard shortcuts (Ctrl+/)", || Box::new(ShowCheatsheet)),
+];
 
 /// loomd's resources the sidebar draws.
 struct Feeds {
@@ -427,6 +453,46 @@ impl Agents {
         cx.notify();
     }
 
+    /// Ctrl+I: the agents with questions waiting, to go to one.
+    fn inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw: Vec<Value> = self.feeds.agents.as_ref().map(|f| f.items().clone()).unwrap_or_default();
+        let items: Vec<(String, String)> = raw
+            .iter()
+            .filter(|a| a["questions"].as_u64().unwrap_or(0) > 0)
+            .filter_map(|a| {
+                let n = a["questions"].as_u64().unwrap_or(0);
+                Some((a["id"].as_str()?.to_owned(), format!("{} · {} · {n} question{}", a["title"].as_str().unwrap_or_default(), a["project"].as_str().unwrap_or_default(), if n == 1 { "" } else { "s" })))
+            })
+            .collect();
+        if items.is_empty() {
+            return self.show_toast("No agent is asking anything".into(), cx);
+        }
+        let picker = cx.new(|cx| Picker::new("Questions from every agent", items, window, cx));
+        cx.subscribe_in(&picker, window, |a, _, Picked(id): &Picked, window, cx| {
+            a.overlay = None;
+            if let Ok(id) = id.parse() {
+                a.focus(id, window, cx);
+            }
+            cx.notify();
+        })
+        .detach();
+        self.show_overlay(picker, window, cx);
+    }
+
+    /// Ctrl+Shift+P: every action by name (the cheatsheet's, those the GPUI window has).
+    fn palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let items = PALETTE.iter().enumerate().map(|(i, (label, _))| (i.to_string(), (*label).to_owned())).collect();
+        let picker = cx.new(|cx| Picker::new("Every action", items, window, cx));
+        cx.subscribe_in(&picker, window, |a, _, Picked(id): &Picked, window, cx| {
+            a.close_overlay(window, cx);
+            if let Some((_, action)) = id.parse::<usize>().ok().and_then(|i| PALETTE.get(i)) {
+                window.dispatch_action(action(), cx);
+            }
+        })
+        .detach();
+        self.show_overlay(picker, window, cx);
+    }
+
     /// The about dialog: which loom this is.
     pub fn about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = format!("loom {} — the GPUI window, being ported from GTK. A light, keyboard-first home for coding agents. MIT licence; GPUI by Zed Industries (Apache-2.0).", env!("CARGO_PKG_VERSION"));
@@ -658,6 +724,8 @@ impl Render for Agents {
             }))
             .on_action(cx.listener(|a, _: &GoToAgent, w, cx| a.go_to_agent(w, cx)))
             .on_action(cx.listener(|a, _: &NewAgent, w, cx| a.new_agent(w, cx)))
+            .on_action(cx.listener(|a, _: &Inbox, w, cx| a.inbox(w, cx)))
+            .on_action(cx.listener(|a, _: &Palette, w, cx| a.palette(w, cx)))
             .on_action(cx.listener(|a, _: &OpenSettings, w, cx| {
                 let settings = cx.new(|cx| crate::settings::Settings::new(w, cx));
                 a.show_overlay(settings, w, cx);
