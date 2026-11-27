@@ -24,7 +24,7 @@ pub fn init(app_id: &str) {
 fn file(session: &str) -> Option<PathBuf> {
     // A session id names a file: nothing that could leave the folder.
     let safe = !session.is_empty() && session.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
-    Some(DIR.get()?.join(format!("{session}.json"))).filter(|_| safe)
+    safe.then(|| DIR.get().map(|dir| dir.join(format!("{session}.json")))).flatten()
 }
 
 /// The resource agent `id`'s todo is published as.

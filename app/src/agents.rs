@@ -289,6 +289,8 @@ pub struct Agents {
     shown: Option<Entity<Chat>>,
     /// The focused project's jobs.
     tray: Entity<Tray>,
+    /// The Todo widget (the Widgets tool): where each agent of the project in front is.
+    todos: Entity<crate::todo::Todos>,
     /// The files panel (Ctrl+E), and whether it is shown.
     files: Entity<Files>,
     files_open: bool,
@@ -390,11 +392,14 @@ impl Agents {
         tray.update(cx, |t, _| t.return_focus_to(focus_handle.clone()));
         // The jobs' panel and their count are drawn here: redrawn as the tray changes.
         cx.observe(&tray, |_, _, cx| cx.notify()).detach();
+        let todos = cx.new(crate::todo::Todos::new);
+        cx.observe(&todos, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(&tray, window, |a, _, jobs::OpenBrowser(port), window, cx| a.show_browser(*port, window, cx)).detach();
         cx.subscribe_in(&cx.entity(), window, |a, _, _: &FoldersReady, window, cx| a.open_pending_folders(window, cx)).detach();
         cx.subscribe_in(&cx.entity(), window, |a, _, OpenAgent(id): &OpenAgent, window, cx| a.focus(*id, window, cx)).detach();
         let mut agents = Agents { previous: None, beside: None, split: None, focus_handle,
         tray,
+        todos,
         files: {
             let files = cx.new(Files::new);
             // The viewer's Edit: the file opened to edit in place of the chat.
@@ -575,8 +580,9 @@ impl Agents {
         let project_dir = self.agents().into_iter().find(|a| a.id == agent).map(|a| a.project);
         self.files.update(cx, |f, cx| {
             f.set_agent(Some(agent), cx);
-            f.set_project(project_dir, cx);
+            f.set_project(project_dir.clone(), cx);
         });
+        self.todos.update(cx, |t, cx| t.set_project(project_dir, Some(agent), cx));
         self.edited = self.agents().into_iter().find(|a| a.id == agent).map_or(0, |a| a.edited);
         self.tray.update(cx, |tray, cx| match project {
             Some((path, name)) => tray.set_project(Some(path), name, cx),
@@ -2658,6 +2664,7 @@ impl Render for Agents {
                         let panel = match (self.view, self.notes.clone()) {
                             _ if self.jobs_open => card(self.tray.update(cx, |t, cx| t.panel(cx)).into_any_element()),
                             (View::Notes, Some(notes)) => card(notes.update(cx, |n, cx| n.panel(cx)).into_any_element()),
+                            _ if self.files.read(cx).tab == crate::files::Tab::Widgets => card(self.todos.update(cx, |t, cx| t.panel(cx)).into_any_element()),
                             _ => self.files.clone().into_any_element(),
                         };
                         d.child(self.edge(Resize::Files, &theme, cx)).child(panel)

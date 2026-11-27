@@ -21,6 +21,7 @@ mod scribe;
 mod settings;
 mod terminal;
 mod themes;
+mod todo;
 
 use gpui::{
     App, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions, actions, prelude::*, px,
