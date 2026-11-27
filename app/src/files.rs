@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use gpui::{
     App, Context, Entity, FocusHandle, FontWeight, Hsla, KeyBinding, Role, SharedString, Task,
-    UniformListScrollHandle, Window, actions, div, prelude::*, px, uniform_list,
+    Window, actions, div, prelude::*, px, uniform_list,
 };
 use loom_ui::text_input::{Submit, TextInput};
 
@@ -266,7 +266,8 @@ pub struct Files {
     /// The changed file whose diff is open.
     diff_of: Option<String>,
     shown: Option<Shown>,
-    scroll: UniformListScrollHandle,
+    /// The file read's lines (wrapping, so of any height).
+    file_list: gpui::ListState,
     /// The line the file being read is shown at (from 1), once read.
     go_to: Option<usize>,
     /// The file or commit being read: a newer one drops it (an older read can't land last).
@@ -278,7 +279,7 @@ pub struct Files {
 impl Files {
     pub fn new(cx: &mut Context<Self>) -> Files {
         PANEL.with(|p| *p.borrow_mut() = Some(cx.weak_entity()));
-        Files { width: PANEL_WIDTH, menu: None, tree_focus: cx.focus_handle(), pane_focus: cx.focus_handle(), scope_focus: cx.focus_handle(), tree_sel: None, status: std::collections::HashMap::new(), naming: None, agent: None, project: None, open: std::collections::HashMap::new(), tab: Tab::Changes, repo_scope: false, focus: cx.focus_handle(), graph: None, diff_hunks: None, commit: None, changes: std::rc::Rc::default(), repo_changes: std::rc::Rc::default(), repo_more: 0, _status: None, _changes: None, diff_of: None, shown: None, scroll: UniformListScrollHandle::new(), go_to: None, reading: None, confirming: None }
+        Files { width: PANEL_WIDTH, menu: None, tree_focus: cx.focus_handle(), pane_focus: cx.focus_handle(), scope_focus: cx.focus_handle(), tree_sel: None, status: std::collections::HashMap::new(), naming: None, agent: None, project: None, open: std::collections::HashMap::new(), tab: Tab::Changes, repo_scope: false, focus: cx.focus_handle(), graph: None, diff_hunks: None, commit: None, changes: std::rc::Rc::default(), repo_changes: std::rc::Rc::default(), repo_more: 0, _status: None, _changes: None, diff_of: None, shown: None, file_list: gpui::ListState::new(0, gpui::ListAlignment::Top, px(400.)), go_to: None, reading: None, confirming: None }
     }
 
     /// The panel follows `agent` from now on (its changes asked for again).
@@ -696,11 +697,11 @@ impl Files {
             this.update(cx, |f, cx| {
                 match shown {
                     Ok((lines, cut, picture)) => {
-                        f.shown = Some(Shown { path, lines, cut, picture });
-                        f.scroll = UniformListScrollHandle::new();
+                        f.file_list.reset(lines.len());
                         if let Some(line) = f.go_to.take() {
-                            f.scroll.scroll_to_item(line.saturating_sub(1), gpui::ScrollStrategy::Center);
+                            f.file_list.scroll_to_reveal_item(line.saturating_sub(1));
                         }
+                        f.shown = Some(Shown { path, lines, cut, picture });
                     }
                     Err(err) => conn::tell(&format!("{}: {err}", path.display())),
                 }
@@ -1078,19 +1079,30 @@ impl Files {
         } else {
             let lines = shown.lines.clone();
             let number = theme.quiet;
-            uniform_list("file", lines.len(), move |range, _, _| {
-                range
-                    .map(|i| {
-                        let runs = &lines[i];
-                        div()
-                            .flex()
-                            .whitespace_nowrap()
-                            .child(div().w(px(44.)).flex_shrink_0().text_color(number).child(format!("{}", i + 1)))
-                            .children(runs.iter().map(|r| div().text_color(rgb(r.rgb)).when(r.bold, |d| d.font_weight(FontWeight::BOLD)).child(r.text.clone())))
-                    })
-                    .collect()
+            let mono = fonts::font(fonts::MONO, FontWeight::NORMAL);
+            // Long lines wrap (rows of any height; only those in view are drawn): each line one
+            // text, its runs' colours on it.
+            gpui::list(self.file_list.clone(), move |i, _, _| {
+                let runs = &lines[i];
+                let mut text = String::new();
+                let mut colours = Vec::new();
+                for r in runs {
+                    let start = text.len();
+                    text.push_str(&r.text);
+                    colours.push((start..text.len(), gpui::HighlightStyle { color: Some(rgb(r.rgb)), font_weight: r.bold.then_some(FontWeight::BOLD), ..Default::default() }));
+                }
+                // The row's own width and font: a list hands its rows neither.
+                div()
+                    .w_full()
+                    .flex()
+                    .px(px(8.))
+                    .font(mono.clone())
+                    .text_size(px(12.))
+                    .child(div().w(px(44.)).flex_shrink_0().text_color(number).child(format!("{}", i + 1)))
+                    .child(div().flex_1().min_w_0().whitespace_normal().child(gpui::StyledText::new(text).with_highlights(colours)))
+                    .into_any_element()
             })
-            .track_scroll(&self.scroll)
+            .w_full()
             .flex_1()
             .px(px(8.))
             .pb(px(8.))
@@ -1373,7 +1385,8 @@ impl Render for Files {
                     .flex()
                     .flex_col()
                     .rounded(px(12.))
-                    .bg(theme.pane)
+                    // A tool, not the work: a step below the chat's colour.
+                    .bg(theme.window)
                     .shadow_md()
                     .overflow_hidden()
                     .child(self.heading(label, cx))

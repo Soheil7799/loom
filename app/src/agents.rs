@@ -1990,7 +1990,8 @@ impl Agents {
             .flex_col()
             .items_center()
             .gap(px(4.))
-            .pt(px(10.));
+            .pt(px(10.))
+            .pb(px(8.));
         match (self.view, self.notes.clone()) {
             (View::Notes, Some(notes)) => {
                 let tool = notes.read(cx).tool;
@@ -2009,6 +2010,14 @@ impl Agents {
                 }
             }
         }
+        // At its foot, what runs beside the chat: the scratch terminal, a command (buttons).
+        let foot = |id: &'static str, icon: &'static str, label: &str, keys: &'static str, action: fn() -> Box<dyn gpui::Action>| {
+            strip_button(id.into(), icon, label.to_owned(), keys, false, false, None, theme).role(Role::Button).on_click(move |_, window, cx| window.dispatch_action(action(), cx))
+        };
+        let strip = strip
+            .child(div().flex_1())
+            .child(foot("strip-terminal", crate::icons::TERMINAL, "Scratch terminal", "Ctrl+`", || Box::new(ToggleTerminal)))
+            .child(foot("strip-run", crate::icons::RUN, "Run a command", "Ctrl+J", || Box::new(jobs::RunCommand)));
         strip
     }
 }
@@ -2205,6 +2214,7 @@ impl Render for Agents {
                 .child(div().text_size(px(12.)).text_color(theme.quiet).child(keys))
         };
         list = list
+            .child(top_row("new-agent", "New agent", "Ctrl+N", false, || Box::new(NewAgent)))
             .child(top_row("new-project", "New project", "Ctrl+Shift+N", false, || Box::new(OpenFolder)))
             .child(top_row("overview-row", "Overview", "Ctrl+Alt+3", self.view == View::Overview, || Box::new(ShowOverview)));
         // Running is always there (what works or waits); a quiet line when nothing does.
@@ -2230,60 +2240,33 @@ impl Render for Agents {
             }
         }
         let terminal = self.terminal_shown.then(|| self.terminal_folder.clone()).flatten().and_then(|f| self.terminals.get(&f).cloned());
-        // The footer: loomd's state (a dot, a word; the whole story in its tooltip and label).
+        // loomd's state beside the wordmark: a dot while all is well (the story in its tooltip),
+        // the word too when it is not.
         let (state, words, tip) = self.loomd_sign.clone();
-        let icon_button = |id: &'static str, label: &'static str, path: &'static str, action: Box<dyn Fn() -> Box<dyn gpui::Action>>| {
-            loom_ui::focus::ring(div(), &theme)
-                .id(id)
-                .role(Role::Button)
-                .aria_label(label)
-                .tab_index(0)
-                .p(px(2.))
-                .rounded(px(6.))
-                .cursor_pointer()
-                .hover(|d| d.bg(theme.fg.opacity(0.08)))
-                .tooltip(loom_ui::tooltip::text(label))
-                .active(|d| d.bg(theme.fg.opacity(0.12)))
-                .on_click(move |_, window, cx| window.dispatch_action(action(), cx))
-                .child(crate::icons::icon(path, theme.fg.opacity(0.8), 16.))
-        };
-        let footer = div()
+        let calm = !matches!(state, "failed" | "blocked");
+        let loomd = loom_ui::focus::ring(div(), &theme)
+            .id("loomd")
+            .role(Role::Button)
+            .aria_label(if tip.is_empty() { words.clone() } else { tip.clone() })
+            .tab_index(0)
+            .tooltip(loom_ui::tooltip::text(if tip.is_empty() { words.clone() } else { tip }))
             .flex()
             .items_center()
-            .gap(px(2.))
-            .px(px(8.))
-            .py(px(6.))
-            .child(icon_button("footer-new", "New agent (Ctrl+N)", crate::icons::PLUS, Box::new(|| Box::new(NewAgent))))
-            .child(icon_button("footer-open", "Open a project folder (Ctrl+Shift+N)", crate::icons::FOLDER_PLUS, Box::new(|| Box::new(OpenFolder))))
-            .child(icon_button("footer-terminal", "Scratch terminal (Ctrl+`)", crate::icons::TERMINAL, Box::new(|| Box::new(ToggleTerminal))))
-            .child(icon_button("footer-run", "Run a command (Ctrl+J)", crate::icons::RUN, Box::new(|| Box::new(jobs::RunCommand))))
-            .child(
-                loom_ui::focus::ring(div(), &theme)
-                    .id("loomd")
-                    .role(Role::Button)
-                    .aria_label(if tip.is_empty() { words.clone() } else { tip.clone() })
-                    .tab_index(0)
-                    .tooltip(loom_ui::tooltip::text(tip))
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .ml(px(6.))
-                    .px(px(4.))
-                    .py(px(1.))
-                    .rounded(px(6.))
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .cursor_pointer()
-                    .hover(|d| d.bg(theme.fg.opacity(0.08)))
-                    .on_click(cx.listener(|a, _, window, cx| a.loomd_clicked(window, cx)))
-                    .child(div().size(px(8.)).rounded_full().bg(match state {
-                        "done" => theme.ok,
-                        "failed" => theme.err,
-                        "blocked" => theme.wait,
-                        _ => theme.quiet,
-                    }))
-                    .child(words),
-            );
+            .gap(px(6.))
+            .px(px(6.))
+            .py(px(4.))
+            .rounded(px(6.))
+            .text_size(px(12.))
+            .cursor_pointer()
+            .hover(|d| d.bg(theme.fg.opacity(0.08)))
+            .on_click(cx.listener(|a, _, window, cx| a.loomd_clicked(window, cx)))
+            .child(div().size(px(8.)).rounded_full().bg(match state {
+                "done" => theme.ok,
+                "failed" => theme.err,
+                "blocked" => theme.wait,
+                _ => theme.quiet,
+            }))
+            .when(!calm, |d| d.text_color(if state == "failed" { theme.err } else { theme.wait }).child(words));
         // The brand.
         let brand = div()
             .flex()
@@ -2298,7 +2281,8 @@ impl Render for Agents {
                     .child(gpui::img(wordmark(dark)).h(px(30.)).w(px(92.)).object_fit(gpui::ObjectFit::Contain))
                     .child(div().text_size(px(12.)).text_color(theme.quiet).child("by shirvani.dev")),
             )
-            .child(div().flex_1());
+            .child(div().flex_1())
+            .child(loomd);
         // Away mode on: said at the top of the sidebar, a click ends it.
         let away_until = self.settings()["away_until"].as_u64().unwrap_or(0);
         let away_banner = (away_until > Self::now()).then(|| {
@@ -2484,7 +2468,7 @@ impl Render for Agents {
                                 _ => d.child(list),
                             }),
                     )
-                    .child(footer),
+
             ).child(self.edge(Resize::Sidebar, &theme, cx)))
             .child(
                 // The island (GTK's): the page or chat on a raised card over the sidebar's
@@ -2559,10 +2543,9 @@ impl Render for Agents {
                                         .h(px(340.))
                                         .flex()
                                         .flex_col()
-                                        .rounded(px(10.))
-                                        .bg(theme.sidebar)
-                                        .border_1()
-                                        .border_color(theme.fg.opacity(0.16))
+                                        // Work, as the chat: its colour, raised by a shadow, no edge.
+                                        .rounded(px(8.))
+                                        .bg(theme.pane)
                                         .shadow_lg()
                                         .overflow_hidden()
                                         .occlude()
@@ -2592,7 +2575,7 @@ impl Render for Agents {
                             (View::Notes, Some(notes)) => {
                                 let width = files_width;
                                 let body = notes.update(cx, |n, cx| n.panel(cx));
-                                div().w(px(width)).h_full().flex_shrink_0().pl(px(2.)).child(div().size_full().rounded(px(12.)).bg(theme.pane).shadow_md().overflow_hidden().child(body)).into_any_element()
+                                div().w(px(width)).h_full().flex_shrink_0().pl(px(2.)).child(div().size_full().rounded(px(12.)).bg(theme.window).shadow_md().overflow_hidden().child(body)).into_any_element()
                             }
                             _ => self.files.clone().into_any_element(),
                         };

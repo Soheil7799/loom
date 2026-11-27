@@ -385,10 +385,12 @@ impl Render for Tray {
                 .py(px(2.))
                 .rounded_full()
                 .text_size(px(12.))
+                // Fills, not outlines: the open one selected.
+                .bg(if open { theme.selected() } else { theme.fg.opacity(0.06) })
                 .border_1()
-                .border_color(if open { theme.accent } else { theme.line })
+                .border_color(gpui::transparent_black())
                 .cursor_pointer()
-                .hover(|s| s.bg(theme.fg.opacity(0.06))).active(|s| s.bg(theme.fg.opacity(0.12)))
+                .hover(|s| s.bg(theme.fg.opacity(0.1))).active(|s| s.bg(theme.fg.opacity(0.14)))
                 .focus_visible(|s| s.border_color(theme.accent.opacity(0.7)))
                 .on_click(cx.listener(move |tray, e: &gpui::ClickEvent, _, cx| {
                     tray.peek_at = Some(e.position());
@@ -412,10 +414,9 @@ impl Render for Tray {
                 .flex_col()
                 .gap(px(4.))
                 .p(px(8.))
-                .rounded(px(10.))
-                .bg(theme.sidebar)
-                .border_1()
-                .border_color(theme.fg.opacity(0.16))
+                // Work, as the chat: its colour; rounder docked, a shadow floating.
+                .rounded(px(if pinned { 12. } else { 8. }))
+                .bg(theme.pane)
                 .shadow_lg()
                 .child(
                     div()
@@ -436,16 +437,18 @@ impl Render for Tray {
                         .aria_label("Job output")
                         .h(px(220.))
                         .overflow_y_scroll()
+                        .px(px(12.))
+                        .py(px(8.))
                         .font(fonts::font(fonts::MONO, FontWeight::NORMAL))
-                        .text_size(px(12.))
-                        .children(p.parser.screen().rows(0, p.parser.screen().size().1).map(|row| div().h(px(16.)).whitespace_nowrap().child(row))),
+                        .text_size(px(13.))
+                        .children(p.parser.screen().rows(0, p.parser.screen().size().1).map(|row| div().h(px(18.)).whitespace_nowrap().child(row))),
                 )
         });
         // A peek or the command box float over the chat above the bar (the chat stays where
         // it is, as GTK's popovers); a pinned peek takes its own place above the bar.
         let (docked, floating) = if pinned { (panel, None) } else { (None, panel) };
         let floating = floating.or_else(|| {
-            self.command.clone().map(|input| div().p(px(8.)).rounded(px(10.)).bg(theme.sidebar).border_1().border_color(theme.fg.opacity(0.16)).shadow_lg().key_context("Command").child(input))
+            self.command.clone().map(|input| div().p(px(8.)).rounded(px(8.)).bg(theme.pane).shadow_lg().key_context("Command").child(input))
         });
         div()
             .id("tray")

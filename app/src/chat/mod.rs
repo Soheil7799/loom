@@ -1030,24 +1030,27 @@ impl Chat {
         // Claude Code's fast mode is left out: a niche switch that read as noise in the row.
         let options: Vec<Value> = me.as_ref().and_then(|m| m["options"].as_array().cloned()).unwrap_or_default().into_iter().filter(|o| o["id"] != "mode" && !o["name"].as_str().unwrap_or_default().starts_with("Fast") && !Self::option_values(o).is_empty()).collect();
         let this = cx.entity().downgrade();
+        // Each control shows its value only (its name in its tooltip and spoken label); the
+        // permission mode a shield before it. One row, however narrow the chat.
         let pill = |id: gpui::ElementId, name: String, value: String, strong: bool| {
             loom_ui::focus::ring(div(), theme)
                 .id(id)
                 .role(A11yRole::Button)
                 .aria_label(format!("{name}: {value}"))
+                .tooltip(loom_ui::tooltip::text(format!("{name}: {value}")))
                 .tab_index(0)
+                .min_w_0()
                 .flex()
                 .items_center()
-                .gap(px(6.))
-                .px(px(8.))
+                .gap(px(4.))
+                .px(px(6.))
                 .py(px(2.))
                 .rounded(px(6.))
                 .text_size(px(13.))
                 .cursor_pointer()
-                .when(strong, |d| d.bg(theme.accent.opacity(0.16)))
+                .when(strong, |d| d.bg(theme.accent.opacity(0.16)).child(crate::icons::icon(crate::icons::SHIELD, theme.accent, 14.)))
                 .hover(|d| d.bg(theme.fg.opacity(0.08)))
-                .child(div().text_color(if strong { theme.accent } else { theme.quiet }).child(name))
-                .child(div().font_weight(gpui::FontWeight::MEDIUM).text_color(if strong { theme.accent } else { theme.fg }).child(value))
+                .child(div().min_w_0().truncate().font_weight(gpui::FontWeight::MEDIUM).text_color(if strong { theme.accent } else { theme.fg }).child(value))
                 .child(crate::icons::icon(crate::icons::CHEVRON_DOWN, theme.quiet, 12.))
         };
         let send_this = this.clone();
@@ -1058,8 +1061,7 @@ impl Chat {
             .gap(px(6.))
             .px(px(8.))
             .pb(px(8.))
-            // The controls wrap in a narrow composer (the files panel open); Send keeps its place.
-            .child(div().flex_1().min_w_0().flex().flex_wrap().items_center().gap(px(6.)).children(mode.map(|mode| {
+            .child(div().flex_1().min_w_0().flex().items_center().gap(px(4.)).overflow_hidden().children(mode.map(|mode| {
                 let this = this.clone();
                 let mut letters = mode.chars();
                 let shown = letters.next().map(|c| c.to_uppercase().chain(letters).collect::<String>()).unwrap_or_default();

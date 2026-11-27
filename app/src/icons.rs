@@ -32,6 +32,7 @@ icons! {
     TOPICS = "tags",
     HISTORY = "history",
     CLOSE = "x",
+    SHIELD = "shield",
     CHEVRON_DOWN = "chevron-down",
     CHEVRON_RIGHT = "chevron-right",
     UP = "arrow-up",

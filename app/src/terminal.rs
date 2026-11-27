@@ -391,7 +391,7 @@ impl Terminal {
             child,
             title: String::new(),
             exited: false,
-            cell: (px(FONT_SIZE * 0.6), px(FONT_SIZE * 1.35)),
+            cell: (px(FONT_SIZE * 0.6), px((FONT_SIZE * 1.35).round())),
             origin: Point::default(),
             _read: read,
         }
@@ -607,7 +607,7 @@ impl Element for Grid {
         let text_system = window.text_system();
         let font_id = text_system.resolve_font(&font);
         let cell_w = text_system.advance(font_id, font_size, 'm').map(|a| a.width).unwrap_or(px(FONT_SIZE * 0.6));
-        let cell_h = px(FONT_SIZE * 1.35);
+        let cell_h = px((FONT_SIZE * 1.35).round());
         let cols = (f32::from(bounds.size.width) / f32::from(cell_w)).floor().max(2.) as u16;
         let rows = (f32::from(bounds.size.height) / f32::from(cell_h)).floor().max(2.) as u16;
         let (lines, cursor, selection) = self.term.update(cx, |t, _| {
@@ -659,7 +659,7 @@ impl Element for Grid {
         for b in &p.selected {
             window.paint_quad(fill(*b, theme.accent.opacity(0.35)));
         }
-        let cell_h = px(FONT_SIZE * 1.35);
+        let cell_h = px((FONT_SIZE * 1.35).round());
         for (at, line) in &p.lines {
             let _ = line.paint(*at, cell_h, TextAlign::Left, None, window, cx);
         }
