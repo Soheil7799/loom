@@ -42,6 +42,9 @@ pub const STALLED: Duration = Duration::from_secs(180);
 /// Whether the user has an agent in front of them (the UI's answer).
 pub type Looking = Rc<dyn Fn(&Agent) -> bool>;
 
+/// What a copy made by loom_new_agent keeps when it compacts, before its brief.
+const FORK_COMPACT: &str = "/compact You are a copy of this conversation, about to be given a side task. Keep what that needs: decisions made and why, the files and code involved, what is done and what is open.";
+
 pub struct Workspace {
     pub app_id: String,
     pub projects: RefCell<Vec<Project>>,
@@ -492,6 +495,28 @@ impl Workspace {
             "todo_step" => agent.as_ref().ok_or_else(gone).and_then(|a| {
                 let at = params["step"].as_str().map(str::to_owned).or_else(|| params["step"].as_u64().map(|n| n.to_string())).ok_or("which step? its place, such as 2 or 2.1")?;
                 crate::todo::step(id, a.session_id().as_deref(), &at, params["status"].as_str(), params["note"].as_str(), params["now"].as_str())
+            }),
+            // Another agent (the user allowed it: loom's hook asks every time), new or a copy of
+            // this one (compacted first), given `brief` as its first message.
+            "new_agent" => agent.as_ref().ok_or_else(gone).and_then(|a| {
+                let brief = params["brief"].as_str().map(str::trim).filter(|b| !b.is_empty()).ok_or("the brief: what the new agent is to do, and what it needs to know")?.to_owned();
+                let title = params["title"].as_str().map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned);
+                if params["fork"].as_bool() == Some(true) {
+                    a.fork(None, String::new(), title, vec![FORK_COMPACT.to_owned(), brief]);
+                    return Ok(json!({ "started": "a copy of you, compacted, then given the brief" }));
+                }
+                let folder = match params["folder"].as_str().filter(|f| !f.is_empty()) {
+                    None => a.project.clone(),
+                    Some(f) => crate::project_files::inside(f, &crate::project_files::projects()).map_err(|_| format!("{f}: not a project of loom's sidebar"))?,
+                };
+                let mut saved = state::Saved::new(folder);
+                if let Some(title) = title {
+                    (saved.title, saved.named) = (title, true);
+                }
+                let new = self.add_agent(saved);
+                new.submit_with(brief, Vec::new());
+                self.publish_agents();
+                Ok(json!({ "started": new.title(), "agent": new.id }))
             }),
             // A prompt to itself later, in this conversation (schedule.rs), as the user would set it.
             "schedule" => agent.as_ref().ok_or_else(gone).and_then(|a| {

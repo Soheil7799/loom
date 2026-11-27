@@ -254,6 +254,16 @@ fn tools(notes: Option<&std::path::Path>) -> Value {
             }, "required": ["step"] }
         },
         {
+            "name": "loom_new_agent",
+            "description": "Start another loom agent: a full agent in the user's sidebar that stays (they can talk to it), not a subagent that returns. For work that splits off and runs beside yours. New (default): a fresh conversation, so the brief must say everything it needs. fork: a copy of this conversation, compacted first, then given the brief (it knows what you know). The user is asked to allow each one. Follow it with loom_todo(agent).",
+            "inputSchema": { "type": "object", "properties": {
+                "brief": { "type": "string", "description": "Its first message: the goal, the context it needs (files as absolute paths, decisions), what done looks like, and what not to touch" },
+                "title": { "type": "string", "description": "Its name in the sidebar, a few words" },
+                "fork": { "type": "boolean", "description": "A compacted copy of this conversation instead of a fresh one. Default false" },
+                "folder": { "type": "string", "description": "Another project of the user's sidebar (absolute); default this project. Not with fork" }
+            }, "required": ["brief", "title"] }
+        },
+        {
             "name": "loom_schedule",
             "description": "Have loom send you a prompt later, in this conversation: when the user asks you to check back, follow up or repeat something (\"look at the build again in 20 minutes\", \"every morning at 9 summarise the open PRs\"). The user sees it on the overview and can stop it there. Only when they asked.",
             "inputSchema": { "type": "object", "properties": {
@@ -548,6 +558,7 @@ fn call_tool(socket: &str, params: &Value, cancelled: &AtomicBool) -> Value {
         "loom_board" => call(socket, "board", json!({})).map(|v| pretty(&v)),
         "loom_board_add" => call(socket, "board_add", args.clone()).map(|v| format!("Filed as card {}.", v["card"])),
         "loom_board_move" => call(socket, "board_move", args.clone()).map(|_| "Moved.".to_owned()),
+        "loom_new_agent" => call(socket, "new_agent", args.clone()).map(|v| format!("Started: {}. It shows in the user's sidebar; follow it with loom_todo.", v["started"].as_str().unwrap_or("the agent"))),
         "loom_schedule" => call(socket, "schedule", args.clone()).map(|_| "Scheduled: it is on the user's overview.".to_owned()),
         "loom_todo" => call(socket, "todo", args.clone()).map(|v| if v.is_null() { "No todo.".to_owned() } else { pretty(&v) }),
         tool @ ("loom_todo_set" | "loom_todo_step") => call(socket, &tool["loom_".len()..], args.clone()).map(|v| {

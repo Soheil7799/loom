@@ -174,7 +174,8 @@ pub enum Event {
     /// The agent stopped on an error (what it said).
     Failed(String),
     /// A copy of the conversation was made (fork, rewind): to open beside it.
-    Forked(Saved),
+    /// A copy (rewind, fork) to open, and what to send it once open (in order).
+    Forked(Saved, Vec<String>),
     /// The conversation is being compacted (what came before is about to be summarised).
     Compacting,
 }
@@ -530,7 +531,7 @@ impl Agent {
     /// it), with `text` in its input. `before`: Claude said something before, without an id.
     pub fn rewind(self: &Rc<Self>, at: Option<String>, before: bool, text: String) {
         match at {
-            Some(at) => self.fork(Some(at), text),
+            Some(at) => self.fork(Some(at), text, None, Vec::new()),
             // Claude said something before, but it can't be pointed at: refuse rather than
             // drop what came before.
             None if before => self.view.notice("Can't rewind to here: the agent gave no id for its message before it. Fork the whole conversation instead (palette).", "dim"),
@@ -539,7 +540,7 @@ impl Agent {
                 let mut saved = Saved::new(self.cwd.clone());
                 saved.draft = text;
                 saved.dirs = self.dirs.borrow().clone();
-                self.emit(Event::Forked(saved));
+                self.emit(Event::Forked(saved, Vec::new()));
             }
         }
     }
@@ -1566,7 +1567,9 @@ impl Agent {
 
     /// A copy of this conversation (at `at`, the agent message to end on; None: all of it),
     /// announced as Forked with `draft` in its input.
-    pub fn fork(self: &Rc<Self>, at: Option<String>, draft: String) {
+    /// `title`: the copy's (none: this one's, marked a copy); `send`: messages it is sent once
+    /// open, in order.
+    pub fn fork(self: &Rc<Self>, at: Option<String>, draft: String, title: Option<String>, send: Vec<String>) {
         let (Some(conn), Some(session)) = (self.conn.borrow().clone(), self.session_id.borrow().clone()) else {
             self.view.notice("Nothing to copy yet: send a message first.", "dim");
             return;
@@ -1577,7 +1580,7 @@ impl Agent {
             params["_meta"]["jetbrains"] = json!({ "air": { "fork": { "version": 1, "messageId": at } } });
         }
         let weak = Rc::downgrade(self);
-        let title = format!("{} (copy)", self.title());
+        let title = title.unwrap_or_else(|| format!("{} (copy)", self.title()));
         conn.request("session/fork", params, move |result| {
             let Some(agent) = weak.upgrade() else { return };
             match result {
@@ -1590,7 +1593,7 @@ impl Agent {
                     saved.draft = draft.clone();
                     // The fork's own process opens it; this one is not needed for it.
                     let _ = conn_close(&agent, id);
-                    agent.emit(Event::Forked(saved));
+                    agent.emit(Event::Forked(saved, send.clone()));
                 }
                 Err(err) => agent.view.notice(&format!("Could not copy the conversation: {}", message(&err)), "error"),
             }
@@ -2764,7 +2767,7 @@ impl Agent {
             };
             if files.is_empty() {
                 agent.view.notice("No file Claude changed from there on differs: only the conversation is rewound.", "dim");
-                agent.fork(Some(at.clone()), text.clone());
+                agent.fork(Some(at.clone()), text.clone(), None, Vec::new());
                 return;
             }
             let preview = result.unwrap_or_default();
@@ -2794,7 +2797,7 @@ impl Agent {
                     match result {
                         Ok(done) if done["canRewind"].as_bool() == Some(true) => {
                             agent.repo_changed();
-                            agent.fork(Some(at.clone()), text.clone());
+                            agent.fork(Some(at.clone()), text.clone(), None, Vec::new());
                         }
                         Ok(done) => agent.view.notice(&format!("Could not put the files back: {}", done["error"].as_str().unwrap_or("unknown error")), "error"),
                         Err(err) => agent.view.notice(&format!("Could not put the files back: {}", message(&err)), "error"),

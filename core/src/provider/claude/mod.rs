@@ -589,7 +589,12 @@ impl Link {
         *self.session.borrow_mut() = Some(id.clone());
         let me = self.me.clone();
         let suggestions = options["promptSuggestions"].as_bool().unwrap_or(true);
-        let hooks = if tray { json!({ "PreToolUse": [{ "matcher": "Bash", "hookCallbackIds": ["loom-tray"] }] }) } else { Value::Null };
+        // An agent starting another (loom_new_agent): always asked of the user, in every mode.
+        let mut pre = vec![json!({ "matcher": "mcp__loom__loom_new_agent", "hookCallbackIds": ["loom-ask"] })];
+        if tray {
+            pre.push(json!({ "matcher": "Bash", "hookCallbackIds": ["loom-tray"] }));
+        }
+        let hooks = json!({ "PreToolUse": pre });
         self.control(json!({ "subtype": "initialize", "hooks": hooks, "promptSuggestions": suggestions, "perTaskStopAffordance": true, "agentProgressSummaries": true }), move |result| {
             let Some(link) = me.upgrade() else { return };
             match result {
@@ -1291,7 +1296,11 @@ impl Link {
                 }
                 (self.on_incoming)(Incoming::Call { id: Some(rpc.into()), method: "session/request_permission".to_owned(), params: json!({ "sessionId": session, "toolCall": call, "options": options }) });
             }
-            // loom's PreToolUse hook on Bash (see start).
+            // loom's PreToolUse hooks (see start): loom_new_agent asked of the user; Bash to the tray.
+            Some("hook_callback") if request["callback_id"] == "loom-ask" => {
+                let response = json!({ "hookSpecificOutput": { "hookEventName": "PreToolUse", "permissionDecision": "ask", "permissionDecisionReason": "An agent wants to start another agent." } });
+                self.answer_control(&request_id, response);
+            }
             Some("hook_callback") => {
                 let response = match tools::to_tray(&request["input"]["tool_input"]) {
                     Some(reason) => json!({ "hookSpecificOutput": { "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason } }),

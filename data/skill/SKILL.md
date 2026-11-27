@@ -164,5 +164,14 @@ task needs it (its tools come within seconds: find them with tool search).
 
 ## Other agents
 
+`loom_new_agent(brief, title, fork?, folder?)` starts another loom agent beside you: a full
+agent in the user's sidebar that stays, for work that splits off ("you fix the build, I do
+the docs"). Not for a quick lookup: use your own subagents for that. The user is asked each
+time. New (default): a fresh conversation, so the brief carries everything (goal, absolute
+paths, decisions, what done looks like, what not to touch). `fork: true`: a compacted copy of
+your conversation, then the brief. Follow it with `loom_todo(title)`; split the files so you
+don't edit the same ones.
+
+
 `loom_agents()` lists the agents open in loom (title, project, status), e.g. to avoid editing
 the same files as another one at the same time.

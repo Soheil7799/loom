@@ -221,7 +221,7 @@ fn handle() {
     // The window's actions on an agent: a person's.
     hub.handle("fork", |who, params| {
         let agent = person(who, params, "copy conversations")?;
-        agent.fork(None, String::new());
+        agent.fork(None, String::new(), None, Vec::new());
         Ok(json!({}))
     });
     hub.handle("clear", |who, params| {
