@@ -59,6 +59,8 @@ pub struct Tray {
     /// Where the focus goes back to once the command is run or dropped (the shell's).
     return_focus: Option<gpui::FocusHandle>,
     wake: async_channel::Sender<()>,
+    /// Where the peeked job's chip was clicked (its output floats up from there).
+    peek_at: Option<gpui::Point<gpui::Pixels>>,
     /// The peeked job docked above the tray (it pushes the chat up), not floating over it.
     pinned: bool,
     /// A job chip's right-click menu, and where.
@@ -81,7 +83,7 @@ impl Tray {
                 }
             }
         });
-        let mut tray = Tray { jobs, browsers, shown: HashMap::new(), project: None, project_name: String::new(), peek: None, seen: HashMap::new(), command: None, return_focus: None, wake, pinned: false, menu: None, _follow: follow };
+        let mut tray = Tray { jobs, browsers, shown: HashMap::new(), project: None, project_name: String::new(), peek: None, seen: HashMap::new(), command: None, return_focus: None, wake, peek_at: None, pinned: false, menu: None, _follow: follow };
         tray.update(cx);
         tray
     }
@@ -388,7 +390,10 @@ impl Render for Tray {
                 .cursor_pointer()
                 .hover(|s| s.bg(theme.fg.opacity(0.06))).active(|s| s.bg(theme.fg.opacity(0.12)))
                 .focus_visible(|s| s.border_color(theme.accent.opacity(0.7)))
-                .on_click(cx.listener(move |tray, _, _, cx| tray.toggle_peek(&click, cx)))
+                .on_click(cx.listener(move |tray, e: &gpui::ClickEvent, _, cx| {
+                    tray.peek_at = Some(e.position());
+                    tray.toggle_peek(&click, cx);
+                }))
                 .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |tray, e: &gpui::MouseDownEvent, window, cx| tray.job_menu(for_menu.clone(), e.position, window, cx)))
                 .child(div().size(px(7.)).rounded_full().bg(status_color(job, &theme)))
                 .child(name);
@@ -464,7 +469,19 @@ impl Render for Tray {
                     .child(div().id("tray-chips").flex_1().min_w_0().h_full().flex().items_center().gap(px(6.)).overflow_x_scroll().children(chips).children(self.browser_chip(&theme, cx)))
                     // Over the messages, clear of the composer (about 110 px above the bar), so
                     // typing goes on while the output shows.
-                    .children(floating.map(|f| loom_ui::motion::enter(div().absolute().bottom(px(150.)).left(px(8.)).w(px(620.)).max_w(gpui::relative(0.9)).occlude().child(f), "peek-in", 160, 8.))),
+                    // Floating up from its chip (clicked there), else from the bar's start.
+                    .children(floating.map(|f| match self.peek_at.filter(|_| self.peek.is_some()) {
+                        Some(at) => gpui::deferred(
+                            gpui::anchored()
+                                .anchor(gpui::Anchor::BottomLeft)
+                                .position(gpui::point(at.x - px(24.), at.y - px(18.)))
+                                .snap_to_window()
+                                .child(loom_ui::motion::enter(div().w(px(620.)).occlude().child(f), "peek-in", 160, 8.)),
+                        )
+                        .with_priority(1)
+                        .into_any_element(),
+                        None => loom_ui::motion::enter(div().absolute().bottom(px(36.)).left(px(8.)).w(px(620.)).max_w(gpui::relative(0.9)).occlude().child(f), "peek-in", 160, 8.).into_any_element(),
+                    })),
             )
             .children(self.menu.as_ref().map(|(menu, at)| loom_ui::popover::at(*at, menu.clone())))
     }

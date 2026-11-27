@@ -22,7 +22,6 @@ icons! {
     HELP = "circle-help",
     WORKSHOP = "bot",
     NOTES = "notebook-pen",
-    OVERVIEW = "layout-dashboard",
     GRID = "layout-grid",
     CHANGES = "file-diff",
     FILES = "folder-tree",

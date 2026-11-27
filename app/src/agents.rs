@@ -1942,7 +1942,9 @@ impl Agents {
     /// at its foot.
     fn left_strip(&self, theme: &Theme) -> impl IntoElement + use<> {
         let view_button = |id: &'static str, icon: &'static str, label: &str, keys: &'static str, view: View, action: fn() -> Box<dyn gpui::Action>| {
-            strip_button(id.into(), icon, label.to_owned(), keys, self.view == view, true, None, theme).on_click(move |_, window, cx| window.dispatch_action(action(), cx))
+            // The overview is part of the workshop: its button stays lit there.
+            let on = self.view == view || (view == View::Workshop && self.view == View::Overview);
+            strip_button(id.into(), icon, label.to_owned(), keys, on, true, None, theme).on_click(move |_, window, cx| window.dispatch_action(action(), cx))
         };
         let foot = |id: &'static str, icon: &'static str, label: &str, keys: &'static str, action: fn() -> Box<dyn gpui::Action>| {
             strip_button(id.into(), icon, label.to_owned(), keys, false, true, None, theme).role(Role::Button).on_click(move |_, window, cx| window.dispatch_action(action(), cx))
@@ -1967,8 +1969,7 @@ impl Agents {
                     .flex_col()
                     .gap(px(4.))
                     .child(view_button("view-workshop", crate::icons::WORKSHOP, "Workshop", "Ctrl+Alt+1", View::Workshop, || Box::new(ShowWorkshop)))
-                    .child(view_button("view-notes", crate::icons::NOTES, "Notes", "Ctrl+Alt+2", View::Notes, || Box::new(ShowNotes)))
-                    .child(view_button("view-overview", crate::icons::OVERVIEW, "Overview", "Ctrl+Alt+3", View::Overview, || Box::new(ShowOverview))),
+                    .child(view_button("view-notes", crate::icons::NOTES, "Notes", "Ctrl+Alt+2", View::Notes, || Box::new(ShowNotes))),
             )
             .child(div().flex_1())
             .child(foot("strip-settings", crate::icons::GEAR, "Settings", "Ctrl+,", || Box::new(OpenSettings)))
@@ -2178,6 +2179,34 @@ impl Render for Agents {
         }
         // Running: what works or waits, numbered for Alt+1…9.
         let running: Vec<&SideAgent> = self.running.iter().filter_map(|id| agents.iter().find(|a| a.id == *id)).collect();
+        // The workshop's own rows on top, as the Notes view's New chat: a new project, the
+        // overview of every agent.
+        let top_row = |id: &'static str, label: &'static str, keys: &'static str, on: bool, action: fn() -> Box<dyn gpui::Action>| {
+            loom_ui::focus::ring(div(), &theme)
+                .id(id)
+                .role(Role::Button)
+                .aria_label(label)
+                .aria_keyshortcuts(keys)
+                .aria_selected(on)
+                .tab_index(0)
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .mx(px(8.))
+                .px(px(10.))
+                .py(px(5.))
+                .rounded(px(6.))
+                .cursor_pointer()
+                .when(on, |d| d.bg(theme.selected()))
+                .when(!on, |d| d.hover(|d| d.bg(theme.fg.opacity(0.05))))
+                .active(|d| d.bg(theme.fg.opacity(0.1)))
+                .on_click(move |_, window, cx| window.dispatch_action(action(), cx))
+                .child(div().flex_1().child(label))
+                .child(div().text_size(px(12.)).text_color(theme.quiet).child(keys))
+        };
+        list = list
+            .child(top_row("new-project", "New project", "Ctrl+Shift+N", false, || Box::new(OpenFolder)))
+            .child(top_row("overview-row", "Overview", "Ctrl+Alt+3", self.view == View::Overview, || Box::new(ShowOverview)));
         // Running is always there (what works or waits); a quiet line when nothing does.
         list = list.child(self.section_head("running", "Running", running.len(), self.running_folded, &theme, cx));
         if !self.running_folded && running.is_empty() {

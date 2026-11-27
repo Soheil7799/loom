@@ -44,6 +44,8 @@ pub struct Notes {
     note: Option<(String, Entity<Chat>)>,
     /// Scribe and the topics, on the right while shown.
     scribe: Entity<crate::scribe::ScribePanel>,
+    /// The note being edited (its editor in place of its reading), if one is.
+    editing: Option<Entity<crate::editor::EditorPage>>,
     /// The tool shown on the right (the window's strip picks it).
     pub tool: Tool,
     /// Scribe's full history (the History tool), made the first time it shows.
@@ -89,7 +91,7 @@ impl Notes {
         cx.subscribe_in(&scribe, window, |n, _, crate::scribe::ChatAbout(topic): &crate::scribe::ChatAbout, window, cx| n.open_with(json!({ "topic": topic }), window, cx)).detach();
         // Its Full history button: the History tool.
         cx.subscribe_in(&scribe, window, |n, _, _: &crate::scribe::ShowHistory, window, cx| n.pick(Tool::History, window, cx)).detach();
-        let notes = Notes { focus_handle: cx.focus_handle(), chats, vault, chat: None, note: None, scribe, tool: Tool::Scribe, history: None, folders: std::collections::HashMap::new(), wake, _follow: follow };
+        let notes = Notes { focus_handle: cx.focus_handle(), chats, vault, chat: None, note: None, editing: None, scribe, tool: Tool::Scribe, history: None, folders: std::collections::HashMap::new(), wake, _follow: follow };
         // The chat open in loomd (the current one), else a new one.
         let current = notes.past().into_iter().find(|c| c["current"].as_bool().unwrap_or(false)).and_then(|c| c["id"].as_str().map(str::to_owned));
         notes.open(current, window, cx);
@@ -225,6 +227,25 @@ impl Notes {
             .child(label)
     }
 
+    /// The note read opened to edit, in loom's editor (its file in the vault).
+    fn edit_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some((path, _)), Some(vault)) = (self.note.clone(), loom_core::vault::current()) else { return };
+        let this = cx.entity().downgrade();
+        crate::editor::EditorPage::open(vault.join(&path), window, cx, move |page, window, cx| {
+            this.update(cx, |n, cx| {
+                // Closed: the note read again (its new text), in place of the editor.
+                cx.subscribe_in(&page, window, move |n, _, _: &crate::editor::Close, _, cx| {
+                    n.editing = None;
+                    n.read(path.clone(), cx);
+                })
+                .detach();
+                n.editing = Some(page);
+                cx.notify();
+            })
+            .ok();
+        });
+    }
+
     /// Tool `tool` shown on the right: the topics asked for again, the history read anew (it
     /// is made each time it opens, and dropped when it closes).
     pub fn pick(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
@@ -338,10 +359,32 @@ impl Notes {
 impl Render for Notes {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx);
-        let main = match (&self.note, &self.chat) {
-            (Some((path, view)), _) => div().size_full().flex().flex_col().child(div().px(px(20.)).py(px(12.)).border_b_1().border_color(theme.line).font_weight(FontWeight::MEDIUM).child(path.clone())).child(div().flex_1().min_h_0().child(view.clone())).into_any_element(),
-            (None, Some((_, chat))) => chat.clone().into_any_element(),
-            (None, None) => div().p(px(16.)).text_color(theme.quiet).child("Opening a Notes chat… (Notes must be on, with a vault: Settings → Add-ons)").into_any_element(),
+        let main = match (&self.editing, &self.note, &self.chat) {
+            (Some(editor), ..) => editor.clone().into_any_element(),
+            (None, Some((path, view)), _) => div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .px(px(20.))
+                        .py(px(10.))
+                        .border_b_1()
+                        .border_color(theme.line)
+                        .child(div().flex_1().font_weight(FontWeight::MEDIUM).child(path.clone()))
+                        .child(loom_ui::button::small("edit-note", "Edit", &theme, {
+                            let this = cx.entity().downgrade();
+                            move |window, cx| {
+                                this.update(cx, |n, cx| n.edit_note(window, cx)).ok();
+                            }
+                        })),
+                )
+                .child(div().flex_1().min_h_0().child(view.clone()))
+                .into_any_element(),
+            (None, None, Some((_, chat))) => chat.clone().into_any_element(),
+            (None, None, None) => div().p(px(16.)).text_color(theme.quiet).child("Opening a Notes chat… (Notes must be on, with a vault: Settings → Add-ons)").into_any_element(),
         };
         Self::keys(div().id("notes"), cx)
             .role(Role::Region)

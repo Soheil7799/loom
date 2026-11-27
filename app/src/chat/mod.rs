@@ -1027,7 +1027,8 @@ impl Chat {
         let me = self.mine(&self.agents);
         let mode = me.as_ref().and_then(|m| m["mode"].as_str().map(str::to_owned));
         let busy = me.as_ref().is_some_and(|m| m["busy"].as_bool().unwrap_or(false));
-        let options: Vec<Value> = me.as_ref().and_then(|m| m["options"].as_array().cloned()).unwrap_or_default().into_iter().filter(|o| o["id"] != "mode" && !Self::option_values(o).is_empty()).collect();
+        // Claude Code's fast mode is left out: a niche switch that read as noise in the row.
+        let options: Vec<Value> = me.as_ref().and_then(|m| m["options"].as_array().cloned()).unwrap_or_default().into_iter().filter(|o| o["id"] != "mode" && !o["name"].as_str().unwrap_or_default().starts_with("Fast") && !Self::option_values(o).is_empty()).collect();
         let this = cx.entity().downgrade();
         let pill = |id: gpui::ElementId, name: String, value: String, strong: bool| {
             loom_ui::focus::ring(div(), theme)
