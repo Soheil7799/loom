@@ -33,6 +33,7 @@ icons! {
     HISTORY = "history",
     CLOSE = "x",
     SHIELD = "shield",
+    JOBS = "layers",
     CHEVRON_DOWN = "chevron-down",
     CHEVRON_RIGHT = "chevron-right",
     UP = "arrow-up",

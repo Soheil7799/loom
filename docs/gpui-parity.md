@@ -85,7 +85,7 @@ test app id, `test` a unit or end-to-end test.
 |---|---|---|---|---|
 | Ctrl+` | Scratch terminal | done (Ghostty's libghostty-vt, the user's shell in the project, under the chat) | 29 | control (`key`) |
 | Ctrl+J | Run a command in the tray | done | 20 | control (`key:`), a real job |
-| Ctrl+Shift+J | Peek at the newest job | done | 20 | control (`key:`), a real job |
+| Ctrl+Shift+J | The jobs panel, shown or hidden | done | 20 | control (`key:`), a real job |
 | Ctrl+Shift+X | Clear finished jobs | done | 20 | control (`key:`), a real job |
 | Ctrl+Shift+C / Ctrl+Shift+V | Copy / paste in a terminal | done (drag selects; copy takes the selection, or the screen when none; paste bracketed when asked) | 29 | control (`key`) |
 

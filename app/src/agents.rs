@@ -240,8 +240,8 @@ const PALETTE: &[(&str, Make)] = &[
     ("Find code by meaning (as loom_find does for agents)…", || Box::new(FindByMeaning)),
     ("The Notes view (Ctrl+Alt+2)", || Box::new(ShowNotes)),
     ("The Notes view, and back (Ctrl+Shift+M)", || Box::new(ToggleNotes)),
-    ("Run a command in the tray (Ctrl+J)", || Box::new(jobs::RunCommand)),
-    ("Peek at the newest job (Ctrl+Shift+J)", || Box::new(jobs::PeekNewest)),
+    ("Run a command as a job (Ctrl+J)", || Box::new(jobs::RunCommand)),
+    ("The jobs, shown or hidden (Ctrl+Shift+J)", || Box::new(jobs::PeekNewest)),
     ("Clear finished jobs (Ctrl+Shift+X)", || Box::new(jobs::ClearFinished)),
     ("Settings (Ctrl+,)", || Box::new(OpenSettings)),
     ("Keyboard shortcuts (Ctrl+/)", || Box::new(ShowCheatsheet)),
@@ -289,6 +289,9 @@ pub struct Agents {
     /// The files panel (Ctrl+E), and whether it is shown.
     files: Entity<Files>,
     files_open: bool,
+    /// The right panel shows the project's jobs (the strip's Jobs button), over either view's
+    /// tools.
+    jobs_open: bool,
     /// The focused agent's count of changed files, as last seen (its changes are asked for
     /// again when it moves).
     edited: usize,
@@ -382,6 +385,8 @@ impl Agents {
         .detach();
         let tray = cx.new(Tray::new);
         tray.update(cx, |t, _| t.return_focus_to(focus_handle.clone()));
+        // The jobs' panel and their count are drawn here: redrawn as the tray changes.
+        cx.observe(&tray, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(&tray, window, |a, _, jobs::OpenBrowser(port), window, cx| a.show_browser(*port, window, cx)).detach();
         cx.subscribe_in(&cx.entity(), window, |a, _, _: &FoldersReady, window, cx| a.open_pending_folders(window, cx)).detach();
         cx.subscribe_in(&cx.entity(), window, |a, _, OpenAgent(id): &OpenAgent, window, cx| a.focus(*id, window, cx)).detach();
@@ -406,6 +411,7 @@ impl Agents {
             files
         },
         files_open: false,
+        jobs_open: false,
         edited: 0,
         asks_done: std::collections::HashSet::new(),
         pending_folders: Vec::new(),
@@ -605,6 +611,7 @@ impl Agents {
                 let fg = [fg.r, fg.g, fg.b].map(|c| (c * 255.0).round() as u8);
                 self.files.update(cx, |f, cx| f.show(std::path::Path::new(path), fg, cx));
                 self.files_open = true;
+                self.jobs_open = false;
             }
             conn::command("loom window", "ask_done", json!({ "id": id }));
         }
@@ -824,15 +831,23 @@ impl Agents {
         cx.notify();
     }
 
+    /// The jobs in the right panel, or the panel back to the view's tool (closed if it was).
+    fn toggle_jobs(&mut self, cx: &mut Context<Self>) {
+        self.jobs_open = !self.jobs_open;
+        cx.notify();
+    }
+
     /// Tool `n` (from 0) of the shown view's right strip shown; the shown one again hides the
     /// panel.
     fn pick_tool(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
+        // From the jobs, a tool shows (even the one under them).
+        let from_jobs = std::mem::take(&mut self.jobs_open);
         match self.view {
             View::Notes => {
                 let Some(notes) = self.notes.clone() else { return };
                 let Some(&(tool, ..)) = NOTES_TOOLS.get(n) else { return };
                 let same = notes.read(cx).tool == tool;
-                if same && self.notes_panel_open {
+                if same && self.notes_panel_open && !from_jobs {
                     self.notes_panel_open = false;
                 } else {
                     notes.update(cx, |n, cx| n.pick(tool, window, cx));
@@ -842,12 +857,13 @@ impl Agents {
             View::Workshop | View::Overview => {
                 let Some(&(tab, ..)) = WORKSHOP_TOOLS.get(n) else { return };
                 let same = self.files.read(cx).tab == tab;
-                if same && self.files_open {
+                if same && self.files_open && !from_jobs {
                     self.files_open = false;
                 } else {
                     let opening = !self.files_open;
                     self.files.update(cx, |f, cx| f.pick_tab(tab, cx));
                     self.files_open = true;
+                    self.jobs_open = false;
                     if opening {
                         self.files.update(cx, |f, cx| f.refresh(cx));
                         let files = self.files.clone();
@@ -1049,6 +1065,7 @@ impl Agents {
             let path = PathBuf::from(path);
             a.files.update(cx, |f, cx| f.show(&path, fg, cx));
             a.files_open = true;
+            a.jobs_open = false;
             cx.notify();
         })
         .detach();
@@ -1104,6 +1121,7 @@ impl Agents {
             let full = root.join(path);
             a.files.update(cx, |f, cx| f.show(&full, fg, cx));
             a.files_open = true;
+            a.jobs_open = false;
             cx.notify();
         })
         .detach();
@@ -1171,6 +1189,7 @@ impl Agents {
                     let fg = [fg.r, fg.g, fg.b].map(|c| (c * 255.0).round() as u8);
                     a.files.update(cx, |f, cx| f.show_at(&path, line, fg, cx));
                     a.files_open = true;
+                    a.jobs_open = false;
                     cx.notify();
                 })
                 .detach();
@@ -1443,6 +1462,7 @@ impl Agents {
                     let fg = [fg.r, fg.g, fg.b].map(|c| (c * 255.0).round() as u8);
                     a.files.update(cx, |f, cx| f.show(&path, fg, cx));
                     a.files_open = true;
+                    a.jobs_open = false;
                     cx.notify();
                 })
                 .ok();
@@ -1932,7 +1952,7 @@ fn strip_button(id: SharedString, icon: &'static str, label: String, keys: &'sta
             let bar = div().absolute().top(px(8.)).bottom(px(8.)).w(px(2.)).rounded_full().bg(accent);
             d.child(if bar_left { bar.left(px(-4.)) } else { bar.right(px(-4.)) })
         })
-        .children(badge.filter(|n| *n > 0).map(|n| {
+        .children(badge.map(|n| {
             div().absolute().right(px(1.)).bottom(px(1.)).px(px(3.)).rounded(px(6.)).bg(theme.sidebar).text_size(px(10.)).text_color(theme.fg.opacity(0.85)).child(if n > 99 { "99+".to_owned() } else { n.to_string() })
         }))
 }
@@ -1996,7 +2016,7 @@ impl Agents {
             (View::Notes, Some(notes)) => {
                 let tool = notes.read(cx).tool;
                 for (i, &(t, icon, name)) in NOTES_TOOLS.iter().enumerate() {
-                    let on = self.notes_panel_open && tool == t;
+                    let on = !self.jobs_open && self.notes_panel_open && tool == t;
                     strip = strip.child(strip_button(SharedString::from(format!("tool-{i}")), icon, name.to_owned(), TOOL_KEYS[i], on, false, None, theme).on_click(cx.listener(move |a, _, w, cx| a.pick_tool(i, w, cx))));
                 }
             }
@@ -2004,8 +2024,8 @@ impl Agents {
                 let files = self.files.read(cx);
                 let (tab, count) = (files.tab, files.change_count());
                 for (i, &(t, icon, name)) in WORKSHOP_TOOLS.iter().enumerate() {
-                    let on = self.files_open && tab == t;
-                    let badge = (t == crate::files::Tab::Changes).then_some(count);
+                    let on = !self.jobs_open && self.files_open && tab == t;
+                    let badge = (t == crate::files::Tab::Changes && count > 0).then_some(count);
                     strip = strip.child(strip_button(SharedString::from(format!("tool-{i}")), icon, name.to_owned(), TOOL_KEYS[i], on, false, badge, theme).on_click(cx.listener(move |a, _, w, cx| a.pick_tool(i, w, cx))));
                 }
             }
@@ -2017,7 +2037,13 @@ impl Agents {
         let strip = strip
             .child(div().flex_1())
             .child(foot("strip-terminal", crate::icons::TERMINAL, "Scratch terminal", "Ctrl+`", || Box::new(ToggleTerminal)))
-            .child(foot("strip-run", crate::icons::RUN, "Run a command", "Ctrl+J", || Box::new(jobs::RunCommand)));
+            .child(foot("strip-run", crate::icons::RUN, "Run a command", "Ctrl+J", || Box::new(jobs::RunCommand)))
+            .child({
+                // The project's jobs, their count on it (0 too): a tool, their cards in the panel.
+                let count = self.tray.read(cx).count();
+                strip_button("strip-jobs".into(), crate::icons::JOBS, format!("Jobs, {count}"), "Ctrl+Shift+J", self.jobs_open, false, Some(count), theme)
+                    .on_click(cx.listener(|a, _, _, cx| a.toggle_jobs(cx)))
+            });
         strip
     }
 }
@@ -2105,7 +2131,7 @@ impl Render for DraggedAgent {
 }
 
 impl Agents {
-    /// Under the island: the job tray (its bar always there, so the chat keeps its place).
+    /// Under the island: the pinned job's output, when one is.
     fn dock(&self, _cx: &mut Context<Self>) -> impl IntoElement + use<> {
         div()
             .flex_shrink_0()
@@ -2143,10 +2169,10 @@ impl Render for Agents {
         // A narrow window (half a tiling WM's screen): the chat keeps 400 px, and the files
         // panel, opened on purpose, wins over the sidebar (it comes back as the window widens).
         // The right panel of the shown view: the Notes' tools, or the workshop's files panel.
-        let files_shown = !self.zoomed && match self.view {
+        let files_shown = !self.zoomed && (self.jobs_open || match self.view {
             View::Notes => self.notes_panel_open && self.notes.is_some(),
             _ => self.files_open,
-        };
+        });
         let room = f32::from(window.viewport_size().width);
         // A panel never past half the window (a width saved on a bigger screen).
         let files_width = if self.view == View::Notes { self.notes_width } else { self.files.read(cx).width }.min((room * 0.5).max(300.));
@@ -2323,11 +2349,18 @@ impl Render for Agents {
                 }
             }))
             .on_action(cx.listener(Self::cancel_rename))
-            .on_action(cx.listener(|a, _: &jobs::RunCommand, w, cx| a.tray.update(cx, |t, cx| t.ask_command(w, cx))))
-            .on_action(cx.listener(|a, _: &jobs::PeekNewest, _, cx| a.tray.update(cx, |t, cx| t.peek_newest(cx))))
+            .on_action(cx.listener(|a, _: &jobs::RunCommand, w, cx| {
+                a.jobs_open = true;
+                a.tray.update(cx, |t, cx| t.ask_command(w, cx));
+                cx.notify();
+            }))
+            .on_action(cx.listener(|a, _: &jobs::PeekNewest, _, cx| a.toggle_jobs(cx)))
             .on_action(cx.listener(|a, _: &jobs::ClearFinished, _, cx| a.tray.update(cx, |t, _| t.clear_finished())))
             .on_action(cx.listener(|a, _: &ShowCheatsheet, w, cx| a.cheatsheet(w, cx)))
             .on_action(cx.listener(|a, _: &ToggleFiles, window, cx| {
+                if std::mem::take(&mut a.jobs_open) {
+                    return cx.notify();
+                }
                 if a.view == View::Notes {
                     a.notes_panel_open = !a.notes_panel_open;
                     return cx.notify();
@@ -2480,6 +2513,7 @@ impl Render for Agents {
                     .flex()
                     .flex_col()
                     .pt(px(8.))
+                    .pb(px(8.))
                     .pr(px(8.))
                     // The chat's island and the files panel's side by side, ending on one line
                     // above the tray (which runs under both).
@@ -2571,12 +2605,10 @@ impl Render for Agents {
                                 )
                             })),
                     ).when(files_shown, |d| {
+                        let card = |body: gpui::AnyElement| div().w(px(files_width)).h_full().flex_shrink_0().pl(px(2.)).child(div().size_full().rounded(px(12.)).bg(theme.window).shadow_md().overflow_hidden().child(body)).into_any_element();
                         let panel = match (self.view, self.notes.clone()) {
-                            (View::Notes, Some(notes)) => {
-                                let width = files_width;
-                                let body = notes.update(cx, |n, cx| n.panel(cx));
-                                div().w(px(width)).h_full().flex_shrink_0().pl(px(2.)).child(div().size_full().rounded(px(12.)).bg(theme.window).shadow_md().overflow_hidden().child(body)).into_any_element()
-                            }
+                            _ if self.jobs_open => card(self.tray.update(cx, |t, cx| t.panel(cx)).into_any_element()),
+                            (View::Notes, Some(notes)) => card(notes.update(cx, |n, cx| n.panel(cx)).into_any_element()),
                             _ => self.files.clone().into_any_element(),
                         };
                         d.child(self.edge(Resize::Files, &theme, cx)).child(panel)

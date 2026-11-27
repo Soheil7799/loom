@@ -1,6 +1,7 @@
-//! The job tray under the chat: the focused project's jobs as chips; one peeked at shows its
-//! terminal, read-only, drawn from the screen loomd keeps (`job/<id>`); a job that ends while
-//! the window is elsewhere says so in a desktop notification, as the GTK window's does.
+//! The focused project's jobs: cards in the right panel (each its command and its output's
+//! last lines), one pinned under the chat with its whole terminal, read-only, drawn from the
+//! screen loomd keeps (`job/<id>`); a job that ends while the window is elsewhere says so in a
+//! desktop notification, as the GTK window's does.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -29,9 +30,8 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
-/// A job's terminal, followed while it is peeked at.
-struct Peek {
-    id: String,
+/// A job's terminal, followed while the job is the project's.
+struct Screen {
     sub: Sub,
     parser: vt100::Parser,
     /// The byte of its output stream the parser is at.
@@ -51,7 +51,8 @@ pub struct Tray {
     shown: HashMap<String, u64>,
     project: Option<PathBuf>,
     project_name: String,
-    peek: Option<Peek>,
+    /// Each of the project's jobs' terminal, by the job's id.
+    screens: HashMap<String, Screen>,
     /// Each job's status as last seen (an exit is noticed once).
     seen: HashMap<String, String>,
     /// Ctrl+J: the command being typed.
@@ -59,10 +60,8 @@ pub struct Tray {
     /// Where the focus goes back to once the command is run or dropped (the shell's).
     return_focus: Option<gpui::FocusHandle>,
     wake: async_channel::Sender<()>,
-    /// Where the peeked job's chip was clicked (its output floats up from there).
-    peek_at: Option<gpui::Point<gpui::Pixels>>,
-    /// The peeked job docked above the tray (it pushes the chat up), not floating over it.
-    pinned: bool,
+    /// The job whose whole output shows under the chat (its card clicked).
+    pinned: Option<String>,
     /// A job chip's right-click menu, and where.
     menu: Option<(Entity<loom_ui::menu::Menu>, gpui::Point<gpui::Pixels>)>,
     _follow: Task<()>,
@@ -83,7 +82,7 @@ impl Tray {
                 }
             }
         });
-        let mut tray = Tray { jobs, browsers, shown: HashMap::new(), project: None, project_name: String::new(), peek: None, seen: HashMap::new(), command: None, return_focus: None, wake, peek_at: None, pinned: false, menu: None, _follow: follow };
+        let mut tray = Tray { jobs, browsers, shown: HashMap::new(), project: None, project_name: String::new(), screens: HashMap::new(), seen: HashMap::new(), command: None, return_focus: None, wake, pinned: None, menu: None, _follow: follow };
         tray.update(cx);
         tray
     }
@@ -98,7 +97,8 @@ impl Tray {
         if self.project != project {
             self.project = project;
             self.project_name = name;
-            self.peek = None;
+            self.screens.clear();
+            self.pinned = None;
             // loomd makes `jobs` with a project's first tray: followed again now that one is
             // in front (followed before any project existed, it would stay empty).
             self.jobs = follow_jobs(&self.wake);
@@ -122,13 +122,19 @@ impl Tray {
             }
         }
         self.notice_exits(cx);
-        self.draw_peek();
+        self.follow_screens();
+        self.draw_screens();
         cx.notify();
     }
 
     /// Every job, oldest first.
     fn all(&self) -> Vec<Value> {
         self.jobs.as_ref().map(|f| f.items().clone()).unwrap_or_default()
+    }
+
+    /// How many jobs the project has (the Jobs button's count).
+    pub fn count(&self) -> usize {
+        self.mine().len()
     }
 
     /// The focused project's jobs.
@@ -168,40 +174,30 @@ impl Tray {
         self.seen.retain(|id, _| all.iter().any(|j| j["id"].as_str() == Some(id.as_str())));
     }
 
-    /// Peeks at job `id` (or stops peeking when it is the one shown).
-    pub fn toggle_peek(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.peek.as_ref().is_some_and(|p| p.id == id) {
-            self.peek = None;
-            self.pinned = false;
-            return cx.notify();
+    /// Every job of the project's terminal followed (from its first screen), the gone ones
+    /// dropped.
+    fn follow_screens(&mut self) {
+        let ids: Vec<String> = self.mine().iter().filter_map(|j| j["id"].as_str().map(str::to_owned)).collect();
+        self.screens.retain(|id, _| ids.contains(id));
+        if self.pinned.as_ref().is_some_and(|p| !ids.contains(p)) {
+            self.pinned = None;
         }
-        let wake = self.wake.clone();
-        let Some(sub) = conn::subscribe(&format!("job/{id}"), move || {
-            let _ = wake.try_send(());
-        }) else {
-            return;
-        };
-        self.peek = Some(Peek { id: id.to_owned(), sub, parser: vt100::Parser::new(24, 100, 0), offset: 0 });
-        self.draw_peek();
-        cx.notify();
-    }
-
-    /// Ctrl+Shift+J: the newest job of the project, peeked at.
-    pub fn peek_newest(&mut self, cx: &mut Context<Self>) {
-        if let Some(id) = self.mine().last().and_then(|j| j["id"].as_str().map(str::to_owned)) {
-            if self.peek.as_ref().is_some_and(|p| p.id == id) {
-                return;
+        for id in ids {
+            if self.screens.contains_key(&id) {
+                continue;
             }
-            self.toggle_peek(&id, cx);
+            let wake = self.wake.clone();
+            if let Some(sub) = conn::subscribe(&format!("job/{id}"), move || {
+                let _ = wake.try_send(());
+            }) {
+                self.screens.insert(id, Screen { sub, parser: vt100::Parser::new(24, 100, 0), offset: 0 });
+            }
         }
     }
 
-    /// Job `id`'s output docked above the tray, or floating again (its peek, as GTK's pin).
-    pub fn set_pinned(&mut self, id: &str, pin: bool, cx: &mut Context<Self>) {
-        if self.peek.as_ref().is_none_or(|p| p.id != id) {
-            self.toggle_peek(id, cx);
-        }
-        self.pinned = pin;
+    /// Job `id`'s whole output shown under the chat, or hidden when it is the one shown.
+    pub fn toggle_pin(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.pinned = if self.pinned.as_deref() == Some(id) { None } else { Some(id.to_owned()) };
         cx.notify();
     }
 
@@ -241,18 +237,14 @@ impl Tray {
         let id = job["id"].as_str().unwrap_or_default().to_owned();
         let running = job["status"] != "exited";
         let command = job["command"].as_str().unwrap_or_default().to_owned();
-        let output = self.peek.as_ref().filter(|p| p.id == id).map(|p| p.parser.screen().contents());
+        let output = self.screens.get(&id).map(|s| s.parser.screen().contents());
         let this = cx.entity().downgrade();
-        let (show, again, stop, remove, pin) = (id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
-        let pinned = self.pinned && self.peek.as_ref().is_some_and(|p| p.id == id);
-        let pin_this = cx.entity().downgrade();
+        let (show, again, stop, remove) = (id.clone(), id.clone(), id.clone(), id.clone());
+        let pinned = self.pinned.as_deref() == Some(id.as_str());
         let menu = cx.new(|cx| {
             let menu = loom_ui::menu::Menu::new(format!("{}'s menu", job["name"].as_str().unwrap_or("The job")), window, cx)
-                .item("Show its output", move |_, cx| {
-                    this.update(cx, |t, cx| t.toggle_peek(&show, cx)).ok();
-                })
-                .item(if pinned { "Unpin from above the tray" } else { "Pin above the tray" }, move |_, cx| {
-                    pin_this.update(cx, |t, cx| t.set_pinned(&pin, !pinned, cx)).ok();
+                .item(if pinned { "Hide its output" } else { "Show its output under the chat" }, move |_, cx| {
+                    this.update(cx, |t, cx| t.toggle_pin(&show, cx)).ok();
                 })
                 .item("Run again", move |_, _| conn::command("loom window", "restart_job", json!({ "job": again })))
                 .item("Stop", move |_, _| conn::command("loom window", "stop_job", json!({ "job": stop })))
@@ -264,7 +256,7 @@ impl Tray {
                 None => menu,
             };
             menu.section()
-                .item("Remove from the tray", move |_, _| conn::command("loom window", "remove_job", json!({ "job": remove })))
+                .item("Remove from the jobs", move |_, _| conn::command("loom window", "remove_job", json!({ "job": remove })))
                 .enabled(!running)
                 .danger()
         });
@@ -276,42 +268,48 @@ impl Tray {
         });
     }
 
-    /// What came for the peeked terminal, fed to it: a screen (it starts over), or the bytes it
+    /// What came for each job's terminal, fed to it: a screen (it starts over), or the bytes it
     /// lacks; bytes past where it is mean some were missed, and a fresh screen is asked for.
-    fn draw_peek(&mut self) {
-        let Some(peek) = self.peek.as_mut() else { return };
-        let mut ops = Vec::new();
-        for message in peek.sub.drain() {
-            match message.body {
-                Body::Page { items } => ops.extend(items.into_iter().map(Op::from_item)),
-                Body::Changes { ops: changes } => ops.extend(changes),
-                _ => {}
-            }
+    fn draw_screens(&mut self) {
+        for peek in self.screens.values_mut() {
+            draw(peek);
         }
-        let mut missed = false;
-        for op in ops {
-            match op {
-                Op::Upsert { item } if item["id"] == "output" => {
-                    let rows = item["rows"].as_u64().unwrap_or(24).clamp(1, 500) as u16;
-                    let cols = item["cols"].as_u64().unwrap_or(100).clamp(1, 500) as u16;
-                    peek.parser = vt100::Parser::new(rows, cols, 0);
-                    peek.parser.process(&wire::bytes_of(item["screen"].as_str().unwrap_or_default()));
-                    peek.offset = item["offset"].as_u64().unwrap_or(0);
-                    missed = false;
+    }
+}
+
+/// What came for `peek`'s terminal, fed to it.
+fn draw(peek: &mut Screen) {
+    let mut ops = Vec::new();
+    for message in peek.sub.drain() {
+        match message.body {
+            Body::Page { items } => ops.extend(items.into_iter().map(Op::from_item)),
+            Body::Changes { ops: changes } => ops.extend(changes),
+            _ => {}
+        }
+    }
+    let mut missed = false;
+    for op in ops {
+        match op {
+            Op::Upsert { item } if item["id"] == "output" => {
+                let rows = item["rows"].as_u64().unwrap_or(24).clamp(1, 500) as u16;
+                let cols = item["cols"].as_u64().unwrap_or(100).clamp(1, 500) as u16;
+                peek.parser = vt100::Parser::new(rows, cols, 0);
+                peek.parser.process(&wire::bytes_of(item["screen"].as_str().unwrap_or_default()));
+                peek.offset = item["offset"].as_u64().unwrap_or(0);
+                missed = false;
+            }
+            Op::Bytes { offset, data, .. } if !missed => match wire::unseen(peek.offset, offset, &data) {
+                Some(bytes) => {
+                    peek.parser.process(&bytes);
+                    peek.offset += bytes.len() as u64;
                 }
-                Op::Bytes { offset, data, .. } if !missed => match wire::unseen(peek.offset, offset, &data) {
-                    Some(bytes) => {
-                        peek.parser.process(&bytes);
-                        peek.offset += bytes.len() as u64;
-                    }
-                    None => missed = true,
-                },
-                _ => {}
-            }
+                None => missed = true,
+            },
+            _ => {}
         }
-        if missed {
-            peek.sub.resync();
-        }
+    }
+    if missed {
+        peek.sub.resync();
     }
 }
 
@@ -359,76 +357,121 @@ fn status_color(job: &Value, theme: &Theme) -> Hsla {
     }
 }
 
-impl Render for Tray {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+/// The last `n` rows of `screen` with something on them (a job card's glimpse of its output).
+fn tail(screen: &vt100::Screen, n: usize) -> Vec<String> {
+    let rows: Vec<String> = screen.rows(0, screen.size().1).map(|r| r.trim_end().to_owned()).filter(|r| !r.is_empty()).collect();
+    rows[rows.len().saturating_sub(n)..].to_vec()
+}
+
+/// A small text button of a job's (Stop, Restart…).
+fn job_button(label: &'static str, theme: &Theme) -> gpui::Stateful<gpui::Div> {
+    div().id(label).role(Role::Button).aria_label(label).tab_index(0).px(px(8.)).rounded(px(6.)).cursor_pointer().text_color(theme.quiet).hover(|s| s.text_color(theme.fg).bg(theme.fg.opacity(0.08))).active(|s| s.bg(theme.fg.opacity(0.14))).child(label)
+}
+
+impl Tray {
+    /// The right panel's Jobs: the command box (Ctrl+J), then each job's card, its command and
+    /// its output's last lines; a click on one shows its whole output under the chat.
+    pub fn panel(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = Theme::of(cx);
         let jobs = self.mine();
-        let peeked = self.peek.as_ref().map(|p| p.id.clone());
-        let chips = jobs.iter().map(|job| {
+        let mono = fonts::font(fonts::MONO, FontWeight::NORMAL);
+        let cards = jobs.iter().map(|job| {
             let id = job["id"].as_str().unwrap_or_default().to_owned();
             let name: SharedString = job["name"].as_str().unwrap_or("job").to_owned().into();
-            let status = job["status"].as_str().unwrap_or_default();
-            let open = peeked.as_deref() == Some(id.as_str());
-            let click = id.clone();
-            let for_menu = job.clone();
-            let came = SharedString::from(format!("job-in-{id}"));
-            let chip = div()
+            let status = job["status"].as_str().unwrap_or_default().to_owned();
+            let shown = self.pinned.as_deref() == Some(id.as_str());
+            let lines = self.screens.get(&id).map(|s| tail(s.parser.screen(), 4)).unwrap_or_default();
+            let (click, for_menu) = (id.clone(), job.clone());
+            let card = div()
                 .id(SharedString::from(format!("job-{id}")))
                 .role(Role::Button)
                 .aria_label(format!("{name}, {status}"))
-                .aria_expanded(open)
+                .aria_expanded(shown)
                 .tab_index(0)
                 .flex()
-                .items_center()
+                .flex_col()
                 .gap(px(6.))
-                .px(px(10.))
-                .py(px(2.))
-                .rounded_full()
-                .text_size(px(12.))
-                // Fills, not outlines: the open one selected.
-                .bg(if open { theme.selected() } else { theme.fg.opacity(0.06) })
+                .p(px(10.))
+                .rounded(px(8.))
                 .border_1()
                 .border_color(gpui::transparent_black())
+                // Fills, not outlines: the one shown under the chat selected.
+                .bg(if shown { theme.selected() } else { theme.fg.opacity(0.04) })
                 .cursor_pointer()
-                .hover(|s| s.bg(theme.fg.opacity(0.1))).active(|s| s.bg(theme.fg.opacity(0.14)))
+                .when(!shown, |d| d.hover(|s| s.bg(theme.fg.opacity(0.08))))
+                .active(|s| s.bg(theme.fg.opacity(0.12)))
                 .focus_visible(|s| s.border_color(theme.accent.opacity(0.7)))
-                .on_click(cx.listener(move |tray, e: &gpui::ClickEvent, _, cx| {
-                    tray.peek_at = Some(e.position());
-                    tray.toggle_peek(&click, cx);
-                }))
+                .on_click(cx.listener(move |tray, _, _, cx| tray.toggle_pin(&click, cx)))
                 .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |tray, e: &gpui::MouseDownEvent, window, cx| tray.job_menu(for_menu.clone(), e.position, window, cx)))
-                .child(div().size(px(7.)).rounded_full().bg(status_color(job, &theme)))
-                .child(name);
-            // A job's chip fades in as it joins the tray.
-            loom_ui::motion::fade_in(chip, came, 180)
-        });
-        let peek = self.peek.as_ref().and_then(|p| jobs.iter().find(|j| j["id"].as_str() == Some(p.id.as_str())).map(|job| (p, job.clone())));
-        let pinned = self.pinned;
-        let panel = peek.map(|(p, job)| {
-            let id = p.id.clone();
-            let (stop, restart, remove, pin) = (id.clone(), id.clone(), id.clone(), id.clone());
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(div().size(px(7.)).rounded_full().bg(status_color(job, &theme)))
+                        .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(name))
+                        .child(div().text_size(px(12.)).text_color(theme.quiet).child(status)),
+                )
+                .child(div().font(mono.clone()).text_size(px(12.)).truncate().text_color(theme.fg.opacity(0.85)).child(format!("$ {}", job["command"].as_str().unwrap_or_default().replace('\n', " "))))
+                .when(!lines.is_empty(), |d| {
+                    d.child(div().flex().flex_col().font(mono.clone()).text_size(px(12.)).text_color(theme.quiet).children(lines.into_iter().map(|l| div().truncate().child(l))))
+                });
+            // A job's card fades in as it joins.
+            loom_ui::motion::fade_in(card, SharedString::from(format!("job-in-{id}")), 180)
+        }).collect::<Vec<_>>();
+        let browser = self.browser_chip(&theme, cx);
+        let command = self.command.clone().map(|input| div().key_context("Command").child(input));
+        let empty = jobs.is_empty() && browser.is_none() && command.is_none();
+        div()
+            .id("jobs-panel")
+            .role(Role::Region)
+            .aria_label("Jobs")
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .p(px(12.))
+            .overflow_y_scroll()
+            .on_action(cx.listener(|t, _: &CancelCommand, window, cx| t.close_command(window, cx)))
+            .child(div().flex().items_center().child(div().flex_1().font_weight(FontWeight::MEDIUM).child("Jobs")).child(div().text_size(px(12.)).text_color(theme.quiet).child("Ctrl+J runs a command")))
+            .children(command)
+            .when(empty, |d| d.child(div().text_size(px(13.)).text_color(theme.quiet).child("No jobs in this project yet.")))
+            .children(browser.map(|b| div().flex().child(b)))
+            .children(cards)
+            .children(self.menu.as_ref().map(|(menu, at)| loom_ui::popover::at(*at, menu.clone())))
+    }
+}
+
+impl Render for Tray {
+    /// Under the chat: the pinned job's whole output, when one is.
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::of(cx);
+        let jobs = self.mine();
+        let shown = self.pinned.as_ref().and_then(|id| Some((jobs.iter().find(|j| j["id"].as_str() == Some(id.as_str()))?.clone(), self.screens.get(id)?)));
+        let dock = shown.map(|(job, screen)| {
+            let id = job["id"].as_str().unwrap_or_default().to_owned();
+            let (stop, restart, remove) = (id.clone(), id.clone(), id.clone());
             let running = job["status"] != "exited";
-            let button = |label: &'static str| div().id(label).role(Role::Button).aria_label(label).tab_index(0).px(px(8.)).rounded(px(6.)).cursor_pointer().text_color(theme.quiet).hover(|s| s.text_color(theme.fg).bg(theme.fg.opacity(0.08))).active(|s| s.bg(theme.fg.opacity(0.14))).child(label);
             div()
+                .mt(px(8.))
                 .flex()
                 .flex_col()
                 .gap(px(4.))
                 .p(px(8.))
-                // Work, as the chat: its colour; rounder docked, a shadow floating.
-                .rounded(px(if pinned { 12. } else { 8. }))
+                // Work, as the chat: its colour and its corners.
+                .rounded(px(12.))
                 .bg(theme.pane)
-                .shadow_lg()
+                .shadow_md()
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .gap(px(4.))
-                        .child(div().flex_1().font_weight(FontWeight::MEDIUM).truncate().child(format!("{} · {}", job["name"].as_str().unwrap_or("job"), job["command"].as_str().unwrap_or_default())))
-                        .when(running, |d| d.child(button("Stop").on_click(move |_, _, _| conn::command("loom window", "stop_job", json!({ "job": stop })))))
-                        .child(button("Restart").on_click(move |_, _, _| conn::command("loom window", "restart_job", json!({ "job": restart }))))
-                        .when(!running, |d| d.child(button("Remove").on_click(move |_, _, _| conn::command("loom window", "remove_job", json!({ "job": remove })))))
-                        .child(button(if pinned { "Unpin" } else { "Pin" }).on_click(cx.listener(move |tray, _, _, cx| tray.set_pinned(&pin, !pinned, cx))))
-                        .child(button("Close").on_click(cx.listener(move |tray, _, _, cx| tray.toggle_peek(&id, cx)))),
+                        .child(div().flex_1().font_weight(FontWeight::MEDIUM).truncate().child(format!("{} · {}", job["name"].as_str().unwrap_or("job"), job["command"].as_str().unwrap_or_default().replace('\n', " "))))
+                        .when(running, |d| d.child(job_button("Stop", &theme).on_click(move |_, _, _| conn::command("loom window", "stop_job", json!({ "job": stop })))))
+                        .child(job_button("Restart", &theme).on_click(move |_, _, _| conn::command("loom window", "restart_job", json!({ "job": restart }))))
+                        .when(!running, |d| d.child(job_button("Remove", &theme).on_click(move |_, _, _| conn::command("loom window", "remove_job", json!({ "job": remove })))))
+                        .child(job_button("Close", &theme).on_click(cx.listener(move |tray, _, _, cx| tray.toggle_pin(&id, cx)))),
                 )
                 .child(
                     div()
@@ -441,51 +484,20 @@ impl Render for Tray {
                         .py(px(8.))
                         .font(fonts::font(fonts::MONO, FontWeight::NORMAL))
                         .text_size(px(13.))
-                        .children(p.parser.screen().rows(0, p.parser.screen().size().1).map(|row| div().h(px(18.)).whitespace_nowrap().child(row))),
+                        .children(screen.parser.screen().rows(0, screen.parser.screen().size().1).map(|row| div().h(px(18.)).whitespace_nowrap().child(row))),
                 )
         });
-        // A peek or the command box float over the chat above the bar (the chat stays where
-        // it is, as GTK's popovers); a pinned peek takes its own place above the bar.
-        let (docked, floating) = if pinned { (panel, None) } else { (None, panel) };
-        let floating = floating.or_else(|| {
-            self.command.clone().map(|input| div().p(px(8.)).rounded(px(8.)).bg(theme.pane).shadow_lg().key_context("Command").child(input))
-        });
-        div()
-            .id("tray")
-            .on_action(cx.listener(|t, _: &CancelCommand, window, cx| t.close_command(window, cx)))
-            .role(Role::Region)
-            .aria_label("Jobs")
-            .flex_shrink_0()
-            .flex()
-            .flex_col()
-            .children(docked.map(|d| div().pt(px(8.)).child(d)))
-            .child(
-                // The tray's own place, always there: chips added or gone don't move the chat.
-                div()
-                    .relative()
-                    .h(px(34.))
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .px(px(8.))
-                    // Many jobs: the chips scroll sideways, none out of reach.
-                    .child(div().id("tray-chips").flex_1().min_w_0().h_full().flex().items_center().gap(px(6.)).overflow_x_scroll().children(chips).children(self.browser_chip(&theme, cx)))
-                    // Over the messages, clear of the composer (about 110 px above the bar), so
-                    // typing goes on while the output shows.
-                    // Floating up from its chip (clicked there), else from the bar's start.
-                    .children(floating.map(|f| match self.peek_at.filter(|_| self.peek.is_some()) {
-                        Some(at) => gpui::deferred(
-                            gpui::anchored()
-                                .anchor(gpui::Anchor::BottomLeft)
-                                .position(gpui::point(at.x - px(24.), at.y - px(18.)))
-                                .snap_to_window()
-                                .child(loom_ui::motion::enter(div().w(px(620.)).occlude().child(f), "peek-in", 160, 8.)),
-                        )
-                        .with_priority(1)
-                        .into_any_element(),
-                        None => loom_ui::motion::enter(div().absolute().bottom(px(36.)).left(px(8.)).w(px(620.)).max_w(gpui::relative(0.9)).occlude().child(f), "peek-in", 160, 8.).into_any_element(),
-                    })),
-            )
-            .children(self.menu.as_ref().map(|(menu, at)| loom_ui::popover::at(*at, menu.clone())))
+        div().id("tray").flex_shrink_0().flex().flex_col().children(dock)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_card_shows_the_last_rows_with_something_on_them() {
+        let mut parser = vt100::Parser::new(6, 20, 0);
+        parser.process(b"one\r\ntwo\r\n\r\nthree\r\nfour  ");
+        assert_eq!(super::tail(parser.screen(), 3), ["two", "three", "four"]);
+        assert_eq!(super::tail(parser.screen(), 9).len(), 4);
     }
 }
