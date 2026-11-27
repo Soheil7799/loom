@@ -481,6 +481,18 @@ impl Workspace {
                 }
                 crate::board::act(&agent.project, m, params, &agent.title()).expect("a board command")
             })(),
+            // Its todo (todo.rs), or another agent's in its project (`agent`: its title).
+            "todo" => (|| {
+                let me = agent.as_ref().ok_or_else(gone)?;
+                let Some(title) = params["agent"].as_str().filter(|t| !t.is_empty()) else { return Ok(crate::todo::get(id)) };
+                let other = self.agents_in_order().into_iter().find(|a| a.project == me.project && a.title() == title).ok_or_else(|| format!("no agent named {title} in this project"))?;
+                Ok(crate::todo::get(other.id))
+            })(),
+            "todo_set" => agent.as_ref().ok_or_else(gone).and_then(|a| crate::todo::set(id, a.session_id().as_deref(), params)),
+            "todo_step" => agent.as_ref().ok_or_else(gone).and_then(|a| {
+                let at = params["step"].as_str().map(str::to_owned).or_else(|| params["step"].as_u64().map(|n| n.to_string())).ok_or("which step? its place, such as 2 or 2.1")?;
+                crate::todo::step(id, a.session_id().as_deref(), &at, params["status"].as_str(), params["note"].as_str(), params["now"].as_str())
+            }),
             // Its project's browser (browser.rs), started if it isn't running.
             "browser" => agent.as_ref().ok_or_else(gone).and_then(|agent| crate::browser::open(&agent.project, params["show"].as_bool() == Some(true))),
             // One of the user's own tool servers, switched on for the agent that asks.

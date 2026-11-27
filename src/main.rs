@@ -172,6 +172,7 @@ fn main() -> glib::ExitCode {
     log::set(settings::get().debug_log);
     plugin::init(&app_id);
     journal::init(&app_id);
+    loom_core::todo::init(&app_id);
     // `loom <folder>`: that folder's project page (in the running window, if there is one).
     // Dialogs (no application of their own) take the program name as their app id: this one's.
     glib::set_prgname(Some(app_id.as_str()));

@@ -312,6 +312,7 @@ async fn run() -> u8 {
     loom_core::log::set(loom_core::settings::get().debug_log);
     loom_core::plugin::init(&app_id);
     loom_core::journal::init(&app_id);
+    loom_core::todo::init(&app_id);
     if let Some(vault) = loom_core::vault::current()
         && let Err(err) = loom_core::vault::prepare(&vault)
     {

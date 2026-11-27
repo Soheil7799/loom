@@ -227,6 +227,38 @@ fn tools(notes: Option<&std::path::Path>) -> Value {
                 "card": { "type": "integer" },
                 "note": { "type": "string" }
             }, "required": ["card", "note"] }
+        },
+        {
+            "name": "loom_todo_set",
+            "description": "Your todo, shown to the user beside your chat (and to other agents in this project): where you are in a task of more than a few steps, so no one has to read your messages to know. Set it when you start such a task and whenever the plan changes (it replaces the whole todo); mark steps as you go with loom_todo_step. Use it instead of TodoWrite.",
+            "inputSchema": { "type": "object", "properties": {
+                "goal": { "type": "string", "description": "What the whole task is for, one line" },
+                "now": { "type": "string", "description": "What you are doing right now, one line" },
+                "blocked": { "type": "string", "description": "What stops you, if anything (a question to the user, a failing build); empty when nothing does" },
+                "steps": { "type": "array", "description": "The steps in order; a step may have its own steps, one level deep", "items": { "type": "object", "properties": {
+                    "title": { "type": "string" },
+                    "status": { "type": "string", "enum": ["todo", "doing", "done", "blocked", "skipped"], "description": "Default todo" },
+                    "note": { "type": "string", "description": "What came of it: the commit, the finding, why it was skipped" },
+                    "steps": { "type": "array", "items": { "type": "object", "properties": { "title": { "type": "string" }, "status": { "type": "string" }, "note": { "type": "string" } }, "required": ["title"] } }
+                }, "required": ["title"] } }
+            }, "required": ["goal", "steps"] }
+        },
+        {
+            "name": "loom_todo_step",
+            "description": "Mark one step of your todo: doing when you start it, done (with a note: the commit) when it is finished, blocked or skipped. Optionally say what you are doing now.",
+            "inputSchema": { "type": "object", "properties": {
+                "step": { "type": "string", "description": "Its place, from 1: 2, or 2.1 for step 2's first step" },
+                "status": { "type": "string", "enum": ["todo", "doing", "done", "blocked", "skipped"] },
+                "note": { "type": "string" },
+                "now": { "type": "string", "description": "What you are doing now, one line" }
+            }, "required": ["step"] }
+        },
+        {
+            "name": "loom_todo",
+            "description": "A todo: yours, or another agent's in this project (by its title, from loom_agents), to see how far it is before working beside it.",
+            "inputSchema": { "type": "object", "properties": {
+                "agent": { "type": "string", "description": "The agent's title; none: yours" }
+            } }
         }
     ]);
     // The user's own tool servers, off until an agent wants one (Settings: mcp_on_demand).
@@ -508,6 +540,11 @@ fn call_tool(socket: &str, params: &Value, cancelled: &AtomicBool) -> Value {
         "loom_board" => call(socket, "board", json!({})).map(|v| pretty(&v)),
         "loom_board_add" => call(socket, "board_add", args.clone()).map(|v| format!("Filed as card {}.", v["card"])),
         "loom_board_move" => call(socket, "board_move", args.clone()).map(|_| "Moved.".to_owned()),
+        "loom_todo" => call(socket, "todo", args.clone()).map(|v| if v.is_null() { "No todo.".to_owned() } else { pretty(&v) }),
+        tool @ ("loom_todo_set" | "loom_todo_step") => call(socket, &tool["loom_".len()..], args.clone()).map(|v| {
+            let (done, all) = crate::todo::progress(&v);
+            format!("Todo kept: {done} of {all} steps done.")
+        }),
         "loom_board_note" => call(socket, "board_edit", json!({ "card": args["card"], "note": args["note"] })).map(|_| "Noted.".to_owned()),
         tool @ ("loom_note_search" | "loom_note_read") => note_tool(socket, tool, args),
         tool @ ("loom_note_topics" | "loom_note_list" | "loom_note_recent") => note_browse(socket, tool, args),

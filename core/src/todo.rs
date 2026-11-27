@@ -1,0 +1,204 @@
+//! An agent's todo: where it is in its work, for the user (and other agents) to see without
+//! reading its conversation. The agent keeps it with its loom tools (`loom_todo_set`,
+//! `loom_todo_step`); it is published as `todo/<agent>` and kept per conversation in
+//! `todos/<session>.json` under loom's state folder, so a resumed conversation has it back.
+//!
+//! The document: `{goal, now, blocked, steps: [{title, status, note, steps: [...]}]}`, a
+//! step's own steps one level deep; a status is one of `STATUSES`.
+
+use serde_json::{Value, json};
+use std::path::PathBuf;
+
+pub const STATUSES: [&str; 5] = ["todo", "doing", "done", "blocked", "skipped"];
+const MAX_STEPS: usize = 40;
+const MAX_TEXT: usize = 300;
+
+static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// The folder for `app_id` (a test instance keeps its own), set once at start.
+pub fn init(app_id: &str) {
+    let name = crate::state::suffix(app_id).map_or("todos".to_owned(), |s| format!("todos-{s}"));
+    let _ = DIR.set(crate::state::dir().join(name));
+}
+
+fn file(session: &str) -> Option<PathBuf> {
+    // A session id names a file: nothing that could leave the folder.
+    let safe = !session.is_empty() && session.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    Some(DIR.get()?.join(format!("{session}.json"))).filter(|_| safe)
+}
+
+/// The resource agent `id`'s todo is published as.
+pub fn resource(id: u32) -> String {
+    format!("todo/{id}")
+}
+
+/// Agent `id`'s todo as published (Null: it has none).
+pub fn get(id: u32) -> Value {
+    crate::api::hub().store(&resource(id)).get("todo").map_or(Value::Null, |mut v| {
+        v.as_object_mut().map(|o| o.remove("id"));
+        v
+    })
+}
+
+fn publish(id: u32, doc: &Value) {
+    let store = crate::api::hub().store(&resource(id));
+    match doc {
+        Value::Null => store.set(Vec::new()),
+        doc => {
+            let mut item = doc.clone();
+            item["id"] = json!("todo");
+            store.set(vec![item]);
+        }
+    }
+}
+
+/// Agent `id`'s conversation is now `session`: its todo (that conversation's, if it kept one)
+/// published.
+pub fn show(id: u32, session: Option<&str>) {
+    let doc = session.and_then(file).and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|d| normalize(&d).ok());
+    publish(id, &doc.unwrap_or(Value::Null));
+}
+
+/// A new todo for agent `id` (its whole document, checked), kept for `session`.
+pub fn set(id: u32, session: Option<&str>, doc: &Value) -> Result<Value, String> {
+    let doc = normalize(doc)?;
+    save(session, &doc)?;
+    publish(id, &doc);
+    Ok(doc)
+}
+
+/// One step of agent `id`'s todo changed: `step` is its place, from 1 (`2.1`: step 2's
+/// first), `status` its new one, `note` (if any) its note, `now` (if any) the todo's "now".
+pub fn step(id: u32, session: Option<&str>, at: &str, status: Option<&str>, note: Option<&str>, now: Option<&str>) -> Result<Value, String> {
+    let mut doc = get(id);
+    if doc.is_null() {
+        return Err("you have no todo yet: start one with loom_todo_set".into());
+    }
+    if let Some(s) = status.filter(|s| !STATUSES.contains(s)) {
+        return Err(format!("status {s}: one of {}", STATUSES.join(", ")));
+    }
+    let places: Vec<usize> = at.split('.').map(|n| n.trim().parse::<usize>().ok().filter(|&n| n > 0)).collect::<Option<_>>().filter(|p: &Vec<usize>| (1..=2).contains(&p.len())).ok_or_else(|| format!("step {at}: its place, such as 2 or 2.1"))?;
+    let mut target = &mut doc["steps"];
+    for (depth, &n) in places.iter().enumerate() {
+        let list = target.as_array_mut().filter(|l| n <= l.len()).ok_or_else(|| format!("no step {at}"))?;
+        target = &mut list[n - 1];
+        if depth + 1 < places.len() {
+            target = &mut target["steps"];
+        }
+    }
+    if let Some(s) = status {
+        target["status"] = json!(s);
+    }
+    if let Some(n) = note {
+        target["note"] = json!(clip(n));
+    }
+    if let Some(n) = now {
+        doc["now"] = json!(clip(n));
+    }
+    let doc = normalize(&doc)?;
+    save(session, &doc)?;
+    publish(id, &doc);
+    Ok(doc)
+}
+
+fn save(session: Option<&str>, doc: &Value) -> Result<(), String> {
+    // shortcut: no session yet (before the first turn) keeps it in memory only; files are never pruned, prune if they pile up.
+    let Some(path) = session.and_then(file) else { return Ok(()) };
+    std::fs::create_dir_all(path.parent().expect("in the todos folder")).map_err(|e| e.to_string())?;
+    std::fs::write(&path, serde_json::to_string_pretty(doc).expect("json")).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn clip(text: &str) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match line.char_indices().nth(MAX_TEXT) {
+        Some((at, _)) => format!("{}…", &line[..at]),
+        None => line,
+    }
+}
+
+/// The document checked and in its one shape: every field there, texts on one line and
+/// clipped, steps one level deep.
+pub fn normalize(doc: &Value) -> Result<Value, String> {
+    let text = |v: &Value, field: &str| -> Result<String, String> {
+        match &v[field] {
+            Value::Null => Ok(String::new()),
+            Value::String(s) => Ok(clip(s)),
+            _ => Err(format!("{field}: a string")),
+        }
+    };
+    fn steps(list: &Value, depth: usize, text: &dyn Fn(&Value, &str) -> Result<String, String>) -> Result<Vec<Value>, String> {
+        let list = match list {
+            Value::Null => return Ok(Vec::new()),
+            Value::Array(l) if l.len() <= MAX_STEPS => l,
+            Value::Array(_) => return Err(format!("at most {MAX_STEPS} steps")),
+            _ => return Err("steps: a list".into()),
+        };
+        list.iter()
+            .map(|s| {
+                let s = if s.is_string() { json!({ "title": s }) } else { s.clone() };
+                let title = text(&s, "title")?;
+                if title.is_empty() {
+                    return Err("each step needs a title".into());
+                }
+                let status = s["status"].as_str().unwrap_or("todo");
+                if !STATUSES.contains(&status) {
+                    return Err(format!("status {status}: one of {}", STATUSES.join(", ")));
+                }
+                let inner = if depth == 0 { steps(&s["steps"], 1, text)? } else if s["steps"].as_array().is_some_and(|l| !l.is_empty()) { return Err("steps go one level deep".into()) } else { Vec::new() };
+                Ok(json!({ "title": title, "status": status, "note": text(&s, "note")?, "steps": inner }))
+            })
+            .collect()
+    }
+    if !doc.is_object() {
+        return Err("the todo: an object {goal, now, blocked, steps}".into());
+    }
+    Ok(json!({ "goal": text(doc, "goal")?, "now": text(doc, "now")?, "blocked": text(doc, "blocked")?, "steps": steps(&doc["steps"], 0, &text)? }))
+}
+
+/// How far a todo is: (steps done or skipped, all steps), its own steps counted, not theirs.
+pub fn progress(doc: &Value) -> (usize, usize) {
+    let steps = doc["steps"].as_array().map(Vec::as_slice).unwrap_or_default();
+    (steps.iter().filter(|s| matches!(s["status"].as_str(), Some("done" | "skipped"))).count(), steps.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_todo_is_checked_and_given_its_one_shape() {
+        let doc = normalize(&json!({ "goal": "Ship\nit", "steps": ["Read", { "title": "Draw", "status": "doing", "steps": [{ "title": "Rows", "status": "done" }] }] })).unwrap();
+        assert_eq!(doc["goal"], "Ship it");
+        assert_eq!(doc["now"], "");
+        assert_eq!(doc["steps"][0], json!({ "title": "Read", "status": "todo", "note": "", "steps": [] }));
+        assert_eq!(doc["steps"][1]["steps"][0]["status"], "done");
+        assert_eq!(progress(&doc), (0, 2));
+        assert!(normalize(&json!({ "steps": [{ "title": "x", "status": "maybe" }] })).is_err());
+        assert!(normalize(&json!({ "steps": [{ "title": "" }] })).is_err());
+        assert!(normalize(&json!({ "steps": [{ "title": "a", "steps": [{ "title": "b", "steps": ["c"] }] }] })).is_err());
+        assert!(normalize(&json!("just text")).is_err());
+    }
+
+    #[test]
+    fn a_step_is_marked_by_its_place() {
+        let id = 999_001;
+        set(id, None, &json!({ "steps": ["One", { "title": "Two", "steps": ["Two a"] }] })).unwrap();
+        step(id, None, "2.1", Some("done"), Some("c1a2b3"), Some("On two")).unwrap();
+        step(id, None, "1", Some("skipped"), None, None).unwrap();
+        let doc = get(id);
+        assert_eq!(doc["steps"][1]["steps"][0]["note"], "c1a2b3");
+        assert_eq!(doc["now"], "On two");
+        assert_eq!(progress(&doc), (1, 2));
+        assert!(step(id, None, "3", Some("done"), None, None).is_err());
+        assert!(step(id, None, "1.1", Some("done"), None, None).is_err());
+        assert!(step(id, None, "0", None, None, None).is_err());
+        assert!(step(id, None, "1", Some("later"), None, None).is_err());
+    }
+
+    #[test]
+    fn only_a_plain_session_id_names_a_file() {
+        init("dev.shirvani.LoomTodoTest");
+        assert!(file("4f1c-9a").is_some());
+        assert!(file("../x").is_none() && file("").is_none() && file("a/b").is_none());
+    }
+}

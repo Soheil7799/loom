@@ -127,6 +127,21 @@ Doing, Done). `loom_board()` shows it, cards with their ids. Keep it true as you
 Don't edit `.loom/board.md` yourself: the tools date the cards. Work you finish with no card
 is logged on the board by loom anyway.
 
+## Your todo
+
+loom shows your todo beside your chat, so the user (and other agents) see where you are
+without reading your messages. Keep one for any task of more than a few steps:
+
+- Starting: `loom_todo_set(goal, steps, now)`: the goal in one line, the steps in order (a
+  step may have its own steps, one level deep). Set it again when the plan changes.
+- As you go: `loom_todo_step(step, status, note?, now?)`: `doing` when you start a step,
+  `done` with a note (the commit, the finding) when it is finished, `blocked` or `skipped`
+  with why. Keep `now` true: one line on what you are doing.
+- Stuck on the user (a question, a login): say so in `blocked` with `loom_todo_set`.
+
+Use it instead of TodoWrite. `loom_todo(agent)` reads another agent's in this project, to
+see how far it is before you work beside it.
+
 ## Other agents
 
 `loom_agents()` lists the agents open in loom (title, project, status), e.g. to avoid editing

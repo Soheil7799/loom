@@ -465,6 +465,7 @@ impl Recorded {
         // its subagents' list there from the start (empty), to follow before any comes
         crate::api::hub().store(&format!("crew/{id}"));
         crate::api::hub().store(&format!("plan/{id}"));
+        crate::api::hub().store(&crate::todo::resource(id));
         crate::api::hub().store(&format!("workflows/{id}"));
         // shared by every agent, there from the first one on
         crate::api::hub().store("mcp");

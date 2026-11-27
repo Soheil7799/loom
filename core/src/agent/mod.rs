@@ -390,6 +390,7 @@ pub fn close_resources(id: u32) {
     crate::api::close(&conversation(id));
     crate::api::close(&format!("crew/{id}"));
     crate::api::close(&format!("plan/{id}"));
+    crate::api::close(&crate::todo::resource(id));
     crate::api::close(&format!("workflows/{id}"));
     crate::api::close_under(&format!("subagent/{id}/"));
 }
@@ -565,7 +566,10 @@ impl Agent {
             }
             Event::Unsent(count) => self.unsent.set((self.unsent.get().0 + 1, *count as u64)),
             // A new conversation (or a new title for one): the past ones are listed again.
-            Event::Session => crate::workspace::forget_past(),
+            Event::Session => {
+                crate::workspace::forget_past();
+                crate::todo::show(self.id, self.session_id().as_deref());
+            }
             _ => {}
         }
         let f = self.on_event.borrow().clone();
