@@ -56,6 +56,8 @@ actions!(
         GoToAgent,
         ToggleFiles,
         NewAgent,
+        /// The new agent's project picked (or a past conversation resumed), whatever is in front.
+        PickNewAgent,
         OpenFolder,
         OpenSettings,
         Inbox,
@@ -202,7 +204,8 @@ pub fn bind_keys(cx: &mut App) {
 /// The palette's actions: what each is called, and the action itself.
 type Make = fn() -> Box<dyn gpui::Action>;
 const PALETTE: &[(&str, Make)] = &[
-    ("New agent, or resume a past conversation (Ctrl+N)", || Box::new(NewAgent)),
+    ("New agent in the project in front (Ctrl+N)", || Box::new(NewAgent)),
+    ("New agent in a project you pick, or resume a past conversation", || Box::new(PickNewAgent)),
     ("Open a project folder (Ctrl+Shift+N)", || Box::new(OpenFolder)),
     ("Go to an agent (Ctrl+K)", || Box::new(GoToAgent)),
     ("Questions from every agent (Ctrl+I)", || Box::new(Inbox)),
@@ -667,12 +670,33 @@ impl Agents {
         self.show_overlay(picker, window, cx);
     }
 
-    /// Ctrl+N: a new agent in a project (the focused one first), or a past conversation
-    /// picked up again (they come in as loomd finds them).
+    /// The project in front: the open project page's, else the shown agent's (none in the
+    /// overview, the Notes, or with no agent open).
+    fn project_in_front(&self, cx: &App) -> Option<PathBuf> {
+        if let Some(board) = self.page.clone().and_then(|p| p.downcast::<Board>().ok()) {
+            return Some(board.read(cx).project().to_path_buf());
+        }
+        if self.view != View::Workshop || self.page.is_some() || self.shown.is_none() {
+            return None;
+        }
+        self.focused.and_then(|id| self.agents().into_iter().find(|a| a.id == id)).map(|a| a.project)
+    }
+
+    /// Ctrl+N: a new agent in the project in front at once; with none, its project picked.
+    fn new_agent_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.project_in_front(cx) {
+            Some(folder) => self.run_then_focus("new_agent", json!({ "folder": folder }), window, cx),
+            None => self.new_agent(window, cx),
+        }
+    }
+
+    /// A new agent in a project picked (the one in front first, then the most recently used),
+    /// or a past conversation picked up again (they come in as loomd finds them).
     fn new_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let focused_project = self.focused.and_then(|id| self.agents().into_iter().find(|a| a.id == id)).map(|a| a.project);
+        let agents = self.agents();
+        let focused_project = self.project_in_front(cx).or_else(|| self.focused.and_then(|id| agents.iter().find(|a| a.id == id)).map(|a| a.project.clone()));
         let mut projects = self.projects();
-        projects.sort_by_key(|p| Some(&p.path) != focused_project.as_ref());
+        projects.sort_by_key(|p| likelihood(&p.path, focused_project.as_deref(), &agents));
         let items = projects.iter().map(|p| (format!("new\u{1f}{}", p.path.display()), format!("New agent in {}", p.name))).collect();
         let picker = cx.new(|cx| Picker::new("New agent, or a past conversation", items, window, cx));
         cx.subscribe_in(&picker, window, |a, _, Picked(id): &Picked, window, cx| {
@@ -1927,6 +1951,37 @@ const NOTES_TOOLS: [(crate::notes::Tool, &str, &str); 4] = [
 
 /// A strip's button: its icon, shown (a fill, and an accent bar on the window's edge side), a
 /// count on its corner when given; its name and key in its tooltip.
+/// How likely `project` is to get the next agent (lower first): the one in front, then by
+/// when an agent of it was last used, then the never used in the sidebar's order.
+fn likelihood(project: &std::path::Path, in_front: Option<&std::path::Path>, agents: &[SideAgent]) -> (bool, std::cmp::Reverse<u64>) {
+    let used = agents.iter().filter(|a| a.project == project).map(|a| a.used).max().unwrap_or(0);
+    (in_front != Some(project), std::cmp::Reverse(used))
+}
+
+/// A row of the sidebar's own (Overview, New agent…): its label, its keys at the right.
+fn side_row(id: &'static str, label: &'static str, keys: &'static str, on: bool, theme: &Theme) -> gpui::Stateful<gpui::Div> {
+    loom_ui::focus::ring(div(), theme)
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label)
+        .aria_keyshortcuts(keys)
+        .aria_selected(on)
+        .tab_index(0)
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .mx(px(8.))
+        .px(px(10.))
+        .py(px(5.))
+        .rounded(px(6.))
+        .cursor_pointer()
+        .when(on, |d| d.bg(theme.selected()))
+        .when(!on, |d| d.hover(|d| d.bg(theme.fg.opacity(0.05))))
+        .active(|d| d.bg(theme.fg.opacity(0.1)))
+        .child(div().flex_1().child(label))
+        .child(div().text_size(px(12.)).text_color(theme.quiet).child(keys))
+}
+
 fn strip_button(id: SharedString, icon: &'static str, label: String, keys: &'static str, on: bool, bar_left: bool, badge: Option<usize>, theme: &Theme) -> gpui::Stateful<gpui::Div> {
     let accent = theme.accent;
     loom_ui::focus::ring(div(), theme)
@@ -2057,6 +2112,19 @@ fn saved_widths(saved: &Value) -> (f32, f32, f32) {
 
 #[cfg(test)]
 mod width_tests {
+    #[test]
+    fn the_new_agents_project_is_the_one_in_front_then_the_last_used() {
+        use loom_core::window::feed::SideAgent;
+        use std::path::{Path, PathBuf};
+        let agent = |project: &str, used: u64| SideAgent { id: 0, title: String::new(), project: PathBuf::from(project), project_name: String::new(), status: loom_core::agent::Status::Idle, unseen: false, used, place: String::new(), edited: 0, awake: false, failed: String::new() };
+        let agents = [agent("/a", 10), agent("/b", 50), agent("/c", 30)];
+        let mut projects = ["/a", "/b", "/c", "/d"].map(Path::new);
+        projects.sort_by_key(|p| super::likelihood(p, None, &agents));
+        assert_eq!(projects, ["/b", "/c", "/a", "/d"].map(Path::new));
+        projects.sort_by_key(|p| super::likelihood(p, Some(Path::new("/a")), &agents));
+        assert_eq!(projects[0], Path::new("/a"));
+    }
+
     #[test]
     fn saved_widths_stay_in_bounds() {
         let (s, p, n) = super::saved_widths(&serde_json::json!({ "sidebar": 9000, "workshop_panel": 10, "notes_panel": "wide" }));
@@ -2214,35 +2282,8 @@ impl Render for Agents {
         }
         // Running: what works or waits, numbered for Alt+1…9.
         let running: Vec<&SideAgent> = self.running.iter().filter_map(|id| agents.iter().find(|a| a.id == *id)).collect();
-        // The workshop's own rows on top, as the Notes view's New chat: a new project, the
-        // overview of every agent.
-        let top_row = |id: &'static str, label: &'static str, keys: &'static str, on: bool, action: fn() -> Box<dyn gpui::Action>| {
-            loom_ui::focus::ring(div(), &theme)
-                .id(id)
-                .role(Role::Button)
-                .aria_label(label)
-                .aria_keyshortcuts(keys)
-                .aria_selected(on)
-                .tab_index(0)
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .mx(px(8.))
-                .px(px(10.))
-                .py(px(5.))
-                .rounded(px(6.))
-                .cursor_pointer()
-                .when(on, |d| d.bg(theme.selected()))
-                .when(!on, |d| d.hover(|d| d.bg(theme.fg.opacity(0.05))))
-                .active(|d| d.bg(theme.fg.opacity(0.1)))
-                .on_click(move |_, window, cx| window.dispatch_action(action(), cx))
-                .child(div().flex_1().child(label))
-                .child(div().text_size(px(12.)).text_color(theme.quiet).child(keys))
-        };
-        list = list
-            .child(top_row("new-agent", "New agent", "Ctrl+N", false, || Box::new(NewAgent)))
-            .child(top_row("new-project", "New project", "Ctrl+Shift+N", false, || Box::new(OpenFolder)))
-            .child(top_row("overview-row", "Overview", "Ctrl+Alt+3", self.view == View::Overview, || Box::new(ShowOverview)));
+        // The overview of every agent on top (the new agent and project rows sit at the foot).
+        list = list.child(side_row("overview-row", "Overview", "Ctrl+Alt+3", self.view == View::Overview, &theme).on_click(|_, window, cx| window.dispatch_action(Box::new(ShowOverview), cx)));
         // Running is always there (what works or waits); a quiet line when nothing does.
         list = list.child(self.section_head("running", "Running", running.len(), self.running_folded, &theme, cx));
         if !self.running_folded && running.is_empty() {
@@ -2381,7 +2422,8 @@ impl Render for Agents {
                 cx.notify();
             }))
             .on_action(cx.listener(|a, _: &GoToAgent, w, cx| a.go_to_agent(w, cx)))
-            .on_action(cx.listener(|a, _: &NewAgent, w, cx| a.new_agent(w, cx)))
+            .on_action(cx.listener(|a, _: &NewAgent, w, cx| a.new_agent_here(w, cx)))
+            .on_action(cx.listener(|a, _: &PickNewAgent, w, cx| a.new_agent(w, cx)))
             .on_action(cx.listener(|a, _: &Inbox, w, cx| a.inbox(w, cx)))
             .on_action(cx.listener(|a, _: &Palette, w, cx| a.palette(w, cx)))
             .on_action(cx.listener(|a, _: &ShowOverview, w, cx| a.open_overview(w, cx)))
@@ -2501,6 +2543,13 @@ impl Render for Agents {
                                 _ => d.child(list),
                             }),
                     )
+                    // At the foot, what makes something new: the view's own.
+                    .child(div().flex_shrink_0().flex().flex_col().gap(px(2.)).pt(px(6.)).pb(px(10.)).border_t_1().border_color(theme.line).map(|d| match (self.view, self.notes.clone()) {
+                        (View::Notes, Some(notes)) => d.child(side_row("new-chat", "New chat", "Ctrl+N", false, &theme).on_click(move |_, window, cx| notes.update(cx, |n, cx| n.open(None, window, cx)))),
+                        _ => d
+                            .child(side_row("new-agent", "New agent", "Ctrl+N", false, &theme).on_click(|_, window, cx| window.dispatch_action(Box::new(NewAgent), cx)))
+                            .child(side_row("new-project", "New project", "Ctrl+Shift+N", false, &theme).on_click(|_, window, cx| window.dispatch_action(Box::new(OpenFolder), cx))),
+                    }))
 
             ).child(self.edge(Resize::Sidebar, &theme, cx)))
             .child(

@@ -55,6 +55,11 @@ pub struct Board {
 }
 
 impl Board {
+    /// The project the page is of.
+    pub fn project(&self) -> &std::path::Path {
+        &self.project
+    }
+
     pub fn new(project: PathBuf, name: String, cx: &mut Context<Self>) -> Board {
         let reread = cx.spawn(async move |this, cx| {
             loop {

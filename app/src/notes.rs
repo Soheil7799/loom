@@ -103,7 +103,7 @@ impl Notes {
     }
 
     /// Opens the Notes chat of `session` (none: a new one) and shows it.
-    fn open(&self, session: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open(&self, session: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let params = match session {
             Some(session) => json!({ "session": session }),
             None => json!({}),
@@ -277,7 +277,7 @@ impl Notes {
             .on_action(cx.listener(|n, _: &NextChat, window, cx| n.step(1, window, cx)))
     }
 
-    /// The window's left sidebar in the Notes view: a new chat, and the chats.
+    /// The window's left sidebar in the Notes view: the chats (New chat is at its foot).
     pub fn side(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let theme = Theme::of(cx);
         let past = self.past();
@@ -287,16 +287,7 @@ impl Notes {
             .flex()
             .flex_col()
             .gap(px(2.))
-            .child(
-                Self::row("new-chat".into(), "New chat".into(), false, &theme)
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(div().flex_1())
-                    .child(div().text_size(px(12.)).text_color(theme.quiet).child("Ctrl+N"))
-                    .on_click(cx.listener(|n, _, window, cx| n.open(None, window, cx))),
-            )
-            .child(div().mx(px(18.)).pt(px(12.)).pb(px(4.)).text_size(px(12.)).text_color(theme.quiet).child(format!("Chats · {}", past.len())))
+            .child(div().mx(px(18.)).pt(px(4.)).pb(px(4.)).text_size(px(12.)).text_color(theme.quiet).child(format!("Chats · {}", past.len())))
             .children(past.iter().take(80).enumerate().map(|(i, c)| {
                 let session = c["id"].as_str().map(str::to_owned);
                 let title = c["title"].as_str().unwrap_or("A Notes chat").to_owned();
