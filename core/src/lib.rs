@@ -15,6 +15,7 @@ pub mod browser;
 pub mod changes;
 pub mod code_search;
 pub mod compacted;
+pub mod file_icons;
 pub mod files;
 pub mod control;
 pub mod diagram;

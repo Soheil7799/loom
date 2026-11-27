@@ -996,6 +996,7 @@ impl Files {
                                     })
                                 })
                                 .child(div().w(px(12.)).flex_shrink_0().when(is_dir, |d| d.child(crate::icons::icon(if open { crate::icons::CHEVRON_DOWN } else { crate::icons::CHEVRON_RIGHT }, theme.quiet, 12.))))
+                                .child(crate::icons::file_icon(&path, is_dir, 14.))
                                 .child(div().min_w_0().truncate().child(name))
                         })
                         .collect()
@@ -1044,6 +1045,7 @@ impl Files {
         let edit = (!shown.cut && shown.picture.is_none()).then(|| shown.path.clone());
         let this = cx.entity().downgrade();
         let header = header_row(theme)
+            .child(crate::icons::file_icon(&shown.path, false, 14.))
             .child(div().flex_1().min_w_0().truncate().child(format!("{name}{}", if shown.cut { " (cut: too long to edit)" } else { "" })))
             // The file opened to edit, in place of the chat (a cut one is not: it would lose its end).
             .children(edit.map(|path| {

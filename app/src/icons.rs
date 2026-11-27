@@ -47,11 +47,23 @@ icons! {
     CUP = "coffee",
 }
 
+const FILE_ICONS: &str = "file-icons/";
+
+/// The icon of a file's kind (or a folder's), in its own colours, `size` px square.
+pub fn file_icon(path: &std::path::Path, is_dir: bool, size: f32) -> gpui::Img {
+    let name = loom_core::file_icons::name_for(path, is_dir);
+    gpui::img(gpui::ImageSource::Resource(gpui::Resource::Embedded(format!("{FILE_ICONS}{name}.svg").into()))).size(px(size)).flex_shrink_0()
+}
+
 /// The app's assets: the icons above.
 pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui::Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        // A file's kind: Catppuccin's icon, made from the set (loom-core's file_icons).
+        if let Some(name) = path.strip_prefix(FILE_ICONS).and_then(|p| p.strip_suffix(".svg")) {
+            return Ok(loom_core::file_icons::svg(name).map(|svg| std::borrow::Cow::Owned(svg.into_bytes())));
+        }
         Ok(ALL.iter().find(|(p, _)| *p == path).map(|(_, bytes)| std::borrow::Cow::Borrowed(*bytes)))
     }
 

@@ -1141,7 +1141,9 @@ impl Chat {
                 .items_center()
                 .gap(px(10.))
                 .px(px(20.))
-                .py(px(12.))
+                // The file reader's header beside it (files.rs) is 40 px over its line: so is this.
+                .h(px(41.))
+                .flex_shrink_0()
                 .border_b_1()
                 .border_color(theme.line)
                 .child(div().flex_shrink_0().text_size(px(13.)).text_color(theme.quiet).child(crumb))
