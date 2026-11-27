@@ -101,6 +101,8 @@ impl ClaudePage {
 }
 
 pub struct Settings {
+    /// The Claude page's allow rules unfolded (folded at first: there can be many).
+    rules_open: bool,
     /// The user's own themes, read once as the page opens (not on every frame).
     user_themes: Vec<crate::themes::UserTheme>,
     feed: Option<Feed>,
@@ -192,7 +194,7 @@ impl Settings {
         })
         .detach();
         let controls = CONTROLS.iter().map(|name| (*name, cx.focus_handle().tab_stop(true))).collect();
-        Settings { user_themes: crate::themes::user_themes(), feed, bridges, pairing, claude: None, new_names, telegram_user, telegram_user_saved: String::new(), fields, stt_test: None, controls, menu: None, menu_of: "", fonts: Vec::new(), page: 0, tabs: PAGES.iter().map(|_| cx.focus_handle().tab_stop(true)).collect(), focus_handle, _follow: follow }
+        Settings { rules_open: false, user_themes: crate::themes::user_themes(), feed, bridges, pairing, claude: None, new_names, telegram_user, telegram_user_saved: String::new(), fields, stt_test: None, controls, menu: None, menu_of: "", fonts: Vec::new(), page: 0, tabs: PAGES.iter().map(|_| cx.focus_handle().tab_stop(true)).collect(), focus_handle, _follow: follow }
     }
 
     fn update(&mut self, cx: &mut Context<Self>) {
@@ -861,21 +863,7 @@ impl Settings {
             .section("Folder")
             .child(row("claude-folder".into(), folder.display().to_string(), "Skills, agents, commands and hooks only loom's agents use; claude in a terminal doesn't load them.".into()).child(small("open-claude-folder", "Open folder", theme, move |_, cx| cx.open_with_system(&folder))))
             .child(row("claude-hooks".into(), "Hooks".into(), "Commands run on Claude Code's events (a tool used, a turn ended).".into()).child(small("edit-hooks", "Edit", theme, |_, cx| cx.open_with_system(&loom_core::plugin::hooks_file()))))
-            .child(div().px(px(10.)).child(note("Changes reach agents started or woken from now on.".into())))
-            .section("Allowed without asking");
-        if page.rules.is_empty() {
-            body = body.child(div().px(px(10.)).child(note("No rules yet. “Yes, and don't ask again” on a question adds one.".into())));
-        }
-        for (i, (file, place, rule)) in page.rules.iter().enumerate() {
-            let (file, gone, reread) = (file.clone(), rule.clone(), reread.clone());
-            body = body.child(row(("rule", i).into(), rule.clone(), place.clone()).child(
-                small(("remove-rule", i), "Remove", theme, move |_, cx| match loom_core::plugin::remove_allow_rule(&file, &gone) {
-                    Ok(()) => reread(cx),
-                    Err(why) => conn::tell(&format!("The rule stays: {why}")),
-                })
-                .aria_label(format!("Remove the rule {rule}: Claude asks again")),
-            ));
-        }
+            .child(div().px(px(10.)).child(note("Changes reach agents started or woken from now on.".into())));
         for (kind, items) in &page.items {
             body = body.section(kind.title());
             for item in items {
@@ -924,6 +912,42 @@ impl Settings {
                         .children(problem.map(|why| div().text_size(px(12.)).text_color(theme.err).child(why))),
                 );
             }
+        }
+        // Last, folded: the allow rules can run to dozens.
+        body = body.section("Allowed without asking");
+        let count = page.rules.len();
+        if count == 0 {
+            return body.child(div().px(px(10.)).child(note("No rules yet. “Yes, and don't ask again” on a question adds one.".into())));
+        }
+        let open = self.rules_open;
+        let what = format!("{count} {} Claude may use without asking", if count == 1 { "command or tool" } else { "commands and tools" });
+        body = body.child(
+            row("rules-fold".into(), what, "Each one: where it's allowed, and Remove to be asked again.".into())
+                .child(small("rules-toggle", if open { "Hide" } else { "Show" }, theme, {
+                    let this = cx.entity().downgrade();
+                    move |_, cx| {
+                        this.update(cx, |s, cx| {
+                            s.rules_open = !s.rules_open;
+                            cx.notify();
+                        })
+                        .ok();
+                    }
+                })
+                .aria_expanded(open)
+                .aria_label(if open { "Hide the rules" } else { "Show the rules" })),
+        );
+        if !open {
+            return body;
+        }
+        for (i, (file, place, rule)) in page.rules.iter().enumerate() {
+            let (file, gone, reread) = (file.clone(), rule.clone(), reread.clone());
+            body = body.child(row(("rule", i).into(), rule.clone(), place.clone()).child(
+                small(("remove-rule", i), "Remove", theme, move |_, cx| match loom_core::plugin::remove_allow_rule(&file, &gone) {
+                    Ok(()) => reread(cx),
+                    Err(why) => conn::tell(&format!("The rule stays: {why}")),
+                })
+                .aria_label(format!("Remove the rule {rule}: Claude asks again")),
+            ));
         }
         body
     }
