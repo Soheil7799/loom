@@ -103,6 +103,8 @@ pub enum Tab {
 
 /// A row of the tree: its depth, name, path, and whether it is a folder.
 type TreeRow = (usize, String, PathBuf, bool);
+/// The tree as drawn: its rows, and its open folders.
+type Tree = (std::rc::Rc<Vec<TreeRow>>, std::rc::Rc<std::collections::HashSet<PathBuf>>);
 
 /// The commit graph as read: its commits, and the remotes' names.
 type Graph = (Vec<loom_core::lanes::GraphCommit>, Vec<String>);
@@ -234,7 +236,7 @@ pub struct Files {
     open: std::collections::HashMap<PathBuf, Vec<(String, PathBuf, bool)>>,
     /// The tree's rows and its open folders, made from `open` when first drawn after it
     /// changed (None: to be made), not per render.
-    tree_cache: std::cell::RefCell<Option<(std::rc::Rc<Vec<TreeRow>>, std::rc::Rc<std::collections::HashSet<PathBuf>>)>>,
+    tree_cache: std::cell::RefCell<Option<Tree>>,
     /// The tab shown, and each tab's focus (only the shown one is in the Tab order).
     pub tab: Tab,
     /// The panel's own focus (not a Tab stop): a click on its empty space keeps its keys.
@@ -420,7 +422,7 @@ impl Files {
     }
 
     /// The tree's rows and open folders, made again only after `open` changed.
-    fn tree(&self) -> (std::rc::Rc<Vec<TreeRow>>, std::rc::Rc<std::collections::HashSet<PathBuf>>) {
+    fn tree(&self) -> Tree {
         self.tree_cache
             .borrow_mut()
             .get_or_insert_with(|| {

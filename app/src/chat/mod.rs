@@ -178,6 +178,11 @@ pub struct Chat {
     /// The streaming reply shown a little at a time: its id, how much of it shows (bytes),
     /// and how much has come; the task revealing more each frame.
     pace: Option<Pace>,
+    /// The streaming reply's finished blocks (model::StreamCache).
+    stream_cache: model::StreamCache,
+    /// On screen (the shown chat, or beside it): only then is a reply paced in; a hidden one
+    /// takes each update whole.
+    visible: bool,
     _pacer: Option<Task<()>>,
     /// Messages that came while the chat was shown (index, when): they fade in, once.
     fresh: Rc<RefCell<std::collections::HashMap<usize, std::time::Instant>>>,
@@ -382,7 +387,7 @@ impl Chat {
         // reply streams in, until the user scrolls up (and again once they scroll back down).
         let list = ListState::new(0, ListAlignment::Bottom, px(1000.));
         list.set_follow_mode(FollowMode::Tail);
-        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, scale: 1.0, sel: SharedSel::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, agent: None, forms: Rc::default(), diagrams: Rc::default(), plan: None, crew: None, usage: None, draft_seen: String::new(), inputs: None, agents: None, history_at: None, history_draft: String::new(), completion: None, completing: None, option_menu: None, images: Vec::new(), finding: None, found: Vec::new(), found_at: 0, found_query: String::new(), _follow: None, pace: None, _pacer: None, fresh: Rc::default(), _copied: None }
+        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, scale: 1.0, sel: SharedSel::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, agent: None, forms: Rc::default(), diagrams: Rc::default(), plan: None, crew: None, usage: None, draft_seen: String::new(), inputs: None, agents: None, history_at: None, history_draft: String::new(), completion: None, completing: None, option_menu: None, images: Vec::new(), finding: None, found: Vec::new(), found_at: 0, found_query: String::new(), _follow: None, pace: None, stream_cache: Default::default(), visible: false, _pacer: None, fresh: Rc::default(), _copied: None }
     }
 
     /// Applies what loomd sent: compared from the first message it changed.
@@ -472,7 +477,7 @@ impl Chat {
         let old_rows = index.len();
         if same + 1 == old_count && new_count == old_count {
             // The last message changed (a reply streaming): its rows from the first change.
-            let new = sources[0].message(fg, &self.toggled);
+            let new = sources[0].message_cached(fg, &self.toggled, &mut self.stream_cache);
             let (rows, added) = index.replace_last(&messages[same], &new);
             messages[same] = new;
             self.list.splice(rows, added);
@@ -545,7 +550,7 @@ impl Chat {
     /// glide in rather than jump); the pacer reveals the rest frame by frame. A finished
     /// reply shows whole.
     fn pace_tail(&mut self, tail: &mut [(Range<usize>, Source)], cx: &mut Context<Self>) {
-        let Some((_, last)) = tail.last_mut().filter(|(_, s)| s.kind == "agent" && s.streaming) else {
+        let Some((_, last)) = tail.last_mut().filter(|(_, s)| s.kind == "agent" && s.streaming && self.visible) else {
             self.pace = None;
             return;
         };
@@ -1543,6 +1548,15 @@ impl Chat {
             Some(composer) => composer.read(cx).focus_handle.clone().focus(window, cx),
             None => self.focus_handle.focus(window, cx),
         }
+    }
+
+    /// On screen or not: a hidden chat takes replies whole instead of pacing them in.
+    pub fn set_visible(&mut self, visible: bool) {
+        self.visible = visible;
+    }
+
+    pub fn is_visible(&self) -> bool {
+        self.visible
     }
 
     /// The list, to scroll it from outside (debug: the scroll test).

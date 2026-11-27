@@ -15,6 +15,7 @@ mod instance;
 mod jobs;
 mod notes;
 mod overview;
+mod part;
 mod picker;
 mod review;
 mod scribe;

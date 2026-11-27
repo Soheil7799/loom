@@ -145,6 +145,68 @@ impl Source {
     }
 }
 
+/// A streaming reply's blocks up to its last finished block (`finished_up_to`), kept between
+/// pacer frames: each frame parses only the open tail, not the whole reply again.
+#[derive(Default)]
+pub struct StreamCache {
+    id: String,
+    fg: [u8; 3],
+    cut: usize,
+    blocks: Vec<Block>,
+}
+
+/// Where a reply's finished blocks end: just past its last blank line outside a code fence
+/// (0: none yet). What comes after can't change what is before it.
+pub fn finished_up_to(text: &str) -> usize {
+    let (mut fence, mut cut, mut at) = (false, 0, 0);
+    for line in text.split_inclusive('\n') {
+        at += line.len();
+        let start = line.trim_start();
+        if start.starts_with("```") || start.starts_with("~~~") {
+            fence = !fence;
+        } else if !fence && line.ends_with('\n') && line.trim().is_empty() {
+            cut = at;
+        }
+    }
+    cut
+}
+
+impl Source {
+    /// As `message`, but a streaming reply reuses `cache`'s finished blocks and parses only
+    /// the rest (when it is done, `message` makes it whole once more).
+    pub fn message_cached(&self, fg: [u8; 3], toggled: &HashSet<String>, cache: &mut StreamCache) -> Message {
+        if !(self.streaming && matches!(self.kind.as_str(), "agent" | "assistant")) {
+            return self.message(fg, toggled);
+        }
+        let cut = finished_up_to(&self.text);
+        if cache.id != self.id || cache.fg != fg || cut < cache.cut {
+            *cache = StreamCache { id: self.id.clone(), fg, cut: 0, blocks: Vec::new() };
+        }
+        if cut > cache.cut {
+            let more = blocks::from_segments(&markdown::segments(&self.text[cache.cut..cut]), fg);
+            join(&mut cache.blocks, more);
+            cache.cut = cut;
+        }
+        let mut all = cache.blocks.clone();
+        join(&mut all, blocks::from_segments(&markdown::segments(&self.text[cut..]), fg));
+        Message { streaming: true, ..Message::new(Role::Agent, all) }
+    }
+}
+
+/// `more` after `blocks`, as one parse of both would have them: text meeting text across the
+/// cut (a blank line) is one block, a blank line between.
+fn join(blocks: &mut Vec<Block>, more: Vec<Block>) {
+    let mut more = more.into_iter();
+    if let (Some(Block::Text(last)), Some(first)) = (blocks.last_mut(), more.as_slice().first())
+        && let Block::Text(lines) = first
+    {
+        last.push(blocks::Line { kind: blocks::LineKind::Blank, spans: Vec::new(), rtl: false });
+        last.extend(lines.iter().cloned());
+        more.next();
+    }
+    blocks.extend(more);
+}
+
 /// The conversation's items from `start` on as sources, each with the items it covers: a tool
 /// call and those right after it make one group (items not drawn, thinking, pass through).
 pub fn sources_from(items: &[Value], start: usize) -> Vec<(Range<usize>, Source)> {
@@ -586,5 +648,25 @@ mod tests {
         ];
         let sources: Vec<Source> = sources_from(&items, 0).into_iter().map(|(_, s)| s).collect();
         assert_eq!(markdown(&sources), "## You\n\ngo\n\n- ✓ Read e2\n- ✗ Read e4\n\n## Agent\n\nDone.\n\n");
+    }
+}
+
+#[cfg(test)]
+mod stream_tests {
+    use super::*;
+
+    #[test]
+    fn a_streaming_reply_parsed_in_pieces_is_the_reply_parsed_whole() {
+        let text = "# Plan\n\nFirst a paragraph with **bold**.\n\n```rust\nfn main() {\n\n    println!(\"hi\");\n}\n```\n\n- one\n- two\n\nThe end, `src/a.rs:4`.\n";
+        assert_eq!(finished_up_to("a\n\n```\nx\n\ny\n"), 3, "a blank line inside a fence ends nothing");
+        let fg = [200, 200, 200];
+        let mut cache = StreamCache::default();
+        // Every prefix that ends a line, as the pacer reveals it: the same blocks as whole.
+        for (at, _) in text.match_indices('\n') {
+            let s = Source { id: "r".into(), kind: "agent".into(), text: text[..=at].to_owned(), streaming: true };
+            let cached = s.message_cached(fg, &HashSet::new(), &mut cache);
+            let whole = Message { streaming: true, ..message("agent", &s.text, fg) };
+            assert_eq!(cached, whole, "at byte {at}");
+        }
     }
 }

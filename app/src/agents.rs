@@ -295,6 +295,13 @@ pub struct Agents {
     tray: Entity<Tray>,
     /// The Todo widget (the Widgets tool): where each agent of the project in front is.
     todos: Entity<crate::todo::Todos>,
+    /// Pieces drawn as views of their own, cached (redrawn only when their entity notifies):
+    /// the sidebar's list, the right panel's jobs, todos and Notes tools, the file read.
+    sidebar: Entity<crate::part::Part<Agents>>,
+    jobs_panel: Entity<crate::part::Part<Tray>>,
+    todo_panel: Entity<crate::part::Part<crate::todo::Todos>>,
+    notes_panel: Option<Entity<crate::part::Part<crate::notes::Notes>>>,
+    file_reader: Entity<crate::part::Part<crate::files::Files>>,
     /// The files panel (Ctrl+E), and whether it is shown.
     files: Entity<Files>,
     files_open: bool,
@@ -407,11 +414,16 @@ impl Agents {
         cx.subscribe_in(&tray, window, |a, _, jobs::OpenBrowser(port), window, cx| a.show_browser(*port, window, cx)).detach();
         cx.subscribe_in(&cx.entity(), window, |a, _, _: &FoldersReady, window, cx| a.open_pending_folders(window, cx)).detach();
         cx.subscribe_in(&cx.entity(), window, |a, _, OpenAgent(id): &OpenAgent, window, cx| a.focus(*id, window, cx)).detach();
-        let mut agents = Agents { side_agents: Default::default(), side_projects: Default::default(), previous: None, beside: None, split: None, focus_handle,
+        let me = cx.entity();
+        let sidebar = cx.new(|cx| crate::part::Part::new(&me, Agents::side_list, cx));
+        let jobs_panel = cx.new(|cx| crate::part::Part::new(&tray, |t, _, cx| t.panel(cx).into_any_element(), cx));
+        let todo_panel = cx.new(|cx| crate::part::Part::new(&todos, |t, _, cx| t.panel(cx).into_any_element(), cx));
+        let files = cx.new(Files::new);
+        let file_reader = cx.new(|cx| crate::part::Part::new(&files, |f, _, cx| f.file_reader(&Theme::of(cx), cx).unwrap_or_else(|| div().into_any_element()), cx));
+        let mut agents = Agents { sidebar, jobs_panel, todo_panel, notes_panel: None, file_reader, side_agents: Default::default(), side_projects: Default::default(), previous: None, beside: None, split: None, focus_handle,
         tray,
         todos,
         files: {
-            let files = cx.new(Files::new);
             // The viewer's Edit: the file opened to edit in place of the chat.
             cx.subscribe_in(&files, window, |a, _, crate::files::EditFile(path): &crate::files::EditFile, window, cx| a.open_editor(path.clone(), window, cx)).detach();
             // The Changes tab's Review all: every change, in one view.
@@ -874,6 +886,7 @@ impl Agents {
     fn show_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.notes.is_none() {
             let notes = cx.new(|cx| crate::notes::Notes::new(window, cx));
+            self.notes_panel = Some(cx.new(|cx| crate::part::Part::new(&notes, |n, _, cx| n.panel(cx), cx)));
             // Its side list and panel are drawn here: redrawn as it changes, while it shows.
             cx.observe(&notes, |a, _, cx| {
                 if a.view == View::Notes {
@@ -2269,26 +2282,10 @@ fn status_shape(status: Status, theme: &Theme) -> gpui::Div {
 }
 
 
-impl Render for Agents {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl Agents {
+    /// The sidebar's list (the agents and projects, or the Notes chats), as its `Part` draws it.
+    fn side_list(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let theme = Theme::of(cx);
-        // A narrow window (half a tiling WM's screen): the chat keeps 400 px, and the files
-        // panel, opened on purpose, wins over the sidebar (it comes back as the window widens).
-        // The right panel of the shown view: the Notes' tools, or the workshop's files panel.
-        let files_shown = !self.zoomed && (self.jobs_open || match self.view {
-            View::Notes => self.notes_panel_open && self.notes.is_some(),
-            _ => self.files_open,
-        });
-        let room = f32::from(window.viewport_size().width);
-        // A panel never past half the window (a width saved on a bigger screen).
-        let files_width = if self.view == View::Notes { self.notes_width } else { self.files.read(cx).width }.min((room * 0.5).max(300.));
-        // The sidebar gives up width before it goes (the chat keeps 400 px): it hides only when
-        // even its narrowest doesn't fit.
-        let sidebar_width = self.sidebar_width.min(room - 400. - 96. - if files_shown { files_width } else { 0. });
-        let fits_sidebar = sidebar_width >= 220.;
-        let sidebar_drawn = fits_sidebar && !self.zoomed && !self.sidebar_hidden;
-        // The middle's width (the window less the strips, the sidebar, the panel and gaps).
-        let centre_room = room - 96. - if fits_sidebar && !self.zoomed && !self.sidebar_hidden { sidebar_width + 6. } else { 0. } - if files_shown { files_width + 6. } else { 0. } - 8.;
         let synced = self.feeds.agents.as_ref().is_some_and(Feed::synced);
         let agents = self.agents();
         let focused = self.focused();
@@ -2344,6 +2341,69 @@ impl Render for Agents {
                 list = list.child(self.project_card(p, &mine, focused, icon, &theme, cx));
             }
         }
+        // Away mode on: said at the top of the sidebar, a click ends it.
+        let away_until = self.settings()["away_until"].as_u64().unwrap_or(0);
+        let away_banner = (away_until > Self::now()).then(|| {
+            div()
+                .id("away")
+                .role(Role::Button)
+                .aria_label("Away: Claude decides its own questions and notes them on the board; permissions still wait for you. Click to end.")
+                .tab_index(0)
+                .mb(px(6.))
+                .px(px(10.))
+                .py(px(6.))
+                .rounded(px(6.))
+                .bg(theme.wait.opacity(0.18))
+                .text_size(px(12.))
+                .cursor_pointer()
+                .focus_visible(|d| d.border_1().border_color(theme.accent.opacity(0.7)))
+                .on_click(|_, _, _| conn::command("loom window", "set_settings", json!({ "changes": { "away_until": 0 } })))
+                .child(format!("Away until {}: agents decide · End", loom_core::settings::clock(away_until)))
+        });
+        div()
+            .id("sidebar")
+            .size_full()
+            .pb(px(8.))
+            .overflow_y_scroll()
+            .on_mouse_down(gpui::MouseButton::Right, cx.listener(|a, e: &gpui::MouseDownEvent, window, cx| if a.view != View::Notes { a.sidebar_menu(e.position, window, cx) }))
+            .children(away_banner)
+            .map(|d| match (self.view, self.notes.clone()) {
+                (View::Notes, Some(notes)) => d.child(notes.update(cx, |n, cx| n.side(cx))),
+                _ => d.child(list),
+            })
+            .into_any_element()
+    }
+}
+
+impl Render for Agents {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::of(cx);
+        // Only chats on screen pace their replies in (the shown one, the one beside it).
+        let on_screen = [self.shown.as_ref().map(|c| c.entity_id()), self.beside.and_then(|b| self.chats.get(&b)).map(|c| c.entity_id())];
+        for chat in self.chats.values() {
+            let visible = on_screen.contains(&Some(chat.entity_id())) && self.page.is_none() && self.view != View::Overview;
+            if chat.read(cx).is_visible() != visible {
+                chat.update(cx, |c, _| c.set_visible(visible));
+            }
+        }
+        // A narrow window (half a tiling WM's screen): the chat keeps 400 px, and the files
+        // panel, opened on purpose, wins over the sidebar (it comes back as the window widens).
+        // The right panel of the shown view: the Notes' tools, or the workshop's files panel.
+        let files_shown = !self.zoomed && (self.jobs_open || match self.view {
+            View::Notes => self.notes_panel_open && self.notes.is_some(),
+            _ => self.files_open,
+        });
+        let room = f32::from(window.viewport_size().width);
+        // A panel never past half the window (a width saved on a bigger screen).
+        let files_width = if self.view == View::Notes { self.notes_width } else { self.files.read(cx).width }.min((room * 0.5).max(300.));
+        // The sidebar gives up width before it goes (the chat keeps 400 px): it hides only when
+        // even its narrowest doesn't fit.
+        let sidebar_width = self.sidebar_width.min(room - 400. - 96. - if files_shown { files_width } else { 0. });
+        let fits_sidebar = sidebar_width >= 220.;
+        let sidebar_drawn = fits_sidebar && !self.zoomed && !self.sidebar_hidden;
+        // The middle's width (the window less the strips, the sidebar, the panel and gaps).
+        let centre_room = room - 96. - if fits_sidebar && !self.zoomed && !self.sidebar_hidden { sidebar_width + 6. } else { 0. } - if files_shown { files_width + 6. } else { 0. } - 8.;
+        let dark = theme.window.l < 0.5;
         let terminal = self.terminal_shown.then(|| self.terminal_folder.clone()).flatten().and_then(|f| self.terminals.get(&f).cloned());
         // loomd's state beside the wordmark: a dot while all is well (the story in its tooltip),
         // the word too when it is not.
@@ -2388,25 +2448,6 @@ impl Render for Agents {
             )
             .child(div().flex_1())
             .child(loomd);
-        // Away mode on: said at the top of the sidebar, a click ends it.
-        let away_until = self.settings()["away_until"].as_u64().unwrap_or(0);
-        let away_banner = (away_until > Self::now()).then(|| {
-            div()
-                .id("away")
-                .role(Role::Button)
-                .aria_label("Away: Claude decides its own questions and notes them on the board; permissions still wait for you. Click to end.")
-                .tab_index(0)
-                .mb(px(6.))
-                .px(px(10.))
-                .py(px(6.))
-                .rounded(px(6.))
-                .bg(theme.wait.opacity(0.18))
-                .text_size(px(12.))
-                .cursor_pointer()
-                .focus_visible(|d| d.border_1().border_color(theme.accent.opacity(0.7)))
-                .on_click(|_, _, _| conn::command("loom window", "set_settings", json!({ "changes": { "away_until": 0 } })))
-                .child(format!("Away until {}: agents decide · End", loom_core::settings::clock(away_until)))
-        });
         div()
             .id("loom")
             .relative()
@@ -2567,20 +2608,9 @@ impl Render for Agents {
                     .flex_col()
                     .bg(theme.sidebar)
                     .child(brand)
-                    .child(
-                        div()
-                            .id("sidebar")
-                            .flex_1()
-                            .min_h_0()
-                            .pb(px(8.))
-                            .overflow_y_scroll()
-                            .on_mouse_down(gpui::MouseButton::Right, cx.listener(|a, e: &gpui::MouseDownEvent, window, cx| if a.view != View::Notes { a.sidebar_menu(e.position, window, cx) }))
-                            .children(away_banner)
-                            .map(|d| match (self.view, self.notes.clone()) {
-                                (View::Notes, Some(notes)) => d.child(notes.update(cx, |n, cx| n.side(cx))),
-                                _ => d.child(list),
-                            }),
-                    )
+                    // Its list: a view of its own, drawn again only when this one notifies
+                    // (not on every chat delta that redraws the window).
+                    .child(div().flex_1().min_h_0().child(self.sidebar.clone().cached(gpui::StyleRefinement::default().size_full())))
                     // At the foot, what makes something new: the view's own.
                     .child(div().flex_shrink_0().flex().flex_col().gap(px(2.)).pt(px(6.)).pb(px(10.)).border_t_1().border_color(theme.line).map(|d| match (self.view, self.notes.clone()) {
                         (View::Notes, Some(notes)) => d.child(side_row("new-chat", "New chat", "Ctrl+N", false, &theme).on_click(move |_, window, cx| notes.update(cx, |n, cx| n.open(None, window, cx)))),
@@ -2622,26 +2652,26 @@ impl Render for Agents {
                                             Some(notes) => d.flex().child(div().w(px(240.)).flex_shrink_0().h_full().py(px(8.)).border_r_1().border_color(theme.line).overflow_hidden().child(notes.update(cx, |n, cx| n.side(cx)))).child(div().flex_1().min_w_0().h_full().child(notes)),
                                             None => d,
                                         },
-                                        (View::Notes, ..) => d.children(self.notes.clone()),
+                                        (View::Notes, ..) => d.children(self.notes.clone().map(|n| n.cached(full()))),
                                         // Overview has the workshop's tools: a file opened from them reads here.
-                                        (View::Overview, ..) => match self.files.update(cx, |f, cx| f.file_reader(&theme, cx)) {
-                                            Some(file) => d.child(file),
-                                            None => d.children(self.overview.clone()),
+                                        (View::Overview, ..) => match self.files.read(cx).shown_path() {
+                                            Some(_) => d.child(self.file_reader.clone().cached(full())),
+                                            None => d.children(self.overview.clone().map(|o| o.cached(full()))),
                                         },
                                         (_, page, split) => {
                                             let main = match (page, split) {
-                                                (Some(page), _) => page.into_any_element(),
+                                                (Some(page), _) => page.cached(full()).into_any_element(),
                                                 (None, Some(split)) => split.into_any_element(),
                                                 (None, None) => match (self.shown.clone(), self.overview.clone()) {
-                                                    (Some(chat), _) => chat.into_any_element(),
+                                                    (Some(chat), _) => chat.cached(full()).into_any_element(),
                                                     // No agent open: the overview is the workshop's empty state.
-                                                    (None, overview) => div().size_full().children(overview).into_any_element(),
+                                                    (None, overview) => div().size_full().children(overview.map(|o| o.cached(full()))).into_any_element(),
                                                 },
                                             };
                                             // A file opened to read: beside the chat, half and half (the
                                             // chat keeps 420 px); in a narrow middle, in its place.
                                             // A page (the editor, the review…) is the middle's alone.
-                                            let file = if self.page.is_none() { self.files.update(cx, |f, cx| f.file_reader(&theme, cx)) } else { None };
+                                            let file = (self.page.is_none() && self.files.read(cx).shown_path().is_some()).then(|| self.file_reader.clone().cached(full()).into_any_element());
                                             match file {
                                                 Some(file) if centre_room >= 800. => d.flex().child(div().flex_1().min_w(px(420.)).h_full().child(main)).child(div().w(px(1.)).h_full().bg(theme.line)).child(div().flex_1().min_w_0().h_full().child(file)),
                                                 Some(file) => d.child(file),
@@ -2685,7 +2715,7 @@ impl Render for Agents {
                                                 .child(div().flex_1())
                                                 .child(div().text_color(theme.quiet).child("Ctrl+` hides it")),
                                         )
-                                        .child(div().flex_1().min_h_0().child(t)),
+                                        .child(div().flex_1().min_h_0().child(t.cached(full()))),
                                     "scratch-in",
                                     160,
                                     -8.,
@@ -2694,10 +2724,11 @@ impl Render for Agents {
                     ).when(files_shown, |d| {
                         let card = |body: gpui::AnyElement| div().w(px(files_width)).h_full().flex_shrink_0().pl(px(2.)).child(div().size_full().rounded(px(12.)).bg(theme.window).shadow_md().overflow_hidden().child(body)).into_any_element();
                         let panel = match (self.view, self.notes.clone()) {
-                            _ if self.jobs_open => card(self.tray.update(cx, |t, cx| t.panel(cx)).into_any_element()),
-                            (View::Notes, Some(notes)) => card(notes.update(cx, |n, cx| n.panel(cx)).into_any_element()),
-                            _ if self.files.read(cx).tab == crate::files::Tab::Widgets => card(self.todos.update(cx, |t, cx| t.panel(cx)).into_any_element()),
-                            _ => self.files.clone().into_any_element(),
+                            _ if self.jobs_open => card(self.jobs_panel.clone().cached(full()).into_any_element()),
+                            (View::Notes, Some(_)) => card(self.notes_panel.clone().map(|p| p.cached(full()).into_any_element()).unwrap_or_else(|| div().into_any_element())),
+                            _ if self.files.read(cx).tab == crate::files::Tab::Widgets => card(self.todo_panel.clone().cached(full()).into_any_element()),
+                            // (it sizes itself: its cache box is the same width)
+                            _ => self.files.clone().cached(gpui::StyleRefinement::default().w(px(files_width)).h_full().flex_shrink_0()).into_any_element(),
                         };
                         d.child(self.edge(Resize::Files, &theme, cx)).child(panel)
                     }))
@@ -2710,6 +2741,11 @@ impl Render for Agents {
             .children(self.toast.clone())
             .children(self.menu.as_ref().map(|(menu, at)| loom_ui::popover::at(*at, menu.clone())))
     }
+}
+
+/// A cached view's box: the whole of the room it is given.
+fn full() -> gpui::StyleRefinement {
+    gpui::StyleRefinement::default().size_full()
 }
 
 /// loom's wordmark for a dark or light window (decoded once).

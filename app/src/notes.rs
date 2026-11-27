@@ -122,6 +122,8 @@ impl Notes {
             if let Ok(Some(agent)) = answer.recv().await {
                 this.update_in(cx, |n, window, cx| {
                     let chat = cx.new(|cx| Chat::follow(agent, window, cx));
+                    // The Notes chat shows whenever Notes does: its replies paced in.
+                    chat.update(cx, |c, _| c.set_visible(true));
                     n.chat = Some((agent, chat));
                     n.note = None;
                     cx.notify();

@@ -25,7 +25,7 @@ pub fn breathing(path: &'static str, colour: Hsla, size: f32, reduce: bool) -> S
         return mark;
     }
     mark.with_timed_transformation(
-        TimedTransformation::new(Duration::from_millis(1600)).from(Transformation::alpha(0.6)).to(Transformation::alpha(1.0)).with_easing(gpui::Easing::EaseInOut).alternate().with_max_fps(30.),
+        TimedTransformation::new(Duration::from_millis(1600)).from(Transformation::alpha(0.6)).to(Transformation::alpha(1.0)).with_easing(gpui::Easing::EaseInOut).alternate(),
     )
 }
 
