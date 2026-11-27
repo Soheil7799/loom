@@ -51,11 +51,16 @@ impl Selection {
 }
 
 /// A segment as painted this frame.
+#[derive(Clone)]
 pub struct Painted {
     layout: TextLayout,
     align: TextAlign,
     text: SharedString,
+    links: Links,
 }
+
+/// A segment's links: their bytes in its text, and where each goes (`loom-file:` a path).
+pub type Links = Vec<(std::ops::Range<usize>, String)>;
 
 #[derive(Default)]
 pub struct Shared {
@@ -71,6 +76,12 @@ impl Shared {
     pub fn painted_text(&self, msg: usize, seg: usize) -> Option<String> {
         self.painted.get(&(msg, seg)).map(|p| p.text.to_string())
     }
+
+    /// The link at `at`, if one is drawn there.
+    pub fn link_at(&self, at: Pos) -> Option<String> {
+        let painted = self.painted.get(&(at.msg, at.seg))?;
+        painted.links.iter().find(|(r, _)| r.contains(&at.byte)).map(|(_, link)| link.clone())
+    }
 }
 
 pub type SharedSel = Rc<RefCell<Shared>>;
@@ -79,6 +90,7 @@ pub type SharedSel = Rc<RefCell<Shared>>;
 pub struct SelText {
     text: StyledText,
     string: SharedString,
+    links: Links,
     key: (usize, usize),
     shared: SharedSel,
     highlight: Hsla,
@@ -88,6 +100,7 @@ impl SelText {
     pub fn new(
         string: SharedString,
         runs: Vec<TextRun>,
+        links: Links,
         key: (usize, usize),
         shared: SharedSel,
         highlight: Hsla,
@@ -95,6 +108,7 @@ impl SelText {
         Self {
             text: StyledText::new(string.clone()).with_runs(runs),
             string,
+            links,
             key,
             shared,
             highlight,
@@ -104,7 +118,8 @@ impl SelText {
 
 impl Element for SelText {
     type RequestLayoutState = ();
-    type PrepaintState = ();
+    /// Its hitbox: the pointer an I-beam over its text, a hand over a link.
+    type PrepaintState = gpui::Hitbox;
 
     fn id(&self) -> Option<ElementId> {
         // (needed to be in the accessibility tree; one per segment of its row)
@@ -143,9 +158,10 @@ impl Element for SelText {
         state: &mut (),
         window: &mut Window,
         cx: &mut App,
-    ) {
+    ) -> gpui::Hitbox {
         self.text
-            .prepaint(id, inspector_id, bounds, state, window, cx)
+            .prepaint(id, inspector_id, bounds, state, window, cx);
+        window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal)
     }
 
     fn paint(
@@ -154,7 +170,7 @@ impl Element for SelText {
         inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         state: &mut (),
-        prepaint: &mut (),
+        hitbox: &mut gpui::Hitbox,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -162,6 +178,7 @@ impl Element for SelText {
             layout: self.text.layout().clone(),
             align: window.text_style().text_align,
             text: self.string.clone(),
+            links: self.links.clone(),
         };
         let selected = self.shared.borrow().selection.and_then(|s| {
             s.in_segment(self.key.0, self.key.1, self.string.len())
@@ -171,8 +188,28 @@ impl Element for SelText {
                 window.paint_quad(fill(quad, self.highlight));
             }
         }
+        let over_link = hitbox.is_hovered(window) && {
+            let at = painted.index_at(window.mouse_position());
+            painted.links.iter().any(|(r, _)| r.contains(&at))
+        };
+        window.set_cursor_style(if over_link { gpui::CursorStyle::PointingHand } else { gpui::CursorStyle::IBeam }, hitbox);
+        // Onto a link or off it: drawn again, so the pointer changes (only segments with links).
+        if !painted.links.is_empty() {
+            let probe = painted.clone();
+            window.on_mouse_event(move |e: &gpui::MouseMoveEvent, phase, window, _| {
+                if phase == gpui::DispatchPhase::Bubble {
+                    let on = probe.layout.bounds().contains(&e.position) && {
+                        let at = probe.index_at(e.position);
+                        probe.links.iter().any(|(r, _)| r.contains(&at))
+                    };
+                    if on != over_link {
+                        window.refresh();
+                    }
+                }
+            });
+        }
         self.text
-            .paint(id, inspector_id, bounds, state, prepaint, window, cx);
+            .paint(id, inspector_id, bounds, state, &mut (), window, cx);
         self.shared.borrow_mut().painted.insert(self.key, painted);
     }
 }

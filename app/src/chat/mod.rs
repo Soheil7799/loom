@@ -648,6 +648,22 @@ impl Chat {
     }
 
     /// What a row asked for.
+    /// A link in the chat clicked: a web address in the browser; a file (`loom-file:` a path,
+    /// `file://`, or a relative link: from the agent's folder; `~/` from home) in the files
+    /// panel, its `:line` dropped.
+    fn open_link(&mut self, link: &str, cx: &mut Context<Self>) {
+        if link.starts_with("http://") || link.starts_with("https://") || link.starts_with("mailto:") {
+            return cx.open_url(link);
+        }
+        let cwd = self.agents.as_ref().and_then(|f| {
+            let id = self.agent?.to_string();
+            f.items().iter().find(|a| a["id"].as_str() == Some(id.as_str())).and_then(|a| a["cwd"].as_str().map(std::path::PathBuf::from))
+        });
+        if let Some(path) = file_link(link, cwd.as_deref()) {
+            cx.emit(OpenFile(path.to_string_lossy().into_owned()));
+        }
+    }
+
     fn act(&mut self, act: render::Act, cx: &mut Context<Self>) {
         use render::Act;
         match act {
@@ -1536,7 +1552,7 @@ impl Chat {
 
 /// The chat's mouse handling for selection, registered each frame while painting (window-level
 /// listeners, so a drag keeps going outside the list and the window).
-fn selection_listeners(list: ListState, sel: SharedSel, window: &mut Window) {
+fn selection_listeners(list: ListState, sel: SharedSel, chat: gpui::WeakEntity<Chat>, window: &mut Window) {
     {
         let (list, sel) = (list.clone(), sel.clone());
         window.on_mouse_event(move |e: &MouseDownEvent, phase, window, _cx| {
@@ -1587,9 +1603,16 @@ fn selection_listeners(list: ListState, sel: SharedSel, window: &mut Window) {
             autoscroll(list.clone(), sel.clone(), e.position, window);
         });
     }
-    window.on_mouse_event(move |e: &MouseUpEvent, phase, _window, _cx| {
+    window.on_mouse_event(move |e: &MouseUpEvent, phase, _window, cx| {
         if phase == DispatchPhase::Bubble && e.button == MouseButton::Left {
-            sel.borrow_mut().dragging = false;
+            let mut shared = sel.borrow_mut();
+            shared.dragging = false;
+            // A click (nothing selected by it) on a link follows the link.
+            let link = shared.selection.filter(|s| s.anchor == s.head && e.click_count == 1).and_then(|s| shared.link_at(s.head));
+            drop(shared);
+            if let Some(link) = link {
+                chat.update(cx, |c, cx| c.open_link(&link, cx)).ok();
+            }
         }
     });
 }
@@ -1659,7 +1682,7 @@ impl Render for Chat {
         render::set_scale(scale);
         // Segments re-register as they paint this frame.
         self.sel.borrow_mut().painted.clear();
-        let listeners = (self.list.clone(), self.sel.clone());
+        let listeners = (self.list.clone(), self.sel.clone(), cx.entity().downgrade());
         let (messages, index, shared) = (self.messages.clone(), self.index.clone(), self.sel.clone());
         let chat = cx.entity().downgrade();
         let act: render::Do = Rc::new(move |act, window, cx| {
@@ -1887,8 +1910,8 @@ impl Render for Chat {
             }))
             .child(
                 canvas(|_, _, _| {}, move |_, _, window, _| {
-                    let (list, sel) = listeners;
-                    selection_listeners(list, sel, window)
+                    let (list, sel, chat) = listeners;
+                    selection_listeners(list, sel, chat, window)
                 })
                 .absolute()
                 .size_0(),
@@ -1908,4 +1931,46 @@ struct Completion {
     /// What is offered: its text, and what it is about.
     items: Vec<(String, String)>,
     chosen: usize,
+}
+
+/// The file a chat link names, absolute: `loom-file:src/a.rs:42`, `file:///x`, a plain
+/// relative or absolute path; relative ones from `cwd`, `~/` from home. None: not a file link
+/// (another scheme), or relative with no folder to start from.
+fn file_link(link: &str, cwd: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+    let path = link.strip_prefix("loom-file:").or_else(|| link.strip_prefix("file://")).unwrap_or(link);
+    if path.contains("://") || path.starts_with("mailto:") {
+        return None;
+    }
+    // `src/a.rs:42:7`: the line and column dropped.
+    let mut path = path;
+    while let Some((head, tail)) = path.rsplit_once(':') {
+        if tail.is_empty() || !tail.chars().all(|c| c.is_ascii_digit()) {
+            break;
+        }
+        path = head;
+    }
+    let path = std::path::Path::new(path);
+    if let Ok(rest) = path.strip_prefix("~") {
+        return Some(loom_core::paths::home().join(rest));
+    }
+    if path.is_absolute() { Some(path.to_path_buf()) } else { cwd.map(|c| c.join(path)) }
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::file_link;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn a_chat_link_names_its_file() {
+        let cwd = Some(Path::new("/w/p"));
+        assert_eq!(file_link("loom-file:src/a.rs:42", cwd), Some(PathBuf::from("/w/p/src/a.rs")));
+        assert_eq!(file_link("loom-file:src/a.rs:42:7", cwd), Some(PathBuf::from("/w/p/src/a.rs")));
+        assert_eq!(file_link("loom-file:/etc/hosts", cwd), Some(PathBuf::from("/etc/hosts")));
+        assert_eq!(file_link("file:///tmp/x.md", cwd), Some(PathBuf::from("/tmp/x.md")));
+        assert_eq!(file_link("../b.rs", cwd), Some(PathBuf::from("/w/p/../b.rs")));
+        assert_eq!(file_link("docs/a.md", None), None);
+        assert_eq!(file_link("ftp://x/y", cwd), None);
+        assert!(file_link("loom-file:~/n.md", cwd).unwrap().ends_with("n.md"));
+    }
 }

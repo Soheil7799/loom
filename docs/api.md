@@ -302,6 +302,20 @@ Who: window, cli, bridge.
 | `status` | string | pending, in_progress, completed |
 | `priority` | string? |  |
 
+### `todo/<agent>`
+
+The agent's todo, as it keeps it with its loom tools (loom_todo_set, loom_todo_step); no item: it has none.
+
+Who: window, cli, bridge.
+
+| Field | Type | |
+|---|---|---|
+| `id` | string | `todo` |
+| `goal` | string |  |
+| `now` | string | what it does now |
+| `blocked` | string | what stops it (empty: nothing) |
+| `steps` | array | {title, status (todo, doing, done, blocked, skipped), note, steps (the same, one level deep)} |
+
 ### `workflows/<agent>`
 
 The workflows an agent launched, followed from their files (`stop_workflow`).

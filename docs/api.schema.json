@@ -1060,6 +1060,46 @@
         ]
       }
     },
+    "todo/<agent>": {
+      "description": "The agent's todo, as it keeps it with its loom tools (loom_todo_set, loom_todo_step); no item: it has none.",
+      "who": [
+        "window",
+        "cli",
+        "bridge"
+      ],
+      "item": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "`todo`"
+          },
+          "goal": {
+            "type": "string",
+            "description": ""
+          },
+          "now": {
+            "type": "string",
+            "description": "what it does now"
+          },
+          "blocked": {
+            "type": "string",
+            "description": "what stops it (empty: nothing)"
+          },
+          "steps": {
+            "type": "array",
+            "description": "{title, status (todo, doing, done, blocked, skipped), note, steps (the same, one level deep)}"
+          }
+        },
+        "required": [
+          "id",
+          "goal",
+          "now",
+          "blocked",
+          "steps"
+        ]
+      }
+    },
     "workflows/<agent>": {
       "description": "The workflows an agent launched, followed from their files (`stop_workflow`).",
       "who": [

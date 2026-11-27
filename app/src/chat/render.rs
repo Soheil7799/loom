@@ -15,7 +15,7 @@ use loom_ui::theme::Theme;
 
 use super::model::{Detail, Message, Question, Role, Tool, question_line, tool_line};
 use super::rows::{self, Part};
-use super::select::{SelText, SharedSel};
+use super::select::{Links, SelText, SharedSel};
 
 /// The chat's sizes (loom's style.css): 11 pt text, line height 1.4, the column at most 800 px
 /// wide, padding 20 top, 28 sides and bottom, messages 16 px apart.
@@ -118,12 +118,17 @@ fn font_for(family: &'static str, bold: bool, italic: bool) -> Font {
 /// Spans as one StyledText: a TextRun per span (font, colour, inline-code background, link
 /// underline, strike). shortcut: inline code keeps the line's size (GPUI runs can't change
 /// size), so it is mono at 1.0, not 0.92.
-pub fn styled(spans: &[Span], text_color: Hsla) -> (SharedString, Vec<TextRun>) {
+pub fn styled(spans: &[Span], text_color: Hsla) -> (SharedString, Vec<TextRun>, Links) {
     let mut text = String::new();
     let mut runs = Vec::with_capacity(spans.len());
+    let mut links = Links::new();
     for s in spans {
+        let start = text.len();
         text.push_str(&s.text);
         let st = &s.style;
+        if let Some(link) = &st.link {
+            links.push((start..text.len(), link.clone()));
+        }
         // Persian pieces get Vazirmatn by name: GPUI's fallback would take Onest's weight and
         // never be bold.
         for (len, persian) in by_script(&s.text) {
@@ -155,7 +160,7 @@ pub fn styled(spans: &[Span], text_color: Hsla) -> (SharedString, Vec<TextRun>) 
             });
         }
     }
-    (text.into(), runs)
+    (text.into(), runs, links)
 }
 
 /// Numbers a message's text segments in reading order as they are built (see select.rs).
@@ -167,10 +172,10 @@ pub struct Segs {
 }
 
 impl Segs {
-    fn text(&mut self, (text, runs): (SharedString, Vec<TextRun>)) -> SelText {
+    fn text(&mut self, (text, runs, links): (SharedString, Vec<TextRun>, Links)) -> SelText {
         let key = (self.msg, self.next);
         self.next += 1;
-        SelText::new(text, runs, key, self.shared.clone(), accent(0.35))
+        SelText::new(text, runs, links, key, self.shared.clone(), accent(0.35))
     }
 
     /// A segment with no element (a blank line): copied as an empty line.
@@ -345,7 +350,7 @@ fn code_block(
                 .font_family(MONO)
                 .text_size(px(font_px() * 0.92))
                 .line_height(relative(CODE_LINE_HEIGHT))
-                .child(segs.text((text.into(), runs))),
+                .child(segs.text((text.into(), runs, Links::new()))),
         )
         .into_any_element()
 }
@@ -568,7 +573,7 @@ fn tool_row(m: &Message, part: &Part, segs: &mut Segs, act: &Do) -> AnyElement {
     let text = tool_line(m, part.block);
     let runs = vec![TextRun { len: text.len(), font: font_for(MONO, false, false), color: fg(TOOL_ALPHA), background_color: None, underline: None, strikethrough: None }];
     segs.next = part.seg0;
-    let line = div().px(px(8.0)).py(px(2.0)).font_family(MONO).text_size(px(font_px() * 0.92)).text_color(fg(TOOL_ALPHA)).truncate().child(segs.text((text.clone().into(), runs)));
+    let line = div().px(px(8.0)).py(px(2.0)).font_family(MONO).text_size(px(font_px() * 0.92)).text_color(fg(TOOL_ALPHA)).truncate().child(segs.text((text.clone().into(), runs, Links::new())));
     let (id, open) = match (m.folded, m.tools.get(part.block)) {
         _ if m.tools.is_empty() => return line.into_any_element(),
         (true, _) => (m.id.clone(), false),
