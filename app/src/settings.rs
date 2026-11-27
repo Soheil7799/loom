@@ -29,9 +29,7 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
-/// The close button's cross (24 × 24 strokes, as `icons`).
-
-/// The pages, as the GTK window's; those not drawn here yet say where to change them.
+/// The pages: loom's options, then the add-ons' own.
 const PAGES: &[&str] = &["General", "Appearance", "Agents", "Claude", "Advanced", "Add-ons", "Notes", "Telegram", "Remote", "Speech to text"];
 /// Each page's icon, in `PAGES`' order.
 const PAGE_ICONS: &[&str] = &[crate::icons::GEAR, crate::icons::PALETTE, crate::icons::WORKSHOP, crate::icons::SPARKLES, crate::icons::SLIDERS, crate::icons::PUZZLE, crate::icons::NOTES, crate::icons::SEND, crate::icons::PHONE, crate::icons::MIC];
@@ -250,7 +248,7 @@ struct Sheet {
 
 impl Sheet {
     fn new(theme: &Theme) -> Sheet {
-        Sheet { done: Vec::new(), rows: Vec::new(), theme: theme.clone() }
+        Sheet { done: Vec::new(), rows: Vec::new(), theme: *theme }
     }
 
     /// The box open, closed (none when it has no rows).
