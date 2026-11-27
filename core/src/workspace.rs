@@ -493,6 +493,12 @@ impl Workspace {
                 let at = params["step"].as_str().map(str::to_owned).or_else(|| params["step"].as_u64().map(|n| n.to_string())).ok_or("which step? its place, such as 2 or 2.1")?;
                 crate::todo::step(id, a.session_id().as_deref(), &at, params["status"].as_str(), params["note"].as_str(), params["now"].as_str())
             }),
+            // A prompt to itself later, in this conversation (schedule.rs), as the user would set it.
+            "schedule" => agent.as_ref().ok_or_else(gone).and_then(|a| {
+                let prompt = params["prompt"].as_str().map(str::trim).filter(|p| !p.is_empty()).ok_or("what should it say then?")?;
+                let when = params["when"].as_str().map(str::trim).filter(|w| !w.is_empty()).ok_or("when? 09:00, weekdays 9:30, every 2h, in 20m…")?;
+                self.schedule(a, prompt.to_owned(), when.to_owned(), true).map(|()| json!({}))
+            }),
             // Its project's browser (browser.rs), started if it isn't running.
             "browser" => agent.as_ref().ok_or_else(gone).and_then(|agent| crate::browser::open(&agent.project, params["show"].as_bool() == Some(true))),
             // One of the user's own tool servers, switched on for the agent that asks.

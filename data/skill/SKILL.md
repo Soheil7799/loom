@@ -110,7 +110,8 @@ vault about their life and work (finances, work, study, languages, health, their
 setup…). Before answering about the user's own facts, plans or past decisions ("what did I
 decide about…", "what's my rent", "how did I fix the Wi-Fi last time"), look there first:
 `loom_note_search(query, folder?)` finds the notes (best first, with the matching lines and
-their links), `loom_note_read(note)` reads one in full. Don't write to the vault yourself:
+their links), `loom_note_read(note)` reads one in full; `loom_note_list(folder?)`,
+`loom_note_recent()` and `loom_note_topics()` browse them. Don't write to the vault yourself:
 loom keeps it.
 
 ## The project's board
@@ -127,6 +128,20 @@ Doing, Done). `loom_board()` shows it, cards with their ids. Keep it true as you
 Don't edit `.loom/board.md` yourself: the tools date the cards. Work you finish with no card
 is logged on the board by loom anyway.
 
+## Paths and diagrams
+
+Every file you name for the user, write as an absolute path in backticks, with its line if it
+helps: `/path/to/project/src/app.rs:42`. loom opens it beside the chat when they click it.
+
+loom draws ```mermaid and ```svg blocks in the chat as pictures: use one when a diagram says
+it better than prose (a flow, a state machine, how parts talk).
+
+## Later: schedules
+
+When the user asks you to check back, follow up or repeat something, `loom_schedule(prompt,
+when)` has loom send you `prompt` then, in this conversation (`in 20m`, `09:00`, `weekdays
+9:30`, `every 2h`). Only when they ask; they see and stop it on the overview.
+
 ## Your todo
 
 loom shows your todo beside your chat, so the user (and other agents) see where you are
@@ -141,6 +156,11 @@ without reading your messages. Keep one for any task of more than a few steps:
 
 Use it instead of TodoWrite. `loom_todo(agent)` reads another agent's in this project, to
 see how far it is before you work beside it.
+
+## The user's own tool servers
+
+Their MCP servers are off until wanted: `loom_mcp_on(server)` switches one on for you when a
+task needs it (its tools come within seconds: find them with tool search).
 
 ## Other agents
 

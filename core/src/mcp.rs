@@ -254,6 +254,14 @@ fn tools(notes: Option<&std::path::Path>) -> Value {
             }, "required": ["step"] }
         },
         {
+            "name": "loom_schedule",
+            "description": "Have loom send you a prompt later, in this conversation: when the user asks you to check back, follow up or repeat something (\"look at the build again in 20 minutes\", \"every morning at 9 summarise the open PRs\"). The user sees it on the overview and can stop it there. Only when they asked.",
+            "inputSchema": { "type": "object", "properties": {
+                "prompt": { "type": "string", "description": "What you will be told then: say what to do, as the user would" },
+                "when": { "type": "string", "description": "09:00, weekdays 9:30, every 2h, in 20m…" }
+            }, "required": ["prompt", "when"] }
+        },
+        {
             "name": "loom_todo",
             "description": "A todo: yours, or another agent's in this project (by its title, from loom_agents), to see how far it is before working beside it.",
             "inputSchema": { "type": "object", "properties": {
@@ -540,6 +548,7 @@ fn call_tool(socket: &str, params: &Value, cancelled: &AtomicBool) -> Value {
         "loom_board" => call(socket, "board", json!({})).map(|v| pretty(&v)),
         "loom_board_add" => call(socket, "board_add", args.clone()).map(|v| format!("Filed as card {}.", v["card"])),
         "loom_board_move" => call(socket, "board_move", args.clone()).map(|_| "Moved.".to_owned()),
+        "loom_schedule" => call(socket, "schedule", args.clone()).map(|_| "Scheduled: it is on the user's overview.".to_owned()),
         "loom_todo" => call(socket, "todo", args.clone()).map(|v| if v.is_null() { "No todo.".to_owned() } else { pretty(&v) }),
         tool @ ("loom_todo_set" | "loom_todo_step") => call(socket, &tool["loom_".len()..], args.clone()).map(|v| {
             let (done, all) = crate::todo::progress(&v);
