@@ -4,7 +4,7 @@
 
 use gpui::{
     App, ClipboardItem, Context, DismissEvent, Div, Entity, EventEmitter, FocusHandle, FontWeight,
-    KeyBinding, Role, SharedString, Stateful, Task, Window, actions, div, prelude::*, px,
+    KeyBinding, Role, SharedString, Task, Window, actions, div, prelude::*, px,
 };
 use loom_core::bridges::Link;
 use loom_core::plugin::{Item, Kind};
@@ -32,7 +32,12 @@ pub fn bind_keys(cx: &mut App) {
 /// The close button's cross (24 × 24 strokes, as `icons`).
 
 /// The pages, as the GTK window's; those not drawn here yet say where to change them.
-const PAGES: &[&str] = &["General", "Appearance", "Agents", "Claude", "Add-ons", "Notes", "Telegram", "Remote", "Speech to text", "Advanced"];
+const PAGES: &[&str] = &["General", "Appearance", "Agents", "Claude", "Advanced", "Add-ons", "Notes", "Telegram", "Remote", "Speech to text"];
+/// Each page's icon, in `PAGES`' order.
+const PAGE_ICONS: &[&str] = &[crate::icons::GEAR, crate::icons::PALETTE, crate::icons::WORKSHOP, crate::icons::SPARKLES, crate::icons::SLIDERS, crate::icons::PUZZLE, crate::icons::NOTES, crate::icons::SEND, crate::icons::PHONE, crate::icons::MIC];
+/// Where the add-ons' own pages start in `PAGES` (under a heading of their own, as
+/// Obsidian's plugins).
+const ADDON_PAGES: usize = 6;
 
 /// The settings with a control of their own to focus (a choice, a slider, a dropdown).
 const CONTROLS: &[&str] = &["theme", "theme_mode", "text_scale", "terminal_font", "default_mode", "scribe_model", "scribe_effort"];
@@ -235,10 +240,56 @@ impl Settings {
     }
 }
 
-/// A section's heading: readable, quiet, with room above it to part it from the last one.
-fn group(title: impl Into<SharedString>, theme: &Theme) -> Stateful<Div> {
-    let title = title.into();
-    div().id(title.clone()).role(Role::Heading).aria_level(3).px(px(10.)).pt(px(24.)).pb(px(4.)).text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme.quiet).child(title)
+/// A page as Obsidian's: sections, each a heading over a box of rows parted by hairlines.
+/// `section` starts the next; `child` adds a row to the box open (a first one has no heading).
+struct Sheet {
+    done: Vec<gpui::AnyElement>,
+    rows: Vec<gpui::AnyElement>,
+    theme: Theme,
+}
+
+impl Sheet {
+    fn new(theme: &Theme) -> Sheet {
+        Sheet { done: Vec::new(), rows: Vec::new(), theme: theme.clone() }
+    }
+
+    /// The box open, closed (none when it has no rows).
+    fn close_box(&mut self) {
+        if self.rows.is_empty() {
+            return;
+        }
+        let line = self.theme.fg.opacity(0.07);
+        // A page that starts with a box (no heading): the room a heading would leave.
+        if self.done.is_empty() {
+            self.done.push(div().h(px(16.)).into_any_element());
+        }
+        let rows = std::mem::take(&mut self.rows).into_iter().enumerate().map(|(i, row)| div().px(px(6.)).py(px(4.)).when(i > 0, |d| d.border_t_1().border_color(line)).child(row));
+        self.done.push(div().flex().flex_col().rounded(px(10.)).bg(self.theme.fg.opacity(0.035)).border_1().border_color(line).px(px(8.)).py(px(4.)).children(rows).into_any_element());
+    }
+
+    /// A new section: `title` over a box of its own.
+    fn section(mut self, title: impl Into<SharedString>) -> Sheet {
+        self.close_box();
+        let title = title.into();
+        self.done.push(div().id(title.clone()).role(Role::Heading).aria_level(3).pl(px(4.)).pt(px(24.)).pb(px(8.)).font_weight(FontWeight::MEDIUM).child(title).into_any_element());
+        self
+    }
+
+    /// A row in the open box.
+    fn child(mut self, row: impl IntoElement) -> Sheet {
+        self.rows.push(row.into_any_element());
+        self
+    }
+
+    fn finish(mut self) -> Div {
+        self.close_box();
+        div().w_full().max_w(px(680.)).mx_auto().flex().flex_col().children(self.done)
+    }
+}
+
+/// A heading over the settings' pages in their list.
+fn nav_heading(title: &'static str, theme: &Theme) -> Div {
+    div().px(px(8.)).pb(px(4.)).text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(theme.quiet).child(title)
 }
 
 /// A row with a switch for setting `name`.
@@ -338,13 +389,12 @@ impl Render for Settings {
         let theme = Theme::of(cx);
         let values = self.values();
         let on = |name: &str| values[name].as_bool().unwrap_or(false);
-        let group = |title: &'static str| group(title, &theme);
         // One column, as wide as reads well: the switches line up at its right edge.
-        let mut body = div().id("settings-column").w_full().max_w(px(640.)).flex().flex_col();
-        let switches = |body: gpui::Stateful<gpui::Div>, groups: &[(&'static str, &[Switch])]| {
+        let mut body = Sheet::new(&theme);
+        let switches = |body: Sheet, groups: &[(&'static str, &[Switch])]| {
             let mut body = body;
             for (title, rows) in groups {
-                body = body.child(group(title));
+                body = body.section(*title);
                 for (name, label) in rows.iter() {
                     body = body.child(switch_row(name, label, on(name), &theme));
                 }
@@ -371,12 +421,11 @@ impl Render for Settings {
                 }
                 let fonts: Vec<Choice> = families.into_iter().map(|f| (with_family(&font, &f), f, "")).collect();
                 body = body
-                    .child(group("Colours"))
+                    .section("Colours")
                     .child(div().px(px(10.)).pt(px(8.)).pb(px(10.)).child("Theme"))
                     .child(self.theme_grid(themes, values["theme"].as_str().unwrap_or("nocturne"), &theme, window))
-                    .child(div().h(px(8.)))
                     .child(control_row("Dark or light", "", segmented("theme_mode", "Dark or light", self.control("theme_mode"), &[("dark", "Dark"), ("light", "Light"), ("", "System")], values["theme_mode"].as_str().unwrap_or("")), &theme))
-                    .child(group("Text"))
+                    .section("Text")
                     .child(control_row(
                         "Conversation text size",
                         "Ctrl+= and Ctrl+- change it too.",
@@ -389,7 +438,7 @@ impl Render for Settings {
                 let modes: Vec<Choice> = MODES.iter().map(|(v, l, d)| ((*v).to_owned(), (*l).to_owned(), *d)).collect();
                 let mode = values["default_mode"].as_str().unwrap_or("").to_owned();
                 // The mode joins the first group (Defaults) rather than a heading of its own.
-                body = body.child(group(AGENTS[0].0)).child(control_row("Permission mode", "What new agents may do before asking you.", self.dropdown("default_mode", "Permission mode", modes, &mode, None, &theme, cx), &theme));
+                body = body.section(AGENTS[0].0).child(control_row("Permission mode", "What new agents may do before asking you.", self.dropdown("default_mode", "Permission mode", modes, &mode, None, &theme, cx), &theme));
                 for (name, label) in AGENTS[0].1 {
                     body = body.child(switch_row(name, label, on(name), &theme));
                 }
@@ -399,7 +448,7 @@ impl Render for Settings {
             "Notes" => {
                 let vault = values["notes_vault"].as_str().unwrap_or_default().to_owned();
                 body = body
-                    .child(group("Vault"))
+                    .section("Vault")
                     .child(
                         div()
                             .flex()
@@ -410,7 +459,7 @@ impl Render for Settings {
                             .child(div().flex_1().truncate().text_color(if vault.is_empty() { theme.quiet } else { theme.fg }).child(if vault.is_empty() { "None chosen".to_owned() } else { vault }))
                             .child(small("choose-vault", "Choose…", &theme, |_, cx| choose_vault(cx)).aria_label("Choose the vault's folder")),
                     )
-                    .child(group("Scribe"))
+                    .section("Scribe")
                     .child(control_row("Model", "", segmented("scribe_model", "Model", self.control("scribe_model"), &[("haiku", "Haiku"), ("sonnet", "Sonnet"), ("opus", "Opus")], values["scribe_model"].as_str().unwrap_or("haiku")), &theme))
                     .child({
                         // Calls a day, 20 to 2,000, in steps of 20 (as the GTK window's spin button).
@@ -452,10 +501,10 @@ impl Render for Settings {
                     );
                 }
             }
-            "Speech to text" => body = self.speech(body.child(div().pt(px(12.))).child(switch_row("stt_enabled", "Use speech to text", on("stt_enabled"), &theme)), &values, &theme, cx),
+            "Speech to text" => body = self.speech(body.child(switch_row("stt_enabled", "Use speech to text", on("stt_enabled"), &theme)), &values, &theme, cx),
             "Claude" => body = self.claude_page(body, &theme, cx),
-            "Remote" => body = self.remote(body.child(div().pt(px(12.))).child(switch_row("remote_enabled", "Reach your agents from your other devices", on("remote_enabled"), &theme)), &values, &theme),
-            "Telegram" => body = self.telegram(body.child(div().pt(px(12.))).child(switch_row("telegram_enabled", "Reach your agents from Telegram", on("telegram_enabled"), &theme)), &values, &theme),
+            "Remote" => body = self.remote(body.child(switch_row("remote_enabled", "Reach your agents from your other devices", on("remote_enabled"), &theme)), &values, &theme),
+            "Telegram" => body = self.telegram(body.child(switch_row("telegram_enabled", "Reach your agents from Telegram", on("telegram_enabled"), &theme)), &values, &theme),
             page => body = body.child(div().p(px(10.)).text_color(theme.quiet).child(format!("{page} isn't in the GPUI window yet: change it in the GTK window's settings (Ctrl+,)."))),
         }
         let viewport = window.viewport_size();
@@ -468,14 +517,18 @@ impl Render for Settings {
                 .aria_label(name)
                 .aria_selected(selected)
                 .track_focus(&self.tabs[i])
+                .flex()
+                .items_center()
+                .gap(px(10.))
                 .px(px(8.))
-                .py(px(4.))
+                .py(px(5.))
                 .rounded(px(8.))
                 .cursor_pointer()
                 .text_color(if selected { theme.fg } else { theme.quiet })
                 .when(selected, |d| d.bg(theme.selected()).font_weight(FontWeight::MEDIUM))
                 .when(!selected, |d| d.hover(|d| d.bg(theme.fg.opacity(0.06)).text_color(theme.fg)))
                 .on_click(cx.listener(move |s, _, _, cx| s.show_page(i, cx)))
+                .child(crate::icons::icon(PAGE_ICONS[i], if selected { theme.fg } else { theme.quiet }, 16.))
                 .child(name);
             focus::ring(row, &theme)
         };
@@ -548,7 +601,11 @@ impl Render for Settings {
                                 .flex()
                                 .flex_col()
                                 .gap(px(2.))
-                                .children(PAGES.iter().enumerate().map(|(i, name)| tab(i, name))),
+                                // As Obsidian's: loom's own options, then the add-ons' pages under their heading.
+                                .child(nav_heading("Options", &theme))
+                                .children(PAGES[..ADDON_PAGES].iter().enumerate().map(|(i, name)| tab(i, name)))
+                                .child(nav_heading("Add-ons", &theme).pt(px(18.)))
+                                .children(PAGES[ADDON_PAGES..].iter().enumerate().map(|(i, name)| tab(ADDON_PAGES + i, name))),
                         ),
                 )
                 .child(
@@ -571,7 +628,7 @@ impl Render for Settings {
                                 .child(close),
                         )
                         // Its own scroll place per page: another page starts at its top.
-                        .child(div().id(("settings-page", page)).flex_1().min_h_0().overflow_y_scroll().px(px(22.)).pb(px(32.)).child(body)),
+                        .child(div().id(("settings-page", page)).flex_1().min_h_0().overflow_y_scroll().px(px(32.)).pb(px(32.)).child(body.finish())),
                 )
                 .children(self.menu.as_ref().map(|(menu, at)| loom_ui::popover::at(*at, menu.clone()))),
         )
@@ -789,7 +846,7 @@ impl Settings {
     /// loom's Claude folder: its skills, agents and commands (on and off, edited, put back,
     /// made), its hooks, and the rules "Yes, and don't ask again" added. Files open in the
     /// system's editor (the GPUI window has none yet).
-    fn claude_page(&self, body: Stateful<Div>, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn claude_page(&self, body: Sheet, theme: &Theme, cx: &mut Context<Self>) -> Sheet {
         let Some(page) = &self.claude else { return body };
         let this = cx.entity().downgrade();
         let reread = move |cx: &mut App| {
@@ -799,16 +856,15 @@ impl Settings {
             })
             .ok();
         };
-        let group = |title: String| group(title, theme);
         let note = |text: String| div().text_size(px(12.)).text_color(theme.quiet).child(text);
         let row = |id: gpui::ElementId, title: String, detail: String| div().id(id).flex().items_center().gap(px(10.)).px(px(10.)).py(px(6.)).child(div().flex_1().min_w_0().flex().flex_col().child(title).when(!detail.is_empty(), |d| d.child(note(detail))));
         let folder = loom_core::plugin::dir();
         let mut body = body
-            .child(group("Folder".into()))
+            .section("Folder")
             .child(row("claude-folder".into(), folder.display().to_string(), "Skills, agents, commands and hooks only loom's agents use; claude in a terminal doesn't load them.".into()).child(small("open-claude-folder", "Open folder", theme, move |_, cx| cx.open_with_system(&folder))))
             .child(row("claude-hooks".into(), "Hooks".into(), "Commands run on Claude Code's events (a tool used, a turn ended).".into()).child(small("edit-hooks", "Edit", theme, |_, cx| cx.open_with_system(&loom_core::plugin::hooks_file()))))
             .child(div().px(px(10.)).child(note("Changes reach agents started or woken from now on.".into())))
-            .child(group("Allowed without asking".into()));
+            .section("Allowed without asking");
         if page.rules.is_empty() {
             body = body.child(div().px(px(10.)).child(note("No rules yet. “Yes, and don't ask again” on a question adds one.".into())));
         }
@@ -823,7 +879,7 @@ impl Settings {
             ));
         }
         for (kind, items) in &page.items {
-            body = body.child(group(kind.title().into()));
+            body = body.section(kind.title());
             for item in items {
                 let key = format!("{}-{}", kind.one(), item.name);
                 let mut line = row(SharedString::from(format!("item-{key}")).into(), item.name.clone(), loom_core::plugin::short(&item.description));
@@ -881,7 +937,7 @@ impl Settings {
 
     /// Speech to text: the user's own service (Groq, OpenAI…) or a Whisper server of their
     /// own; its key pasted, never drawn; a test that sends a second of silence.
-    fn speech(&self, body: Stateful<Div>, values: &Value, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn speech(&self, body: Sheet, values: &Value, theme: &Theme, cx: &mut Context<Self>) -> Sheet {
         let stacked = || div().flex().flex_col().gap(px(4.)).px(px(10.)).py(px(10.));
         let note = |text: &'static str| div().text_size(px(12.)).text_color(theme.quiet).child(text);
         let key_set = values["stt_key_set"].as_bool().unwrap_or(false);
@@ -974,7 +1030,7 @@ impl Settings {
     /// The remote bridge: your agents on your other devices, over iroh. Pairing shows a QR
     /// code (this computer's address and a one-time code); a device that uses it is added only
     /// when the user says yes here.
-    fn remote(&self, body: Stateful<Div>, values: &Value, theme: &Theme) -> Stateful<Div> {
+    fn remote(&self, body: Sheet, values: &Value, theme: &Theme) -> Sheet {
         let mut state = self.bridges.as_ref().and_then(|f| f.items().iter().find(|i| i["id"] == "remote").cloned()).unwrap_or_else(|| json!({ "state": "off" }));
         if let Some(pairing) = self.pairing.as_ref().and_then(|f| f.items().iter().find(|p| p["id"] == "remote").cloned()) {
             state["ticket"] = pairing["ticket"].clone();
@@ -1000,12 +1056,9 @@ impl Settings {
             .id("remote-state")
             .role(Role::Status)
             .aria_label(format!("{heading}. {words}"))
-            .m(px(10.))
-            .p(px(12.))
-            .rounded(px(10.))
-            .bg(theme.fg.opacity(0.04))
-            .border_1()
-            .border_color(theme.fg.opacity(0.08))
+            // A row of the box its switch is in.
+            .px(px(10.))
+            .py(px(8.))
             .flex()
             .flex_col()
             .gap(px(10.))
@@ -1062,8 +1115,7 @@ impl Settings {
         let devices: Vec<(String, String)> = values["remote_devices"].as_array().into_iter().flatten().map(|d| (str_of_in(d, "id"), str_of_in(d, "name"))).collect();
         // A ticket without the relay would be good on this network only.
         let can_pair = up && (!state["relay"].is_null() || !state["problem"].is_null());
-        let group = |title: &'static str| group(title, theme);
-        let mut body = body.child(card).child(group("Devices"));
+        let mut body = body.child(card).section("Devices");
         for (i, (id, name)) in devices.iter().enumerate() {
             let short: String = id.chars().take(10).collect();
             let kept: Vec<Value> = devices.iter().filter(|(d, _)| d != id).map(|(id, name)| json!({ "id": id, "name": name })).collect();
@@ -1090,7 +1142,7 @@ impl Settings {
                 .when(can_pair, |d| d.child(small("show-code", "Show code", theme, |_, _| conn::command("loom window", "pairing", json!({ "open": true }))))),
         )
         .child(div().px(px(10.)).text_size(px(12.)).text_color(theme.quiet).child("A paired device can do what the Telegram bot can: read replies, send messages, answer questions. “Always allow” and ! commands stay in loom."))
-        .child(group("Connection"))
+        .section("Connection")
         .child(
             div()
                 .flex()
@@ -1108,7 +1160,7 @@ impl Settings {
     /// The Telegram page: the bot's state (and linking an account by a code), its token and
     /// the one account it answers. The token is never drawn: pasted from the clipboard, or
     /// cleared.
-    fn telegram(&self, body: Stateful<Div>, values: &Value, theme: &Theme) -> Stateful<Div> {
+    fn telegram(&self, body: Sheet, values: &Value, theme: &Theme) -> Sheet {
         let state = self.bridges.as_ref().and_then(|f| f.items().iter().find(|i| i["id"] == "telegram").cloned()).unwrap_or_else(|| json!({ "state": "off" }));
         let link = Link::from_json(&state);
         let (dot, heading, words, code, candidate, bot) = match &link {
@@ -1130,12 +1182,9 @@ impl Settings {
             .id("telegram-state")
             .role(Role::Status)
             .aria_label(format!("{heading}. {words}"))
-            .m(px(10.))
-            .p(px(12.))
-            .rounded(px(10.))
-            .bg(theme.fg.opacity(0.04))
-            .border_1()
-            .border_color(theme.fg.opacity(0.08))
+            // A row of the box its switch is in.
+            .px(px(10.))
+            .py(px(8.))
             .flex()
             .flex_col()
             .gap(px(8.))
@@ -1174,7 +1223,7 @@ impl Settings {
         }
         let token_set = values["telegram_token_set"].as_bool().unwrap_or(false);
         body.child(card)
-            .child(group("Setup", theme))
+            .section("Setup")
             .child(
                 stacked()
                     .child("Bot token")
