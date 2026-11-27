@@ -1128,7 +1128,7 @@ impl Chat {
                             .ok();
                     })
                     .child(if busy {
-                        loom_ui::motion::breathe(div().size(px(10.)).rounded(px(2.)).bg(theme.fg), "send-busy").into_any_element()
+                        loom_ui::motion::breathing(crate::icons::MARK_SQUARE, theme.fg, 10., cx.reduce_motion()).into_any_element()
                     } else {
                         crate::icons::icon(crate::icons::UP, if empty { theme.quiet } else { theme.on_accent }, 16.).into_any_element()
                     }),
@@ -1139,7 +1139,7 @@ impl Chat {
     /// near where it compacts); what fills it, its cost and the account's limits in its tip.
     /// The chat's header, as the GTK window's: project / where it works › title, and its
     /// context and cost on the right.
-    fn header(&self, theme: &Theme) -> Option<impl IntoElement + use<>> {
+    fn header(&self, theme: &Theme, reduce: bool) -> Option<impl IntoElement + use<>> {
         let me = self.mine(&self.agents)?;
         let (project, place, title) = (me["project"].as_str().unwrap_or_default().to_owned(), me["place"].as_str().unwrap_or_default().to_owned(), me["title"].as_str().unwrap_or_default().to_owned());
         let crumb = if place.is_empty() { project } else { format!("{project} / {place}") };
@@ -1165,8 +1165,11 @@ impl Chat {
                 .child(div().flex_shrink_0().text_size(px(13.)).text_color(theme.quiet).child(crumb))
                 .child(div().text_size(px(13.)).text_color(theme.quiet).child("›"))
                 .child({
-                    let dot = div().size(px(7.)).flex_shrink_0().rounded_full().bg(colour);
-                    if working { loom_ui::motion::breathe(dot, "header-working").into_any_element() } else { dot.into_any_element() }
+                    if working {
+                        loom_ui::motion::breathing(crate::icons::MARK_DOT, colour, 7., reduce).into_any_element()
+                    } else {
+                        div().size(px(7.)).flex_shrink_0().rounded_full().bg(colour).into_any_element()
+                    }
                 })
                 .child(div().flex_1().min_w_0().truncate().text_size(px(15.)).font_weight(gpui::FontWeight::MEDIUM).child(title))
                 .children(self.usage_chip(theme).map(|c| div().text_size(px(13.)).child(c))),
@@ -1552,16 +1555,16 @@ impl Chat {
 
 /// The chat's mouse handling for selection, registered each frame while painting (window-level
 /// listeners, so a drag keeps going outside the list and the window).
-fn selection_listeners(list: ListState, sel: SharedSel, chat: gpui::WeakEntity<Chat>, window: &mut Window) {
+fn selection_listeners(list: ListState, sel: SharedSel, chat: gpui::WeakEntity<Chat>, over: gpui::Hitbox, window: &mut Window) {
     {
-        let (list, sel) = (list.clone(), sel.clone());
+        let (sel, over) = (sel.clone(), over.clone());
         window.on_mouse_event(move |e: &MouseDownEvent, phase, window, _cx| {
             if phase != DispatchPhase::Bubble || e.button != MouseButton::Left {
                 return;
             }
             let mut shared = sel.borrow_mut();
             let had = shared.selection.is_some();
-            if !list.viewport_bounds().contains(&e.position) {
+            if !over.is_hovered(window) {
                 // A click elsewhere clears the chat's selection.
                 shared.selection = None;
                 if had {
@@ -1603,12 +1606,13 @@ fn selection_listeners(list: ListState, sel: SharedSel, chat: gpui::WeakEntity<C
             autoscroll(list.clone(), sel.clone(), e.position, window);
         });
     }
-    window.on_mouse_event(move |e: &MouseUpEvent, phase, _window, cx| {
+    window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
         if phase == DispatchPhase::Bubble && e.button == MouseButton::Left {
             let mut shared = sel.borrow_mut();
             shared.dragging = false;
-            // A click (nothing selected by it) on a link follows the link.
-            let link = shared.selection.filter(|s| s.anchor == s.head && e.click_count == 1).and_then(|s| shared.link_at(s.head));
+            // A click (nothing selected by it) on a link follows the link, unless something
+            // lies over the chat there.
+            let link = shared.selection.filter(|s| s.anchor == s.head && e.click_count == 1 && over.is_hovered(window)).and_then(|s| shared.link_at(s.head));
             drop(shared);
             if let Some(link) = link {
                 chat.update(cx, |c, cx| c.open_link(&link, cx)).ok();
@@ -1821,7 +1825,7 @@ impl Render for Chat {
             .text_size(px(render::font_px()))
             .line_height(relative(LINE_HEIGHT))
             .text_color(theme.fg)
-            .children(self.header(&theme))
+            .children(self.header(&theme, cx.reduce_motion()))
             .children(self.finding.clone().map(|input| {
                 let count = if self.found.is_empty() { "No matches".to_owned() } else { format!("{} of {}", self.found_at + 1, self.found.len()) };
                 div()
@@ -1909,10 +1913,18 @@ impl Render for Chat {
                     )
             }))
             .child(
-                canvas(|_, _, _| {}, move |_, _, window, _| {
-                    let (list, sel, chat) = listeners;
-                    selection_listeners(list, sel, chat, window)
-                })
+                canvas(
+                    {
+                        // Over the chat's viewport, after it: hovered only when nothing that
+                        // blocks the mouse (a popover, a dialog) lies over the chat there.
+                        let list = listeners.0.clone();
+                        move |_, window, _| window.insert_hitbox(list.viewport_bounds(), gpui::HitboxBehavior::Normal)
+                    },
+                    move |_, hitbox, window, _| {
+                        let (list, sel, chat) = listeners;
+                        selection_listeners(list, sel, chat, hitbox, window)
+                    },
+                )
                 .absolute()
                 .size_0(),
             )

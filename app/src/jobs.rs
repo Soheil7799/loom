@@ -36,6 +36,13 @@ struct Screen {
     parser: vt100::Parser,
     /// The byte of its output stream the parser is at.
     offset: u64,
+    /// Its last lines as its card shows them, kept as bytes come (not made per frame).
+    tail: Vec<String>,
+    /// How many times bytes came (the screen changed), and its whole screen's lines as of
+    /// `lines_at` (made for the dock under the chat when it is drawn after a change).
+    drawn: u64,
+    lines: std::rc::Rc<Vec<String>>,
+    lines_at: u64,
 }
 
 /// The tray asks for the project's browser to be shown (a click on its chip, or an agent
@@ -53,6 +60,8 @@ pub struct Tray {
     project_name: String,
     /// Each of the project's jobs' terminal, by the job's id.
     screens: HashMap<String, Screen>,
+    /// The project's jobs, oldest first: kept as the feed changes, not cloned per frame.
+    mine: Vec<Value>,
     /// Each job's status as last seen (an exit is noticed once).
     seen: HashMap<String, String>,
     /// Ctrl+J: the command being typed.
@@ -82,8 +91,8 @@ impl Tray {
                 }
             }
         });
-        let mut tray = Tray { jobs, browsers, shown: HashMap::new(), project: None, project_name: String::new(), screens: HashMap::new(), seen: HashMap::new(), command: None, return_focus: None, wake, pinned: None, menu: None, _follow: follow };
-        tray.update(cx);
+        let mut tray = Tray { jobs, browsers, shown: HashMap::new(), project: None, project_name: String::new(), screens: HashMap::new(), seen: HashMap::new(), command: None, return_focus: None, wake, pinned: None, menu: None, mine: Vec::new(), _follow: follow };
+        tray.refresh(true, cx);
         tray
     }
 
@@ -102,16 +111,21 @@ impl Tray {
             // loomd makes `jobs` with a project's first tray: followed again now that one is
             // in front (followed before any project existed, it would stay empty).
             self.jobs = follow_jobs(&self.wake);
-            self.update(cx);
+            self.refresh(true, cx);
         }
     }
 
     fn update(&mut self, cx: &mut Context<Self>) {
-        if let Some(jobs) = &self.jobs {
-            jobs.update();
-        }
+        self.refresh(false, cx);
+    }
+
+    /// What came, taken in; redrawn only when what the tray shows changed (a job's output
+    /// arriving while its card's last lines stay the same, or no card shows, wakes nothing).
+    fn refresh(&mut self, anew: bool, cx: &mut Context<Self>) {
+        let jobs_changed = self.jobs.as_ref().is_some_and(|j| j.update() != loom_core::window::feed::Changed::Nothing) || anew;
+        let mut browsers_changed = false;
         if let Some(browsers) = &self.browsers {
-            browsers.update();
+            browsers_changed = browsers.update() != loom_core::window::feed::Changed::Nothing;
             // An agent asking the user to look at its browser (a login): shown at once.
             for b in browsers.items().iter() {
                 let (id, n) = (b["id"].as_str().unwrap_or_default().to_owned(), b["shown"].as_u64().unwrap_or(0));
@@ -121,33 +135,32 @@ impl Tray {
                 }
             }
         }
-        self.notice_exits(cx);
-        self.follow_screens();
-        self.draw_screens();
-        cx.notify();
-    }
-
-    /// Every job, oldest first.
-    fn all(&self) -> Vec<Value> {
-        self.jobs.as_ref().map(|f| f.items().clone()).unwrap_or_default()
+        if jobs_changed {
+            self.mine = match (&self.project, &self.jobs) {
+                (Some(project), Some(jobs)) => {
+                    let project = project.to_string_lossy();
+                    jobs.items().iter().filter(|j| j["project_id"].as_str() == Some(project.as_ref())).cloned().collect()
+                }
+                _ => Vec::new(),
+            };
+            self.notice_exits(cx);
+            self.follow_screens();
+        }
+        let screens_changed = self.draw_screens();
+        if jobs_changed || browsers_changed || screens_changed {
+            cx.notify();
+        }
     }
 
     /// How many jobs the project has (the Jobs button's count).
     pub fn count(&self) -> usize {
-        self.mine().len()
-    }
-
-    /// The focused project's jobs.
-    fn mine(&self) -> Vec<Value> {
-        let Some(project) = &self.project else { return Vec::new() };
-        let project = project.to_string_lossy();
-        self.all().into_iter().filter(|j| j["project_id"].as_str() == Some(project.as_ref())).collect()
+        self.mine.len()
     }
 
     /// A job that has just exited, told by a desktop notification while no loom window is in
     /// front (and Settings allow it).
     fn notice_exits(&mut self, cx: &mut Context<Self>) {
-        let all = self.all();
+        let all = self.jobs.as_ref().map(|f| f.items().clone()).unwrap_or_default();
         let first_look = self.seen.is_empty();
         for job in &all {
             let id = job["id"].as_str().unwrap_or_default().to_owned();
@@ -177,7 +190,7 @@ impl Tray {
     /// Every job of the project's terminal followed (from its first screen), the gone ones
     /// dropped.
     fn follow_screens(&mut self) {
-        let ids: Vec<String> = self.mine().iter().filter_map(|j| j["id"].as_str().map(str::to_owned)).collect();
+        let ids: Vec<String> = self.mine.iter().filter_map(|j| j["id"].as_str().map(str::to_owned)).collect();
         self.screens.retain(|id, _| ids.contains(id));
         if self.pinned.as_ref().is_some_and(|p| !ids.contains(p)) {
             self.pinned = None;
@@ -190,7 +203,7 @@ impl Tray {
             if let Some(sub) = conn::subscribe(&format!("job/{id}"), move || {
                 let _ = wake.try_send(());
             }) {
-                self.screens.insert(id, Screen { sub, parser: vt100::Parser::new(24, 100, 0), offset: 0 });
+                self.screens.insert(id, Screen { sub, parser: vt100::Parser::new(24, 100, 0), offset: 0, tail: Vec::new(), drawn: 0, lines: Default::default(), lines_at: u64::MAX });
             }
         }
     }
@@ -203,7 +216,7 @@ impl Tray {
 
     /// Ctrl+Shift+X: the project's finished jobs out of the tray.
     pub fn clear_finished(&mut self) {
-        for job in self.mine().iter().filter(|j| j["status"] == "exited") {
+        for job in self.mine.iter().filter(|j| j["status"] == "exited") {
             conn::command("loom window", "remove_job", json!({ "job": job["id"] }));
         }
     }
@@ -270,15 +283,24 @@ impl Tray {
 
     /// What came for each job's terminal, fed to it: a screen (it starts over), or the bytes it
     /// lacks; bytes past where it is mean some were missed, and a fresh screen is asked for.
-    fn draw_screens(&mut self) {
-        for peek in self.screens.values_mut() {
-            draw(peek);
+    /// True if what shows changed: a card's last lines, or the pinned job's screen.
+    fn draw_screens(&mut self) -> bool {
+        let mut changed = false;
+        for (id, peek) in self.screens.iter_mut() {
+            if !draw(peek) {
+                continue;
+            }
+            peek.drawn += 1;
+            let tail = tail(peek.parser.screen(), 4);
+            changed |= tail != peek.tail || self.pinned.as_ref() == Some(id);
+            peek.tail = tail;
         }
+        changed
     }
 }
 
-/// What came for `peek`'s terminal, fed to it.
-fn draw(peek: &mut Screen) {
+/// What came for `peek`'s terminal, fed to it; true if anything came.
+fn draw(peek: &mut Screen) -> bool {
     let mut ops = Vec::new();
     for message in peek.sub.drain() {
         match message.body {
@@ -288,6 +310,7 @@ fn draw(peek: &mut Screen) {
         }
     }
     let mut missed = false;
+    let came = !ops.is_empty();
     for op in ops {
         match op {
             Op::Upsert { item } if item["id"] == "output" => {
@@ -311,6 +334,7 @@ fn draw(peek: &mut Screen) {
     if missed {
         peek.sub.resync();
     }
+    came
 }
 
 impl Tray {
@@ -373,14 +397,14 @@ impl Tray {
     /// its output's last lines; a click on one shows its whole output under the chat.
     pub fn panel(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = Theme::of(cx);
-        let jobs = self.mine();
+        let jobs = &self.mine;
         let mono = fonts::font(fonts::MONO, FontWeight::NORMAL);
         let cards = jobs.iter().map(|job| {
             let id = job["id"].as_str().unwrap_or_default().to_owned();
             let name: SharedString = job["name"].as_str().unwrap_or("job").to_owned().into();
             let status = job["status"].as_str().unwrap_or_default().to_owned();
             let shown = self.pinned.as_deref() == Some(id.as_str());
-            let lines = self.screens.get(&id).map(|s| tail(s.parser.screen(), 4)).unwrap_or_default();
+            let lines = self.screens.get(&id).map(|s| s.tail.clone()).unwrap_or_default();
             let (click, for_menu) = (id.clone(), job.clone());
             let card = div()
                 .id(SharedString::from(format!("job-{id}")))
@@ -446,7 +470,15 @@ impl Render for Tray {
     /// Under the chat: the pinned job's whole output, when one is.
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx);
-        let jobs = self.mine();
+        // The pinned screen's lines, made again only after its bytes changed it.
+        if let Some(screen) = self.pinned.as_ref().and_then(|id| self.screens.get_mut(id))
+            && screen.lines_at != screen.drawn
+        {
+            let cols = screen.parser.screen().size().1;
+            screen.lines = std::rc::Rc::new(screen.parser.screen().rows(0, cols).collect());
+            screen.lines_at = screen.drawn;
+        }
+        let jobs = &self.mine;
         let shown = self.pinned.as_ref().and_then(|id| Some((jobs.iter().find(|j| j["id"].as_str() == Some(id.as_str()))?.clone(), self.screens.get(id)?)));
         let dock = shown.map(|(job, screen)| {
             let id = job["id"].as_str().unwrap_or_default().to_owned();
@@ -479,12 +511,15 @@ impl Render for Tray {
                         .role(Role::Terminal)
                         .aria_label("Job output")
                         .h(px(220.))
-                        .overflow_y_scroll()
                         .px(px(12.))
                         .py(px(8.))
                         .font(fonts::font(fonts::MONO, FontWeight::NORMAL))
                         .text_size(px(13.))
-                        .children(screen.parser.screen().rows(0, screen.parser.screen().size().1).map(|row| div().h(px(18.)).whitespace_nowrap().child(row))),
+                        // Only the rows in view are drawn (a screen is up to 500).
+                        .child({
+                            let lines = screen.lines.clone();
+                            gpui::uniform_list("job-lines", lines.len(), move |range, _, _| range.map(|i| div().h(px(18.)).whitespace_nowrap().child(lines[i].clone())).collect()).size_full()
+                        }),
                 )
         });
         div().id("tray").flex_shrink_0().flex().flex_col().children(dock)

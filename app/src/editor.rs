@@ -84,7 +84,7 @@ impl EditorPage {
         let style = style(&Theme::of(cx));
         let editor = cx.new(|cx| Editor::new(path, text, stamp, style, Options::default().with_open_rendered(false), window, cx));
         window.focus(&editor.focus_handle(cx), cx);
-        cx.observe(&editor, |_, _, cx| cx.notify()).detach();
+        // (no observe: the editor is this page's child view, so its redraws reach the page)
         cx.subscribe_in(&editor, window, Self::on_event).detach();
         editor
     }
@@ -133,7 +133,6 @@ impl EditorPage {
             // shortcut: a link's #heading isn't scrolled to; Save as, tags and the Notes vault (libnevis's Vault: completion, backlinks) are not wired.
             _ => {}
         }
-        cx.notify();
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {

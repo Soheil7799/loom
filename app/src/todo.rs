@@ -45,16 +45,27 @@ impl Todos {
         if (&self.project, self.focused) != (&project, focused) {
             self.project = project;
             self.focused = focused;
-            self.update(cx);
+            self.refresh(true, cx);
         }
     }
 
     fn update(&mut self, cx: &mut Context<Self>) {
+        self.refresh(false, cx);
+    }
+
+    /// What came, taken in; redrawn only when an agent or a todo changed (`anew`: the project
+    /// or the focus changed).
+    fn refresh(&mut self, anew: bool, cx: &mut Context<Self>) {
+        use loom_core::window::feed::Changed;
+        let mut changed = anew;
         if let Some(f) = &self.agents {
-            f.update();
+            changed |= f.update() != Changed::Nothing;
         }
         for feed in self.feeds.values() {
-            feed.update();
+            changed |= feed.update() != Changed::Nothing;
+        }
+        if !changed {
+            return;
         }
         // Each agent of the project followed; the others' feeds dropped.
         let ids: Vec<u32> = self.mine().iter().map(|a| a.id).collect();

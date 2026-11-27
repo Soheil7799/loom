@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use gpui::{Animation, AnimationElement, AnimationExt, ElementId, IntoElement, Styled, ease_out_quint, pulsating_between, px};
+use gpui::{Animation, AnimationElement, AnimationExt, ElementId, Hsla, IntoElement, Styled, Svg, TimedTransformation, Transformation, ease_out_quint, px, svg};
 
 /// `el` coming in: from transparent and `rise` pixels lower, over `ms` milliseconds.
 pub fn enter<E: Styled + IntoElement + 'static>(el: E, id: impl Into<ElementId>, ms: u64, rise: f32) -> AnimationElement<E> {
@@ -15,10 +15,18 @@ pub fn fade_in<E: Styled + IntoElement + 'static>(el: E, id: impl Into<ElementId
     el.with_animation(id, Animation::new(Duration::from_millis(ms)).with_easing(ease_out_quint()), |el, t| el.opacity(t))
 }
 
-/// `el` breathing while something works: its opacity between 60 % and full (its mark stays above 3:1), every working
-/// thing in step with the others (1.6 s, at most 30 frames a second).
-pub fn breathe<E: Styled + IntoElement + 'static>(el: E, id: impl Into<ElementId>) -> AnimationElement<E> {
-    el.with_animation(id, Animation::new(Duration::from_millis(1600)).repeat_synced().with_max_fps(30.).with_easing(pulsating_between(0.6, 1.0)), |el, t| el.opacity(t))
+/// A mark (the SVG at `path`, `size` px, in `colour`) breathing while something works: its
+/// alpha between 60 % and full and back (it stays above 3:1), every working thing in step
+/// (1.6 s, at most 30 frames a second). On the GPU: painted once, then faded by the window
+/// in the scene it has, so nothing re-renders for it. Still with `reduce` (less motion).
+pub fn breathing(path: &'static str, colour: Hsla, size: f32, reduce: bool) -> Svg {
+    let mark = svg().path(path).size(px(size)).flex_shrink_0().text_color(colour);
+    if reduce {
+        return mark;
+    }
+    mark.with_timed_transformation(
+        TimedTransformation::new(Duration::from_millis(1600)).from(Transformation::alpha(0.6)).to(Transformation::alpha(1.0)).with_easing(gpui::Easing::EaseInOut).alternate().with_max_fps(30.),
+    )
 }
 
 /// Follows the desktop's wish for less motion (GNOME's enable-animations): asked once in the

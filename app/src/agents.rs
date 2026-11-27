@@ -275,6 +275,10 @@ pub struct Agents {
     /// The window's own focus: the shell's keys work while nothing inside has focus.
     focus_handle: FocusHandle,
     feeds: Feeds,
+    /// The sidebar's agents and projects as the feeds last said: made when they change, not
+    /// per render (`agents()`, `projects()` hand them out).
+    side_agents: std::rc::Rc<Vec<SideAgent>>,
+    side_projects: std::rc::Rc<Vec<SideProject>>,
     /// The agent in focus (its id), and the one focused before it.
     focused: Option<u32>,
     previous: Option<u32>,
@@ -393,11 +397,17 @@ impl Agents {
         // The jobs' panel and their count are drawn here: redrawn as the tray changes.
         cx.observe(&tray, |_, _, cx| cx.notify()).detach();
         let todos = cx.new(crate::todo::Todos::new);
-        cx.observe(&todos, |_, _, cx| cx.notify()).detach();
+        // Its panel is drawn here: redrawn as it changes, while the Widgets panel shows.
+        cx.observe(&todos, |a, _, cx| {
+            if a.files_open && !a.jobs_open && a.files.read(cx).tab == crate::files::Tab::Widgets {
+                cx.notify();
+            }
+        })
+        .detach();
         cx.subscribe_in(&tray, window, |a, _, jobs::OpenBrowser(port), window, cx| a.show_browser(*port, window, cx)).detach();
         cx.subscribe_in(&cx.entity(), window, |a, _, _: &FoldersReady, window, cx| a.open_pending_folders(window, cx)).detach();
         cx.subscribe_in(&cx.entity(), window, |a, _, OpenAgent(id): &OpenAgent, window, cx| a.focus(*id, window, cx)).detach();
-        let mut agents = Agents { previous: None, beside: None, split: None, focus_handle,
+        let mut agents = Agents { side_agents: Default::default(), side_projects: Default::default(), previous: None, beside: None, split: None, focus_handle,
         tray,
         todos,
         files: {
@@ -447,6 +457,8 @@ impl Agents {
         overlay: None,
         toast: None,
         feeds, focused: None, running: Vec::new(), chats: HashMap::new(), shown: None, renaming: None, _follow: follow };
+        // The feeds took their first snapshots when made: settings applied from them now.
+        agents.apply_settings(cx);
         agents.update(cx);
         agents.load_widths(cx);
         agents.ensure_overview(window, cx);
@@ -476,10 +488,22 @@ impl Agents {
 
     /// Applies what loomd sent: the Running list follows the agents, closed agents' chats go.
     fn update(&mut self, cx: &mut Context<Self>) {
-        for feed in [&self.feeds.agents, &self.feeds.projects, &self.feeds.closed, &self.feeds.asks, &self.feeds.settings].into_iter().flatten() {
-            feed.update();
+        use loom_core::window::feed::Changed;
+        let changed = |f: &Option<Feed>| f.as_ref().is_some_and(|f| f.update() != Changed::Nothing);
+        let (agents_changed, projects_changed) = (changed(&self.feeds.agents), changed(&self.feeds.projects));
+        let (closed_changed, asks_changed, settings_changed) = (changed(&self.feeds.closed), changed(&self.feeds.asks), changed(&self.feeds.settings));
+        if !(agents_changed || projects_changed || closed_changed || asks_changed || settings_changed) && !self.side_agents.is_empty() {
+            return;
         }
-        self.apply_settings(cx);
+        if agents_changed || self.side_agents.is_empty() {
+            self.side_agents = std::rc::Rc::new(self.feeds.agents.as_ref().map(|f| f.items().iter().filter_map(SideAgent::from).collect()).unwrap_or_default());
+        }
+        if projects_changed || self.side_projects.is_empty() {
+            self.side_projects = std::rc::Rc::new(self.feeds.projects.as_ref().map(|f| f.items().iter().filter_map(SideProject::from).collect()).unwrap_or_default());
+        }
+        if settings_changed {
+            self.apply_settings(cx);
+        }
         self.handle_asks(cx);
         let agents = self.agents();
         if let Some(edited) = self.focused.and_then(|id| agents.iter().find(|a| a.id == id)).map(|a| a.edited)
@@ -498,7 +522,7 @@ impl Agents {
         // A project taken out of the sidebar: its scratch shell ends with it (once the project
         // list is known, never on an empty first answer).
         if self.feeds.projects.as_ref().is_some_and(Feed::synced) {
-            let projects: Vec<PathBuf> = self.projects().into_iter().map(|p| p.path).collect();
+            let projects: Vec<PathBuf> = self.projects().iter().cloned().map(|p| p.path).collect();
             self.terminals.retain(|folder, _| projects.contains(folder));
             if self.terminal_folder.as_ref().is_some_and(|f| !projects.contains(f)) {
                 self.terminal_shown = false;
@@ -525,12 +549,12 @@ impl Agents {
         cx.notify();
     }
 
-    fn agents(&self) -> Vec<SideAgent> {
-        self.feeds.agents.as_ref().map(|f| f.items().iter().filter_map(SideAgent::from).collect()).unwrap_or_default()
+    fn agents(&self) -> std::rc::Rc<Vec<SideAgent>> {
+        self.side_agents.clone()
     }
 
-    fn projects(&self) -> Vec<SideProject> {
-        self.feeds.projects.as_ref().map(|f| f.items().iter().filter_map(SideProject::from).collect()).unwrap_or_default()
+    fn projects(&self) -> std::rc::Rc<Vec<SideProject>> {
+        self.side_projects.clone()
     }
 
     /// Every agent in the sidebar's order: the Running list, then each unfolded project's.
@@ -576,14 +600,14 @@ impl Agents {
             self.beside = self.previous;
         }
         self.lay_out_split(window, cx);
-        let project = self.agents().into_iter().find(|a| a.id == agent).map(|a| (a.project, a.project_name));
-        let project_dir = self.agents().into_iter().find(|a| a.id == agent).map(|a| a.project);
+        let project = self.agents().iter().cloned().find(|a| a.id == agent).map(|a| (a.project, a.project_name));
+        let project_dir = self.agents().iter().cloned().find(|a| a.id == agent).map(|a| a.project);
         self.files.update(cx, |f, cx| {
             f.set_agent(Some(agent), cx);
             f.set_project(project_dir.clone(), cx);
         });
         self.todos.update(cx, |t, cx| t.set_project(project_dir, Some(agent), cx));
-        self.edited = self.agents().into_iter().find(|a| a.id == agent).map_or(0, |a| a.edited);
+        self.edited = self.agents().iter().cloned().find(|a| a.id == agent).map_or(0, |a| a.edited);
         self.tray.update(cx, |tray, cx| match project {
             Some((path, name)) => tray.set_project(Some(path), name, cx),
             None => tray.set_project(None, String::new(), cx),
@@ -601,7 +625,7 @@ impl Agents {
             self.pending_folders.push(folder.to_owned());
             return;
         }
-        match self.agents().into_iter().find(|a| folder.starts_with(&a.project)) {
+        match self.agents().iter().cloned().find(|a| folder.starts_with(&a.project)) {
             Some(agent) => self.focus(agent.id, window, cx),
             None => conn::command("loom window", "new_agent", json!({ "folder": folder })),
         }
@@ -664,7 +688,7 @@ impl Agents {
 
     /// Ctrl+K: go to an agent by typing part of its name or project.
     fn go_to_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let items = self.agents().into_iter().map(|a| (a.id.to_string(), format!("{} · {}", a.title, a.project_name))).collect();
+        let items = self.agents().iter().cloned().map(|a| (a.id.to_string(), format!("{} · {}", a.title, a.project_name))).collect();
         let picker = cx.new(|cx| Picker::new("Go to an agent", items, window, cx));
         cx.subscribe_in(&picker, window, |a, _, Picked(id): &Picked, window, cx| {
             a.close_overlay(window, cx);
@@ -685,7 +709,7 @@ impl Agents {
         if self.view != View::Workshop || self.page.is_some() || self.shown.is_none() {
             return None;
         }
-        self.focused.and_then(|id| self.agents().into_iter().find(|a| a.id == id)).map(|a| a.project)
+        self.focused.and_then(|id| self.agents().iter().cloned().find(|a| a.id == id)).map(|a| a.project)
     }
 
     /// Ctrl+N: a new agent in the project in front at once; with none, its project picked.
@@ -701,7 +725,7 @@ impl Agents {
     fn new_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let agents = self.agents();
         let focused_project = self.project_in_front(cx).or_else(|| self.focused.and_then(|id| agents.iter().find(|a| a.id == id)).map(|a| a.project.clone()));
-        let mut projects = self.projects();
+        let mut projects = (*self.projects()).clone();
         projects.sort_by_key(|p| likelihood(&p.path, focused_project.as_deref(), &agents));
         let items = projects.iter().map(|p| (format!("new\u{1f}{}", p.path.display()), format!("New agent in {}", p.name))).collect();
         let picker = cx.new(|cx| Picker::new("New agent, or a past conversation", items, window, cx));
@@ -771,7 +795,7 @@ impl Agents {
 
     /// A project's page (its board, its past conversations) in place of the chat.
     pub fn open_board(&mut self, project: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let name = self.projects().into_iter().find(|p| p.path == project).map_or_else(|| project.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), |p| p.name);
+        let name = self.projects().iter().cloned().find(|p| p.path == project).map_or_else(|| project.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), |p| p.name);
         let board = cx.new(|cx| Board::new(project, name, cx));
         cx.subscribe_in(&board, window, |a, _, Resume(session, folder, title), window, cx| {
             a.run_then_focus("resume", json!({ "session": session, "folder": folder, "title": title }), window, cx);
@@ -850,7 +874,13 @@ impl Agents {
     fn show_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.notes.is_none() {
             let notes = cx.new(|cx| crate::notes::Notes::new(window, cx));
-            cx.observe(&notes, |_, _, cx| cx.notify()).detach();
+            // Its side list and panel are drawn here: redrawn as it changes, while it shows.
+            cx.observe(&notes, |a, _, cx| {
+                if a.view == View::Notes {
+                    cx.notify();
+                }
+            })
+            .detach();
             self.notes = Some(notes);
         }
         self.view = View::Notes;
@@ -1139,7 +1169,7 @@ impl Agents {
 
     /// Ctrl+P: a file of the focused agent's project, found by name, shown in the files panel.
     fn find_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(project) = self.focused.and_then(|id| self.agents().into_iter().find(|a| a.id == id)).map(|a| a.project) else {
+        let Some(project) = self.focused.and_then(|id| self.agents().iter().cloned().find(|a| a.id == id)).map(|a| a.project) else {
             return self.show_toast("Focus an agent first: Ctrl+P finds in its project".into(), cx);
         };
         let picker = cx.new(|cx| Picker::new("Find a file", Vec::new(), window, cx));
@@ -1186,7 +1216,7 @@ impl Agents {
 
     /// `query` searched for where the focused agent works (else its project).
     pub fn search_code(&mut self, query: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(project) = self.focused.and_then(|id| self.agents().into_iter().find(|a| a.id == id)).map(|a| a.project) else {
+        let Some(project) = self.focused.and_then(|id| self.agents().iter().cloned().find(|a| a.id == id)).map(|a| a.project) else {
             return self.show_toast("Focus an agent first: the search is in its project".into(), cx);
         };
         let focused = self.focused.map(|id| id.to_string());
@@ -1236,7 +1266,7 @@ impl Agents {
             return self.show_toast("Open an agent first: its conversation is exported".into(), cx);
         };
         let text = chat.read(cx).markdown();
-        let folder = self.focused.and_then(|id| self.agents().into_iter().find(|a| a.id == id)).map(|a| a.project).unwrap_or_else(loom_core::paths::home);
+        let folder = self.focused.and_then(|id| self.agents().iter().cloned().find(|a| a.id == id)).map(|a| a.project).unwrap_or_else(loom_core::paths::home);
         let path = cx.prompt_for_new_path(&folder, Some("conversation.md"));
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(path))) = path.await {
@@ -1332,7 +1362,7 @@ impl Agents {
 
     /// A project's right-click menu, as the GTK sidebar's.
     fn project_menu(&mut self, path: PathBuf, at: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(p) = self.projects().into_iter().find(|p| p.path == path) else { return };
+        let Some(p) = self.projects().iter().cloned().find(|p| p.path == path) else { return };
         let this = cx.entity().downgrade();
         let id = path.to_string_lossy().into_owned();
         let (board, term, open, copy, fold, remove) = (path.clone(), path.clone(), path.clone(), id.clone(), id.clone(), id.clone());
@@ -1396,7 +1426,7 @@ impl Agents {
 
     /// The focused project's folder (else the first project's).
     fn project_folder(&self) -> Option<PathBuf> {
-        self.focused.and_then(|id| self.agents().into_iter().find(|a| a.id == id)).map(|a| a.project).or_else(|| self.projects().first().map(|p| p.path.clone()))
+        self.focused.and_then(|id| self.agents().iter().cloned().find(|a| a.id == id)).map(|a| a.project).or_else(|| self.projects().first().map(|p| p.path.clone()))
     }
 
     /// Ctrl+`: the project's scratch terminal shown (made the first time, or again once its
@@ -1420,8 +1450,8 @@ impl Agents {
         if gone {
             match crate::terminal::start(&folder) {
                 Ok(started) => {
+                    // (no observe: shown, it is a child view, so its redraws reach this one)
                     let term = cx.new(|cx| crate::terminal::Terminal::new(started, cx));
-                    cx.observe(&term, |_, _, cx| cx.notify()).detach();
                     self.terminals.insert(folder.clone(), term);
                 }
                 Err(err) => return self.show_toast(format!("No terminal: {err}"), cx),
@@ -1613,7 +1643,7 @@ impl Agents {
     }
 
     fn rename_agent(&mut self, agent: u32, window: &mut Window, cx: &mut Context<Self>) {
-        let title = self.agents().into_iter().find(|a| a.id == agent).map(|a| a.title).unwrap_or_default();
+        let title = self.agents().iter().cloned().find(|a| a.id == agent).map(|a| a.title).unwrap_or_default();
         let input = cx.new(|cx| {
             let mut input = TextInput::new("New name", "A name for the agent", cx);
             input.content = title.into();
@@ -1755,7 +1785,7 @@ impl Agents {
                 cx.stop_propagation();
                 agents.agent_menu(id, e.position, window, cx);
             }))
-            .child(Self::project_icon(&a.project_name, icon, 28., Some(status_mark(a.status, theme)), theme))
+            .child(Self::project_icon(&a.project_name, icon, 28., Some(status_mark(a.status, theme, cx.reduce_motion())), theme))
             .child(
                 div()
                     .flex_1()
@@ -1919,7 +1949,7 @@ impl Agents {
                 move |style, dragged: &DraggedAgent, _, _| if dragged.project == project { style.border_t_2().border_color(accent) } else { style }
             })
             .on_drop(cx.listener(move |agents, dragged: &DraggedAgent, _, _| agents.drop_agent(dragged, id)))
-            .child(status_mark(a.status, theme))
+            .child(status_mark(a.status, theme, cx.reduce_motion()))
             .child(match renaming {
                 Some(input) => div().flex_1().key_context("Rename").child(input).into_any_element(),
                 None => title.into_any_element(),
@@ -2218,10 +2248,12 @@ impl Agents {
 /// `status` as the GTK sidebar draws it: a ring while starting, working or resting (in the
 /// accent while it works), a small dot when done, a diamond while it waits for you, a square
 /// when it failed.
-fn status_mark(status: Status, theme: &Theme) -> gpui::AnyElement {
-    let mark = status_shape(status, theme);
-    // What works breathes (every working agent in step); the rest stays still.
-    if matches!(status, Status::Working | Status::Starting) { loom_ui::motion::breathe(mark, "working").into_any_element() } else { mark.into_any_element() }
+fn status_mark(status: Status, theme: &Theme, reduce: bool) -> gpui::AnyElement {
+    // What works breathes (every working agent in step, on the GPU); the rest stays still.
+    if matches!(status, Status::Working | Status::Starting) {
+        return div().flex_shrink_0().size(px(9.)).child(loom_ui::motion::breathing(crate::icons::MARK_RING, theme.accent, 9., reduce)).into_any_element();
+    }
+    status_shape(status, theme).into_any_element()
 }
 
 fn status_shape(status: Status, theme: &Theme) -> gpui::Div {
@@ -2306,7 +2338,7 @@ impl Render for Agents {
             if all_projects.is_empty() && synced {
                 list = list.child(div().px(px(24.)).py(px(8.)).text_color(theme.quiet).child("No projects yet: Ctrl+Shift+N opens a folder"));
             }
-            for p in &all_projects {
+            for p in all_projects.iter() {
                 let mine: Vec<&SideAgent> = agents.iter().filter(|a| a.project == p.path).collect();
                 let icon = icons.get(&p.path).cloned().flatten();
                 list = list.child(self.project_card(p, &mine, focused, icon, &theme, cx));

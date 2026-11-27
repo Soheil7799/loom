@@ -308,7 +308,7 @@ pub fn hit(shared: &Shared, p: Point<Pixels>) -> Option<Pos> {
         .iter()
         .map(|(k, s)| (k, s, s.layout.bounds()))
         .filter(|(_, _, b)| p.y >= b.top() && p.y < b.bottom())
-        .min_by(|a, b| dx(&a.2).partial_cmp(&dx(&b.2)).unwrap().then(a.0.cmp(b.0)));
+        .min_by(|a, b| f32::from(dx(&a.2)).total_cmp(&f32::from(dx(&b.2))).then(a.0.cmp(b.0)));
     if let Some((k, s, _)) = on_band {
         return Some(pos(k, s.index_at(p)));
     }
@@ -318,7 +318,7 @@ pub fn hit(shared: &Shared, p: Point<Pixels>) -> Option<Pos> {
         .filter(|(_, s)| s.layout.bounds().bottom() <= p.y)
         .max_by(|a, b| {
             let (ba, bb) = (a.1.layout.bounds().bottom(), b.1.layout.bounds().bottom());
-            ba.partial_cmp(&bb).unwrap().then(a.0.cmp(b.0))
+            f32::from(ba).total_cmp(&f32::from(bb)).then(a.0.cmp(b.0))
         });
     if let Some((k, s)) = above {
         return Some(pos(k, s.text.len()));

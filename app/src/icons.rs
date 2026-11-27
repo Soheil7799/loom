@@ -45,6 +45,10 @@ icons! {
     CHEVRON_RIGHT = "chevron-right",
     UP = "arrow-up",
     CUP = "coffee",
+    // loom's own marks (breathing while something works: motion::breathing)
+    MARK_RING = "mark-ring",
+    MARK_DOT = "mark-dot",
+    MARK_SQUARE = "mark-square",
 }
 
 const FILE_ICONS: &str = "file-icons/";

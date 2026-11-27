@@ -57,7 +57,7 @@ const COMMIT_LINES: usize = 3000;
 /// A file shown read-only: its path and its lines, coloured (or, a picture, the picture).
 struct Shown {
     path: PathBuf,
-    lines: Vec<Vec<Run>>,
+    lines: std::rc::Rc<[Vec<Run>]>,
     cut: bool,
     picture: Option<std::sync::Arc<gpui::Image>>,
 }
@@ -100,6 +100,9 @@ pub enum Tab {
     Graph,
     Widgets,
 }
+
+/// A row of the tree: its depth, name, path, and whether it is a folder.
+type TreeRow = (usize, String, PathBuf, bool);
 
 /// The commit graph as read: its commits, and the remotes' names.
 type Graph = (Vec<loom_core::lanes::GraphCommit>, Vec<String>);
@@ -229,6 +232,9 @@ pub struct Files {
     project: Option<PathBuf>,
     /// The folders of the tree opened, and their entries as loomd listed them (name, path, dir).
     open: std::collections::HashMap<PathBuf, Vec<(String, PathBuf, bool)>>,
+    /// The tree's rows and its open folders, made from `open` when first drawn after it
+    /// changed (None: to be made), not per render.
+    tree_cache: std::cell::RefCell<Option<(std::rc::Rc<Vec<TreeRow>>, std::rc::Rc<std::collections::HashSet<PathBuf>>)>>,
     /// The tab shown, and each tab's focus (only the shown one is in the Tab order).
     pub tab: Tab,
     /// The panel's own focus (not a Tab stop): a click on its empty space keeps its keys.
@@ -240,7 +246,7 @@ pub struct Files {
     pane_focus: FocusHandle,
     scope_focus: FocusHandle,
     tree_sel: Option<PathBuf>,
-    status: std::collections::HashMap<PathBuf, char>,
+    status: std::rc::Rc<std::collections::HashMap<PathBuf, char>>,
     naming: Option<(Naming, Entity<TextInput>)>,
     /// A right-click menu open on the tree, and where.
     menu: Option<(Entity<loom_ui::menu::Menu>, gpui::Point<gpui::Pixels>)>,
@@ -279,7 +285,7 @@ pub struct Files {
 impl Files {
     pub fn new(cx: &mut Context<Self>) -> Files {
         PANEL.with(|p| *p.borrow_mut() = Some(cx.weak_entity()));
-        Files { width: PANEL_WIDTH, menu: None, tree_focus: cx.focus_handle(), pane_focus: cx.focus_handle(), scope_focus: cx.focus_handle(), tree_sel: None, status: std::collections::HashMap::new(), naming: None, agent: None, project: None, open: std::collections::HashMap::new(), tab: Tab::Changes, repo_scope: false, focus: cx.focus_handle(), graph: None, diff_hunks: None, commit: None, changes: std::rc::Rc::default(), repo_changes: std::rc::Rc::default(), repo_more: 0, _status: None, _changes: None, diff_of: None, shown: None, file_list: gpui::ListState::new(0, gpui::ListAlignment::Top, px(400.)), go_to: None, reading: None, confirming: None }
+        Files { width: PANEL_WIDTH, menu: None, tree_focus: cx.focus_handle(), pane_focus: cx.focus_handle(), scope_focus: cx.focus_handle(), tree_sel: None, status: Default::default(), naming: None, agent: None, project: None, open: std::collections::HashMap::new(), tree_cache: Default::default(), tab: Tab::Changes, repo_scope: false, focus: cx.focus_handle(), graph: None, diff_hunks: None, commit: None, changes: std::rc::Rc::default(), repo_changes: std::rc::Rc::default(), repo_more: 0, _status: None, _changes: None, diff_of: None, shown: None, file_list: gpui::ListState::new(0, gpui::ListAlignment::Top, px(400.)), go_to: None, reading: None, confirming: None }
     }
 
     /// The panel follows `agent` from now on (its changes asked for again).
@@ -299,8 +305,9 @@ impl Files {
             // A file read beside the chat was the old project's.
             self.shown = None;
             self.open.clear();
+            self.tree_cache.take();
             self.tree_sel = None;
-            self.status.clear();
+            self.status = Default::default();
             self.read_status(cx);
             // The graph and a commit opened were the old project's.
             self.graph = None;
@@ -363,6 +370,7 @@ impl Files {
     /// Opens folder `dir` in the tree (its entries asked of loomd), or closes it.
     fn toggle_dir(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
         if self.open.remove(&dir).is_some() {
+            self.tree_cache.take();
             return cx.notify();
         }
         self.list_dir(dir, cx);
@@ -386,6 +394,7 @@ impl Files {
             if let Ok(entries) = answer.recv().await {
                 this.update(cx, |f, cx| {
                     f.open.insert(dir, entries);
+                    f.tree_cache.take();
                     cx.notify();
                 })
                 .ok();
@@ -406,12 +415,22 @@ impl Files {
     }
 
     /// Every row of the tree as shown.
-    fn rows(&self) -> Vec<(usize, String, PathBuf, bool)> {
-        let mut rows = Vec::new();
-        if let Some(root) = &self.project {
-            self.tree_rows(root, 0, &mut rows);
-        }
-        rows
+    fn rows(&self) -> std::rc::Rc<Vec<TreeRow>> {
+        self.tree().0
+    }
+
+    /// The tree's rows and open folders, made again only after `open` changed.
+    fn tree(&self) -> (std::rc::Rc<Vec<TreeRow>>, std::rc::Rc<std::collections::HashSet<PathBuf>>) {
+        self.tree_cache
+            .borrow_mut()
+            .get_or_insert_with(|| {
+                let mut rows = Vec::new();
+                if let Some(root) = &self.project {
+                    self.tree_rows(root, 0, &mut rows);
+                }
+                (std::rc::Rc::new(rows), std::rc::Rc::new(self.open.keys().cloned().collect()))
+            })
+            .clone()
     }
 
     /// The project's git status read again (off the window's thread): each changed file's
@@ -457,7 +476,7 @@ impl Files {
             this.update(cx, |f, cx| {
                 // Read for a project no longer shown: dropped.
                 if f.project.as_ref() == Some(&root) {
-                    f.status = status;
+                    f.status = std::rc::Rc::new(status);
                     f.repo_changes = std::rc::Rc::new(repo_changes);
                     f.repo_more = more;
                     cx.notify();
@@ -482,7 +501,7 @@ impl Files {
 
     fn selected_row(&self) -> Option<(usize, String, PathBuf, bool)> {
         let sel = self.tree_sel.as_ref()?;
-        self.rows().into_iter().find(|r| &r.2 == sel)
+        self.rows().iter().find(|r| &r.2 == sel).cloned()
     }
 
     /// The folder new files go into: the selected one, the selected file's, else the root.
@@ -701,7 +720,7 @@ impl Files {
                         if let Some(line) = f.go_to.take() {
                             f.file_list.scroll_to_reveal_item(line.saturating_sub(1));
                         }
-                        f.shown = Some(Shown { path, lines, cut, picture });
+                        f.shown = Some(Shown { path, lines: lines.into(), cut, picture });
                     }
                     Err(err) => conn::tell(&format!("{}: {err}", path.display())),
                 }
@@ -893,8 +912,8 @@ impl Files {
             .child(icon_button("new-folder", "New folder (in the selected folder)", crate::icons::FOLDER_PLUS, theme, move |window, cx| {
                 new_folder.update(cx, |f, cx| if let Some(dir) = f.target_dir() { f.ask_name(Naming::Folder(dir), window, cx) }).ok();
             }));
-        let rows = self.rows();
-        let (sel, status, open_dirs) = (self.tree_sel.clone(), self.status.clone(), self.open.keys().cloned().collect::<std::collections::HashSet<_>>());
+        let (rows, open_dirs) = self.tree();
+        let (sel, status) = (self.tree_sel.clone(), self.status.clone());
         const ROW: f32 = 24.;
         let count = rows.len();
         let drop_bg = theme.accent.opacity(0.14);
