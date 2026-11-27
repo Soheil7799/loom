@@ -234,9 +234,11 @@ impl Notes {
         crate::editor::EditorPage::open(vault.join(&path), window, cx, move |page, window, cx| {
             this.update(cx, |n, cx| {
                 // Closed: the note read again (its new text), in place of the editor.
-                cx.subscribe_in(&page, window, move |n, _, _: &crate::editor::Close, _, cx| {
+                // (a link followed in the editor: the note it ended on)
+                cx.subscribe_in(&page, window, move |n, page, _: &crate::editor::Close, _, cx| {
+                    let last = loom_core::vault::current().and_then(|v| page.read(cx).path().strip_prefix(v).ok().map(|p| p.to_string_lossy().into_owned()));
                     n.editing = None;
-                    n.read(path.clone(), cx);
+                    n.read(last.unwrap_or_else(|| path.clone()), cx);
                 })
                 .detach();
                 n.editing = Some(page);

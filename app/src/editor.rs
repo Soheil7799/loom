@@ -3,7 +3,7 @@
 //! Ctrl+F finds; closing with unsaved changes asks). Live Preview for Markdown, code colours
 //! for the rest.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui::{App, Context, Entity, EventEmitter, FontWeight, Focusable, Role, Window, div, prelude::*, px};
 use libnevis::editor::{Editor, Event};
@@ -53,24 +53,14 @@ impl EditorPage {
     /// `path` read (off the window's thread) and opened to edit; None if it can't be read as
     /// text (said in a toast).
     pub fn open(path: PathBuf, window: &mut Window, cx: &mut App, done: impl FnOnce(Entity<EditorPage>, &mut Window, &mut App) + 'static) {
-        let read_path = path.clone();
-        let read = cx.background_executor().spawn(async move {
-            // The stamp first: a change made after it is noticed, not lost.
-            let stamp = libnevis::file::stamp(&read_path);
-            let bytes = std::fs::read(&read_path)?;
-            String::from_utf8(bytes).map(|t| (t, stamp)).map_err(|_| std::io::Error::other("not text (UTF-8)"))
-        });
+        let read = read(path.clone(), cx);
         window
             .spawn(cx, async move |cx| {
                 match read.await {
                     Ok((text, stamp)) => {
                         cx.update(|window, cx| {
-                            let style = style(&Theme::of(cx));
-                            let editor = cx.new(|cx| Editor::new(path.clone(), &text, stamp, style, Options::default().with_open_rendered(false), window, cx));
-                            window.focus(&editor.focus_handle(cx), cx);
                             let page = cx.new(|cx| {
-                                cx.observe(&editor, |_, _, cx| cx.notify()).detach();
-                                cx.subscribe_in(&editor, window, Self::on_event).detach();
+                                let editor = Self::editor(path.clone(), &text, stamp, window, cx);
                                 EditorPage { path, editor }
                             });
                             done(page, window, cx);
@@ -83,6 +73,52 @@ impl EditorPage {
             .detach();
     }
 
+    /// The file this page edits.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// libnevis's editor for `path` (its `text`, read after `stamp`), focused, its events
+    /// followed by this page.
+    fn editor(path: PathBuf, text: &str, stamp: Option<libnevis::file::Stamp>, window: &mut Window, cx: &mut Context<Self>) -> Entity<Editor> {
+        let style = style(&Theme::of(cx));
+        let editor = cx.new(|cx| Editor::new(path, text, stamp, style, Options::default().with_open_rendered(false), window, cx));
+        window.focus(&editor.focus_handle(cx), cx);
+        cx.observe(&editor, |_, _, cx| cx.notify()).detach();
+        cx.subscribe_in(&editor, window, Self::on_event).detach();
+        editor
+    }
+
+    /// A link clicked (`[[Note]]`, `[a](b.md)`): the note it names, found as Obsidian finds it
+    /// (`resolve`), opened in this page; not while this one has unsaved changes.
+    fn follow(&mut self, target: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.read(cx).is_modified() {
+            conn::tell("Save first (Ctrl+S): following the link leaves this file.");
+            return;
+        }
+        let from = self.path.clone();
+        let find = cx.background_executor().spawn(async move { resolve(&target, &from).ok_or(target) });
+        cx.spawn_in(window, async move |page, cx| {
+            let path = match find.await {
+                Ok(path) => path,
+                Err(target) => return conn::tell(&format!("No file named {target} here")),
+            };
+            let Ok(read) = page.update(cx, |_, cx| read(path.clone(), cx)) else { return };
+            match read.await {
+                Ok((text, stamp)) => {
+                    page.update_in(cx, |p, window, cx| {
+                        p.editor = Self::editor(path.clone(), &text, stamp, window, cx);
+                        p.path = path;
+                        cx.notify();
+                    })
+                    .ok();
+                }
+                Err(err) => conn::tell(&format!("{}: {err}", path.display())),
+            }
+        })
+        .detach();
+    }
+
     fn on_event(&mut self, editor: &Entity<Editor>, event: &Event, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             Event::SaveRequested => {
@@ -91,8 +127,10 @@ impl EditorPage {
                 }
             }
             Event::OpenUrl(url) => cx.open_url(url),
+            Event::Link { target, .. } => self.follow(target.clone(), window, cx),
+            Event::Open { path, .. } => self.follow(path.to_string_lossy().into_owned(), window, cx),
             Event::CloseRequested => cx.emit(Close),
-            // shortcut: links to other notes, Save as and the Notes vault (libnevis's Vault) are not wired; wire them when the Notes view edits through libnevis for real.
+            // shortcut: a link's #heading isn't scrolled to; Save as, tags and the Notes vault (libnevis's Vault: completion, backlinks) are not wired.
             _ => {}
         }
         cx.notify();
@@ -147,5 +185,97 @@ impl Render for EditorPage {
                     })),
             )
             .child(div().flex_1().min_h_0().child(self.editor.clone()))
+    }
+}
+
+/// `path` read off the window's thread: its text, and its stamp taken first (a change made
+/// after it is noticed, not lost).
+fn read(path: PathBuf, cx: &App) -> gpui::Task<std::io::Result<(String, Option<libnevis::file::Stamp>)>> {
+    cx.background_executor().spawn(async move {
+        let stamp = libnevis::file::stamp(&path);
+        let bytes = std::fs::read(&path)?;
+        String::from_utf8(bytes).map(|t| (t, stamp)).map_err(|_| std::io::Error::other("not text (UTF-8)"))
+    })
+}
+
+/// The folder links are found in: the nearest above `note` holding `.obsidian` (a vault) or
+/// `.git` (a repository), else the note's own.
+fn root_of(note: &Path) -> PathBuf {
+    let dir = note.parent().unwrap_or(Path::new("/"));
+    dir.ancestors().find(|d| d.join(".obsidian").is_dir() || d.join(".git").exists()).unwrap_or(dir).to_path_buf()
+}
+
+/// The file link `target` names, from `note`: beside it, at the root (`root_of`), then any
+/// file of that name under the root (the shallowest), as Obsidian resolves `[[Note]]`; each
+/// with `.md` added when the target has no extension.
+fn resolve(target: &str, note: &Path) -> Option<PathBuf> {
+    let target = target.trim().trim_start_matches("./");
+    if target.is_empty() {
+        return None;
+    }
+    let target = Path::new(target);
+    if target.is_absolute() {
+        return target.is_file().then(|| target.to_path_buf());
+    }
+    let names: Vec<PathBuf> = if target.extension().is_some() { vec![target.to_path_buf()] } else { vec![target.with_extension("md"), target.to_path_buf()] };
+    let root = root_of(note);
+    let dir = note.parent().unwrap_or(&root);
+    for base in [dir, root.as_path()] {
+        if let Some(found) = names.iter().map(|n| base.join(n)).find(|p| p.is_file()) {
+            return Some(found);
+        }
+    }
+    // By name anywhere under the root, breadth first: the shallowest wins.
+    let wanted: Vec<&std::ffi::OsStr> = names.iter().filter_map(|n| n.file_name()).collect();
+    let mut level = vec![root];
+    for _ in 0..12 {
+        let mut next = Vec::new();
+        for dir in level {
+            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+            let mut entries: Vec<_> = entries.flatten().collect();
+            entries.sort_by_key(|e| e.file_name());
+            for entry in entries {
+                let name = entry.file_name();
+                let Ok(kind) = entry.file_type() else { continue };
+                if kind.is_dir() {
+                    if !name.to_string_lossy().starts_with('.') && name != "target" && name != "node_modules" {
+                        next.push(entry.path());
+                    }
+                } else if wanted.contains(&name.as_os_str()) && names.iter().any(|n| entry.path().ends_with(n)) {
+                    return Some(entry.path());
+                }
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        level = next;
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_link_finds_its_note_as_obsidian_does() {
+        let vault = std::env::temp_dir().join(format!("loom-links-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&vault);
+        for dir in [".obsidian", "Daily", "Projects/loom", ".trash"] {
+            std::fs::create_dir_all(vault.join(dir)).unwrap();
+        }
+        for file in ["Home.md", "Daily/Today.md", "Projects/loom/Plan.md", "Projects/loom/logo.png", ".trash/Gone.md"] {
+            std::fs::write(vault.join(file), "x").unwrap();
+        }
+        let note = vault.join("Daily/Today.md");
+        assert_eq!(resolve("Home", &note), Some(vault.join("Home.md")));
+        assert_eq!(resolve("Plan", &note), Some(vault.join("Projects/loom/Plan.md")));
+        assert_eq!(resolve("Projects/loom/Plan", &note), Some(vault.join("Projects/loom/Plan.md")));
+        assert_eq!(resolve("logo.png", &note), Some(vault.join("Projects/loom/logo.png")));
+        assert_eq!(resolve("Today.md", &vault.join("Home.md")), Some(vault.join("Daily/Today.md")));
+        assert_eq!(resolve("Gone", &note), None, "hidden folders are not searched");
+        assert_eq!(resolve("Missing", &note), None);
+        std::fs::remove_dir_all(&vault).unwrap();
     }
 }
