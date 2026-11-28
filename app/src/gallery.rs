@@ -97,7 +97,7 @@ impl Gallery {
 
     fn open_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.entity().downgrade();
-        let (keep, close) = (this.clone(), this.clone());
+        let (keep, close) = (this.clone(), this);
         let dialog = cx.new(|cx| {
             Dialog::new("Close the agent?", "Its conversation is kept; Ctrl+Shift+T reopens it.", cx)
                 .button("Keep it", move |_, cx| { keep.update(cx, |g, cx| g.pressed("Keep it", cx)).ok(); }, cx)

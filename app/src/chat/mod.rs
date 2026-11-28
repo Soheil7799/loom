@@ -163,8 +163,8 @@ pub struct Chat {
     completing: Option<Task<()>>,
     /// A session setting's menu open (model, effort…), and where.
     option_menu: Option<(Entity<loom_ui::menu::Menu>, gpui::Point<Pixels>)>,
-    /// Pictures pasted, sent with the next message (format, bytes).
-    images: Vec<(gpui::ImageFormat, Vec<u8>)>,
+    /// Pictures pasted or dropped, shown in the composer and sent with the next message.
+    images: Vec<std::sync::Arc<gpui::Image>>,
     /// Ctrl+F: the find box, the matches, and which one is shown.
     finding: Option<Entity<TextInput>>,
     found: Vec<select::Selection>,
@@ -201,7 +201,7 @@ impl Chat {
         cx.observe(&composer, |chat, composer, cx| chat.complete(&composer, cx)).detach();
         cx.subscribe(&composer, move |chat, _, Submit(text), cx| {
             let pictures = std::mem::take(&mut chat.images);
-            let images: Vec<String> = pictures.iter().map(|(_, bytes)| loom_core::api::wire::base64(bytes)).collect();
+            let images: Vec<String> = pictures.iter().map(|image| loom_core::api::wire::base64(&image.bytes)).collect();
             let mut message = serde_json::json!({ "agent": agent.to_string(), "text": text });
             if !images.is_empty() {
                 message["images"] = images.into();
@@ -321,7 +321,7 @@ impl Chat {
                     .children(crew.into_iter().enumerate().map(|(i, c)| {
                         let id = c["id"].as_str().unwrap_or_default().to_owned();
                         let name = c["name"].as_str().unwrap_or("A subagent").to_owned();
-                        let (open, stop, this) = (id.clone(), id.clone(), this.clone());
+                        let (open, stop, this) = (id.clone(), id, this.clone());
                         let open_name = name.clone();
                         div()
                             .id(("subagent", i))
@@ -691,6 +691,10 @@ impl Chat {
                     cx.emit(Rewind(agent, source.id.clone()));
                 }
             }
+            Act::Reveal(n) => {
+                self.reveal(n);
+                cx.notify();
+            }
             Act::CopyMessage(n) => {
                 if let Some(source) = self.sources.get(n) {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(source.text.clone()));
@@ -707,7 +711,7 @@ impl Chat {
 
     /// The Copy that copied `key` reads Copied for a moment (1.2 s), then Copy again.
     fn show_copied(&mut self, key: String, cx: &mut Context<Self>) {
-        render::set_copied(cx.entity_id(), Some(key.clone()));
+        render::set_copied(cx.entity_id(), Some(key));
         cx.notify();
         self._copied = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(1200)).await;
@@ -728,7 +732,7 @@ impl Chat {
         let text = source.text.clone();
         let quoted = selected.clone().unwrap_or_else(|| text.trim().to_owned());
         let this = cx.entity().downgrade();
-        let (rewind, quote) = (this.clone(), this.clone());
+        let (rewind, quote) = (this.clone(), this);
         let editable = self.agent.is_some();
         let menu = cx.new(|cx| {
             loom_ui::menu::Menu::new("The message's menu", window, cx)
@@ -1424,7 +1428,7 @@ impl Chat {
             for p in pictures {
                 let small = std::fs::metadata(&p).is_ok_and(|m| m.len() <= MAX);
                 match (small, crate::files::picture_format(&p), std::fs::read(&p).ok().filter(|_| small)) {
-                    (true, Some(format), Some(bytes)) => taken.push((format, bytes)),
+                    (true, Some(format), Some(bytes)) => taken.push(std::sync::Arc::new(gpui::Image::from_bytes(format, bytes))),
                     _ => left.push(p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
                 }
             }
@@ -1459,17 +1463,81 @@ impl Chat {
         let Some(item) = cx.read_from_clipboard() else { return };
         for entry in item.entries() {
             if let gpui::ClipboardEntry::Image(image) = entry {
-                self.images.push((image.format, image.bytes.clone()));
+                self.images.push(std::sync::Arc::new(image.clone()));
             }
         }
         cx.notify();
+    }
+
+    /// Files copied in a file manager and pasted (their paths or file:// links, one a line):
+    /// taken as if dropped (pictures attached, the rest mentioned); else the paste goes on.
+    fn paste_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else { return };
+        if let Some(paths) = pasted_files(&text) {
+            cx.stop_propagation();
+            self.dropped(&paths, window, cx);
+        }
+    }
+
+    /// The pictures to send, in the composer: a square of each, cropped to fill it, and a
+    /// button taking it out.
+    fn pictures(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        const SIDE: f32 = 64.;
+        (!self.images.is_empty()).then(|| {
+            div().flex().flex_wrap().gap(px(8.)).px(px(12.)).pt(px(10.)).children(self.images.iter().enumerate().map(|(i, image)| {
+                div()
+                    .relative()
+                    .size(px(SIDE))
+                    .flex_shrink_0()
+                    .child(
+                        gpui::img(image.clone())
+                            .id(("picture", i))
+                            .role(A11yRole::Image)
+                            .aria_label(format!("Picture {} to send", i + 1))
+                            .size(px(SIDE))
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(theme.fg.opacity(0.18))
+                            .object_fit(gpui::ObjectFit::Cover),
+                    )
+                    .child(
+                        div()
+                            .id(("drop-picture", i))
+                            .role(A11yRole::Button)
+                            .aria_label(format!("Take out picture {}", i + 1))
+                            .tab_index(0)
+                            .absolute()
+                            .top(px(-6.))
+                            .right(px(-6.))
+                            .size(px(20.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .border_1()
+                            .border_color(theme.line)
+                            .bg(theme.pane)
+                            .text_size(px(12.))
+                            .text_color(theme.fg)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(theme.bubble))
+                            .child("×")
+                            .on_click(cx.listener(move |c, _, _, cx| {
+                                if i < c.images.len() {
+                                    c.images.remove(i);
+                                }
+                                cx.notify();
+                            })),
+                    )
+            }))
+        })
     }
 
     /// The completion list above the composer.
     fn completion_list(&self, theme: &Theme) -> Option<impl IntoElement + use<>> {
         let c = self.completion.as_ref()?;
         Some(
-            div().w_full().flex().justify_center().px(px(CHAT_PADDING[1])).child(
+            div().w_full().child(
                 div()
                     .id("completion")
                     .role(A11yRole::ListBox)
@@ -1606,7 +1674,7 @@ fn selection_listeners(list: ListState, sel: SharedSel, chat: gpui::WeakEntity<C
         });
     }
     {
-        let (list, sel) = (list.clone(), sel.clone());
+        let (list, sel) = (list, sel.clone());
         window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, _cx| {
             if phase != DispatchPhase::Bubble || !sel.borrow().dragging {
                 return;
@@ -1716,6 +1784,10 @@ impl Render for Chat {
         let editable = self.agent.is_some();
         let fresh = self.fresh.clone();
         let chat_id = cx.entity_id();
+        // The rail down the left: from the user's first message to the end.
+        let first_turn = self.messages.borrow().iter().position(|m| m.role == model::Role::User);
+        let working = self.mine(&self.agents).is_some_and(|me| matches!(me["status"].as_str(), Some("working" | "starting")));
+        let reduce = cx.reduce_motion();
         let rows = list(self.list.clone(), move |ix, _window, _cx| {
             render::drawing(chat_id);
             let index = index.borrow();
@@ -1730,6 +1802,28 @@ impl Render for Chat {
             let msg_ix = *msg;
             // Came a moment ago: it fades in (only then; a scroll back later draws it plain).
             let new = fresh.borrow().get(&msg_ix).is_some_and(|at| at.elapsed().as_millis() < 400);
+            let below = if last {
+                CHAT_PADDING[2]
+            } else if message_end {
+                MESSAGE_GAP
+            } else {
+                0.0
+            };
+            let rail = first_turn.filter(|&f| msg_ix >= f).map(|f| {
+                let m = &messages[msg_ix];
+                let mark = if ix != mine.start {
+                    None
+                } else if m.role == model::Role::User {
+                    Some(Mark::Turn)
+                } else if m.question.is_some() {
+                    Some(Mark::Wait)
+                } else if needs_attention(m) {
+                    Some(Mark::Failed)
+                } else {
+                    None
+                };
+                rail(ix, msg_ix, mark, msg_ix == f && ix == mine.start, last.then_some(working), below, &label, reduce, &act)
+            });
             let row = div()
                 .id(ix)
                 .group("chat-row")
@@ -1741,15 +1835,11 @@ impl Render for Chat {
                 .justify_center()
                 .px(px(CHAT_PADDING[1]))
                 .when(ix == 0, |d| d.pt(px(CHAT_PADDING[0])))
-                .pb(px(if last {
-                    CHAT_PADDING[2]
-                } else if message_end {
-                    MESSAGE_GAP
-                } else {
-                    0.0
-                }))
+                .pb(px(below))
                 .child(
                     div()
+                        .relative()
+                        .children(rail)
                         .w_full()
                         .max_w(px(COLUMN_MAX))
                         .child(render::row_body(&messages[*msg], part, ix == mine.start, message_end, &mut segs, &render::Ctx { act: &act, forms: &forms, diagrams: &diagrams, toggled: &toggled }))
@@ -1827,6 +1917,7 @@ impl Render for Chat {
                 cx.notify();
             }))
             .on_action(cx.listener(|c, _: &loom_ui::text_input::Paste, _, cx| c.paste_picture(cx)))
+            .capture_action(cx.listener(|c, _: &loom_ui::text_input::Paste, window, cx| if c.composer_focused(window, cx) { c.paste_files(window, cx) }))
             .on_action(cx.listener(|c, _: &FindNext, _, cx| c.find_step(1, cx)))
             .on_action(cx.listener(|c, _: &FindPrevious, _, cx| c.find_step(-1, cx)))
             .on_action(cx.listener(|c, _: &CloseFind, window, cx| c.close_find(window, cx)))
@@ -1889,23 +1980,12 @@ impl Render for Chat {
             .children(self.plan_card(&theme))
             .children(self.crew_strip(&theme, cx))
             .children(self.input_bar(&theme, cx))
-            .children(self.completion_list(&theme))
             .children(self.option_menu.as_ref().map(|(menu, at)| loom_ui::popover::at(*at, menu.clone())))
-            .when(!self.images.is_empty(), |d| {
-                let count = self.images.len();
-                d.child(div().w_full().flex().justify_center().px(px(CHAT_PADDING[1])).pb(px(4.)).child(
-                    div().w_full().max_w(px(COLUMN_MAX)).flex().gap(px(8.)).text_size(px(12.)).text_color(theme.quiet).child(format!("{count} picture{} to send", if count == 1 { "" } else { "s" })).child(
-                        div().id("drop-pictures").role(A11yRole::Button).aria_label("Drop the pictures").tab_index(0).cursor_pointer().child("×").on_click(cx.listener(|c, _, _, cx| {
-                            c.images.clear();
-                            cx.notify();
-                        })),
-                    ),
-                ))
-            })
             .children(self.composer.clone().map(|composer| {
                 let completing = self.completion.is_some();
                 let focused = composer.read(cx).focus_handle.is_focused(window);
                 let controls = self.agent.map(|_| self.composer_controls(&theme, cx));
+                let pictures = self.pictures(&theme, cx);
                 div()
                     .w_full()
                     .flex()
@@ -1914,14 +1994,18 @@ impl Render for Chat {
                     .pb(px(16.))
                     .child(
                         div()
+                            .relative()
                             .w_full()
                             .max_w(px(COLUMN_MAX))
                             .flex()
                             .flex_col()
+                            // Over the conversation, not taking its room (it would push it up).
+                            .children(self.completion_list(&theme).map(|list| div().absolute().bottom_full().left_0().right_0().child(list)))
                             .rounded(px(12.))
                             .border_1()
                             .border_color(if focused { theme.accent.opacity(0.55) } else { theme.fg.opacity(0.18) })
                             .bg(theme.fg.opacity(0.07))
+                            .children(pictures)
                             .child(div().min_h(px(52.)).pt(px(4.)).when(completing, |d| d.key_context("Completing")).child(composer))
                             .children(controls),
                     )
@@ -1945,6 +2029,78 @@ impl Render for Chat {
     }
 }
 
+/// A mark on the rail, at the first row of a message.
+#[derive(Clone, Copy, PartialEq)]
+enum Mark {
+    /// One of the user's messages: a dot.
+    Turn,
+    /// A question waiting for the user: a diamond.
+    Wait,
+    /// A tool call that failed: a square.
+    Failed,
+}
+
+/// Where a mark sits from its row's top: the middle of the first line (as the GTK tube's).
+const MARK_Y: f32 = 22.;
+
+/// One row's piece of the rail, left of the column: the line through it (from the mark on the
+/// `first` turn's row; to the end of the content on the last row, where `working` adds a
+/// ring), and the row's mark. Each row draws its own, so the virtual list needs no
+/// positions of rows off screen; `below` (the row's bottom padding) is covered too, so the
+/// pieces join. Decorative to a screen reader: every jump is a key too (Ctrl+↑/↓, F8).
+#[allow(clippy::too_many_arguments)]
+fn rail(ix: usize, msg: usize, mark: Option<Mark>, first: bool, working: Option<bool>, below: f32, label: &str, reduce: bool, act: &render::Do) -> gpui::AnyElement {
+    const WIDTH: f32 = 24.;
+    let theme = render::theme();
+    let line_top = if first { MARK_Y } else { 0. };
+    // The last row: the line stops at the content's end (at the ring's middle while working).
+    let line_bottom = match working {
+        Some(true) => below - 5.,
+        Some(false) => below,
+        None => 0.,
+    };
+    let mut rail = div()
+        .absolute()
+        .top_0()
+        .bottom(px(-below))
+        // 14 px left of the text, in the column's gutter (CHAT_PADDING's 28).
+        .left(px(-15. - WIDTH / 2.))
+        .w(px(WIDTH))
+        .child(div().absolute().top(px(line_top)).bottom(px(line_bottom.max(0.))).left(px(WIDTH / 2. - 1.)).w(px(2.)).bg(theme.accent.opacity(0.24)));
+    if working == Some(true) {
+        let ring = loom_ui::motion::breathing(crate::icons::MARK_RING, theme.accent, 10., reduce);
+        rail = rail.child(div().absolute().bottom(px(below - 10.)).left(px(WIDTH / 2. - 5.)).size(px(10.)).child(ring));
+    }
+    if let Some(mark) = mark {
+        let shape = match mark {
+            Mark::Turn => div().size(px(12.)).flex().items_center().justify_center().rounded_full().bg(theme.pane).child(div().size(px(8.)).rounded_full().bg(theme.accent)).into_any_element(),
+            Mark::Wait => div().size(px(12.)).flex().items_center().justify_center().rounded(px(2.)).bg(theme.pane).child(gpui::svg().path(crate::icons::MARK_SQUARE).size(px(8.)).text_color(theme.wait).with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::FRAC_PI_4)))).into_any_element(),
+            Mark::Failed => div().size(px(11.)).flex().items_center().justify_center().bg(theme.pane).child(div().size(px(7.)).rounded(px(1.)).bg(theme.err)).into_any_element(),
+        };
+        let key = if mark == Mark::Turn { "Ctrl+↑/↓" } else { "F8" };
+        let words: String = label.chars().take(70).collect();
+        let tip = format!("{}{} · {key}", words.replace('\n', " "), if label.chars().count() > 70 { "…" } else { "" });
+        let act = act.clone();
+        rail = rail.child(
+            div()
+                .id(("rail-mark", ix))
+                .absolute()
+                // A failed call's row is one short line: its middle is higher.
+                .top(px(if mark == Mark::Failed { 13. } else { MARK_Y } - WIDTH / 2.))
+                .left_0()
+                .size(px(WIDTH))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .tooltip(loom_ui::tooltip::text(tip))
+                .on_click(move |_, window, cx| act(render::Act::Reveal(msg), window, cx))
+                .child(shape),
+        );
+    }
+    rail.into_any_element()
+}
+
 /// What F8 stops at: a question, or a tool call that failed.
 fn needs_attention(m: &Message) -> bool {
     m.question.is_some() || m.tools.iter().any(|t| matches!(t.status.as_str(), "failed" | "cancelled"))
@@ -1957,6 +2113,34 @@ struct Completion {
     /// What is offered: its text, and what it is about.
     items: Vec<(String, String)>,
     chosen: usize,
+}
+
+/// Paths a paste names, if it is nothing else: every line an absolute path or a file:// link
+/// (percent-encoded, as file managers copy them) to a file or folder that is there.
+fn pasted_files(text: &str) -> Option<Vec<std::path::PathBuf>> {
+    let decode = |s: &str| -> Option<String> {
+        let (mut out, mut bytes) = (Vec::new(), s.bytes());
+        while let Some(b) = bytes.next() {
+            if b == b'%' {
+                let hex = [bytes.next()?, bytes.next()?];
+                out.push(u8::from_str_radix(std::str::from_utf8(&hex).ok()?, 16).ok()?);
+            } else {
+                out.push(b);
+            }
+        }
+        String::from_utf8(out).ok()
+    };
+    let paths: Vec<std::path::PathBuf> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| match l.strip_prefix("file://") {
+            // file://host/path: only this machine's (no host, or localhost).
+            Some(rest) => decode(rest.strip_prefix("localhost").unwrap_or(rest)).filter(|p| p.starts_with('/')).map(Into::into),
+            None => l.starts_with('/').then(|| l.into()),
+        })
+        .collect::<Option<_>>()?;
+    (!paths.is_empty() && paths.iter().all(|p| p.exists())).then_some(paths)
 }
 
 /// The file a chat link names, absolute: `loom-file:src/a.rs:42`, `file:///x`, a plain
@@ -1998,5 +2182,23 @@ mod link_tests {
         assert_eq!(file_link("docs/a.md", None), None);
         assert_eq!(file_link("ftp://x/y", cwd), None);
         assert!(file_link("loom-file:~/n.md", cwd).unwrap().ends_with("n.md"));
+    }
+
+    #[test]
+    fn files_copied_in_a_file_manager_paste_as_files() {
+        use super::pasted_files;
+        let dir = std::env::temp_dir().join(format!("loom-paste-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("a b.png"), dir.join("c.txt"));
+        std::fs::write(&a, "x").unwrap();
+        std::fs::write(&b, "x").unwrap();
+        let uri = format!("file://{}/a%20b.png", dir.display());
+        assert_eq!(pasted_files(&format!("{uri}\r\n{}\n", b.display())), Some(vec![a.clone(), b.clone()]));
+        assert_eq!(pasted_files(&format!("file://localhost{}/c.txt", dir.display())), Some(vec![b.clone()]));
+        assert_eq!(pasted_files(&format!("{} and more", b.display())), None, "a sentence stays text");
+        assert_eq!(pasted_files(&format!("{}/gone.md", dir.display())), None);
+        assert_eq!(pasted_files("file://other-host/etc/hosts"), None);
+        assert_eq!(pasted_files("src/main.rs"), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

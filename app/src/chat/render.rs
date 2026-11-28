@@ -84,7 +84,7 @@ pub fn font_px() -> f32 {
     FONT_PX * SCALE.get()
 }
 
-fn theme() -> Theme {
+pub fn theme() -> Theme {
     THEME.get().expect("chat::render::set_theme before drawing rows")
 }
 
@@ -499,6 +499,8 @@ pub enum Act {
     Rewind(usize),
     /// Message `n`'s right-click menu, at this point of the window.
     Menu(usize, gpui::Point<gpui::Pixels>),
+    /// Scroll message `n` into view (its mark on the rail clicked).
+    Reveal(usize),
 }
 
 /// How a row reaches the chat.

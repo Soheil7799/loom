@@ -612,14 +612,14 @@ impl Agents {
             self.beside = self.previous;
         }
         self.lay_out_split(window, cx);
-        let project = self.agents().iter().cloned().find(|a| a.id == agent).map(|a| (a.project, a.project_name));
-        let project_dir = self.agents().iter().cloned().find(|a| a.id == agent).map(|a| a.project);
+        let project = self.agents().iter().find(|a| a.id == agent).cloned().map(|a| (a.project, a.project_name));
+        let project_dir = self.agents().iter().find(|a| a.id == agent).cloned().map(|a| a.project);
         self.files.update(cx, |f, cx| {
             f.set_agent(Some(agent), cx);
             f.set_project(project_dir.clone(), cx);
         });
         self.todos.update(cx, |t, cx| t.set_project(project_dir, Some(agent), cx));
-        self.edited = self.agents().iter().cloned().find(|a| a.id == agent).map_or(0, |a| a.edited);
+        self.edited = self.agents().iter().find(|a| a.id == agent).cloned().map_or(0, |a| a.edited);
         self.tray.update(cx, |tray, cx| match project {
             Some((path, name)) => tray.set_project(Some(path), name, cx),
             None => tray.set_project(None, String::new(), cx),
@@ -637,7 +637,7 @@ impl Agents {
             self.pending_folders.push(folder.to_owned());
             return;
         }
-        match self.agents().iter().cloned().find(|a| folder.starts_with(&a.project)) {
+        match self.agents().iter().find(|&a| folder.starts_with(&a.project)).cloned() {
             Some(agent) => self.focus(agent.id, window, cx),
             None => conn::command("loom window", "new_agent", json!({ "folder": folder })),
         }
@@ -700,7 +700,7 @@ impl Agents {
 
     /// Ctrl+K: go to an agent by typing part of its name or project.
     fn go_to_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let items = self.agents().iter().cloned().map(|a| (a.id.to_string(), format!("{} · {}", a.title, a.project_name))).collect();
+        let items = self.agents().iter().map(|a| (a.id.to_string(), format!("{} · {}", a.title, a.project_name))).collect();
         let picker = cx.new(|cx| Picker::new("Go to an agent", items, window, cx));
         cx.subscribe_in(&picker, window, |a, _, Picked(id): &Picked, window, cx| {
             a.close_overlay(window, cx);
@@ -721,7 +721,7 @@ impl Agents {
         if self.view != View::Workshop || self.page.is_some() || self.shown.is_none() {
             return None;
         }
-        self.focused.and_then(|id| self.agents().iter().cloned().find(|a| a.id == id)).map(|a| a.project)
+        self.focused.and_then(|id| self.agents().iter().find(|&a| a.id == id).cloned()).map(|a| a.project)
     }
 
     /// Ctrl+N: a new agent in the project in front at once; with none, its project picked.
@@ -807,7 +807,7 @@ impl Agents {
 
     /// A project's page (its board, its past conversations) in place of the chat.
     pub fn open_board(&mut self, project: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let name = self.projects().iter().cloned().find(|p| p.path == project).map_or_else(|| project.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), |p| p.name);
+        let name = self.projects().iter().find(|&p| p.path == project).cloned().map_or_else(|| project.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), |p| p.name);
         let board = cx.new(|cx| Board::new(project, name, cx));
         cx.subscribe_in(&board, window, |a, _, Resume(session, folder, title), window, cx| {
             a.run_then_focus("resume", json!({ "session": session, "folder": folder, "title": title }), window, cx);
@@ -1182,7 +1182,7 @@ impl Agents {
 
     /// Ctrl+P: a file of the focused agent's project, found by name, shown in the files panel.
     fn find_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(project) = self.focused.and_then(|id| self.agents().iter().cloned().find(|a| a.id == id)).map(|a| a.project) else {
+        let Some(project) = self.focused.and_then(|id| self.agents().iter().find(|&a| a.id == id).cloned()).map(|a| a.project) else {
             return self.show_toast("Focus an agent first: Ctrl+P finds in its project".into(), cx);
         };
         let picker = cx.new(|cx| Picker::new("Find a file", Vec::new(), window, cx));
@@ -1229,7 +1229,7 @@ impl Agents {
 
     /// `query` searched for where the focused agent works (else its project).
     pub fn search_code(&mut self, query: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(project) = self.focused.and_then(|id| self.agents().iter().cloned().find(|a| a.id == id)).map(|a| a.project) else {
+        let Some(project) = self.focused.and_then(|id| self.agents().iter().find(|&a| a.id == id).cloned()).map(|a| a.project) else {
             return self.show_toast("Focus an agent first: the search is in its project".into(), cx);
         };
         let focused = self.focused.map(|id| id.to_string());
@@ -1279,7 +1279,7 @@ impl Agents {
             return self.show_toast("Open an agent first: its conversation is exported".into(), cx);
         };
         let text = chat.read(cx).markdown();
-        let folder = self.focused.and_then(|id| self.agents().iter().cloned().find(|a| a.id == id)).map(|a| a.project).unwrap_or_else(loom_core::paths::home);
+        let folder = self.focused.and_then(|id| self.agents().iter().find(|&a| a.id == id).cloned()).map(|a| a.project).unwrap_or_else(loom_core::paths::home);
         let path = cx.prompt_for_new_path(&folder, Some("conversation.md"));
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(path))) = path.await {
@@ -1375,13 +1375,13 @@ impl Agents {
 
     /// A project's right-click menu, as the GTK sidebar's.
     fn project_menu(&mut self, path: PathBuf, at: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(p) = self.projects().iter().cloned().find(|p| p.path == path) else { return };
+        let Some(p) = self.projects().iter().find(|&p| p.path == path).cloned() else { return };
         let this = cx.entity().downgrade();
         let id = path.to_string_lossy().into_owned();
-        let (board, term, open, copy, fold, remove) = (path.clone(), path.clone(), path.clone(), id.clone(), id.clone(), id.clone());
+        let (board, term, open, copy, fold, remove) = (path.clone(), path.clone(), path, id.clone(), id.clone(), id.clone());
         let collapsed = p.collapsed;
         let new_here = id.clone();
-        let (up, down) = (id.clone(), id.clone());
+        let (up, down) = (id.clone(), id);
         let menu = cx.new(|cx| {
             loom_ui::menu::Menu::new(format!("{}'s menu", p.name), window, cx)
                 .item("New agent here", move |_, _| conn::command("loom window", "new_agent", json!({ "folder": new_here })))
@@ -1439,7 +1439,7 @@ impl Agents {
 
     /// The focused project's folder (else the first project's).
     fn project_folder(&self) -> Option<PathBuf> {
-        self.focused.and_then(|id| self.agents().iter().cloned().find(|a| a.id == id)).map(|a| a.project).or_else(|| self.projects().first().map(|p| p.path.clone()))
+        self.focused.and_then(|id| self.agents().iter().find(|&a| a.id == id).cloned()).map(|a| a.project).or_else(|| self.projects().first().map(|p| p.path.clone()))
     }
 
     /// Ctrl+`: the project's scratch terminal shown (made the first time, or again once its
@@ -1656,7 +1656,7 @@ impl Agents {
     }
 
     fn rename_agent(&mut self, agent: u32, window: &mut Window, cx: &mut Context<Self>) {
-        let title = self.agents().iter().cloned().find(|a| a.id == agent).map(|a| a.title).unwrap_or_default();
+        let title = self.agents().iter().find(|a| a.id == agent).cloned().map(|a| a.title).unwrap_or_default();
         let input = cx.new(|cx| {
             let mut input = TextInput::new("New name", "A name for the agent", cx);
             input.content = title.into();
@@ -1830,7 +1830,7 @@ impl Agents {
     fn project_card(&self, p: &SideProject, mine: &[&SideAgent], focused: Option<u32>, icon: Option<PathBuf>, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (path, collapsed) = (p.path.clone(), p.collapsed);
         let project = path.to_string_lossy().into_owned();
-        let (menu_path, board_of, new_in) = (path.clone(), path.clone(), project.clone());
+        let (menu_path, board_of, new_in) = (path.clone(), path, project.clone());
         let many = mine.len() > 1;
         let head = div()
             .id(SharedString::from(format!("project-{project}")))

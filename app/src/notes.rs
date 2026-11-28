@@ -189,7 +189,7 @@ impl Notes {
         };
         let shown = path.clone();
         let view = cx.new(|cx| Chat::fixed(Vec::new(), cx));
-        let (target, keep) = (view.clone(), path.clone());
+        let (target, keep) = (view.clone(), path);
         cx.spawn(async move |this, cx| {
             loop {
                 let text = feed.items().iter().find(|i| i["id"] == "note").and_then(|i| i["text"].as_str().map(str::to_owned));
