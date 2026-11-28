@@ -959,7 +959,7 @@ fn icon_button(id: &'static str, label: &'static str, icon: &'static str, theme:
         .rounded(px(6.))
         .cursor_pointer()
         .hover(move |d| d.bg(hover))
-        .tooltip(loom_ui::tooltip::text(label))
+        .map(|d| crate::tips::tip(d, label, None))
         .child(crate::icons::icon(icon, theme.quiet, 16.))
 }
 
@@ -1200,7 +1200,7 @@ impl Files {
                     .rounded(px(6.))
                     .cursor_pointer()
                     .hover(|d| d.bg(theme.fg.opacity(0.08)))
-                    .tooltip(loom_ui::tooltip::text("Close  Esc"))
+                    .map(|d| crate::tips::tip(d, "Close", Some("Esc")))
                     .on_click(cx.listener(|f, _, window, cx| f.close_file(window, cx)))
                     .child(crate::icons::icon(crate::icons::CLOSE, theme.quiet, 14.)),
             );

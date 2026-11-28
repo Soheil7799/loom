@@ -347,6 +347,8 @@ pub struct Agents {
     menu: loom_ui::menu::Open,
     /// A dialog open over the window.
     dialog: Option<Entity<loom_ui::dialog::Dialog>>,
+    /// The window's tooltips (libnevis's layer: tips.rs), drawn over everything.
+    tooltips: Entity<libnevis::tooltip::TooltipLayer>,
     /// The sidebar's scroll, and where each agent's row was last drawn: the focused agent is
     /// scrolled into view (picked by keys it may be out of sight), and Shift+F10 opens its
     /// menu at its row, as gpui-base's lists do.
@@ -468,6 +470,7 @@ impl Agents {
         terminal_folder: None,
         menu: None,
         dialog: None,
+        tooltips: crate::tips::layer(window, cx),
         sidebar_scroll: gpui::ScrollHandle::new(),
         row_bounds: Default::default(),
         revealed: None,
@@ -491,6 +494,8 @@ impl Agents {
         })],
         feeds, focused: None, running: Vec::new(), chats: HashMap::new(), shown: None, renaming: None, _follow: follow };
         cx.set_global(crate::themes::SystemDark(appearance_dark(window)));
+        // The tooltips in the theme's colours, as it changes.
+        cx.observe_global::<Theme>(|_, cx| crate::tips::restyle(cx)).detach();
         // The feeds took their first snapshots when made: settings applied from them now.
         agents.apply_settings(cx);
         agents.update(cx);
@@ -1896,7 +1901,7 @@ impl Agents {
                     .p(px(1.))
                     .rounded(px(6.))
                     .hover(|d| d.bg(theme.fg.opacity(0.08)))
-                    .tooltip(loom_ui::tooltip::text("Board and conversations"))
+                    .map(|d| crate::tips::tip(d, "Board and conversations", None))
                     .on_click(cx.listener(move |a, _, window, cx| {
                         cx.stop_propagation();
                         a.open_board(board_of.clone(), window, cx);
@@ -1912,7 +1917,7 @@ impl Agents {
                     .p(px(1.))
                     .rounded(px(6.))
                     .hover(|d| d.bg(theme.fg.opacity(0.08)))
-                    .tooltip(loom_ui::tooltip::text("New agent here"))
+                    .map(|d| crate::tips::tip(d, "New agent here", None))
                     .on_click(move |_, _, cx| {
                         cx.stop_propagation();
                         conn::command("loom window", "new_agent", json!({ "folder": new_in }));
@@ -2093,7 +2098,7 @@ fn strip_button(id: SharedString, icon: &'static str, label: String, keys: &'sta
         .when(on, |d| d.bg(theme.selected()))
         .when(!on, |d| d.hover(|d| d.bg(theme.fg.opacity(0.06))))
         .active(|d| d.bg(theme.fg.opacity(0.12)))
-        .tooltip(loom_ui::tooltip::text(format!("{label}  {keys}")))
+        .map(|d| crate::tips::tip(d, label.clone(), Some(keys)))
         .child(crate::icons::icon(icon, if on { theme.fg } else { theme.quiet }, 18.))
         .when(on, |d| {
             let bar = div().absolute().top(px(8.)).bottom(px(8.)).w(px(2.)).rounded_full().bg(accent);
@@ -2524,7 +2529,7 @@ impl Render for Agents {
             .role(Role::Button)
             .aria_label(if tip.is_empty() { words.clone() } else { tip.clone() })
             .tab_index(0)
-            .tooltip(loom_ui::tooltip::text(if tip.is_empty() { words.clone() } else { tip }))
+            .map(|d| crate::tips::tip(d, if tip.is_empty() { words.clone() } else { tip }, None))
             .flex()
             .items_center()
             .gap(px(6.))
@@ -2853,6 +2858,7 @@ impl Render for Agents {
             }))
             .children(self.dialog.clone())
             .children(self.toast.clone())
+            .child(self.tooltips.clone())
             .children(self.menu.as_ref().map(|(menu, at)| loom_ui::popover::place(*at, menu.clone())))
     }
 }

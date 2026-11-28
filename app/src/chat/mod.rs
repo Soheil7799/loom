@@ -1127,7 +1127,7 @@ impl Chat {
                 .id(id)
                 .role(A11yRole::Button)
                 .aria_label(format!("{name}: {value}"))
-                .tooltip(loom_ui::tooltip::text(format!("{name}: {value}")))
+                .map(|d| crate::tips::tip(d, format!("{name}: {value}"), None))
                 .tab_index(0)
                 .min_w_0()
                 .flex()
@@ -1193,7 +1193,7 @@ impl Chat {
                     .when(empty && !busy, |d| d.aria_description("nothing to send yet"))
                     .when(!empty && !busy, |d| d.hover(|d| d.bg(theme.accent.opacity(0.85))).active(|d| d.bg(theme.accent.opacity(0.7))))
                     .when(busy, |d| d.hover(|d| d.bg(theme.fg.opacity(0.14))).active(|d| d.bg(theme.fg.opacity(0.2))))
-                    .tooltip(loom_ui::tooltip::text(if busy { "Stop the turn (Esc)" } else { "Send (Enter)" }))
+                    .map(|d| if busy { crate::tips::tip(d, "Stop the turn", Some("Esc")) } else { crate::tips::tip(d, "Send", Some("Enter")) })
                     .on_click(move |_, window, cx| {
                         send_this
                             .update(cx, |c, cx| {
@@ -1287,7 +1287,7 @@ impl Chat {
                 .id("usage")
                 .role(A11yRole::Status)
                 .aria_label(tip.clone())
-                .tooltip(loom_ui::tooltip::text(tip))
+                .map(|d| crate::tips::tip(d, tip, None))
                 .px(px(8.))
                 .rounded(px(10.))
                 .bg(theme.fg.opacity(0.06))
@@ -2065,7 +2065,7 @@ impl Render for Chat {
                             .role(A11yRole::Button)
                             .aria_label("Jump to the latest message")
                             .tab_index(0)
-                            .tooltip(loom_ui::tooltip::text("To the latest  Ctrl+End"))
+                            .map(|d| crate::tips::tip(d, "To the latest", Some("Ctrl+End")))
                             .absolute()
                             .bottom(px(12.))
                             .right(px(20.))
@@ -2239,7 +2239,7 @@ fn rail(ix: usize, msg: usize, mark: Option<Mark>, first: bool, working: Option<
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
-                .tooltip(loom_ui::tooltip::text(tip))
+                .map(|d| crate::tips::tip(d, tip, None))
                 .on_click(move |_, window, cx| act(render::Act::Reveal(msg), window, cx))
                 .child(shape),
         );

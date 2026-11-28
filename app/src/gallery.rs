@@ -14,7 +14,7 @@ use crate::field::{Input, InputEvent};
 use gpui::Focusable as _;
 use loom_ui::theme::Theme;
 use loom_ui::toast::Toast;
-use loom_ui::{focus, fonts, popover, scroll, tooltip};
+use loom_ui::{focus, fonts, popover, scroll};
 
 actions!(gallery, [OpenMenu]);
 
@@ -33,6 +33,7 @@ impl Render for Pane {
 }
 
 pub struct Gallery {
+    tooltips: Entity<libnevis::tooltip::TooltipLayer>,
     input: Entity<Input>,
     send: FocusHandle,
     cancel: FocusHandle,
@@ -62,6 +63,7 @@ impl Gallery {
         let split = cx.new(|cx| Split::new(cx.new(|_| Pane("Left pane")).into(), cx.new(|_| Pane("Right pane")).into(), cx));
         let stop = |cx: &mut Context<Self>| cx.focus_handle().tab_stop(true);
         Gallery {
+            tooltips: crate::tips::layer(window, cx),
             input,
             send: stop(cx),
             cancel: stop(cx),
@@ -173,7 +175,7 @@ impl Render for Gallery {
                     .gap(px(8.))
                     .child(Button::new("send", "Send", &self.send, press("Send")).primary())
                     .child(Button::new("cancel", "Cancel", &self.cancel, press("Cancel")))
-                    .child(div().id("more-tip").tooltip(tooltip::text("Rename, duplicate or close (Menu key, Shift+F10)")).child(Button::new("more", "More…", &self.more, move |window, cx| {
+                    .child(div().id("more-tip").map(|d| crate::tips::tip(d, "Rename, duplicate or close", Some("Menu key, Shift+F10"))).child(Button::new("more", "More…", &self.more, move |window, cx| {
                         menu_this.update(cx, |g, cx| g.open_menu(window.mouse_position(), window, cx)).ok();
                     })))
                     .child(Button::new("ask", "Ask…", &self.ask, move |window, cx| {
@@ -213,5 +215,6 @@ impl Render for Gallery {
             .children(self.menu.as_ref().map(|(menu, at)| popover::at(*at, menu.clone())))
             .children(self.dialog.clone())
             .children(self.toast.clone())
+            .child(self.tooltips.clone())
     }
 }

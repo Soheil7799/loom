@@ -23,6 +23,7 @@ mod scribe;
 mod settings;
 mod terminal;
 mod themes;
+mod tips;
 mod todo;
 
 use gpui::{
