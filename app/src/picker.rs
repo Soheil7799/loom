@@ -1,20 +1,23 @@
 //! A picker: type to filter a list, ↑/↓ (PageUp/PageDown by pages) to choose, Enter to take,
-//! Esc to clear the filter and then to leave (Ctrl+K: go to an agent). Filtering keeps the
-//! items whose label holds every typed word, case ignored, and shows those words in each.
-//!
-//! Its behaviour follows gpui-kit's command palette (Longbridge, Apache-2.0): the selection
-//! kept in view, the pointer moving it, a "No matches" line, Esc clearing first.
+//! Esc to clear the filter and then to leave (Ctrl+K: go to an agent; Ctrl+Shift+P: every
+//! action). The palette's model is gpui-kit's command palette (Longbridge, Apache-2.0): items in
+//! groups, with keywords, their key, a toggle's state, a destructive mark; the selection kept in
+//! view and moved by the pointer; "No matches"; Esc clearing first. Beyond it, as Sublime's,
+//! Zed's and VS Code's: fuzzy matching with scoring (letters in order, word starts first), the
+//! recently used first, and pages (an action asking which agent or mode opens a second list;
+//! Backspace in an empty filter, or Esc, goes back).
 
+use std::collections::HashMap;
 use std::ops::Range;
 
 use gpui::{
-    App, Context, DismissEvent, Entity, EventEmitter, HighlightStyle, KeyBinding, Role, ScrollHandle, SharedString,
-    StyledText, Window, actions, div, prelude::*, px,
+    App, Context, DismissEvent, Entity, EventEmitter, FontWeight, HighlightStyle, KeyBinding, Role, ScrollHandle,
+    SharedString, StyledText, Window, accesskit, actions, div, prelude::*, px,
 };
 use loom_ui::text_input::TextInput;
 use loom_ui::theme::Theme;
 
-actions!(picker, [Up, Down, PageUp, PageDown, Take, Close]);
+actions!(picker, [Up, Down, PageUp, PageDown, Take, Close, Back]);
 
 /// How far PageUp and PageDown move.
 const PAGE: isize = 8;
@@ -27,22 +30,94 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("pageup", PageUp, context),
         KeyBinding::new("pagedown", PageDown, context),
         KeyBinding::new("escape", Close, context),
-        // At the filter itself, ahead of its own Enter (which sends nothing while it is empty).
+        // At the filter itself, ahead of its own Enter (which sends nothing while it is empty)
+        // and its Backspace (which does nothing in an empty box).
         KeyBinding::new("enter", Take, Some("Picker > TextInput")),
+        KeyBinding::new("backspace", Back, Some("Picker > TextInput")),
     ]);
 }
 
 /// An item was taken: its id.
 pub struct Picked(pub String);
 
+/// One thing to pick.
+#[derive(Clone, Default, Debug)]
+pub struct Item {
+    pub id: String,
+    pub label: String,
+    /// Its section ("Agent", "Project", "Settings"…), shown as a heading, and matched too.
+    pub group: SharedString,
+    /// Other words it is found by ("kill" for Stop), not shown.
+    pub keywords: String,
+    /// Its key, shown at the right.
+    pub key: Option<String>,
+    /// A toggle's state: shown as on or off.
+    pub checked: Option<bool>,
+    /// It destroys or can't be undone: shown in the error colour, and taken by a second Enter.
+    pub danger: bool,
+}
+
+impl Item {
+    pub fn new(id: impl Into<String>, label: impl Into<String>) -> Item {
+        Item { id: id.into(), label: label.into(), ..Default::default() }
+    }
+
+    pub fn group(mut self, group: impl Into<SharedString>) -> Item {
+        self.group = group.into();
+        self
+    }
+
+    pub fn keywords(mut self, words: impl Into<String>) -> Item {
+        self.keywords = words.into();
+        self
+    }
+
+    pub fn key(mut self, key: Option<String>) -> Item {
+        self.key = key;
+        self
+    }
+
+    pub fn checked(mut self, on: bool) -> Item {
+        self.checked = Some(on);
+        self
+    }
+
+    pub fn danger(mut self) -> Item {
+        self.danger = true;
+        self
+    }
+}
+
+impl From<(String, String)> for Item {
+    fn from((id, label): (String, String)) -> Item {
+        Item::new(id, label)
+    }
+}
+
+/// A list on the picker's stack: its title, its items, and the filter typed in it.
+struct Page {
+    title: SharedString,
+    items: Vec<Item>,
+    query: String,
+}
+
 pub struct Picker {
     title: SharedString,
-    items: Vec<(String, String)>,
+    items: Vec<Item>,
+    /// The pages under this one (an action that asked for a choice opened this one).
+    below: Vec<Page>,
     input: Entity<TextInput>,
     selected: usize,
     scroll: ScrollHandle,
     /// Asking for words, not choosing: Enter with nothing listed takes what was typed.
     asking: bool,
+    /// Remembering what is taken (by this name), to list it first next time.
+    recent: Option<&'static str>,
+    /// A destructive item waiting for its second Enter.
+    armed: Option<String>,
+    /// With something typed, a last item doing this with it ("Ask the agent": the words go to
+    /// the agent), so a filter that matches nothing still leads somewhere.
+    fallback: Option<&'static str>,
 }
 
 impl EventEmitter<Picked> for Picker {}
@@ -57,10 +132,128 @@ pub fn filter<'a>(items: &'a [(String, String)], query: &str) -> Vec<&'a (String
     }).collect()
 }
 
+/// How well `word` (lowercase) matches `text` as letters in order, and the bytes it matched;
+/// None when it doesn't. A run of letters, a word's start and the text's start score more, a
+/// gap less (Sublime's and fzy's idea, made small).
+pub fn fuzzy(text: &str, word: &str) -> Option<(i32, Vec<usize>)> {
+    let lower: Vec<(usize, char)> = text.char_indices().flat_map(|(i, c)| c.to_lowercase().map(move |l| (i, l))).collect();
+    let starts = |k: usize| k == 0 || !lower[k - 1].1.is_alphanumeric() || (text[lower[k].0..].starts_with(char::is_uppercase) && text[..lower[k].0].ends_with(char::is_lowercase));
+    let needle: Vec<char> = word.chars().collect();
+    // As one piece: best, and at a word's start better still.
+    let flat: String = lower.iter().map(|(_, c)| c).collect();
+    if let Some(at) = flat.find(word) {
+        let k = flat[..at].chars().count();
+        let bytes = (k..k + needle.len()).map(|j| lower[j].0).collect();
+        return Some((100 + needle.len() as i32 * 10 + if starts(k) { 40 } else { 0 } + if k == 0 { 20 } else { 0 }, bytes));
+    }
+    // Letters in order: each at the next word's start when one comes, else the next place.
+    let (mut at, mut score, mut last, mut bytes) = (0, 0i32, None::<usize>, Vec::new());
+    for (n, c) in needle.iter().enumerate() {
+        let rest = &needle[n + 1..];
+        let fits = |from: usize| {
+            let mut k = from;
+            rest.iter().all(|r| match lower[k..].iter().position(|(_, l)| l == r) {
+                Some(p) => {
+                    k += p + 1;
+                    true
+                }
+                None => false,
+            })
+        };
+        let mut chosen = None;
+        for k in at..lower.len() {
+            if lower[k].1 == *c {
+                if chosen.is_none() {
+                    chosen = Some(k);
+                }
+                if starts(k) && fits(k + 1) {
+                    chosen = Some(k);
+                    break;
+                }
+            }
+        }
+        let k = chosen?;
+        score += 10 + if starts(k) { 15 } else { 0 } + if last == Some(k.wrapping_sub(1)) { 8 } else { 0 };
+        score -= (k - at).min(10) as i32;
+        bytes.push(lower[k].0);
+        last = Some(k);
+        at = k + 1;
+    }
+    Some((score, bytes))
+}
+
+/// `items` matching `query` (every word, fuzzily, in its label, group or keywords), best first;
+/// with an empty query, as given. Each with the bytes of its label to mark.
+pub fn ranked<'a>(items: &'a [Item], query: &str, recent: &HashMap<String, u64>) -> Vec<(&'a Item, Vec<usize>)> {
+    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    if words.is_empty() {
+        // The recently used first (latest first), then the rest in their order.
+        let mut out: Vec<(usize, &Item)> = items.iter().enumerate().collect();
+        out.sort_by_key(|(i, item)| (std::cmp::Reverse(recent.get(&item.id).copied().unwrap_or(0)), *i));
+        return out.into_iter().map(|(_, item)| (item, Vec::new())).collect();
+    }
+    let mut scored: Vec<(i64, usize, &Item, Vec<usize>)> = items
+        .iter()
+        .enumerate()
+        .filter_map(|(i, item)| {
+            let mut score = 0i64;
+            let mut marks = Vec::new();
+            for w in &words {
+                let label = fuzzy(&item.label, w);
+                let other = [item.group.as_ref(), item.keywords.as_str()].iter().filter_map(|t| fuzzy(t, w)).map(|(s, _)| s).max();
+                match (label, other) {
+                    (Some((s, bytes)), o) if o.is_none_or(|o| s >= o / 2) => {
+                        score += s as i64;
+                        marks.extend(bytes);
+                    }
+                    (_, Some(o)) => score += o as i64 / 2,
+                    _ => return None,
+                }
+            }
+            // Used before: a little higher, not above a much better match.
+            if recent.contains_key(&item.id) {
+                score += 25;
+            }
+            Some((score, i, item, marks))
+        })
+        .collect();
+    scored.sort_by_key(|(score, i, ..)| (std::cmp::Reverse(*score), *i));
+    scored.into_iter().map(|(_, _, item, marks)| (item, marks)).collect()
+}
+
+/// The file the palette's recently used are kept in (a test instance keeps its own).
+fn recent_file(name: &str) -> std::path::PathBuf {
+    let app = std::env::var("LOOM_APP_ID").unwrap_or_default();
+    let suffix = app.rsplit('.').next().filter(|s| *s != "Loom" && !s.is_empty()).map(|s| format!("-{s}")).unwrap_or_default();
+    loom_core::paths::data_dir().join("loom").join(format!("recent-{name}{suffix}.json"))
+}
+
+fn read_recent(name: &str) -> HashMap<String, u64> {
+    std::fs::read_to_string(recent_file(name)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+/// `id` taken now: kept (the latest 200) for the next time the list opens.
+fn remember(name: &str, id: &str) {
+    let mut recent = read_recent(name);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    recent.insert(id.to_owned(), now);
+    if recent.len() > 200 {
+        let mut by_age: Vec<(String, u64)> = recent.into_iter().collect();
+        by_age.sort_by_key(|(_, at)| std::cmp::Reverse(*at));
+        by_age.truncate(200);
+        recent = by_age.into_iter().collect();
+    }
+    let file = recent_file(name);
+    let written = file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&file, serde_json::to_string(&recent).unwrap_or_default()));
+    if let Err(err) = written {
+        eprintln!("loom: the palette's recent list not kept: {err}");
+    }
+}
+
 impl Picker {
-    /// A picker called `title` over `items` (id, label), its filter focused.
-    pub fn new(title: impl Into<SharedString>, items: Vec<(String, String)>, window: &mut Window, cx: &mut Context<Self>) -> Picker {
-        Picker::make(title.into(), "Type to filter, ↑/↓ to choose, Enter to go", items, false, window, cx)
+    /// A picker called `title` over `items` (id and label, or whole items), its filter focused.
+    pub fn new<I: Into<Item>>(title: impl Into<SharedString>, items: Vec<I>, window: &mut Window, cx: &mut Context<Self>) -> Picker {
+        Picker::make(title.into(), "Type to filter, ↑/↓ to choose, Enter to go", items.into_iter().map(Into::into).collect(), false, window, cx)
     }
 
     /// A box asking for words (`placeholder` says which): Enter takes them (as `Picked`).
@@ -68,31 +261,93 @@ impl Picker {
         Picker::make(title.into(), placeholder, Vec::new(), true, window, cx)
     }
 
-    fn make(title: SharedString, placeholder: &'static str, items: Vec<(String, String)>, asking: bool, window: &mut Window, cx: &mut Context<Self>) -> Picker {
+    /// With something typed, a last item `label: what was typed` (taken as `ask:<typed>`).
+    pub fn fallback(mut self, label: &'static str) -> Picker {
+        self.fallback = Some(label);
+        self
+    }
+
+    /// What is taken is remembered (as `name`) and listed first the next time.
+    pub fn remembering(mut self, name: &'static str) -> Picker {
+        self.recent = Some(name);
+        self
+    }
+
+    fn make(title: SharedString, placeholder: &'static str, items: Vec<Item>, asking: bool, window: &mut Window, cx: &mut Context<Self>) -> Picker {
         let input = cx.new(|cx| TextInput::new(title.clone(), placeholder, cx));
         cx.observe(&input, |picker, _, cx| {
             picker.selected = 0;
+            picker.armed = None;
             cx.notify();
         })
         .detach();
         let focus = input.read(cx).focus_handle.clone();
         focus.focus(window, cx);
-        Picker { title, items, input, selected: 0, scroll: ScrollHandle::new(), asking }
+        Picker { title, items, below: Vec::new(), input, selected: 0, scroll: ScrollHandle::new(), asking, recent: None, armed: None, fallback: None }
     }
 
     /// More items, at the end (they arrived later: past conversations).
-    pub fn extend(&mut self, more: Vec<(String, String)>, cx: &mut Context<Self>) {
-        self.items.extend(more);
+    pub fn extend<I: Into<Item>>(&mut self, more: Vec<I>, cx: &mut Context<Self>) {
+        self.items.extend(more.into_iter().map(Into::into));
         cx.notify();
     }
 
-    fn shown(&self, cx: &App) -> Vec<(String, String)> {
-        filter(&self.items, &self.input.read(cx).content).into_iter().cloned().collect()
+    /// A second list over this one (the choice an action asks for); Backspace in its empty
+    /// filter, or Esc, goes back.
+    pub fn push(&mut self, title: impl Into<SharedString>, items: Vec<Item>, cx: &mut Context<Self>) {
+        let query = self.input.read(cx).content.to_string();
+        let title = std::mem::replace(&mut self.title, title.into());
+        let items = std::mem::replace(&mut self.items, items);
+        self.below.push(Page { title, items, query });
+        self.input.update(cx, |input, cx| input.set_text("", true, cx));
+        self.selected = 0;
+        self.armed = None;
+        cx.notify();
+    }
+
+    /// Back to the list under this one (its filter as it was); false at the first.
+    fn pop(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(page) = self.below.pop() else { return false };
+        self.title = page.title;
+        self.items = page.items;
+        self.input.update(cx, |input, cx| input.set_text(page.query, true, cx));
+        self.selected = 0;
+        self.armed = None;
+        cx.notify();
+        true
+    }
+
+    fn recent(&self) -> HashMap<String, u64> {
+        // (only the first page's choices are remembered: the others are a step's own)
+        match self.recent {
+            Some(name) if self.below.is_empty() => read_recent(name),
+            _ => HashMap::new(),
+        }
+    }
+
+    fn shown(&self, cx: &App) -> Vec<(Item, Vec<usize>)> {
+        let recent = self.recent();
+        let query = self.input.read(cx).content.trim().to_owned();
+        let mut shown: Vec<(Item, Vec<usize>)> = ranked(&self.items, &query, &recent).into_iter().map(|(i, m)| (i.clone(), m)).collect();
+        if let (Some(label), false, true) = (self.fallback, query.is_empty(), self.below.is_empty()) {
+            shown.push((Item::new(format!("ask:{query}"), format!("{label}: {query}")), Vec::new()));
+        }
+        shown
     }
 
     fn take(&mut self, cx: &mut Context<Self>) {
         match self.shown(cx).get(self.selected) {
-            Some((id, _)) => cx.emit(Picked(id.clone())),
+            Some((item, _)) => {
+                // Destructive: the first Enter arms it, the second takes it.
+                if item.danger && self.armed.as_deref() != Some(&item.id) {
+                    self.armed = Some(item.id.clone());
+                    return cx.notify();
+                }
+                if let (Some(name), true) = (self.recent, self.below.is_empty()) {
+                    remember(name, &item.id);
+                }
+                cx.emit(Picked(item.id.clone()));
+            }
             None if self.asking => {
                 let words = self.input.read(cx).content.trim().to_owned();
                 if !words.is_empty() {
@@ -108,26 +363,99 @@ impl Picker {
         let count = self.shown(cx).len().max(1) as isize;
         let at = self.selected as isize + by;
         self.selected = if by.abs() == 1 { at.rem_euclid(count) } else { at.clamp(0, count - 1) } as usize;
+        self.armed = None;
         self.scroll.scroll_to_item(self.selected);
         cx.notify();
     }
 
-    /// Esc: a typed filter cleared first, then the picker closed.
+    /// Esc: a typed filter cleared first, then back a page, then the picker closed.
     fn close(&mut self, cx: &mut Context<Self>) {
-        if self.input.read(cx).content.is_empty() {
-            return cx.emit(DismissEvent);
+        if !self.input.read(cx).content.is_empty() {
+            return self.input.update(cx, |input, cx| input.set_text("", true, cx));
         }
-        self.input.update(cx, |input, cx| input.set_text("", true, cx));
+        if !self.pop(cx) {
+            cx.emit(DismissEvent);
+        }
+    }
+
+    /// Backspace: in an empty filter, back a page; else the box's own.
+    fn back(&mut self, cx: &mut Context<Self>) {
+        if !self.input.read(cx).content.is_empty() || !self.pop(cx) {
+            cx.propagate();
+        }
     }
 }
 
 impl Render for Picker {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx);
         let shown = self.shown(cx);
         let query = self.input.read(cx).content.clone();
-        let nothing = shown.is_empty() && !self.asking && !query.trim().is_empty();
-        let mark = HighlightStyle { color: Some(theme.accent), font_weight: Some(gpui::FontWeight::SEMIBOLD), ..Default::default() };
+        let searching = !query.trim().is_empty();
+        let nothing = shown.is_empty() && !self.asking && searching;
+        let mark = HighlightStyle { color: Some(theme.accent), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() };
+        let count = shown.len();
+        let status: SharedString = if nothing { "No matches".into() } else { format!("{count} {}", if count == 1 { "result" } else { "results" }).into() };
+        let armed = self.armed.clone();
+        let mut last_group: Option<SharedString> = None;
+        let mut rows = Vec::with_capacity(count * 2);
+        for (i, (item, marks)) in shown.into_iter().enumerate() {
+            // Headings while browsing (no filter); while filtering, best first with the group
+            // at the right.
+            if !searching && !item.group.is_empty() && last_group.as_ref() != Some(&item.group) {
+                rows.push(div().px(px(10.)).pt(px(8.)).pb(px(2.)).text_size(px(11.)).text_color(theme.quiet).child(item.group.clone()).into_any_element());
+            }
+            last_group = Some(item.group.clone());
+            let highlights = marks_to_ranges(&item.label, &marks).into_iter().map(|r| (r, mark)).collect::<Vec<_>>();
+            let is_armed = armed.as_deref() == Some(item.id.as_str());
+            let id = item.id.clone();
+            let label = if is_armed { format!("{} · Enter again to confirm", item.label) } else { item.label.clone() };
+            rows.push(
+                div()
+                    .id(SharedString::from(format!("pick-{}", item.id)))
+                    .role(Role::ListBoxOption)
+                    .aria_label(label.clone())
+                    .aria_selected(i == self.selected)
+                    .when(i == self.selected, |d| d.aria_active_descendant())
+                    .aria_position_in_set(i + 1)
+                    .aria_size_of_set(count)
+                    .when_some(item.checked, |d, on| d.aria_toggled(if on { gpui::Toggled::True } else { gpui::Toggled::False }))
+                    .when_some(item.key.clone(), |d, k| d.aria_keyshortcuts(k))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .px(px(10.))
+                    .py(px(5.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .when(item.danger, |d| d.text_color(theme.err))
+                    .when(i == self.selected, |d| d.bg(theme.bubble))
+                    .on_hover(cx.listener(move |p, hovered: &bool, _, cx| {
+                        if *hovered && p.selected != i {
+                            p.selected = i;
+                            p.armed = None;
+                            cx.notify();
+                        }
+                    }))
+                    .on_click(cx.listener(move |p, _, _, cx| {
+                        p.selected = i;
+                        p.take(cx);
+                        let _ = &id;
+                    }))
+                    .child(div().flex_1().min_w_0().truncate().child(if is_armed { StyledText::new(label) } else { StyledText::new(item.label.clone()).with_highlights(highlights) }))
+                    .when(searching && !item.group.is_empty(), |d| d.child(div().flex_shrink_0().text_size(px(11.)).text_color(theme.quiet).child(item.group.clone())))
+                    .children(item.checked.map(|on| {
+                        div().flex_shrink_0().text_size(px(11.)).text_color(if on { theme.accent } else { theme.quiet }).child(if on { "On" } else { "Off" })
+                    }))
+                    .children(item.key.clone().map(|k| div().flex_shrink_0().text_size(px(11.)).text_color(theme.quiet).child(k)))
+                    .into_any_element(),
+            );
+        }
+        let crumbs = (!self.below.is_empty()).then(|| {
+            let trail = self.below.iter().map(|p| p.title.to_string()).chain([self.title.to_string()]).collect::<Vec<_>>().join(" › ");
+            div().px(px(4.)).text_size(px(12.)).text_color(theme.quiet).child(format!("{trail}  ·  Backspace goes back"))
+        });
+        let _ = window;
         div()
             .id("picker")
             .role(Role::Dialog)
@@ -139,8 +467,9 @@ impl Render for Picker {
             .on_action(cx.listener(|p, _: &PageDown, _, cx| p.step(PAGE, cx)))
             .on_action(cx.listener(|p, _: &Take, _, cx| p.take(cx)))
             .on_action(cx.listener(|p, _: &Close, _, cx| p.close(cx)))
+            .on_action(cx.listener(|p, _: &Back, _, cx| p.back(cx)))
             .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)))
-            .w(px(520.))
+            .w(px(560.))
             // As tall as what it lists, not the overlay.
             .self_start()
             .flex()
@@ -152,85 +481,62 @@ impl Render for Picker {
             .border_1()
             .border_color(theme.line)
             .shadow_lg()
+            .children(crumbs)
             .child(self.input.clone())
+            // The count, announced as it changes (a screen reader hears how many, not the list).
             .child(
-                div().id("picked").role(Role::ListBox).aria_label(self.title.clone()).flex().flex_col().max_h(px(360.)).overflow_y_scroll().track_scroll(&self.scroll).children(shown.into_iter().enumerate().map(|(i, (id, label))| {
-                    let marks = query.split_whitespace().flat_map(|w| match_ranges(&label, w)).map(|r| (r, mark)).collect::<Vec<_>>();
-                    let mut marks = marks;
-                    marks.sort_by_key(|(r, _)| r.start);
-                    marks.dedup_by(|b, a| b.0.start < a.0.end);
-                    div()
-                        .id(SharedString::from(format!("pick-{id}")))
-                        .role(Role::ListBoxOption)
-                        .aria_label(label.clone())
-                        .aria_selected(i == self.selected)
-                        .px(px(10.))
-                        .py(px(5.))
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .when(i == self.selected, |d| d.bg(theme.bubble))
-                        .on_hover(cx.listener(move |p, hovered: &bool, _, cx| {
-                            if *hovered && p.selected != i {
-                                p.selected = i;
-                                cx.notify();
-                            }
-                        }))
-                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(Picked(id.clone()))))
-                        .child(StyledText::new(label).with_highlights(marks))
-                }))
-                .when(nothing, |d| d.child(div().px(px(10.)).py(px(5.)).text_color(theme.quiet).child("No matches"))),
+                div()
+                    .id("picker-count")
+                    .role(Role::Status)
+                    .aria_label(status.clone())
+                    .a11y_synthetic_children({
+                        let status = status.clone();
+                        move |b| {
+                            let node = b.parent_node();
+                            node.set_live(accesskit::Live::Polite);
+                            node.set_value(status.to_string());
+                        }
+                    })
+                    .absolute()
+                    .size_0()
+                    .overflow_hidden(),
+            )
+            .child(
+                div()
+                    .id("picked")
+                    .role(Role::ListBox)
+                    .aria_label(self.title.clone())
+                    .flex()
+                    .flex_col()
+                    .max_h(px(420.))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .children(rows)
+                    .when(nothing, |d| d.child(div().px(px(10.)).py(px(5.)).text_color(theme.quiet).child("No matches"))),
             )
     }
 }
 
-/// The byte ranges of `text` that equal `word`, case ignored, without overlaps.
-///
-/// From gpui-kit's `label.rs` `match_ranges`/`match_len` (Longbridge, Apache-2.0).
-fn match_ranges(text: &str, word: &str) -> Vec<Range<usize>> {
-    let word: Vec<char> = word.chars().flat_map(char::to_lowercase).collect();
-    let mut ranges = Vec::new();
-    if word.is_empty() {
-        return ranges;
-    }
-    let mut next = 0;
-    for (start, _) in text.char_indices() {
-        if start < next {
-            continue;
-        }
-        if let Some(len) = match_len(&text[start..], &word) {
-            ranges.push(start..start + len);
-            next = start + len;
+/// Matched bytes of `text` as ranges, each a whole character.
+fn marks_to_ranges(text: &str, marks: &[usize]) -> Vec<Range<usize>> {
+    let mut marks = marks.to_vec();
+    marks.sort_unstable();
+    marks.dedup();
+    let mut out: Vec<Range<usize>> = Vec::new();
+    for at in marks {
+        let Some(c) = text[at..].chars().next() else { continue };
+        let end = at + c.len_utf8();
+        match out.last_mut() {
+            Some(r) if r.end == at => r.end = end,
+            _ => out.push(at..end),
         }
     }
-    ranges
-}
-
-/// The byte length of the start of `text` whose lowercase form is `word`.
-fn match_len(text: &str, word: &[char]) -> Option<usize> {
-    let mut rest = word;
-    for (offset, ch) in text.char_indices() {
-        for lower in ch.to_lowercase() {
-            let (first, tail) = rest.split_first()?;
-            if *first != lower {
-                return None;
-            }
-            rest = tail;
-        }
-        if rest.is_empty() {
-            return Some(offset + ch.len_utf8());
-        }
-    }
-    None
+    out
 }
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn matches_marked_case_ignored() {
-        assert_eq!(super::match_ranges("Fix Tests · loom tests", "TEST"), [4..8, 18..22]);
-        assert_eq!(super::match_ranges("بررسی کد", "کد"), [11..15]);
-        assert!(super::match_ranges("abc", "").is_empty());
-    }
+    use super::*;
 
     #[test]
     fn every_word_must_be_in_the_label() {
@@ -240,5 +546,36 @@ mod tests {
         assert_eq!(ids("FIX loom"), ["1"]);
         assert_eq!(ids("بررسی"), ["2"]);
         assert_eq!(ids(""), ["1", "2", "3"]);
+    }
+
+    #[test]
+    fn fuzzy_finds_letters_in_order_word_starts_first() {
+        assert!(fuzzy("New agent", "nwag").is_some(), "n-w … a-g in order");
+        assert!(fuzzy("New agent", "tw").is_none(), "out of order");
+        let (s1, m1) = fuzzy("New agent", "na").unwrap();
+        assert_eq!(m1, [0, 4], "both at word starts");
+        let (s2, _) = fuzzy("Snow tea", "na").unwrap();
+        assert!(s1 > s2, "letters at word starts beat letters in words' middles");
+        let (whole, _) = fuzzy("Open a project folder", "proj").unwrap();
+        let (spread, _) = fuzzy("Open a project folder", "pjfd").unwrap();
+        assert!(whole > spread, "a run beats scattered letters");
+        assert!(fuzzy("بررسی کد", "کد").is_some(), "Persian too");
+    }
+
+    #[test]
+    fn ranked_puts_the_best_match_and_the_recent_first() {
+        let items = vec![Item::new("a", "Rename the agent"), Item::new("b", "New agent").group("Agent"), Item::new("c", "Settings").keywords("preferences options")];
+        let ids = |q: &str, recent: &HashMap<String, u64>| ranked(&items, q, recent).into_iter().map(|(i, _)| i.id.clone()).collect::<Vec<_>>();
+        let none = HashMap::new();
+        assert_eq!(ids("new agent", &none)[0], "b");
+        assert_eq!(ids("prefs", &none), ["c"], "found by a keyword");
+        let recent = HashMap::from([("c".to_owned(), 5)]);
+        assert_eq!(ids("", &recent), ["c", "a", "b"], "empty: the recent first");
+    }
+
+    #[test]
+    fn marks_join_into_ranges() {
+        assert_eq!(marks_to_ranges("New agent", &[0, 1, 4]), [0..2, 4..5]);
+        assert_eq!(marks_to_ranges("سلام", &[0, 2]), [0..4]);
     }
 }

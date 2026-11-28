@@ -47,7 +47,7 @@ const SCALES: &[f64] = &[0.9, 1.0, 1.1, 1.25, 1.4];
 
 /// The permission modes new agents start in: (Claude Code's name, what it reads, what it does).
 /// Empty: none set, Claude Code's own.
-const MODES: &[(&str, &str, &str)] = &[
+pub(crate) const MODES: &[(&str, &str, &str)] = &[
     ("", "Claude Code's default", "As your Claude Code settings say."),
     ("default", "Ask each time", "Asks before each edit and command."),
     ("acceptEdits", "Accept edits", "Edits files without asking; commands still ask."),
@@ -255,6 +255,31 @@ impl Settings {
     /// Every setting by name, as loomd last said.
     fn values(&self) -> Value {
         self.feed.as_ref().and_then(|f| f.items().first().cloned()).unwrap_or_default()
+    }
+
+    /// Every switch and the page it is on, for the palette: (page, setting, what it says).
+    pub fn switches() -> Vec<(&'static str, &'static str, &'static str)> {
+        [("General", GENERAL), ("Agents", AGENTS), ("Add-ons", ADDONS), ("Advanced", ADVANCED)]
+            .into_iter()
+            .flat_map(|(page, groups)| groups.iter().flat_map(move |(_, switches)| switches.iter().map(move |(name, label)| (page, *name, *label))))
+            .collect()
+    }
+
+    /// The pages, by name (the palette opens one).
+    pub fn pages() -> &'static [&'static str] {
+        PAGES
+    }
+
+    /// Shows the page called `name`.
+    pub fn show_named(&mut self, name: &str, cx: &mut Context<Self>) {
+        if let Some(page) = PAGES.iter().position(|p| *p == name) {
+            self.show_page(page, cx);
+        }
+    }
+
+    /// Saves one setting (as its page's controls do).
+    pub fn save(name: &str, value: Value) {
+        Settings::set(name, value);
     }
 
     fn set(name: &str, value: Value) {

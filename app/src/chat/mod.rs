@@ -902,6 +902,34 @@ impl Chat {
         cx.notify();
     }
 
+    /// What the palette offers for this agent: its permission modes (id, name) and the one on,
+    /// its session settings (model, effort…), and Claude's slash commands (name, about).
+    pub fn palette_facts(&self) -> (Vec<(String, String)>, String, Vec<Value>, Vec<(String, String)>) {
+        let me = self.mine(&self.agents);
+        let modes = me.as_ref().and_then(|m| m["modes"].as_array().cloned()).unwrap_or_default().iter().filter_map(|m| {
+            let id = m.as_str().or(m["id"].as_str())?.to_owned();
+            let name = m["name"].as_str().map_or_else(|| id.clone(), str::to_owned);
+            Some((id, name))
+        }).collect();
+        let mode = me.as_ref().and_then(|m| m["mode"].as_str().map(str::to_owned)).unwrap_or_default();
+        let options = me.as_ref().and_then(|m| m["options"].as_array().cloned()).unwrap_or_default().into_iter().filter(|o| o["id"] != "mode" && !Self::option_values(o).is_empty()).collect();
+        let commands = self.mine(&self.inputs).and_then(|i| i["commands"].as_array().cloned()).unwrap_or_default().iter().filter_map(|c| Some((c["name"].as_str()?.to_owned(), c["about"].as_str().unwrap_or_default().to_owned()))).collect();
+        (modes, mode, options, commands)
+    }
+
+    /// A setting's values (value, name), for the palette.
+    pub fn values_of(option: &Value) -> Vec<(String, String)> {
+        Self::option_values(option)
+    }
+
+    /// `text` put in the message box (replacing what is there), focused, the caret at its end.
+    pub fn put_in_composer(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(composer) = &self.composer {
+            composer.update(cx, |c, cx| c.set_text(text.to_owned(), true, cx));
+            composer.read(cx).focus_handle.clone().focus(window, cx);
+        }
+    }
+
     /// This agent's item in `feed` (inputs or agents).
     fn mine(&self, feed: &Option<Feed>) -> Option<Value> {
         let id = self.agent?.to_string();

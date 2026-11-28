@@ -153,6 +153,11 @@ impl Tray {
     }
 
     /// How many jobs the project has (the Jobs button's count).
+    /// The project's jobs (the palette's list of them).
+    pub fn jobs(&self) -> &[Value] {
+        &self.mine
+    }
+
     pub fn count(&self) -> usize {
         self.mine.len()
     }

@@ -31,6 +31,8 @@ use crate::overview::{Open, Overview};
 #[action(namespace = agents)]
 pub struct Tool(pub usize);
 
+mod palette;
+
 actions!(
     agents,
     [
@@ -1154,55 +1156,6 @@ impl Agents {
         self.show_overlay(picker, window, cx);
     }
 
-    /// Ctrl+Shift+P: every action by name (the cheatsheet's, those the GPUI window has).
-    fn palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Each action's key as bound now (the labels' own hint is only kept for those with no
-        // binding of their own: a slash command, a pair of keys).
-        let items = PALETTE
-            .iter()
-            .enumerate()
-            .map(|(i, (label, make))| {
-                let label = match loom_ui::kbd::binding_for(&*make(), window) {
-                    Some(keys) => format!("{} ({keys})", label.rsplit_once(" (").filter(|_| label.ends_with(')')).map_or(*label, |(name, _)| name)),
-                    None => (*label).to_owned(),
-                };
-                (i.to_string(), label)
-            })
-            .collect::<Vec<_>>();
-        // Then what each project has (found by typing its name): a new agent, its board and
-        // past conversations, a terminal in it; and every agent, to go to.
-        let mut items = items;
-        for p in self.projects().iter() {
-            let path = p.path.to_string_lossy();
-            items.push((format!("new:{path}"), format!("New agent in {}", p.name)));
-            items.push((format!("board:{path}"), format!("{}: board and past conversations", p.name)));
-            items.push((format!("term:{path}"), format!("{}: scratch terminal", p.name)));
-        }
-        for a in self.agents().iter() {
-            items.push((format!("agent:{}", a.id), format!("{} · agent in {}", a.title, a.project_name)));
-        }
-        let picker = cx.new(|cx| Picker::new("Every action", items, window, cx));
-        cx.subscribe_in(&picker, window, |a, _, Picked(id): &Picked, window, cx| {
-            a.close_overlay(window, cx);
-            match id.split_once(':') {
-                Some(("new", path)) => conn::command("loom window", "new_agent", json!({ "folder": path })),
-                Some(("board", path)) => a.open_board(PathBuf::from(path), window, cx),
-                Some(("term", path)) => a.show_terminal(PathBuf::from(path), window, cx),
-                Some(("agent", agent)) => {
-                    if let Ok(agent) = agent.parse() {
-                        a.focus(agent, window, cx);
-                    }
-                }
-                _ => {
-                    if let Some((_, action)) = id.parse::<usize>().ok().and_then(|i| PALETTE.get(i)) {
-                        window.dispatch_action(action(), cx);
-                    }
-                }
-            }
-        })
-        .detach();
-        self.show_overlay(picker, window, cx);
-    }
 
     /// The chat of `agent`, made if it isn't yet.
     fn chat_of(&mut self, agent: u32, window: &mut Window, cx: &mut Context<Self>) -> Entity<Chat> {
@@ -1267,7 +1220,7 @@ impl Agents {
         let Some(project) = self.focused.and_then(|id| self.agents().iter().find(|&a| a.id == id).cloned()).map(|a| a.project) else {
             return self.show_toast("Focus an agent first: Ctrl+P finds in its project".into(), cx);
         };
-        let picker = cx.new(|cx| Picker::new("Find a file", Vec::new(), window, cx));
+        let picker = cx.new(|cx| Picker::new("Find a file", Vec::<crate::picker::Item>::new(), window, cx));
         let root = project.clone();
         cx.subscribe_in(&picker, window, move |a, _, Picked(path): &Picked, window, cx| {
             a.close_overlay(window, cx);
