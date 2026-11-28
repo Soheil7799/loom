@@ -15,11 +15,10 @@ use gpui::{
     LayoutId, Pixels, Point, SharedString, StyledText, TextAlign, TextLayout, TextRun, Window,
     fill, point, px,
 };
-use unicode_segmentation::UnicodeSegmentation;
 
 use loom_ui::bidi;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Pos {
     pub msg: usize,
     pub seg: usize,
@@ -44,8 +43,9 @@ impl Selection {
         if key < (s.msg, s.seg) || key > (e.msg, e.seg) {
             return None;
         }
-        let lo = if key == (s.msg, s.seg) { s.byte } else { 0 };
-        let hi = if key == (e.msg, e.seg) { e.byte } else { len };
+        // (clamped: a streaming reply's segment may be shorter for a moment as it is parsed again)
+        let lo = if key == (s.msg, s.seg) { s.byte.min(len) } else { 0 };
+        let hi = if key == (e.msg, e.seg) { e.byte.min(len) } else { len };
         (lo < hi).then_some((lo, hi))
     }
 }
@@ -70,6 +70,10 @@ pub struct Shared {
     /// Where the pointer was last seen during a drag, and whether autoscroll is running.
     pub drag_point: Option<Point<Pixels>>,
     pub autoscrolling: bool,
+    /// What a drag extends by: 1 characters, 2 words, 3 whole segments (the press's click
+    /// count), and the word or segment first clicked.
+    pub unit: usize,
+    pub unit_anchor: (Pos, Pos),
 }
 
 impl Shared {
@@ -328,10 +332,8 @@ pub fn hit(shared: &Shared, p: Point<Pixels>) -> Option<Pos> {
 
 /// The word (or run of spaces/punctuation) around `byte` in the segment's text.
 pub fn word_at(text: &str, byte: usize) -> (usize, usize) {
-    text.split_word_bound_indices()
-        .map(|(i, w)| (i, i + w.len()))
-        .find(|&(a, b)| byte >= a && byte < b)
-        .unwrap_or((byte, byte))
+    let r = loom_ui::text_input::word_at(text, byte);
+    (r.start, r.end)
 }
 
 /// The selected text in reading order: segments joined by newlines, messages by blank lines.
@@ -406,6 +408,6 @@ mod tests {
         let at = t.find("سلام").unwrap() + 2;
         let (a, b) = word_at(t, at);
         assert_eq!(&t[a..b], "سلام");
-        assert_eq!(word_at("ab", 5), (5, 5));
+        assert_eq!(word_at("ab", 5), (0, 2), "past the end: the last word");
     }
 }

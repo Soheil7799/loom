@@ -89,11 +89,16 @@ fn run(line: &str, any: AnyWindowHandle, cx: &mut AsyncApp) -> Result<(), String
         }
         "drag" => {
             let n: Vec<f32> = argument.split(',').filter_map(|v| v.trim().parse().ok()).collect();
-            let [x1, y1, x2, y2] = n[..] else { return Err("drag:<x1>,<y1>,<x2>,<y2>".into()) };
+            // A fifth number: the press's click count (2 drags by words, 3 by lines).
+            let (x1, y1, x2, y2, clicks) = match n[..] {
+                [x1, y1, x2, y2] => (x1, y1, x2, y2, 1),
+                [x1, y1, x2, y2, c] => (x1, y1, x2, y2, c as usize),
+                _ => return Err("drag:<x1>,<y1>,<x2>,<y2>[,<clicks>]".into()),
+            };
             cx.update_window(any, |_, window, cx| {
                 use gpui::{MouseButton, PlatformInput, point, px};
                 let at = |x: f32, y: f32| point(px(x), px(y));
-                window.dispatch_event(PlatformInput::MouseDown(gpui::MouseDownEvent { button: MouseButton::Left, position: at(x1, y1), modifiers: Default::default(), click_count: 1, first_mouse: false }), cx);
+                window.dispatch_event(PlatformInput::MouseDown(gpui::MouseDownEvent { button: MouseButton::Left, position: at(x1, y1), modifiers: Default::default(), click_count: clicks, first_mouse: false }), cx);
                 for step in 1..=10 {
                     let t = step as f32 / 10.0;
                     let position = at(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t);

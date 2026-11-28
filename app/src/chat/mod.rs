@@ -478,7 +478,8 @@ impl Chat {
         let mut messages = self.messages.borrow_mut();
         let mut index = self.index.borrow_mut();
         let old_rows = index.len();
-        if same + 1 == old_count && new_count == old_count {
+        let streamed = same + 1 == old_count && new_count == old_count;
+        if streamed {
             // The last message changed (a reply streaming): its rows from the first change.
             let new = sources[0].message_cached(fg, &self.toggled, &mut self.stream_cache);
             let (rows, added) = index.replace_last(&messages[same], &new);
@@ -541,9 +542,10 @@ impl Chat {
         self.sources.truncate(same);
         self.sources.extend(sources);
 
-        // A selection in a message that changed may point past its text: let it go.
+        // A selection in a message that changed may point past its text: let it go. A reply
+        // streaming only grows, so one reaching into it stays (its ends are clamped as drawn).
         let mut sel = self.sel.borrow_mut();
-        if sel.selection.is_some_and(|s| s.anchor.msg >= same || s.head.msg >= same) {
+        if !streamed && sel.selection.is_some_and(|s| s.anchor.msg >= same || s.head.msg >= same) {
             sel.selection = None;
         }
         cx.notify();
@@ -621,9 +623,10 @@ impl Chat {
         let mut messages = self.messages.borrow_mut();
         messages[at] = self.sources[at].message(fg, &self.toggled);
         let mut index = self.index.borrow_mut();
-        let (from, old_rows) = (index.first[at], index.len());
+        // Only its rows: the later ones keep their measured heights, so nothing jumps.
+        let old = index.rows_of(at);
         *index = RowIndex::new(&messages);
-        self.list.splice(from..old_rows, index.len() - from);
+        self.list.splice(old, index.rows_of(at).len());
         cx.notify();
     }
 
@@ -1671,7 +1674,11 @@ fn selection_listeners(list: ListState, sel: SharedSel, chat: gpui::WeakEntity<C
                 }
                 _ => Selection { anchor: Pos { byte: 0, ..at }, head: Pos { byte: text().len(), ..at } },
             });
-            shared.dragging = e.click_count == 1;
+            shared.dragging = true;
+            shared.unit = e.click_count.clamp(1, 3);
+            if let Some(s) = shared.selection {
+                shared.unit_anchor = s.ordered();
+            }
             drop(shared);
             window.refresh();
         });
@@ -1711,11 +1718,26 @@ fn drag_to(list: &ListState, sel: &SharedSel, p: Point<Pixels>, window: &mut Win
     let view = list.viewport_bounds();
     let p = point(p.x, p.y.clamp(view.top(), view.bottom() - px(1.)));
     let mut shared = sel.borrow_mut();
-    if let Some(at) = select::hit(&shared, p)
-        && let Some(s) = shared.selection.as_mut()
-        && s.head != at
+    let Some(at) = select::hit(&shared, p) else { return };
+    // After a double or triple click: whole words or segments, from the one first clicked.
+    let new = match shared.unit {
+        1 => shared.selection.map(|s| Selection { head: at, ..s }),
+        unit => {
+            let text = shared.painted_text(at.msg, at.seg).unwrap_or_default();
+            let (a, b) = if unit == 2 { select::word_at(&text, at.byte) } else { (0, text.len()) };
+            let (start, end) = shared.unit_anchor;
+            let (under_start, under_end) = (Pos { byte: a, ..at }, Pos { byte: b, ..at });
+            Some(if under_start < start {
+                Selection { anchor: end, head: under_start }
+            } else {
+                Selection { anchor: start, head: under_end.max(end) }
+            })
+        }
+    };
+    if let (Some(new), Some(s)) = (new, shared.selection.as_mut())
+        && (s.head != new.head || s.anchor != new.anchor)
     {
-        s.head = at;
+        *s = new;
         window.refresh();
     }
 }

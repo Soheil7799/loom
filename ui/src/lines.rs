@@ -161,7 +161,12 @@ impl Lines {
     /// The boundary on the row above (`-1`) or below (`1`) nearest to the caret's x; past the
     /// first or last row, the text's start or end.
     pub fn vertical(&self, index: usize, dir: i32, text_len: usize) -> usize {
-        let c = self.caret(index);
+        self.vertical_x(index, dir, self.caret(index).x, text_len)
+    }
+
+    /// As `vertical`, aiming for `x` (the column ↑/↓ started from, kept across short lines).
+    pub fn vertical_x(&self, index: usize, dir: i32, x: Pixels, text_len: usize) -> usize {
+        let c = point(x, self.caret(index).y);
         let y = c.y + self.line_height * (0.5 + dir as f32);
         if y < px(0.) {
             0

@@ -41,6 +41,20 @@ actions!(
         Paste,
         Cut,
         Copy,
+        WordLeft,
+        WordRight,
+        SelectWordLeft,
+        SelectWordRight,
+        DeleteWordLeft,
+        DeleteWordRight,
+        SelectHome,
+        SelectEnd,
+        DocStart,
+        DocEnd,
+        SelectDocStart,
+        SelectDocEnd,
+        Undo,
+        Redo,
     ]
 );
 
@@ -64,7 +78,46 @@ pub struct TextInput {
     pub is_selecting: bool,
     /// Drawn without its own box (its owner draws one around it and more).
     pub bare: bool,
+    /// Enter hands on even a blank text and keeps it in the box (a settings field, not a
+    /// message being sent).
+    pub keep_on_submit: bool,
+    /// What a press-and-drag selects by: characters, or (after a double or triple click)
+    /// whole words or lines, from the one first clicked.
+    drag_unit: Unit,
+    drag_anchor: Range<usize>,
+    /// The x ↑/↓ aim for, kept across short lines until the caret moves otherwise.
+    goal_x: Option<Pixels>,
+    undo: Vec<Snapshot>,
+    redo: Vec<Snapshot>,
+    /// The kind of the last edit and the caret after it: typing on from there, or deleting on,
+    /// joins that undo step.
+    group: Option<(Group, usize)>,
+    /// The text changed outside the IME's own calls: it is told on the next paint.
+    ime_stale: bool,
 }
+
+#[derive(Clone, Copy, PartialEq)]
+enum Unit {
+    Char,
+    Word,
+    Line,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Group {
+    Typing,
+    Deleting,
+}
+
+/// The text and selection before an edit, to undo it to.
+struct Snapshot {
+    text: SharedString,
+    selected: Range<usize>,
+    reversed: bool,
+}
+
+/// Undo keeps this many steps.
+const UNDO_STEPS: usize = 200;
 
 /// Enter was pressed with this text (the box empties itself).
 pub struct Submit(pub String);
@@ -93,6 +146,21 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-down", SelectDown, context),
         KeyBinding::new("enter", Enter, context),
         KeyBinding::new("shift-enter", Newline, context),
+        KeyBinding::new("ctrl-left", WordLeft, context),
+        KeyBinding::new("ctrl-right", WordRight, context),
+        KeyBinding::new("ctrl-shift-left", SelectWordLeft, context),
+        KeyBinding::new("ctrl-shift-right", SelectWordRight, context),
+        KeyBinding::new("ctrl-backspace", DeleteWordLeft, context),
+        KeyBinding::new("ctrl-delete", DeleteWordRight, context),
+        KeyBinding::new("shift-home", SelectHome, context),
+        KeyBinding::new("shift-end", SelectEnd, context),
+        KeyBinding::new("ctrl-home", DocStart, context),
+        KeyBinding::new("ctrl-end", DocEnd, context),
+        KeyBinding::new("ctrl-shift-home", SelectDocStart, context),
+        KeyBinding::new("ctrl-shift-end", SelectDocEnd, context),
+        KeyBinding::new("ctrl-z", Undo, context),
+        KeyBinding::new("ctrl-shift-z", Redo, context),
+        KeyBinding::new("ctrl-y", Redo, context),
     ]);
 }
 
@@ -107,6 +175,40 @@ pub fn prev_boundary(text: &str, offset: usize) -> usize {
         .rev()
         .find_map(|(idx, _)| (idx < offset).then_some(idx))
         .unwrap_or(0)
+}
+
+/// The start of the word before `offset`, spaces skipped (Ctrl+←, Ctrl+Backspace). Words are
+/// Unicode's (a Persian word with its ZWNJ is one).
+pub fn word_left(text: &str, offset: usize) -> usize {
+    text.split_word_bound_indices()
+        .rev()
+        .find(|(i, w)| *i < offset && !w.trim().is_empty())
+        .map_or(0, |(i, _)| i)
+}
+
+/// The end of the word after `offset`, spaces skipped (Ctrl+→, Ctrl+Delete).
+pub fn word_right(text: &str, offset: usize) -> usize {
+    text.split_word_bound_indices()
+        .find(|(i, w)| i + w.len() > offset && !w.trim().is_empty())
+        .map_or(text.len(), |(i, w)| i + w.len())
+}
+
+/// The word (or run of spaces, or punctuation mark) a double click at `offset` selects. Right
+/// after a word's last letter, that word.
+pub fn word_at(text: &str, offset: usize) -> Range<usize> {
+    let mut before = None;
+    for (i, w) in text.split_word_bound_indices() {
+        let r = i..i + w.len();
+        if r.contains(&offset) {
+            let blank = w.trim().is_empty();
+            return match before {
+                Some((b, false)) if blank && offset == i => b,
+                _ => r,
+            };
+        }
+        before = Some((r, w.trim().is_empty()));
+    }
+    before.map_or(offset..offset, |(r, _)| r)
 }
 
 /// The start and end of the hard line holding `offset`.
@@ -133,6 +235,14 @@ impl TextInput {
             keep_caret_visible: true,
             is_selecting: false,
             bare: false,
+            keep_on_submit: false,
+            drag_unit: Unit::Char,
+            drag_anchor: 0..0,
+            goal_x: None,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            group: None,
+            ime_stale: false,
         }
     }
 
@@ -151,15 +261,27 @@ impl TextInput {
         lines::line_align(&self.content[a..b]) == TextAlign::Right
     }
 
-    fn vertical_target(&self, dir: i32) -> usize {
+    /// Where ↑ (`-1`) or ↓ (`1`) goes, and the x it aimed for (kept for the next step).
+    fn vertical_target(&self, dir: i32) -> (usize, Option<Pixels>) {
         let at = self.cursor_offset();
-        match &self.last_lines {
-            Some((text, lines)) if *text == self.content => {
-                lines.vertical(at, dir, self.content.len())
+        match self.laid_out() {
+            Some(lines) => {
+                let x = self.goal_x.unwrap_or(lines.caret(at).x);
+                (lines.vertical_x(at, dir, x, self.content.len()), Some(x))
             }
-            _ if dir < 0 => 0,
-            _ => self.content.len(),
+            None if dir < 0 => (0, None),
+            None => (self.content.len(), None),
         }
+    }
+
+    fn move_vertically(&mut self, dir: i32, select: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let (to, x) = self.vertical_target(dir);
+        if select {
+            self.select_to(to, window, cx);
+        } else {
+            self.move_to(to, window, cx);
+        }
+        self.goal_x = x;
     }
 
     /// Whether the caret is on the first (`top`) or last visual row: ↑ there, or ↓, goes to
@@ -167,7 +289,7 @@ impl TextInput {
     pub fn caret_on_edge(&self, top: bool) -> bool {
         match &self.last_lines {
             Some((text, lines)) if *text == self.content => {
-                let row = (lines.caret(self.cursor_offset()).y / px(LINE_HEIGHT)).round() as usize;
+                let row = (lines.caret(self.cursor_offset()).y / lines.line_height).round() as usize;
                 if top { row == 0 } else { row + 1 >= lines.row_count() }
             }
             _ => true,
@@ -178,14 +300,14 @@ impl TextInput {
         if self.caret_on_edge(true) {
             return cx.propagate();
         }
-        self.move_to(self.vertical_target(-1), window, cx);
+        self.move_vertically(-1, false, window, cx);
     }
 
     fn down(&mut self, _: &Down, window: &mut Window, cx: &mut Context<Self>) {
         if self.caret_on_edge(false) {
             return cx.propagate();
         }
-        self.move_to(self.vertical_target(1), window, cx);
+        self.move_vertically(1, false, window, cx);
     }
 
     /// Replaces the text, the caret at its end (or start).
@@ -197,15 +319,20 @@ impl TextInput {
         self.marked_range = None;
         self.selection_reversed = false;
         self.keep_caret_visible = true;
+        // Another text (a recalled message, another agent's draft): its own undo history.
+        self.undo.clear();
+        self.redo.clear();
+        self.group = None;
+        self.ime_stale = true;
         cx.notify();
     }
 
     fn select_up(&mut self, _: &SelectUp, window: &mut Window, cx: &mut Context<Self>) {
-        self.select_to(self.vertical_target(-1), window, cx);
+        self.move_vertically(-1, true, window, cx);
     }
 
     fn select_down(&mut self, _: &SelectDown, window: &mut Window, cx: &mut Context<Self>) {
-        self.select_to(self.vertical_target(1), window, cx);
+        self.move_vertically(1, true, window, cx);
     }
 
     fn newline(&mut self, _: &Newline, window: &mut Window, cx: &mut Context<Self>) {
@@ -218,6 +345,9 @@ impl TextInput {
 
     /// Hands the text on (`Submit`) and empties the box; nothing when blank.
     pub fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.keep_on_submit {
+            return cx.emit(Submit(self.content.to_string()));
+        }
         if self.content.trim().is_empty() {
             return;
         }
@@ -300,6 +430,152 @@ impl TextInput {
         self.move_to(line_bounds(&self.content, self.cursor_offset()).1, window, cx);
     }
 
+    fn select_home(&mut self, _: &SelectHome, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(line_bounds(&self.content, self.cursor_offset()).0, window, cx);
+    }
+
+    fn select_end(&mut self, _: &SelectEnd, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(line_bounds(&self.content, self.cursor_offset()).1, window, cx);
+    }
+
+    /// Ctrl+Home: the text's start; already there, whoever holds the input takes it (a chat
+    /// goes to its top).
+    fn doc_start(&mut self, _: &DocStart, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected_range == (0..0) {
+            return cx.propagate();
+        }
+        self.move_to(0, window, cx);
+    }
+
+    fn doc_end(&mut self, _: &DocEnd, window: &mut Window, cx: &mut Context<Self>) {
+        let end = self.content.len();
+        if self.selected_range == (end..end) {
+            return cx.propagate();
+        }
+        self.move_to(end, window, cx);
+    }
+
+    fn select_doc_start(&mut self, _: &SelectDocStart, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(0, window, cx);
+    }
+
+    fn select_doc_end(&mut self, _: &SelectDocEnd, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(self.content.len(), window, cx);
+    }
+
+    /// The word target of Ctrl+← (`left`) or Ctrl+→, on the screen: in a right-to-left line
+    /// ← goes forward.
+    fn word_target(&self, left: bool) -> usize {
+        let at = self.cursor_offset();
+        if left != self.rtl() { word_left(&self.content, at) } else { word_right(&self.content, at) }
+    }
+
+    fn word_left_action(&mut self, _: &WordLeft, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_to(self.word_target(true), window, cx);
+    }
+
+    fn word_right_action(&mut self, _: &WordRight, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_to(self.word_target(false), window, cx);
+    }
+
+    fn select_word_left(&mut self, _: &SelectWordLeft, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(self.word_target(true), window, cx);
+    }
+
+    fn select_word_right(&mut self, _: &SelectWordRight, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(self.word_target(false), window, cx);
+    }
+
+    /// Ctrl+Backspace: the word before the caret, or only the selection when there is one.
+    fn delete_word_left(&mut self, _: &DeleteWordLeft, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected_range.is_empty() {
+            self.select_to(word_left(&self.content, self.cursor_offset()), window, cx);
+        }
+        self.replace_text_in_range(None, "", window, cx)
+    }
+
+    fn delete_word_right(&mut self, _: &DeleteWordRight, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected_range.is_empty() {
+            self.select_to(word_right(&self.content, self.cursor_offset()), window, cx);
+        }
+        self.replace_text_in_range(None, "", window, cx)
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        Snapshot { text: self.content.clone(), selected: self.selected_range.clone(), reversed: self.selection_reversed }
+    }
+
+    /// Keeps the text as it is now for undo, unless this edit (`group`, at `range`) goes on
+    /// from the last one: typing on from its caret, or deleting next to it.
+    fn record(&mut self, group: Option<Group>, range: &Range<usize>) {
+        let joins = match (group, self.group) {
+            (Some(Group::Typing), Some((Group::Typing, at))) => at == range.start,
+            (Some(Group::Deleting), Some((Group::Deleting, at))) => at == range.start || at == range.end,
+            _ => false,
+        };
+        if !joins {
+            self.undo.push(self.snapshot());
+            if self.undo.len() > UNDO_STEPS {
+                self.undo.remove(0);
+            }
+        }
+        self.redo.clear();
+    }
+
+    fn restore(&mut self, s: Snapshot, window: &mut Window, cx: &mut Context<Self>) {
+        self.content = s.text;
+        self.selected_range = s.selected;
+        self.selection_reversed = s.reversed;
+        self.marked_range = None;
+        self.group = None;
+        self.goal_x = None;
+        self.keep_caret_visible = true;
+        window.notify_text_input_changed(&self.focus_handle);
+        cx.notify();
+    }
+
+    fn undo_action(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
+        match self.undo.pop() {
+            Some(s) => {
+                self.redo.push(self.snapshot());
+                self.restore(s, window, cx);
+            }
+            None => window.play_system_bell(),
+        }
+    }
+
+    fn redo_action(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
+        match self.redo.pop() {
+            Some(s) => {
+                self.undo.push(self.snapshot());
+                self.restore(s, window, cx);
+            }
+            None => window.play_system_bell(),
+        }
+    }
+
+    /// What a double (`Word`) or triple (`Line`) click at `at` selects.
+    fn unit_at(&self, unit: Unit, at: usize) -> Range<usize> {
+        match unit {
+            Unit::Char => at..at,
+            Unit::Word => word_at(&self.content, at),
+            Unit::Line => {
+                let (a, b) = line_bounds(&self.content, at);
+                a..b
+            }
+        }
+    }
+
+    /// Selects `range`, the caret at its start when `reversed`.
+    fn select_range(&mut self, range: Range<usize>, reversed: bool, window: &Window, cx: &mut Context<Self>) {
+        self.keep_caret_visible = true;
+        self.selected_range = range;
+        self.selection_reversed = reversed;
+        self.goal_x = None;
+        window.notify_text_selection_changed(&self.focus_handle);
+        cx.notify()
+    }
+
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected_range.is_empty() {
             let prev = self.previous_boundary(self.cursor_offset());
@@ -333,10 +609,20 @@ impl TextInput {
         self.is_selecting = true;
         window.request_virtual_keyboard();
 
-        if event.modifiers.shift {
-            self.select_to(self.index_for_mouse_position(event.position), window, cx);
+        let at = self.index_for_mouse_position(event.position);
+        self.group = None;
+        self.drag_unit = match event.click_count {
+            2 => Unit::Word,
+            n if n >= 3 => Unit::Line,
+            _ => Unit::Char,
+        };
+        if self.drag_unit != Unit::Char {
+            self.drag_anchor = self.unit_at(self.drag_unit, at);
+            self.select_range(self.drag_anchor.clone(), false, window, cx);
+        } else if event.modifiers.shift {
+            self.select_to(at, window, cx);
         } else {
-            self.move_to(self.index_for_mouse_position(event.position), window, cx)
+            self.move_to(at, window, cx)
         }
     }
 
@@ -350,8 +636,19 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.is_selecting {
-            self.select_to(self.index_for_mouse_position(event.position), window, cx);
+        if !self.is_selecting {
+            return;
+        }
+        let at = self.index_for_mouse_position(event.position);
+        if self.drag_unit == Unit::Char {
+            return self.select_to(at, window, cx);
+        }
+        // Word by word (or line by line) from the one first clicked, either way.
+        let (anchor, under) = (self.drag_anchor.clone(), self.unit_at(self.drag_unit, at));
+        if under.start < anchor.start {
+            self.select_range(under.start..anchor.end, true, window, cx);
+        } else {
+            self.select_range(anchor.start..under.end.max(anchor.end), false, window, cx);
         }
     }
 
@@ -366,7 +663,7 @@ impl TextInput {
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         match cx.read_from_clipboard().and_then(|item| item.text()) {
-            Some(text) => self.replace_text_in_range(None, &text.replace("\r\n", "\n"), window, cx),
+            Some(text) => self.replace_text_in_range(None, &text.replace("\r\n", "\n").replace('\r', "\n"), window, cx),
             // Not text (a picture): whoever holds the input may take it.
             None => cx.propagate(),
         }
@@ -379,6 +676,9 @@ impl TextInput {
         if range.start > range.end || content.get(range.clone()).is_none() {
             return;
         }
+        self.record(None, &range);
+        self.group = None;
+        self.ime_stale = true;
         content.replace_range(range.clone(), text);
         self.marked_range = None;
         self.selection_reversed = false;
@@ -410,6 +710,8 @@ impl TextInput {
 
     fn move_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
         self.keep_caret_visible = true;
+        self.goal_x = None;
+        self.group = None;
         self.selected_range = offset..offset;
         self.selection_reversed = false;
         window.notify_text_selection_changed(&self.focus_handle);
@@ -448,6 +750,7 @@ impl TextInput {
 
     fn select_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
         self.keep_caret_visible = true;
+        self.goal_x = None;
         if self.selection_reversed {
             self.selected_range.start = offset
         } else {
@@ -518,6 +821,9 @@ impl TextInput {
         self.last_lines = None;
         self.scroll = px(0.);
         self.is_selecting = false;
+        self.undo.clear();
+        self.redo.clear();
+        self.group = None;
         window.notify_text_input_changed(&self.focus_handle);
         cx.notify();
     }
@@ -532,8 +838,9 @@ impl EntityInputHandler for TextInput {
         _cx: &mut Context<Self>,
     ) -> Option<String> {
         let range = self.range_from_utf16(&range_utf16);
+        let range = range.start.min(range.end)..range.end;
         actual_range.replace(self.range_to_utf16(&range));
-        Some(self.content[range].to_string())
+        self.content.get(range).map(str::to_owned)
     }
 
     fn selected_text_range(
@@ -597,10 +904,29 @@ impl EntityInputHandler for TextInput {
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
 
+        // An IME composition's text was kept for undo as it began; its commit is that step.
+        let group = if self.marked_range.is_some() {
+            None
+        } else if new_text.is_empty() {
+            Some(Group::Deleting)
+        } else if range.is_empty() && !new_text.contains('\n') {
+            Some(Group::Typing)
+        } else {
+            None
+        };
+        if self.marked_range.is_none() {
+            // A space after typing starts the next step: undo goes back a word at a time.
+            if new_text.starts_with(char::is_whitespace) {
+                self.group = None;
+            }
+            self.record(group, &range);
+        }
         self.content =
             (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
                 .into();
         self.selected_range = range.start + new_text.len()..range.start + new_text.len();
+        self.group = group.map(|g| (g, range.start + new_text.len()));
+        self.goal_x = None;
         self.selection_reversed = false;
         self.marked_range.take();
         self.keep_caret_visible = true;
@@ -622,6 +948,11 @@ impl EntityInputHandler for TextInput {
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
 
+        // A composition beginning: the text before it is one undo step.
+        if self.marked_range.is_none() {
+            self.record(None, &range);
+            self.group = None;
+        }
         self.content =
             (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
                 .into();
@@ -655,8 +986,11 @@ impl EntityInputHandler for TextInput {
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let range = self.range_from_utf16(&range_utf16);
-        let (lines, origin) = (self.laid_out()?, self.text_origin()?);
-        let (a, b) = (lines.caret(range.start), lines.caret(range.end));
+        // Mid-composition the text is newer than its last layout: the old layout, near enough
+        // for where the IME puts its window.
+        let (text, lines) = self.last_lines.as_ref()?;
+        let origin = self.text_origin()?;
+        let (a, b) = (lines.caret(range.start.min(text.len())), lines.caret(range.end.min(text.len())));
         // The range's first row: from its start to its end when on the same row.
         let right = if a.y == b.y { a.x.max(b.x) } else { a.x };
         Some(Bounds::from_corners(
@@ -902,6 +1236,10 @@ impl Element for TextElement {
         cx: &mut App,
     ) {
         let focus_handle = self.input.read(cx).focus_handle.clone();
+        if self.input.read(cx).ime_stale {
+            window.notify_text_input_changed(&focus_handle);
+            self.input.update(cx, |input, _| input.ime_stale = false);
+        }
         window.handle_input(
             &focus_handle,
             ElementInputHandler::new(bounds, self.input.clone()),
@@ -968,6 +1306,20 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(Self::word_left_action))
+            .on_action(cx.listener(Self::word_right_action))
+            .on_action(cx.listener(Self::select_word_left))
+            .on_action(cx.listener(Self::select_word_right))
+            .on_action(cx.listener(Self::delete_word_left))
+            .on_action(cx.listener(Self::delete_word_right))
+            .on_action(cx.listener(Self::select_home))
+            .on_action(cx.listener(Self::select_end))
+            .on_action(cx.listener(Self::doc_start))
+            .on_action(cx.listener(Self::doc_end))
+            .on_action(cx.listener(Self::select_doc_start))
+            .on_action(cx.listener(Self::select_doc_end))
+            .on_action(cx.listener(Self::undo_action))
+            .on_action(cx.listener(Self::redo_action))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
@@ -1002,6 +1354,24 @@ mod tests {
         let joined = t[..prev].to_owned() + &t[at..];
         assert_eq!(joined, "abcسلام");
         assert_eq!(prev_boundary(t, 0), 0);
+    }
+
+    #[test]
+    fn words_for_ctrl_arrows_and_double_clicks() {
+        let t = "foo  bar,baz سلام\u{200c}ها";
+        assert_eq!(word_left(t, 7), 5, "inside bar: its start");
+        assert_eq!(word_left(t, 5), 0, "spaces skipped to foo");
+        assert_eq!(word_right(t, 3), 8, "spaces skipped to bar's end");
+        assert_eq!(word_right(t, 0), 3);
+        let persian = t.find('س').unwrap();
+        assert_eq!(word_right(t, persian), t.len(), "a word with its ZWNJ is one");
+        assert_eq!(word_at(t, 1), 0..3);
+        assert_eq!(word_at(t, 3), 0..3, "right after a word's last letter: that word");
+        assert_eq!(word_at(t, 4), 3..5, "between spaces: the spaces");
+        assert_eq!(word_at(t, t.len()), persian..t.len(), "at the end: the last word");
+        assert_eq!(word_at("", 0), 0..0);
+        assert_eq!(word_left("abc", 0), 0);
+        assert_eq!(word_right("abc ", 3), 4, "only spaces after: the end");
     }
 
     #[test]

@@ -147,7 +147,11 @@ impl Settings {
             })
         };
         let (feed, bridges, pairing) = (follow_feed("settings"), follow_feed("bridges"), follow_feed("pairing"));
-        let telegram_user = cx.new(|cx| TextInput::new("Your Telegram account", "Its user ID: linked with the code above, or typed here, then Enter", cx));
+        let telegram_user = cx.new(|cx| {
+            let mut input = TextInput::new("Your Telegram account", "Its user ID: linked with the code above, or typed here, then Enter", cx);
+            input.keep_on_submit = true;
+            input
+        });
         cx.subscribe(&telegram_user, |_, _, Submit(text): &Submit, _| match text.trim().parse::<i64>() {
             Ok(id) if id > 0 => Settings::set("telegram_user", json!(id)),
             _ if text.trim().is_empty() => Settings::set("telegram_user", json!(0)),
@@ -164,7 +168,11 @@ impl Settings {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
         let field = |name: &'static str, label: &'static str, placeholder: &'static str, cx: &mut Context<Self>| {
-            let input = cx.new(|cx| TextInput::new(label, placeholder, cx));
+            let input = cx.new(|cx| {
+                let mut input = TextInput::new(label, placeholder, cx);
+                input.keep_on_submit = true;
+                input
+            });
             cx.subscribe(&input, move |_, _, Submit(text): &Submit, _| Settings::set(name, json!(text.trim()))).detach();
             (name, input, String::new())
         };
