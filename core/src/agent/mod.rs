@@ -400,6 +400,7 @@ impl Agent {
     /// Agent `id` from `saved`, in `project` (see repos::project_of).
     pub fn new(id: u32, saved: Saved, project: PathBuf, jobs: Jobs) -> Rc<Agent> {
         let draft = saved.draft.clone();
+        let mode = saved.mode.clone();
         // Saved before loom kept it: when its conversation was last written.
         let used = if saved.used > 0 { saved.used } else { saved.session_id.as_deref().and_then(crate::state::session_written).unwrap_or(0) };
         // A conversation to come: its view will hold it whole.
@@ -455,8 +456,10 @@ impl Agent {
             owed_timer: RefCell::default(),
             login_watch: RefCell::default(),
             modes: RefCell::default(),
-            mode: RefCell::new("default".to_owned()),
-            wanted_mode: RefCell::default(),
+            // As it last was: shown while it rests, and asked of its session as it starts
+            // (a resumed session starts in Claude Code's default otherwise).
+            mode: RefCell::new(if mode.is_empty() { "default".to_owned() } else { mode.clone() }),
+            wanted_mode: RefCell::new((!mode.is_empty()).then_some(mode)),
             pending: RefCell::default(),
             subs: RefCell::default(),
             asked: Cell::new(0),
@@ -642,6 +645,7 @@ impl Agent {
             awake: self.awake.get(),
             options: self.config.borrow().clone(),
             chosen: self.chosen.borrow().clone(),
+            mode: self.mode.borrow().clone(),
         }
     }
 
@@ -1249,9 +1253,11 @@ impl Agent {
         self.emit(Event::Changed);
     }
 
-    /// The session's settings (configOptions: model, effort…), as the agent gave them.
+    /// The session's settings (configOptions: model, effort…): as the agent gave them while
+    /// it runs; resting, as it will start (`as_it_starts`), so what shows is what it gets.
     pub fn options(&self) -> Value {
-        self.config.borrow().clone()
+        let config = self.config.borrow().clone();
+        if self.ready.get() { config } else { as_it_starts(config, &self.chosen.borrow(), &crate::settings::get().default_options) }
     }
 
     /// The messages waiting for the turn's end (`unqueue` takes one back).
@@ -3400,6 +3406,19 @@ fn message(error: &Value) -> String {
 }
 
 /// The values a config option offers (`options`, flat or in groups).
+/// Settings `config` as a session starting now gets them (`apply_chosen`): each its own
+/// choice in `chosen`, else the settings' `defaults`, where the option offers that value.
+fn as_it_starts(mut config: Value, chosen: &Value, defaults: &std::collections::BTreeMap<String, String>) -> Value {
+    for option in config.as_array_mut().into_iter().flatten() {
+        let Some(id) = option["id"].as_str() else { continue };
+        let wanted = chosen[id].as_str().map(str::to_owned).or_else(|| defaults.get(id).cloned());
+        if let Some(wanted) = wanted.filter(|w| option_values(option).contains(w)) {
+            option["currentValue"] = json!(wanted);
+        }
+    }
+    config
+}
+
 fn option_values(option: &Value) -> Vec<String> {
     let mut values = Vec::new();
     for entry in option["options"].as_array().into_iter().flatten() {
@@ -3413,6 +3432,20 @@ fn option_values(option: &Value) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_resting_agent_shows_the_settings_it_will_start_with() {
+        let config = json!([
+            { "id": "model", "currentValue": "default", "options": [{ "value": "default" }, { "value": "opus" }, { "value": "sonnet" }] },
+            { "id": "effort", "currentValue": "medium", "options": [{ "value": "low" }, { "value": "medium" }, { "value": "high" }] },
+            { "id": "fast", "currentValue": "off", "options": [{ "value": "off" }, { "value": "on" }] },
+        ]);
+        let defaults = [("effort".to_owned(), "high".to_owned()), ("fast".to_owned(), "turbo".to_owned())].into();
+        let shown = as_it_starts(config, &json!({ "model": "sonnet" }), &defaults);
+        assert_eq!(shown[0]["currentValue"], "sonnet", "its own choice");
+        assert_eq!(shown[1]["currentValue"], "high", "the settings' default");
+        assert_eq!(shown[2]["currentValue"], "off", "a value the option doesn't offer is not shown");
+    }
+
     use super::*;
 
     #[test]
@@ -3431,7 +3464,7 @@ mod tests {
     #[test]
     fn a_resting_agent_takes_a_mode_for_when_it_starts() {
         let dir = std::env::temp_dir();
-        let saved = Saved { cwd: dir.clone(), session_id: None, title: String::new(), named: false, draft: String::new(), dirs: Vec::new(), used: 1, awake: false, options: Value::Null, chosen: json!({}) };
+        let saved = Saved { cwd: dir.clone(), session_id: None, title: String::new(), named: false, draft: String::new(), dirs: Vec::new(), used: 1, awake: false, options: Value::Null, chosen: json!({}), mode: String::new() };
         let agent = Agent::new(9_001, saved, dir.clone(), crate::jobs::Jobs::new(dir).0);
         assert!(agent.modes().1.contains(&"plan".to_owned()));
         assert_eq!(agent.choose_mode("plan"), Ok(()));

@@ -674,7 +674,7 @@ impl Workspace {
                 return Ok(json!({ "agent": open.id.to_string() }));
             }
             // A folder gone since: its project, else home (as the window resumes it).
-            let saved = Saved { cwd: start_folder(&folder), session_id: Some(session.to_owned()), title: params["title"].as_str().unwrap_or("").to_owned(), named: false, draft: String::new(), dirs: Vec::new(), used: state::now(), awake: false, options: Value::Null, chosen: json!({}) };
+            let saved = Saved { cwd: start_folder(&folder), session_id: Some(session.to_owned()), title: params["title"].as_str().unwrap_or("").to_owned(), named: false, draft: String::new(), dirs: Vec::new(), used: state::now(), awake: false, options: Value::Null, chosen: json!({}), mode: String::new() };
             let agent = ws.add_agent(saved);
             Ok(json!({ "agent": agent.id.to_string() }))
         });
@@ -748,7 +748,7 @@ impl Workspace {
         let agent = match &schedule.session_id {
             Some(session) => self.agent_with_session(session).unwrap_or_else(|| {
                 self.closed.borrow_mut().retain(|c| c.session_id.as_deref() != Some(session.as_str()));
-                self.add_agent(Saved { cwd, session_id: Some(session.clone()), title: schedule.title.clone(), named: false, draft: String::new(), used: state::now(), awake: false, dirs: Vec::new(), options: Value::Null, chosen: json!({}) })
+                self.add_agent(Saved { cwd, session_id: Some(session.clone()), title: schedule.title.clone(), named: false, draft: String::new(), used: state::now(), awake: false, dirs: Vec::new(), options: Value::Null, chosen: json!({}), mode: String::new() })
             }),
             None => self.add_agent(Saved::new(cwd)),
         };

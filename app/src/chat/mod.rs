@@ -28,6 +28,7 @@ use model::{Message, Source};
 
 /// What the empty composer says when Claude suggests nothing.
 const COMPOSER_HINT: &str = "Ask Claude";
+const ASLEEP_HINT: &str = "Ask Claude · asleep, sending wakes it";
 
 /// See `Chat::pace`.
 struct Pace {
@@ -414,6 +415,8 @@ impl Chat {
         if let Some(composer) = &self.composer {
             let placeholder: gpui::SharedString = match suggestion {
                 Some(s) => format!("{s}   · Tab takes it").into(),
+                // Asleep: what sending does (its settings show as it will start).
+                None if self.mine(&self.agents).is_some_and(|me| me["status"] == "suspended") => ASLEEP_HINT.into(),
                 None => COMPOSER_HINT.into(),
             };
             if composer.read(cx).placeholder != placeholder {

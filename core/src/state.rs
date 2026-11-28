@@ -27,11 +27,14 @@ pub struct Saved {
     /// Its own choices among them (option id → value), applied whenever it starts; the
     /// settings' defaults go for the rest.
     pub chosen: serde_json::Value,
+    /// Its permission mode as last known ("" unknown): shown while it rests, and given to its
+    /// session as it starts again.
+    pub mode: String,
 }
 
 impl Saved {
     pub fn new(cwd: PathBuf) -> Saved {
-        Saved { cwd, session_id: None, title: String::new(), named: false, draft: String::new(), dirs: Vec::new(), used: now(), awake: false, options: serde_json::Value::Null, chosen: serde_json::json!({}) }
+        Saved { cwd, session_id: None, title: String::new(), named: false, draft: String::new(), dirs: Vec::new(), used: now(), awake: false, options: serde_json::Value::Null, chosen: serde_json::json!({}), mode: String::new() }
     }
 }
 
@@ -113,6 +116,7 @@ fn saved(a: &Value) -> Option<Saved> {
         awake: a["awake"].as_bool().unwrap_or(false),
         options: a["options"].clone(),
         chosen: if a["chosen"].is_object() { a["chosen"].clone() } else { json!({}) },
+        mode: a["mode"].as_str().unwrap_or_default().to_owned(),
     })
 }
 
@@ -140,7 +144,7 @@ pub fn claude_file(session: &str) -> Option<PathBuf> {
 }
 
 fn saved_json(a: &Saved) -> Value {
-    json!({ "cwd": a.cwd.to_string_lossy(), "sessionId": a.session_id, "title": a.title, "named": a.named, "draft": a.draft, "dirs": a.dirs.iter().map(|d| d.to_string_lossy()).collect::<Vec<_>>(), "used": a.used, "awake": a.awake, "options": a.options, "chosen": a.chosen })
+    json!({ "cwd": a.cwd.to_string_lossy(), "sessionId": a.session_id, "title": a.title, "named": a.named, "draft": a.draft, "dirs": a.dirs.iter().map(|d| d.to_string_lossy()).collect::<Vec<_>>(), "used": a.used, "awake": a.awake, "options": a.options, "chosen": a.chosen, "mode": a.mode })
 }
 
 fn parse(text: &str) -> Layout {
@@ -207,7 +211,7 @@ mod tests {
     #[test]
     fn saved_layouts_read_back() {
         let agents = vec![
-            Saved { cwd: "/home/x/p".into(), session_id: Some("abc".into()), title: "Fix it".into(), named: true, draft: "and then".into(), dirs: vec!["/home/x/q".into()], used: 1_700_000_000, awake: true, options: json!([{ "id": "model", "currentValue": "opus" }]), chosen: json!({ "model": "opus" }) },
+            Saved { cwd: "/home/x/p".into(), session_id: Some("abc".into()), title: "Fix it".into(), named: true, draft: "and then".into(), dirs: vec!["/home/x/q".into()], used: 1_700_000_000, awake: true, options: json!([{ "id": "model", "currentValue": "opus" }]), chosen: json!({ "model": "opus" }), mode: "plan".into() },
             Saved::new("/tmp".into()),
         ];
         let layout = Layout {
