@@ -1014,6 +1014,8 @@ impl Files {
             .rounded(px(8.))
             .flex_1()
             .min_h_0()
+            .relative()
+            .child(loom_ui::scrollbar::vertical("tree-bar", &self.tree_scroll))
             .child(
                 // Only the rows in view are drawn: a tree of any size.
                 uniform_list("tree-rows", count, move |range, _, cx| {

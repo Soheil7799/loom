@@ -15,6 +15,7 @@ pub mod menu;
 pub mod motion;
 pub mod popover;
 pub mod scroll;
+pub mod scrollbar;
 pub mod split;
 pub mod toast;
 pub mod tooltip;

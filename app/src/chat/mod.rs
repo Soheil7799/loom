@@ -1995,7 +1995,7 @@ impl Render for Chat {
                 // the messages will be.
                 let empty = self.sources.is_empty() && self.agent.is_some();
                 let hint = |keys: &'static str, what: &'static str| div().flex().gap(px(10.)).child(div().w(px(150.)).flex().justify_end().font(fonts::font(fonts::MONO, gpui::FontWeight::NORMAL)).text_color(theme.fg.opacity(0.8)).child(keys)).child(div().text_color(theme.quiet).child(what));
-                div().relative().flex_1().min_h_0().flex().flex_col().child(rows).when(empty, |d| {
+                div().relative().flex_1().min_h_0().flex().flex_col().child(rows).child(loom_ui::scrollbar::vertical("chat-bar", &self.list)).when(empty, |d| {
                     d.child(
                         div().absolute().inset_0().flex().items_center().justify_center().child(
                             loom_ui::motion::enter(
@@ -2060,8 +2060,13 @@ impl Render for Chat {
                     {
                         // Over the chat's viewport, after it: hovered only when nothing that
                         // blocks the mouse (a popover, a dialog) lies over the chat there.
+                        // (less the scrollbar's strip at its right: a press there is the bar's)
                         let list = listeners.0.clone();
-                        move |_, window, _| window.insert_hitbox(list.viewport_bounds(), gpui::HitboxBehavior::Normal)
+                        move |_, window, _| {
+                            let mut view = list.viewport_bounds();
+                            view.size.width = (view.size.width - loom_ui::scrollbar::WIDTH).max(px(0.));
+                            window.insert_hitbox(view, gpui::HitboxBehavior::Normal)
+                        }
                     },
                     move |_, hitbox, window, _| {
                         let (list, sel, chat) = listeners;

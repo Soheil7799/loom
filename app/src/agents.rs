@@ -2431,7 +2431,8 @@ impl Agents {
                 .child(format!("Away until {}: agents decide · End", loom_core::settings::clock(away_until)))
         });
         self.reveal_focused();
-        div()
+        let bar = loom_ui::scrollbar::vertical("sidebar-bar", &self.sidebar_scroll);
+        let scrolled = div()
             .id("sidebar")
             .size_full()
             .pb(px(8.))
@@ -2442,8 +2443,9 @@ impl Agents {
             .map(|d| match (self.view, self.notes.clone()) {
                 (View::Notes, Some(notes)) => d.child(notes.update(cx, |n, cx| n.side(cx))),
                 _ => d.child(list),
-            })
-            .into_any_element()
+            });
+        // The bar over the scrolling list, not inside it (it would scroll away with it).
+        div().relative().size_full().child(scrolled).child(bar).into_any_element()
     }
 }
 
