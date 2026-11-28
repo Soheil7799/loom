@@ -1,7 +1,7 @@
 //! Find in the conversation: where a text appears, as selection positions (message, segment,
 //! byte), in reading order. Case is ignored for ASCII letters (Persian has none).
 
-use super::select::{Pos, Selection};
+use super::select::{Selection, pos};
 
 /// Every place `query` appears in the messages' segment texts (`texts(m)`, as select.rs
 /// numbers them), as selections of it.
@@ -17,7 +17,7 @@ pub fn matches(count: usize, texts: impl Fn(usize) -> Vec<String>, query: &str) 
             let mut from = 0;
             while let Some(at) = hay[from..].find(&needle) {
                 let byte = from + at;
-                out.push(Selection { anchor: Pos { msg, seg, byte }, head: Pos { msg, seg, byte: byte + needle.len() } });
+                out.push(Selection { anchor: pos(msg, seg, byte), head: pos(msg, seg, byte + needle.len()) });
                 from = byte + needle.len().max(1);
             }
         }
@@ -36,7 +36,7 @@ mod tests {
             _ => vec!["سلام loom، loom".to_owned()],
         };
         let found = matches(2, texts, "LOOM");
-        let at: Vec<(usize, usize, usize)> = found.iter().map(|s| (s.anchor.msg, s.anchor.seg, s.anchor.byte)).collect();
+        let at: Vec<(usize, usize, usize)> = found.iter().map(|s| (s.anchor.seg.0, s.anchor.seg.1, s.anchor.byte)).collect();
         assert_eq!(at, [(0, 0, 0), (1, 0, "سلام ".len()), (1, 0, "سلام loom، ".len())]);
         assert_eq!(found[0].head.byte, 4);
         assert!(matches(2, texts, "").is_empty());

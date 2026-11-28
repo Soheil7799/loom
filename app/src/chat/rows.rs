@@ -307,7 +307,7 @@ mod tests {
 
     #[test]
     fn copy_across_chunk_boundaries_is_in_order() {
-        use crate::chat::select::{Pos, Selection, selected_text};
+        use crate::chat::select::{Selection, pos, selected_text};
         let messages = [big()];
         let segs = |m: usize| crate::chat::render::segment_texts(&messages[m]);
         // From "p38" (chunk 0 of the text) to "code 85" (chunk 2 of the code block).
@@ -317,8 +317,8 @@ mod tests {
         let chunk = 81 / C;
         let head_byte = (chunk * C..=81).map(|i| format!("code {i}")).collect::<Vec<_>>().join("\n").len();
         let sel = Selection {
-            anchor: Pos { msg: 0, seg: 38, byte: 1 },
-            head: Pos { msg: 0, seg: 50 + chunk, byte: head_byte },
+            anchor: pos(0, 38, 1),
+            head: pos(0, 50 + chunk, head_byte),
         };
         let mut want: Vec<String> = vec!["38".into(), "p39".into()];
         want.extend((40..50).map(|i| format!("p{i}")));
@@ -327,8 +327,8 @@ mod tests {
         // Table cells across its chunk boundary (rows 39 -> 40).
         let r39 = table_seg0() + 39 * 3;
         let sel = Selection {
-            anchor: Pos { msg: 0, seg: r39 + 2, byte: 0 },
-            head: Pos { msg: 0, seg: r39 + 4, byte: 5 },
+            anchor: pos(0, r39 + 2, 0),
+            head: pos(0, r39 + 4, 5),
         };
         assert_eq!(selected_text(segs, &sel), "r39c2\nr40c0\nr40c1");
     }

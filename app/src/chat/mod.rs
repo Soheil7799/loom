@@ -8,7 +8,7 @@ pub mod render;
 pub mod rows;
 pub mod select;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
@@ -39,7 +39,7 @@ struct Pace {
 }
 use render::{CHAT_PADDING, COLUMN_MAX, LINE_HEIGHT, MESSAGE_GAP, Segs};
 use rows::RowIndex;
-use select::{Pos, Selection, SharedSel};
+use select::{Selection, SharedSel};
 
 actions!(
     chat,
@@ -139,6 +139,8 @@ pub struct Chat {
     /// The text zoom the rows were measured at.
     scale: f32,
     sel: SharedSel,
+    /// A selection drag's autoscroll.
+    drag: Rc<Cell<Drag>>,
     /// A fixed conversation's items (debug).
     fixed: Vec<Value>,
     /// The chat's own focus: its keys work while nothing inside it (the composer) has focus.
@@ -415,7 +417,7 @@ impl Chat {
                 .ok();
             });
         });
-        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, scale: 1.0, sel: SharedSel::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, hint_shown: gpui::SharedString::default(), agent: None, forms: Rc::default(), diagrams: Rc::default(), plan: None, crew: None, usage: None, draft_seen: String::new(), inputs: None, agents: None, history_at: None, history_draft: String::new(), completion: None, completing: None, option_menu: None, images: Vec::new(), finding: None, found: Vec::new(), found_at: 0, found_query: String::new(), _follow: None, pace: None, stream_cache: Default::default(), visible: false, _pacer: None, fresh: Rc::default(), _copied: None }
+        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, scale: 1.0, sel: SharedSel::default(), drag: Rc::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, hint_shown: gpui::SharedString::default(), agent: None, forms: Rc::default(), diagrams: Rc::default(), plan: None, crew: None, usage: None, draft_seen: String::new(), inputs: None, agents: None, history_at: None, history_draft: String::new(), completion: None, completing: None, option_menu: None, images: Vec::new(), finding: None, found: Vec::new(), found_at: 0, found_query: String::new(), _follow: None, pace: None, stream_cache: Default::default(), visible: false, _pacer: None, fresh: Rc::default(), _copied: None }
     }
 
     /// Applies what loomd sent: compared from the first message it changed.
@@ -570,8 +572,8 @@ impl Chat {
         // A selection in a message that changed may point past its text: let it go. A reply
         // streaming only grows, so one reaching into it stays (its ends are clamped as drawn).
         let mut sel = self.sel.borrow_mut();
-        if !streamed && sel.selection.is_some_and(|s| s.anchor.msg >= same || s.head.msg >= same) {
-            sel.selection = None;
+        if !streamed && sel.selection().is_some_and(|s| s.anchor.seg.0 >= same || s.head.seg.0 >= same) {
+            sel.set_selection(None);
         }
         cx.notify();
     }
@@ -890,9 +892,8 @@ impl Chat {
 
     /// The selected text, in reading order across messages.
     pub fn selected_text(&self) -> Option<String> {
-        let sel = self.sel.borrow().selection?;
-        let (s, e) = sel.ordered();
-        if s == e {
+        let sel = self.sel.borrow().selection()?;
+        if sel.is_empty() {
             return None;
         }
         let messages = self.messages.borrow();
@@ -902,10 +903,7 @@ impl Chat {
     /// Selects messages `a` through `b` whole (debug: `select:` in devhooks).
     pub fn select_messages(&mut self, a: usize, b: usize, cx: &mut Context<Self>) {
         let last = self.messages.borrow().len().saturating_sub(1);
-        self.sel.borrow_mut().selection = Some(Selection {
-            anchor: Pos { msg: a.min(last), seg: 0, byte: 0 },
-            head: Pos { msg: b.min(last), seg: usize::MAX, byte: usize::MAX },
-        });
+        self.sel.borrow_mut().set_selection(Some(Selection { anchor: select::pos(a.min(last), 0, 0), head: select::pos(b.min(last), usize::MAX, usize::MAX) }));
         cx.notify();
     }
 
@@ -1384,9 +1382,9 @@ impl Chat {
     /// The current match selected (Ctrl+C copies it) and brought into view.
     fn show_found(&mut self, cx: &mut Context<Self>) {
         let found = self.found.get(self.found_at).copied();
-        self.sel.borrow_mut().selection = found;
+        self.sel.borrow_mut().set_selection(found);
         if let Some(found) = found {
-            self.reveal(found.anchor.msg);
+            self.reveal(found.anchor.seg.0);
         }
         cx.notify();
     }
@@ -1693,9 +1691,16 @@ impl Chat {
 
 }
 
+/// A drag's autoscroll: where the pointer was last seen during it, and whether it is running.
+#[derive(Clone, Copy, Default)]
+struct Drag {
+    point: Option<Point<Pixels>>,
+    scrolling: bool,
+}
+
 /// The chat's mouse handling for selection, registered each frame while painting (window-level
 /// listeners, so a drag keeps going outside the list and the window).
-fn selection_listeners(list: ListState, sel: SharedSel, chat: gpui::WeakEntity<Chat>, over: gpui::Hitbox, window: &mut Window) {
+fn selection_listeners(list: ListState, sel: SharedSel, drag: Rc<Cell<Drag>>, chat: gpui::WeakEntity<Chat>, over: gpui::Hitbox, window: &mut Window) {
     {
         let (sel, over) = (sel.clone(), over.clone());
         window.on_mouse_event(move |e: &MouseDownEvent, phase, window, _cx| {
@@ -1703,34 +1708,15 @@ fn selection_listeners(list: ListState, sel: SharedSel, chat: gpui::WeakEntity<C
                 return;
             }
             let mut shared = sel.borrow_mut();
-            let had = shared.selection.is_some();
             if !over.is_hovered(window) {
                 // A click elsewhere clears the chat's selection.
-                shared.selection = None;
-                if had {
+                if shared.selection().is_some() {
+                    shared.set_selection(None);
                     window.refresh();
                 }
                 return;
             }
-            let Some(at) = select::hit(&shared, e.position) else {
-                shared.selection = None;
-                return;
-            };
-            let text = || shared.painted_text(at.msg, at.seg).unwrap_or_default();
-            shared.selection = Some(match e.click_count {
-                1 if e.modifiers.shift && had => Selection { head: at, ..shared.selection.unwrap() },
-                1 => Selection { anchor: at, head: at },
-                2 => {
-                    let (a, b) = select::word_at(&text(), at.byte);
-                    Selection { anchor: Pos { byte: a, ..at }, head: Pos { byte: b, ..at } }
-                }
-                _ => Selection { anchor: Pos { byte: 0, ..at }, head: Pos { byte: text().len(), ..at } },
-            });
-            shared.dragging = true;
-            shared.unit = e.click_count.clamp(1, 3);
-            if let Some(s) = shared.selection {
-                shared.unit_anchor = s.ordered();
-            }
+            shared.press_at(e.position, e.click_count, e.modifiers.shift);
             drop(shared);
             window.refresh();
         });
@@ -1738,26 +1724,27 @@ fn selection_listeners(list: ListState, sel: SharedSel, chat: gpui::WeakEntity<C
     {
         let (list, sel) = (list, sel.clone());
         window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, _cx| {
-            if phase != DispatchPhase::Bubble || !sel.borrow().dragging {
+            if phase != DispatchPhase::Bubble || !sel.borrow().is_dragging() {
                 return;
             }
             if e.pressed_button != Some(MouseButton::Left) {
-                sel.borrow_mut().dragging = false;
+                // Released outside the window: the drag ends, the selection stays.
+                let mut shared = sel.borrow_mut();
+                let kept = shared.selection();
+                shared.set_selection(kept);
                 return;
             }
             drag_to(&list, &sel, e.position, window);
-            sel.borrow_mut().drag_point = Some(e.position);
-            autoscroll(list.clone(), sel.clone(), e.position, window);
+            autoscroll(list.clone(), sel.clone(), drag.clone(), e.position, window);
         });
     }
     window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
         if phase == DispatchPhase::Bubble && e.button == MouseButton::Left {
             let mut shared = sel.borrow_mut();
-            shared.dragging = false;
             // A click (nothing selected by it) on a link follows the link, unless something
             // lies over the chat there.
-            let link = shared.selection.filter(|s| s.anchor == s.head && e.click_count == 1 && over.is_hovered(window)).and_then(|_| shared.link_under(e.position));
-            let selected = shared.selection.is_some_and(|s| s.anchor != s.head);
+            let link = shared.release(e.position, e.click_count).filter(|_| over.is_hovered(window));
+            let selected = shared.selection().is_some_and(|s| !s.is_empty());
             drop(shared);
             // Selected: offered as the primary selection, for a middle click anywhere.
             if selected && link.is_none() {
@@ -1768,6 +1755,7 @@ fn selection_listeners(list: ListState, sel: SharedSel, chat: gpui::WeakEntity<C
                 })
                 .ok();
             }
+            // (open_link allows only web, mail and file links)
             if let Some(link) = link {
                 chat.update(cx, |c, cx| c.open_link(&link, cx)).ok();
             }
@@ -1785,27 +1773,7 @@ fn scrolled_up(list: &ListState) -> bool {
 fn drag_to(list: &ListState, sel: &SharedSel, p: Point<Pixels>, window: &mut Window) {
     let view = list.viewport_bounds();
     let p = point(p.x, p.y.clamp(view.top(), view.bottom() - px(1.)));
-    let mut shared = sel.borrow_mut();
-    let Some(at) = select::hit(&shared, p) else { return };
-    // After a double or triple click: whole words or segments, from the one first clicked.
-    let new = match shared.unit {
-        1 => shared.selection.map(|s| Selection { head: at, ..s }),
-        unit => {
-            let text = shared.painted_text(at.msg, at.seg).unwrap_or_default();
-            let (a, b) = if unit == 2 { select::word_at(&text, at.byte) } else { (0, text.len()) };
-            let (start, end) = shared.unit_anchor;
-            let (under_start, under_end) = (Pos { byte: a, ..at }, Pos { byte: b, ..at });
-            Some(if under_start < start {
-                Selection { anchor: end, head: under_start }
-            } else {
-                Selection { anchor: start, head: under_end.max(end) }
-            })
-        }
-    };
-    if let (Some(new), Some(s)) = (new, shared.selection.as_mut())
-        && (s.head != new.head || s.anchor != new.anchor)
-    {
-        *s = new;
+    if sel.borrow_mut().drag_at(p) {
         window.refresh();
     }
 }
@@ -1832,36 +1800,26 @@ fn scroll_speed(y: Pixels, view: gpui::Bounds<Pixels>) -> Option<Pixels> {
 
 /// While a drag is held near the list's top or bottom edge (or past it), scroll toward it every
 /// frame.
-fn autoscroll(list: ListState, sel: SharedSel, p: Point<Pixels>, window: &mut Window) {
-    if scroll_speed(p.y, list.viewport_bounds()).is_none() {
+fn autoscroll(list: ListState, sel: SharedSel, drag: Rc<Cell<Drag>>, p: Point<Pixels>, window: &mut Window) {
+    // The point is kept even outside the edges, so a running autoscroll sees the pointer left.
+    let was = drag.get();
+    let start = !was.scrolling && scroll_speed(p.y, list.viewport_bounds()).is_some();
+    drag.set(Drag { point: Some(p), scrolling: was.scrolling || start });
+    if !start {
         return;
     }
-    {
-        let mut shared = sel.borrow_mut();
-        shared.drag_point = Some(p);
-        if shared.autoscrolling {
-            return;
-        }
-        shared.autoscrolling = true;
-    }
-    fn tick(list: ListState, sel: SharedSel, window: &mut Window) {
-        let view = list.viewport_bounds();
-        let (dragging, p) = {
-            let s = sel.borrow();
-            (s.dragging, s.drag_point)
-        };
-        let Some(speed) = p.filter(|_| dragging).and_then(|p| scroll_speed(p.y, view)) else {
-            sel.borrow_mut().autoscrolling = false;
+    fn tick(list: ListState, sel: SharedSel, drag: Rc<Cell<Drag>>, window: &mut Window) {
+        let p = drag.get().point.filter(|_| sel.borrow().is_dragging());
+        let Some((p, speed)) = p.and_then(|p| Some((p, scroll_speed(p.y, list.viewport_bounds())?))) else {
+            drag.set(Drag::default());
             return;
         };
         list.scroll_by(speed);
-        if let Some(p) = p {
-            drag_to(&list, &sel, p, window);
-        }
+        drag_to(&list, &sel, p, window);
         window.refresh();
-        window.on_next_frame(move |window, _| tick(list, sel, window));
+        window.on_next_frame(move |window, _| tick(list, sel, drag, window));
     }
-    window.on_next_frame(move |window, _| tick(list, sel, window));
+    window.on_next_frame(move |window, _| tick(list, sel, drag, window));
 }
 
 impl Render for Chat {
@@ -1876,8 +1834,8 @@ impl Render for Chat {
         }
         render::set_scale(scale);
         // Segments re-register as they paint this frame.
-        self.sel.borrow_mut().painted.clear();
-        let listeners = (self.list.clone(), self.sel.clone(), cx.entity().downgrade());
+        self.sel.borrow_mut().begin_frame();
+        let listeners = (self.list.clone(), self.sel.clone(), self.drag.clone(), cx.entity().downgrade());
         let (messages, index, shared) = (self.messages.clone(), self.index.clone(), self.sel.clone());
         let chat = cx.entity().downgrade();
         let act: render::Do = Rc::new(move |act, window, cx| {
@@ -2165,8 +2123,8 @@ impl Render for Chat {
                         }
                     },
                     move |_, hitbox, window, _| {
-                        let (list, sel, chat) = listeners;
-                        selection_listeners(list, sel, chat, hitbox, window)
+                        let (list, sel, drag, chat) = listeners;
+                        selection_listeners(list, sel, drag, chat, hitbox, window)
                     },
                 )
                 .absolute()
