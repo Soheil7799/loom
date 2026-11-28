@@ -1,6 +1,7 @@
 //! loom's look in GPUI: its theme, its fonts and its widgets. Knows nothing of
 //! loomd: the app feeds it data.
 
+pub mod a11y_text;
 pub mod bidi;
 pub mod button;
 pub mod chip;

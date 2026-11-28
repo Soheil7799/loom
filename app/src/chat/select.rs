@@ -130,14 +130,16 @@ impl Element for SelText {
         Some(ElementId::Integer(self.key.1 as u64))
     }
 
-    /// A text run: its row's node (a paragraph, a heading, a code block) reads as text.
+    /// A group holding its text as runs (gpui-base's, as the message box's): read by
+    /// character (graphemes, so a Persian ZWNJ or an emoji is one), word and line.
     fn a11y_role(&self) -> Option<gpui::Role> {
-        Some(gpui::Role::TextRun)
+        Some(gpui::Role::GenericContainer)
     }
 
-    fn write_a11y_info(&self, node: &mut gpui::accesskit::Node) {
-        node.set_value(self.string.to_string());
-        node.set_character_lengths(self.string.chars().map(|c| c.len_utf8() as u8).collect::<Vec<_>>());
+    fn a11y_synthetic_children(&mut self, _: &mut Self::PrepaintState, builder: &mut gpui::A11ySubtreeBuilder) {
+        if let Some(runs) = loom_ui::a11y_text::A11yTextRuns::capture(&self.string, None, 1.0, |_| None) {
+            runs.push(builder);
+        }
     }
 
     fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {

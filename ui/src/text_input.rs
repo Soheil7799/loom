@@ -1024,9 +1024,6 @@ impl EntityInputHandler for TextInput {
 
 struct TextElement {
     input: Entity<TextInput>,
-    /// Its text, for screen readers: a text run under the field's node, so it is read (and
-    /// reviewed) as text, not only as the field's value.
-    text: SharedString,
 }
 
 struct PrepaintState {
@@ -1081,17 +1078,7 @@ impl Element for TextElement {
     type PrepaintState = PrepaintState;
 
     fn id(&self) -> Option<ElementId> {
-        // (needed to be in the accessibility tree)
-        Some("text".into())
-    }
-
-    fn a11y_role(&self) -> Option<gpui::Role> {
-        Some(gpui::Role::TextRun)
-    }
-
-    fn write_a11y_info(&self, node: &mut gpui::accesskit::Node) {
-        node.set_value(self.text.to_string());
-        node.set_character_lengths(self.text.chars().map(|c| c.len_utf8() as u8).collect::<Vec<_>>());
+        None
     }
 
     fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
@@ -1275,12 +1262,17 @@ impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx);
         let focused = self.focus_handle.is_focused(window);
+        // Its text as runs under the field's node, with the caret and selection, so a screen
+        // reader reads it by character, word and line (only while one is listening).
+        let selection = if self.selection_reversed { (self.selected_range.end, self.selected_range.start) } else { (self.selected_range.start, self.selected_range.end) };
+        let runs = window.is_a11y_active().then(|| crate::a11y_text::A11yTextRuns::capture(&self.content, Some(selection), window.scale_factor(), |_| None)).flatten();
         div()
             .id(gpui::ElementId::Name(self.label.clone()))
             .role(gpui::Role::MultilineTextInput)
             .aria_label(self.label.clone())
             .aria_value(self.content.clone())
             .aria_placeholder(self.placeholder.clone())
+            .when_some(runs, |d, runs| d.a11y_synthetic_children(move |b| runs.push(b)))
             .flex()
             .key_context("TextInput")
             // (a tab stop: its handle says so, as every field's)
@@ -1330,7 +1322,7 @@ impl Render for TextInput {
             .text_size(px(14.67))
             .px(px(12.))
             .py(px(8.))
-            .child(div().w_full().child(TextElement { input: cx.entity(), text: self.content.clone() }))
+            .child(div().w_full().child(TextElement { input: cx.entity() }))
     }
 }
 
