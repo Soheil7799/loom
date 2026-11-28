@@ -248,6 +248,14 @@ pub struct Files {
     pane_focus: FocusHandle,
     scope_focus: FocusHandle,
     tree_sel: Option<PathBuf>,
+    /// The tree's scroll, so the selection is kept in view (as gpui-base's tree does).
+    tree_scroll: gpui::UniformListScrollHandle,
+    /// Folders asked of loomd and not answered yet: an answer for one closed meanwhile, or
+    /// for another project, is dropped.
+    listing: std::collections::HashSet<PathBuf>,
+    /// A file to select and scroll to once its folders are listed (a file opened from the
+    /// chat or by an agent shows where it is in the tree).
+    revealing: Option<PathBuf>,
     status: std::rc::Rc<std::collections::HashMap<PathBuf, char>>,
     naming: Option<(Naming, Entity<TextInput>)>,
     /// A right-click menu open on the tree, and where.
@@ -287,7 +295,7 @@ pub struct Files {
 impl Files {
     pub fn new(cx: &mut Context<Self>) -> Files {
         PANEL.with(|p| *p.borrow_mut() = Some(cx.weak_entity()));
-        Files { width: PANEL_WIDTH, menu: None, tree_focus: cx.focus_handle(), pane_focus: cx.focus_handle(), scope_focus: cx.focus_handle(), tree_sel: None, status: Default::default(), naming: None, agent: None, project: None, open: std::collections::HashMap::new(), tree_cache: Default::default(), tab: Tab::Changes, repo_scope: false, focus: cx.focus_handle(), graph: None, diff_hunks: None, commit: None, changes: std::rc::Rc::default(), repo_changes: std::rc::Rc::default(), repo_more: 0, _status: None, _changes: None, diff_of: None, shown: None, file_list: gpui::ListState::new(0, gpui::ListAlignment::Top, px(400.)), go_to: None, reading: None, confirming: None }
+        Files { width: PANEL_WIDTH, menu: None, tree_focus: cx.focus_handle(), pane_focus: cx.focus_handle(), scope_focus: cx.focus_handle(), tree_sel: None, status: Default::default(), naming: None, agent: None, project: None, open: std::collections::HashMap::new(), tree_cache: Default::default(), tab: Tab::Changes, repo_scope: false, focus: cx.focus_handle(), graph: None, diff_hunks: None, commit: None, changes: std::rc::Rc::default(), repo_changes: std::rc::Rc::default(), repo_more: 0, _status: None, _changes: None, diff_of: None, shown: None, file_list: gpui::ListState::new(0, gpui::ListAlignment::Top, px(400.)), go_to: None, reading: None, confirming: None, tree_scroll: gpui::UniformListScrollHandle::new(), listing: Default::default(), revealing: None }
     }
 
     /// The panel follows `agent` from now on (its changes asked for again).
@@ -307,6 +315,8 @@ impl Files {
             // A file read beside the chat was the old project's.
             self.shown = None;
             self.open.clear();
+            self.listing.clear();
+            self.revealing = None;
             self.tree_cache.take();
             self.tree_sel = None;
             self.status = Default::default();
@@ -371,7 +381,7 @@ impl Files {
 
     /// Opens folder `dir` in the tree (its entries asked of loomd), or closes it.
     fn toggle_dir(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
-        if self.open.remove(&dir).is_some() {
+        if self.open.remove(&dir).is_some() || self.listing.remove(&dir) {
             self.tree_cache.take();
             return cx.notify();
         }
@@ -381,6 +391,7 @@ impl Files {
     /// Folder `dir`'s entries asked of loomd, put in the tree when they come (an open folder
     /// keeps its old ones until then).
     fn list_dir(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
+        self.listing.insert(dir.clone());
         let this = cx.entity().downgrade();
         let (done, answer) = async_channel::bounded::<Vec<(String, PathBuf, bool)>>(1);
         conn::command_then("loom window", "files_list", json!({ "folder": dir }), move |result| {
@@ -395,8 +406,13 @@ impl Files {
         cx.spawn(async move |_, cx| {
             if let Ok(entries) = answer.recv().await {
                 this.update(cx, |f, cx| {
+                    // Still wanted: not closed meanwhile, nor the project changed.
+                    if !f.listing.remove(&dir) {
+                        return;
+                    }
                     f.open.insert(dir, entries);
                     f.tree_cache.take();
+                    f.scroll_to_revealed();
                     cx.notify();
                 })
                 .ok();
@@ -498,7 +514,34 @@ impl Files {
         let at = self.tree_sel.as_ref().and_then(|s| rows.iter().position(|r| &r.2 == s));
         let next = at.map_or(0, |i| (i as isize + by).clamp(0, rows.len() as isize - 1) as usize);
         self.tree_sel = Some(rows[next].2.clone());
+        self.tree_scroll.scroll_to_item(next, gpui::ScrollStrategy::Nearest);
         cx.notify();
+    }
+
+    /// Selects `path` in the tree, its folders opened (asked of loomd if they aren't), and
+    /// scrolls to it once it is there. As gpui-base's tree reveal does.
+    fn reveal(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let Some(root) = self.project.clone() else { return };
+        let Ok(inside) = path.strip_prefix(&root) else { return };
+        let mut folder = root;
+        for part in inside.parent().into_iter().flat_map(Path::components) {
+            folder.push(part);
+            if !self.open.contains_key(&folder) && !self.listing.contains(&folder) {
+                self.list_dir(folder.clone(), cx);
+            }
+        }
+        self.tree_sel = Some(path.to_owned());
+        self.revealing = Some(path.to_owned());
+        self.scroll_to_revealed();
+    }
+
+    /// The file being revealed scrolled to, once its row exists.
+    fn scroll_to_revealed(&mut self) {
+        let Some(path) = &self.revealing else { return };
+        if let Some(at) = self.rows().iter().position(|r| &r.2 == path) {
+            self.tree_scroll.scroll_to_item(at, gpui::ScrollStrategy::Center);
+            self.revealing = None;
+        }
     }
 
     fn selected_row(&self) -> Option<(usize, String, PathBuf, bool)> {
@@ -638,6 +681,11 @@ impl Files {
     /// Asks loomd for the agent's changes again (they arrive later: `changes` takes time).
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.read_status(cx);
+        // The open folders listed again: files an agent made or removed show without
+        // closing and opening them.
+        for folder in self.open.keys().cloned().collect::<Vec<_>>() {
+            self.list_dir(folder, cx);
+        }
         let Some(agent) = self.agent else { return };
         let this = cx.entity().downgrade();
         let (done, answer) = async_channel::bounded::<Vec<Value>>(1);
@@ -687,6 +735,7 @@ impl Files {
     pub fn show(&mut self, path: &Path, fg: [u8; 3], cx: &mut Context<Self>) {
         // It reads beside the chat: the panel keeps its tool, and the diff open in it.
         self.go_to = None;
+        self.reveal(path, cx);
         let path = path.to_owned();
         let work = cx.background_executor().spawn({
             let path = path.clone();
@@ -938,9 +987,12 @@ impl Files {
             }))
             .on_action(cx.listener(|f, _: &TreeOut, _, cx| match f.selected_row() {
                 Some((_, _, path, true)) if f.open.contains_key(&path) => f.toggle_dir(path, cx),
+                // To the parent folder; at the top level the selection stays.
                 Some((_, _, path, _)) => {
-                    f.tree_sel = path.parent().filter(|p| Some(*p) != f.project.as_deref()).map(Path::to_owned);
-                    cx.notify();
+                    if let Some(parent) = path.parent().filter(|p| Some(*p) != f.project.as_deref()) {
+                        f.tree_sel = Some(parent.to_owned());
+                        f.tree_step(0, cx);
+                    }
                 }
                 None => {}
             }))
@@ -984,6 +1036,7 @@ impl Files {
                                 .role(Role::TreeItem)
                                 .aria_label(format!("{name}{}", match status.get(&path) { Some('A') => ", new", Some('D') => ", deleted", Some(_) => ", changed", None => "" }))
                                 .aria_selected(selected)
+                                .when(selected, |d| d.aria_active_descendant())
                                 .aria_level(depth + 1)
                                 .when(is_dir, |d| d.aria_expanded(open))
                                 .w_full()
@@ -1022,6 +1075,7 @@ impl Files {
                         })
                         .collect()
                 })
+                .track_scroll(&self.tree_scroll)
                 .size_full(),
             );
         div()
