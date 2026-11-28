@@ -98,6 +98,9 @@ pub struct SelText {
     key: (usize, usize),
     shared: SharedSel,
     highlight: Hsla,
+    /// Inline code: its bytes and background, drawn as rounded chips (as gpui-kit's text view
+    /// does) rather than the run's flat, edge-to-edge background.
+    chips: Vec<(std::ops::Range<usize>, Hsla)>,
 }
 
 impl SelText {
@@ -109,6 +112,21 @@ impl SelText {
         shared: SharedSel,
         highlight: Hsla,
     ) -> Self {
+        let (mut chips, mut at) = (Vec::<(std::ops::Range<usize>, Hsla)>::new(), 0);
+        let runs = runs
+            .into_iter()
+            .map(|mut run| {
+                if let Some(bg) = run.background_color.take() {
+                    // A code span cut in script pieces (Persian inside it) stays one chip.
+                    match chips.last_mut() {
+                        Some((r, c)) if r.end == at && *c == bg => r.end = at + run.len,
+                        _ => chips.push((at..at + run.len, bg)),
+                    }
+                }
+                at += run.len;
+                run
+            })
+            .collect::<Vec<_>>();
         Self {
             text: StyledText::new(string.clone()).with_runs(runs),
             string,
@@ -116,6 +134,7 @@ impl SelText {
             key,
             shared,
             highlight,
+            chips,
         }
     }
 }
@@ -189,6 +208,12 @@ impl Element for SelText {
         let selected = self.shared.borrow().selection.and_then(|s| {
             s.in_segment(self.key.0, self.key.1, self.string.len())
         });
+        for (range, bg) in &self.chips {
+            for quad in painted.highlight(range.start, range.end) {
+                let chip = Bounds::from_corners(point(quad.left() - px(2.), quad.top() + px(1.)), point(quad.right() + px(2.), quad.bottom() - px(1.)));
+                window.paint_quad(fill(chip, *bg).corner_radii(px(4.)));
+            }
+        }
         if let Some((lo, hi)) = selected {
             for quad in painted.highlight(lo, hi) {
                 window.paint_quad(fill(quad, self.highlight));
