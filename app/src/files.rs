@@ -252,7 +252,9 @@ pub struct Files {
     tree_scroll: gpui::UniformListScrollHandle,
     /// Folders asked of loomd and not answered yet: an answer for one closed meanwhile, or
     /// for another project, is dropped.
-    listing: std::collections::HashSet<PathBuf>,
+    listing: std::collections::HashMap<PathBuf, u64>,
+    /// Each listing's number: of two of one folder at once, only the newer answer counts.
+    listed: u64,
     /// A file to select and scroll to once its folders are listed (a file opened from the
     /// chat or by an agent shows where it is in the tree).
     revealing: Option<PathBuf>,
@@ -295,7 +297,7 @@ pub struct Files {
 impl Files {
     pub fn new(cx: &mut Context<Self>) -> Files {
         PANEL.with(|p| *p.borrow_mut() = Some(cx.weak_entity()));
-        Files { width: PANEL_WIDTH, menu: None, tree_focus: cx.focus_handle(), pane_focus: cx.focus_handle(), scope_focus: cx.focus_handle(), tree_sel: None, status: Default::default(), naming: None, agent: None, project: None, open: std::collections::HashMap::new(), tree_cache: Default::default(), tab: Tab::Changes, repo_scope: false, focus: cx.focus_handle(), graph: None, diff_hunks: None, commit: None, changes: std::rc::Rc::default(), repo_changes: std::rc::Rc::default(), repo_more: 0, _status: None, _changes: None, diff_of: None, shown: None, file_list: gpui::ListState::new(0, gpui::ListAlignment::Top, px(400.)), go_to: None, reading: None, confirming: None, tree_scroll: gpui::UniformListScrollHandle::new(), listing: Default::default(), revealing: None }
+        Files { width: PANEL_WIDTH, menu: None, tree_focus: cx.focus_handle(), pane_focus: cx.focus_handle(), scope_focus: cx.focus_handle(), tree_sel: None, status: Default::default(), naming: None, agent: None, project: None, open: std::collections::HashMap::new(), tree_cache: Default::default(), tab: Tab::Changes, repo_scope: false, focus: cx.focus_handle(), graph: None, diff_hunks: None, commit: None, changes: std::rc::Rc::default(), repo_changes: std::rc::Rc::default(), repo_more: 0, _status: None, _changes: None, diff_of: None, shown: None, file_list: gpui::ListState::new(0, gpui::ListAlignment::Top, px(400.)), go_to: None, reading: None, confirming: None, tree_scroll: gpui::UniformListScrollHandle::new(), listing: Default::default(), listed: 0, revealing: None }
     }
 
     /// The panel follows `agent` from now on (its changes asked for again).
@@ -382,7 +384,7 @@ impl Files {
     /// Opens folder `dir` in the tree (its entries asked of loomd), or closes it.
     fn toggle_dir(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
         // Both: a folder open and being listed again (a refresh) is closed for good.
-        let (was_open, was_listing) = (self.open.remove(&dir).is_some(), self.listing.remove(&dir));
+        let (was_open, was_listing) = (self.open.remove(&dir).is_some(), self.listing.remove(&dir).is_some());
         if was_open || was_listing {
             self.tree_cache.take();
             return cx.notify();
@@ -393,27 +395,34 @@ impl Files {
     /// Folder `dir`'s entries asked of loomd, put in the tree when they come (an open folder
     /// keeps its old ones until then).
     fn list_dir(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
-        self.listing.insert(dir.clone());
+        self.listed += 1;
+        let number = self.listed;
+        self.listing.insert(dir.clone(), number);
         let this = cx.entity().downgrade();
-        let (done, answer) = async_channel::bounded::<Vec<(String, PathBuf, bool)>>(1);
+        // None when loomd couldn't list it: the folder keeps what it showed.
+        let (done, answer) = async_channel::bounded::<Option<Vec<(String, PathBuf, bool)>>>(1);
         conn::command_then("loom window", "files_list", json!({ "folder": dir }), move |result| {
-            let entries = result
-                .and_then(|r| r["entries"].as_array().cloned())
-                .unwrap_or_default()
-                .iter()
-                .filter_map(|e| Some((e["name"].as_str()?.to_owned(), PathBuf::from(e["path"].as_str()?), e["dir"].as_bool().unwrap_or(false))))
-                .collect();
+            let entries = result.and_then(|r| r["entries"].as_array().cloned()).map(|entries| {
+                entries
+                    .iter()
+                    .filter_map(|e| Some((e["name"].as_str()?.to_owned(), PathBuf::from(e["path"].as_str()?), e["dir"].as_bool().unwrap_or(false))))
+                    .collect()
+            });
             let _ = done.try_send(entries);
         });
         cx.spawn(async move |_, cx| {
             if let Ok(entries) = answer.recv().await {
                 this.update(cx, |f, cx| {
-                    // Still wanted: not closed meanwhile, nor the project changed.
-                    if !f.listing.remove(&dir) {
+                    // Still wanted (not closed meanwhile, nor the project changed), and the
+                    // newest listing of it.
+                    if f.listing.get(&dir) != Some(&number) {
                         return;
                     }
-                    f.open.insert(dir, entries);
-                    f.tree_cache.take();
+                    f.listing.remove(&dir);
+                    if let Some(entries) = entries {
+                        f.open.insert(dir, entries);
+                        f.tree_cache.take();
+                    }
                     f.scroll_to_revealed();
                     cx.notify();
                 })
@@ -526,9 +535,13 @@ impl Files {
         let Some(root) = self.project.clone() else { return };
         let Ok(inside) = path.strip_prefix(&root) else { return };
         let mut folder = root;
-        for part in inside.parent().into_iter().flat_map(Path::components) {
-            folder.push(part);
-            if !self.open.contains_key(&folder) && !self.listing.contains(&folder) {
+        // The root too: a tree with its top closed has nowhere to show it.
+        let parts = std::iter::once(None).chain(inside.parent().into_iter().flat_map(Path::components).map(Some));
+        for part in parts {
+            if let Some(part) = part {
+                folder.push(part);
+            }
+            if !self.open.contains_key(&folder) && !self.listing.contains_key(&folder) {
                 self.list_dir(folder.clone(), cx);
             }
         }
@@ -542,6 +555,10 @@ impl Files {
         let Some(path) = &self.revealing else { return };
         if let Some(at) = self.rows().iter().position(|r| &r.2 == path) {
             self.tree_scroll.scroll_to_item(at, gpui::ScrollStrategy::Center);
+            self.revealing = None;
+        } else if self.listing.is_empty() {
+            // Every folder listed and it isn't there (gone, or a listing failed): let it go,
+            // rather than jump to it later.
             self.revealing = None;
         }
     }

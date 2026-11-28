@@ -695,6 +695,10 @@ impl Agents {
 
     /// Something floating over the window, dropped (and the focus back) when it is done.
     fn show_overlay<V: gpui::EventEmitter<gpui::DismissEvent> + Render>(&mut self, view: Entity<V>, window: &mut Window, cx: &mut Context<Self>) {
+        // A dialog open is modal: nothing opens under it.
+        if self.dialog.is_some() {
+            return;
+        }
         cx.subscribe_in(&view, window, |a, _, _: &gpui::DismissEvent, window, cx| a.close_overlay(window, cx)).detach();
         self.overlay = Some(view.into());
         cx.notify();
@@ -702,8 +706,15 @@ impl Agents {
 
     /// A dialog over the window: it draws its own scrim and gives the focus back itself.
     fn show_dialog(&mut self, dialog: Entity<loom_ui::dialog::Dialog>, window: &mut Window, cx: &mut Context<Self>) {
-        cx.subscribe_in(&dialog, window, |a, _, _: &gpui::DismissEvent, _, cx| {
+        cx.subscribe_in(&dialog, window, |a, _, _: &gpui::DismissEvent, window, cx| {
             a.dialog = None;
+            // It gave the focus back where it was; with nowhere to give it, the chat takes it.
+            if window.focused(cx).is_none() {
+                match &a.shown {
+                    Some(chat) => chat.update(cx, |chat, cx| chat.focus(window, cx)),
+                    None => a.focus_handle.focus(window, cx),
+                }
+            }
             cx.notify();
         })
         .detach();

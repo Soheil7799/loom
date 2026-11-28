@@ -89,7 +89,9 @@ fn main() {
 
         loom_ui::fonts::load(cx);
         let settings = loom_core::settings::get();
-        cx.set_global(themes::theme(&settings.theme, settings.theme_mode != "light"));
+        // "System" from the desktop's scheme from the first frame (the window follows it after).
+        cx.set_global(themes::SystemDark(matches!(cx.window_appearance(), gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark)));
+        cx.set_global(themes::theme(&settings.theme, themes::is_dark(&settings.theme_mode, cx)));
 
         loom_ui::bind_keys(cx);
         chat::bind_keys(cx);

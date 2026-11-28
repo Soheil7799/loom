@@ -169,6 +169,8 @@ impl Settings {
         });
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
+        // Dropped without closing (another overlay took its place): what was typed kept too.
+        cx.on_release(|s, cx| s.save_fields(cx)).detach();
         let field = |name: &'static str, label: &'static str, placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>| {
             let input = cx.new(|cx| {
                 let mut input = TextInput::new(label, placeholder, cx);
@@ -838,6 +840,12 @@ impl Settings {
     /// ↑/↓ in the list of pages: the one before or after shown, and focused.
     /// Closes the settings, a text field's unsaved value saved first (closing doesn't blur it).
     fn close(&mut self, cx: &mut Context<Self>) {
+        self.save_fields(cx);
+        cx.emit(DismissEvent);
+    }
+
+    /// Each text field whose text differs from what is saved, saved.
+    fn save_fields(&self, cx: &App) {
         let values = self.values();
         for (name, input, _) in &self.fields {
             let text = input.read(cx).content.trim().to_owned();
@@ -845,7 +853,6 @@ impl Settings {
                 Settings::set(name, json!(text));
             }
         }
-        cx.emit(DismissEvent);
     }
 
     fn step_page(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {

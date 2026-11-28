@@ -500,14 +500,22 @@ impl TextInput {
     /// Ctrl+Backspace: the word before the caret, or only the selection when there is one.
     fn delete_word_left(&mut self, _: &DeleteWordLeft, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected_range.is_empty() {
-            self.select_to(word_left(&self.content, self.cursor_offset()), window, cx);
+            let to = word_left(&self.content, self.cursor_offset());
+            if to == self.cursor_offset() {
+                return window.play_system_bell();
+            }
+            self.select_to(to, window, cx);
         }
         self.replace_text_in_range(None, "", window, cx)
     }
 
     fn delete_word_right(&mut self, _: &DeleteWordRight, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected_range.is_empty() {
-            self.select_to(word_right(&self.content, self.cursor_offset()), window, cx);
+            let to = word_right(&self.content, self.cursor_offset());
+            if to == self.cursor_offset() {
+                return window.play_system_bell();
+            }
+            self.select_to(to, window, cx);
         }
         self.replace_text_in_range(None, "", window, cx)
     }

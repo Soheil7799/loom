@@ -2124,11 +2124,14 @@ impl Render for Chat {
                     {
                         // Over the chat's viewport, after it: hovered only when nothing that
                         // blocks the mouse (a popover, a dialog) lies over the chat there.
-                        // (less the scrollbar's strip at its right: a press there is the bar's)
+                        // (less the scrollbar's strip at its right while it can scroll: a press
+                        // there is the bar's)
                         let list = listeners.0.clone();
                         move |_, window, _| {
                             let mut view = list.viewport_bounds();
-                            view.size.width = (view.size.width - loom_ui::scrollbar::WIDTH).max(px(0.));
+                            if list.max_offset_for_scrollbar().y > px(0.) {
+                                view.size.width = (view.size.width - loom_ui::scrollbar::WIDTH).max(px(0.));
+                            }
                             window.insert_hitbox(view, gpui::HitboxBehavior::Normal)
                         }
                     },

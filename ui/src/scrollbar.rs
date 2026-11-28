@@ -178,15 +178,22 @@ impl Element for Scrollbar {
     }
 
     fn paint(&mut self, id: Option<&GlobalElementId>, _: Option<&InspectorElementId>, track: Bounds<Pixels>, _: &mut (), hitbox: &mut Option<Hitbox>, window: &mut Window, cx: &mut App) {
-        let Some(hitbox) = hitbox.as_ref() else { return };
         let handle = self.handle.clone();
-        let viewport = handle.viewport_bounds().size.height;
-        let offset = handle.offset();
-        let Some(t) = thumb(track, viewport, handle.content_size().height, offset.y) else { return };
         let state = window.with_element_state(id.expect("a scrollbar has an id"), |state: Option<Rc<RefCell<State>>>, _| {
             let state = state.unwrap_or_default();
             (state.clone(), state)
         });
+        let Some(hitbox) = hitbox.as_ref() else {
+            // Nothing to scroll any more: a drag that was going on ends here (no release
+            // listener is set without a thumb).
+            if state.borrow_mut().grab.take().is_some() {
+                handle.end_drag();
+            }
+            return;
+        };
+        let viewport = handle.viewport_bounds().size.height;
+        let offset = handle.offset();
+        let Some(t) = thumb(track, viewport, handle.content_size().height, offset.y) else { return };
         let now = Instant::now();
         let (alpha, active) = {
             let mut s = state.borrow_mut();
@@ -261,6 +268,12 @@ impl Element for Scrollbar {
                 return;
             }
             let grab = move_state.borrow().grab;
+            if grab.is_some() && e.pressed_button != Some(MouseButton::Left) {
+                // Released where no release reached the bar: the drag is over.
+                move_state.borrow_mut().grab = None;
+                move_handle.end_drag();
+                return window.refresh();
+            }
             match grab {
                 Some(grab) if e.pressed_button == Some(MouseButton::Left) => {
                     let mut at = move_handle.offset();
