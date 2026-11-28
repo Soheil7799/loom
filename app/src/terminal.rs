@@ -317,6 +317,27 @@ impl Drop for Terminal {
 
 const FONT_SIZE: f32 = 13.;
 
+/// The terminal font setting ("JetBrains Mono, Vazirmatn 10": families, the first one's,
+/// then the size in points) as a font with its fallbacks (Vazirmatn always among them, for
+/// Persian) and its size in pixels.
+fn font_setting(spec: &str) -> (gpui::Font, f32) {
+    let spec = spec.trim();
+    let (names, size) = match spec.rsplit_once(' ') {
+        Some((names, size)) if size.parse::<f32>().is_ok_and(|s| s > 0.) => (names, size.parse::<f32>().unwrap_or(10.) * 4. / 3.),
+        _ => (spec, FONT_SIZE),
+    };
+    let mut families: Vec<String> = names.split(',').map(|f| f.trim().to_owned()).filter(|f| !f.is_empty()).collect();
+    if families.is_empty() {
+        families.push(MONO.to_owned());
+    }
+    let first = families.remove(0);
+    if !families.iter().any(|f| f == loom_ui::fonts::PERSIAN) {
+        families.push(loom_ui::fonts::PERSIAN.to_owned());
+    }
+    let font = gpui::Font { family: first.into(), fallbacks: Some(gpui::FontFallbacks::from_fonts(families)), ..Default::default() };
+    (font, size.clamp(6., 48.))
+}
+
 /// A shell started on a pty, not yet a view: its pty, process, output and input.
 pub struct Started {
     master: Box<dyn MasterPty + Send>,
@@ -618,12 +639,15 @@ impl Element for Grid {
 
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&gpui::InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) -> Painted {
         let theme = Theme::of(cx);
-        let font_size = px(FONT_SIZE);
-        let font = gpui::Font { family: MONO.into(), ..Default::default() };
+        // The font the settings name (the scratch and tray terminals), read as drawn.
+        let (font, font_px) = font_setting(&loom_core::settings::get().terminal_font);
+        let font_size = px(font_px);
         let text_system = window.text_system();
         let font_id = text_system.resolve_font(&font);
-        let cell_w = text_system.advance(font_id, font_size, 'm').map(|a| a.width).unwrap_or(px(FONT_SIZE * 0.6));
-        let cell_h = px((FONT_SIZE * 1.35).round());
+        let cell_w = text_system.advance(font_id, font_size, 'm').map(|a| a.width).unwrap_or(px(font_px * 0.6));
+        // Rounded to whole device pixels, so rows meet without seams at a fractional scale.
+        let scale = window.scale_factor();
+        let cell_h = px((font_px * 1.35 * scale).round() / scale);
         let cols = (f32::from(bounds.size.width) / f32::from(cell_w)).floor().max(2.) as u16;
         let rows = (f32::from(bounds.size.height) / f32::from(cell_h)).floor().max(2.) as u16;
         let (lines, cursor, selection) = self.term.update(cx, |t, _| {
@@ -647,7 +671,7 @@ impl Element for Grid {
                 }
                 text_runs.push(TextRun {
                     len: run.text.len(),
-                    font: gpui::Font { family: MONO.into(), weight: if run.bold { gpui::FontWeight::BOLD } else { gpui::FontWeight::NORMAL }, style: if run.italic { gpui::FontStyle::Italic } else { gpui::FontStyle::Normal }, ..Default::default() },
+                    font: gpui::Font { weight: if run.bold { gpui::FontWeight::BOLD } else { gpui::FontWeight::NORMAL }, style: if run.italic { gpui::FontStyle::Italic } else { gpui::FontStyle::Normal }, ..font.clone() },
                     color: run.fg,
                     background_color: None,
                     underline: None,
@@ -693,6 +717,16 @@ impl Element for Grid {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_font_setting_gives_families_with_persian_and_a_size() {
+        let (font, size) = super::font_setting("Iosevka, Noto Sans Mono 12");
+        assert_eq!(font.family.as_ref(), "Iosevka");
+        assert_eq!(font.fallbacks.map(|f| f.fallback_list().to_vec()), Some(vec!["Noto Sans Mono".to_owned(), "Vazirmatn".to_owned()]));
+        assert_eq!(size, 16.);
+        let (font, size) = super::font_setting("Fira Code");
+        assert_eq!((font.family.as_ref(), size), ("Fira Code", super::FONT_SIZE));
+    }
+
     use super::*;
 
     #[test]
