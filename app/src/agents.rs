@@ -1168,12 +1168,36 @@ impl Agents {
                 };
                 (i.to_string(), label)
             })
-            .collect();
+            .collect::<Vec<_>>();
+        // Then what each project has (found by typing its name): a new agent, its board and
+        // past conversations, a terminal in it; and every agent, to go to.
+        let mut items = items;
+        for p in self.projects().iter() {
+            let path = p.path.to_string_lossy();
+            items.push((format!("new:{path}"), format!("New agent in {}", p.name)));
+            items.push((format!("board:{path}"), format!("{}: board and past conversations", p.name)));
+            items.push((format!("term:{path}"), format!("{}: scratch terminal", p.name)));
+        }
+        for a in self.agents().iter() {
+            items.push((format!("agent:{}", a.id), format!("{} · agent in {}", a.title, a.project_name)));
+        }
         let picker = cx.new(|cx| Picker::new("Every action", items, window, cx));
         cx.subscribe_in(&picker, window, |a, _, Picked(id): &Picked, window, cx| {
             a.close_overlay(window, cx);
-            if let Some((_, action)) = id.parse::<usize>().ok().and_then(|i| PALETTE.get(i)) {
-                window.dispatch_action(action(), cx);
+            match id.split_once(':') {
+                Some(("new", path)) => conn::command("loom window", "new_agent", json!({ "folder": path })),
+                Some(("board", path)) => a.open_board(PathBuf::from(path), window, cx),
+                Some(("term", path)) => a.show_terminal(PathBuf::from(path), window, cx),
+                Some(("agent", agent)) => {
+                    if let Ok(agent) = agent.parse() {
+                        a.focus(agent, window, cx);
+                    }
+                }
+                _ => {
+                    if let Some((_, action)) = id.parse::<usize>().ok().and_then(|i| PALETTE.get(i)) {
+                        window.dispatch_action(action(), cx);
+                    }
+                }
             }
         })
         .detach();
