@@ -902,7 +902,7 @@ impl Chat {
 
     /// Selects messages `a` through `b` whole (debug: `select:` in devhooks).
     pub fn select_messages(&mut self, a: usize, b: usize, cx: &mut Context<Self>) {
-        let last = self.messages.borrow().len().saturating_sub(1);
+        let Some(last) = self.messages.borrow().len().checked_sub(1) else { return };
         self.sel.borrow_mut().set_selection(Some(Selection { anchor: select::pos(a.min(last), 0, 0), head: select::pos(b.min(last), usize::MAX, usize::MAX) }));
         cx.notify();
     }
@@ -1702,11 +1702,13 @@ struct Drag {
 /// listeners, so a drag keeps going outside the list and the window).
 fn selection_listeners(list: ListState, sel: SharedSel, drag: Rc<Cell<Drag>>, chat: gpui::WeakEntity<Chat>, over: gpui::Hitbox, window: &mut Window) {
     {
-        let (sel, over) = (sel.clone(), over.clone());
+        let (sel, over, drag) = (sel.clone(), over.clone(), drag.clone());
         window.on_mouse_event(move |e: &MouseDownEvent, phase, window, _cx| {
             if phase != DispatchPhase::Bubble || e.button != MouseButton::Left {
                 return;
             }
+            // The last drag's edge point goes, so its pending autoscroll frame stops.
+            drag.set(Drag { point: None, ..drag.get() });
             let mut shared = sel.borrow_mut();
             if !over.is_hovered(window) {
                 // A click elsewhere clears the chat's selection.
@@ -1722,20 +1724,25 @@ fn selection_listeners(list: ListState, sel: SharedSel, drag: Rc<Cell<Drag>>, ch
         });
     }
     {
-        let (list, sel) = (list, sel.clone());
-        window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, _cx| {
+        let (list, sel, chat) = (list, sel.clone(), chat.clone());
+        window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
             if phase != DispatchPhase::Bubble || !sel.borrow().is_dragging() {
                 return;
             }
             if e.pressed_button != Some(MouseButton::Left) {
-                // Released outside the window: the drag ends, the selection stays.
+                // Released outside the window: the drag ends (no click count, so no link is
+                // followed), the selection stays and is offered as the primary selection.
                 let mut shared = sel.borrow_mut();
-                let kept = shared.selection();
-                shared.set_selection(kept);
+                shared.release(e.position, 0);
+                let selected = shared.selection().is_some_and(|s| !s.is_empty());
+                drop(shared);
+                if selected {
+                    offer_primary(&chat, cx);
+                }
                 return;
             }
             drag_to(&list, &sel, e.position, window);
-            autoscroll(list.clone(), sel.clone(), drag.clone(), e.position, window);
+            autoscroll(list.clone(), sel.clone(), drag.clone(), chat.clone(), e.position, window);
         });
     }
     window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
@@ -1748,12 +1755,7 @@ fn selection_listeners(list: ListState, sel: SharedSel, drag: Rc<Cell<Drag>>, ch
             drop(shared);
             // Selected: offered as the primary selection, for a middle click anywhere.
             if selected && link.is_none() {
-                chat.update(cx, |c, cx| {
-                    if let Some(text) = c.selected_text() {
-                        cx.write_to_primary(gpui::ClipboardItem::new_string(text));
-                    }
-                })
-                .ok();
+                offer_primary(&chat, cx);
             }
             // (open_link allows only web, mail and file links)
             if let Some(link) = link {
@@ -1761,6 +1763,16 @@ fn selection_listeners(list: ListState, sel: SharedSel, drag: Rc<Cell<Drag>>, ch
             }
         }
     });
+}
+
+/// The chat's selected text offered as the primary selection, for a middle click anywhere.
+fn offer_primary(chat: &gpui::WeakEntity<Chat>, cx: &mut App) {
+    chat.update(cx, |c, cx| {
+        if let Some(text) = c.selected_text() {
+            cx.write_to_primary(gpui::ClipboardItem::new_string(text));
+        }
+    })
+    .ok();
 }
 
 /// Whether the reader has scrolled up from the latest messages (gpui-kit's
@@ -1800,7 +1812,7 @@ fn scroll_speed(y: Pixels, view: gpui::Bounds<Pixels>) -> Option<Pixels> {
 
 /// While a drag is held near the list's top or bottom edge (or past it), scroll toward it every
 /// frame.
-fn autoscroll(list: ListState, sel: SharedSel, drag: Rc<Cell<Drag>>, p: Point<Pixels>, window: &mut Window) {
+fn autoscroll(list: ListState, sel: SharedSel, drag: Rc<Cell<Drag>>, chat: gpui::WeakEntity<Chat>, p: Point<Pixels>, window: &mut Window) {
     // The point is kept even outside the edges, so a running autoscroll sees the pointer left.
     let was = drag.get();
     let start = !was.scrolling && scroll_speed(p.y, list.viewport_bounds()).is_some();
@@ -1808,18 +1820,25 @@ fn autoscroll(list: ListState, sel: SharedSel, drag: Rc<Cell<Drag>>, p: Point<Pi
     if !start {
         return;
     }
-    fn tick(list: ListState, sel: SharedSel, drag: Rc<Cell<Drag>>, window: &mut Window) {
-        let p = drag.get().point.filter(|_| sel.borrow().is_dragging());
-        let Some((p, speed)) = p.and_then(|p| Some((p, scroll_speed(p.y, list.viewport_bounds())?))) else {
-            drag.set(Drag::default());
-            return;
-        };
-        list.scroll_by(speed);
-        drag_to(&list, &sel, p, window);
-        window.refresh();
-        window.on_next_frame(move |window, _| tick(list, sel, drag, window));
-    }
-    window.on_next_frame(move |window, _| tick(list, sel, drag, window));
+    window.on_next_frame(move |window, cx| tick(list, sel, drag, chat, window, cx));
+}
+
+/// One frame of a drag's autoscroll. It stops when the drag ends, the pointer leaves the edges,
+/// or the chat is hidden or gone (its listeners would never see the button's release).
+fn tick(list: ListState, sel: SharedSel, drag: Rc<Cell<Drag>>, chat: gpui::WeakEntity<Chat>, window: &mut Window, cx: &mut App) {
+    let shown = chat.upgrade().is_some_and(|c| c.read(cx).visible);
+    let p = drag.get().point.filter(|_| shown && sel.borrow().is_dragging());
+    let top = list.logical_scroll_top();
+    // Held past an edge the list has already reached: nothing left to scroll, so no more frames.
+    let can_move = |speed: Pixels| if speed > px(0.) { list.is_scrolled_to_end() != Some(true) } else { top.item_ix > 0 || top.offset_in_item > px(0.) };
+    let Some((p, speed)) = p.and_then(|p| Some((p, scroll_speed(p.y, list.viewport_bounds()).filter(|s| can_move(*s))?))) else {
+        drag.set(Drag::default());
+        return;
+    };
+    list.scroll_by(speed);
+    drag_to(&list, &sel, p, window);
+    window.refresh();
+    window.on_next_frame(move |window, cx| tick(list, sel, drag, chat, window, cx));
 }
 
 impl Render for Chat {
@@ -2124,7 +2143,7 @@ impl Render for Chat {
                     },
                     move |_, hitbox, window, _| {
                         let (list, sel, drag, chat) = listeners;
-                        selection_listeners(list, sel, drag, chat, hitbox, window)
+                        selection_listeners(list, sel, drag, chat, hitbox, window);
                     },
                 )
                 .absolute()
