@@ -51,6 +51,9 @@ pub struct Board {
     past: Vec<Value>,
     /// The lane a card is being added to, and the box its title is typed in.
     adding: Option<(String, Entity<TextInput>)>,
+    /// Each card's focus, kept by its id: moved to another lane it keeps the focus, so
+    /// Alt+→ twice moves it twice (an element-path focus would be lost with its old lane).
+    card_focus: std::collections::HashMap<i64, gpui::FocusHandle>,
     _reread: Task<()>,
 }
 
@@ -69,7 +72,7 @@ impl Board {
                 cx.background_executor().timer(REREAD).await;
             }
         });
-        let board = Board { project, name, lanes: Vec::new(), past: Vec::new(), adding: None, _reread: reread };
+        let board = Board { project, name, lanes: Vec::new(), past: Vec::new(), adding: None, card_focus: Default::default(), _reread: reread };
         board.read_past(cx);
         board
     }
@@ -142,6 +145,11 @@ impl Render for Board {
         let theme = Theme::of(cx);
         let lanes = self.lanes.clone();
         let adding = self.adding.clone();
+        for card in lanes.iter().flat_map(|l| l["cards"].as_array().into_iter().flatten()) {
+            let id = card["id"].as_i64().unwrap_or_default();
+            self.card_focus.entry(id).or_insert_with(|| cx.focus_handle().tab_stop(true));
+        }
+        let card_focus = self.card_focus.clone();
         div()
             .id("project-page")
             .role(Role::Region)
@@ -194,7 +202,7 @@ impl Render for Board {
                                 .cursor_grab()
                                 .on_drag(DraggedCard { id, title: card_title.clone() }, |card, _, _, cx| cx.new(|_| card.clone()))
                                 .key_context("Card")
-                                .tab_index(0)
+                                .when_some(card_focus.get(&id), |d, f| d.track_focus(f))
                                 .flex()
                                 .flex_col()
                                 .gap(px(2.))
