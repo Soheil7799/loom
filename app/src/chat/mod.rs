@@ -1708,7 +1708,7 @@ fn selection_listeners(list: ListState, sel: SharedSel, chat: gpui::WeakEntity<C
             shared.dragging = false;
             // A click (nothing selected by it) on a link follows the link, unless something
             // lies over the chat there.
-            let link = shared.selection.filter(|s| s.anchor == s.head && e.click_count == 1 && over.is_hovered(window)).and_then(|s| shared.link_at(s.head));
+            let link = shared.selection.filter(|s| s.anchor == s.head && e.click_count == 1 && over.is_hovered(window)).and_then(|_| shared.link_under(e.position));
             drop(shared);
             if let Some(link) = link {
                 chat.update(cx, |c, cx| c.open_link(&link, cx)).ok();
@@ -1746,10 +1746,30 @@ fn drag_to(list: &ListState, sel: &SharedSel, p: Point<Pixels>, window: &mut Win
     }
 }
 
-/// While a drag is held above or below the list, scroll toward it every frame.
+/// How fast a drag at `y` scrolls the list in `view`, per frame: from 16 px inside an edge, faster
+/// the further past it, up to 64 px. From gpui-base's `AutoScroll::compute_delta` (Longbridge
+/// gpui-kit, Apache-2.0).
+fn scroll_speed(y: Pixels, view: gpui::Bounds<Pixels>) -> Option<Pixels> {
+    const MIN_SPEED: f32 = 12.0;
+    const MAX_SPEED: f32 = 64.0;
+    // Starts inside the edge, so it works when the pointer can't leave the window (full screen).
+    const INNER_ZONE: f32 = 16.0;
+    const OUTER_RAMP: f32 = 80.0;
+    let (bottom, top) = (view.bottom() - px(INNER_ZONE), view.top() + px(INNER_ZONE));
+    let ramp = |past: Pixels| px(MIN_SPEED + (past / px(INNER_ZONE + OUTER_RAMP)).min(1.0) * (MAX_SPEED - MIN_SPEED));
+    if y > bottom {
+        Some(ramp(y - bottom))
+    } else if y < top {
+        Some(-ramp(top - y))
+    } else {
+        None
+    }
+}
+
+/// While a drag is held near the list's top or bottom edge (or past it), scroll toward it every
+/// frame.
 fn autoscroll(list: ListState, sel: SharedSel, p: Point<Pixels>, window: &mut Window) {
-    let view = list.viewport_bounds();
-    if p.y >= view.top() && p.y <= view.bottom() {
+    if scroll_speed(p.y, list.viewport_bounds()).is_none() {
         return;
     }
     {
@@ -1766,15 +1786,11 @@ fn autoscroll(list: ListState, sel: SharedSel, p: Point<Pixels>, window: &mut Wi
             let s = sel.borrow();
             (s.dragging, s.drag_point)
         };
-        let over = match p {
-            Some(p) if dragging && p.y < view.top() => p.y - view.top(),
-            Some(p) if dragging && p.y > view.bottom() => p.y - view.bottom(),
-            _ => {
-                sel.borrow_mut().autoscrolling = false;
-                return;
-            }
+        let Some(speed) = p.filter(|_| dragging).and_then(|p| scroll_speed(p.y, view)) else {
+            sel.borrow_mut().autoscrolling = false;
+            return;
         };
-        list.scroll_by(over.clamp(px(-40.), px(40.)));
+        list.scroll_by(speed);
         if let Some(p) = p {
             drag_to(&list, &sel, p, window);
         }
@@ -2229,5 +2245,20 @@ mod link_tests {
         assert_eq!(pasted_files("file://other-host/etc/hosts"), None);
         assert_eq!(pasted_files("src/main.rs"), None);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod scroll_tests {
+    use gpui::{Bounds, point, px, size};
+
+    #[test]
+    fn a_drag_near_an_edge_scrolls_faster_further_out() {
+        let view = Bounds::new(point(px(0.), px(100.)), size(px(500.), px(400.)));
+        assert_eq!(super::scroll_speed(px(300.), view), None, "the middle: still");
+        assert_eq!(super::scroll_speed(px(110.), view).map(|v| v < px(0.)), Some(true), "inside the top edge: up");
+        let near = super::scroll_speed(px(490.), view).unwrap();
+        let far = super::scroll_speed(px(700.), view).unwrap();
+        assert!(px(0.) < near && near < far && far == px(64.), "down, faster further out, at most 64");
     }
 }

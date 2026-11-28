@@ -81,10 +81,10 @@ impl Shared {
         self.painted.get(&(msg, seg)).map(|p| p.text.to_string())
     }
 
-    /// The link at `at`, if one is drawn there.
-    pub fn link_at(&self, at: Pos) -> Option<String> {
-        let painted = self.painted.get(&(at.msg, at.seg))?;
-        painted.links.iter().find(|(r, _)| r.contains(&at.byte)).map(|(_, link)| link.clone())
+    /// The link drawn under the point `p`: on one of its glyphs, as gpui-base's text view
+    /// tests it (not the nearest caret position, which reached past a line's ends).
+    pub fn link_under(&self, p: Point<Pixels>) -> Option<String> {
+        self.painted.values().filter(|s| s.layout.bounds().contains(&p)).find_map(|s| s.link_under(p))
     }
 }
 
@@ -192,20 +192,14 @@ impl Element for SelText {
                 window.paint_quad(fill(quad, self.highlight));
             }
         }
-        let over_link = hitbox.is_hovered(window) && {
-            let at = painted.index_at(window.mouse_position());
-            painted.links.iter().any(|(r, _)| r.contains(&at))
-        };
+        let over_link = hitbox.is_hovered(window) && painted.link_under(window.mouse_position()).is_some();
         window.set_cursor_style(if over_link { gpui::CursorStyle::PointingHand } else { gpui::CursorStyle::IBeam }, hitbox);
         // Onto a link or off it: drawn again, so the pointer changes (only segments with links).
         if !painted.links.is_empty() {
             let probe = painted.clone();
             window.on_mouse_event(move |e: &gpui::MouseMoveEvent, phase, window, _| {
                 if phase == gpui::DispatchPhase::Bubble {
-                    let on = probe.layout.bounds().contains(&e.position) && {
-                        let at = probe.index_at(e.position);
-                        probe.links.iter().any(|(r, _)| r.contains(&at))
-                    };
+                    let on = probe.layout.bounds().contains(&e.position) && probe.link_under(e.position).is_some();
                     if on != over_link {
                         window.refresh();
                     }
@@ -265,6 +259,20 @@ impl Painted {
     }
 
     /// The byte nearest to `p` (window coordinates, anywhere: clamped to the text).
+    /// The byte of the glyph under `p`, if `p` is on one.
+    fn glyph_at(&self, p: Point<Pixels>) -> Option<usize> {
+        let lines = self.lines();
+        let (start, top, rows) = lines.iter().rev().find(|(_, top, _)| p.y >= *top)?;
+        let row = rows.get(((p.y - *top) / self.layout.line_height()) as usize)?;
+        let x = p.x - self.row_left(row);
+        row.cells.iter().find(|c| x >= c.left && x < c.right).map(|c| start + c.index)
+    }
+
+    fn link_under(&self, p: Point<Pixels>) -> Option<String> {
+        let at = self.glyph_at(p)?;
+        self.links.iter().find(|(r, _)| r.contains(&at)).map(|(_, link)| link.clone())
+    }
+
     fn index_at(&self, p: Point<Pixels>) -> usize {
         let line_height = self.layout.line_height();
         let lines = self.lines();
