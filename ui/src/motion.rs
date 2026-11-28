@@ -29,20 +29,42 @@ pub fn breathing(path: &'static str, colour: Hsla, size: f32, reduce: bool) -> S
     )
 }
 
-/// Follows the desktop's wish for less motion (GNOME's enable-animations): asked once in the
-/// background at start (no process spawn on the UI thread), then GPUI told.
+/// Follows the desktop's wish for less motion, live: the desktop portal's reduced-motion
+/// setting read and then watched (as gpui-base's `reduce_motion` does), any desktop with a
+/// portal. Without a portal answer, GNOME's enable-animations, asked once in the background.
 pub fn follow_desktop(cx: &mut gpui::App) {
-    let task = cx.background_executor().spawn(async {
-        std::process::Command::new("gsettings")
-            .args(["get", "org.gnome.desktop.interface", "enable-animations"])
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .is_some_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "false")
-    });
     cx.spawn(async move |cx| {
-        let reduce = task.await;
-        cx.update(|cx| cx.set_reduce_motion(reduce));
+        use ashpd::desktop::settings::{ReducedMotion, Settings};
+        use futures::StreamExt as _;
+        let reduces = |p: ReducedMotion| matches!(p, ReducedMotion::ReducedMotion);
+        let portal = async {
+            let settings = Settings::new().await.ok()?;
+            let now = settings.reduced_motion().await.ok()?;
+            Some((settings, now))
+        };
+        let Some((settings, now)) = portal.await else {
+            let reduce = cx.background_executor().spawn(gnome_reduces()).await;
+            cx.update(|cx| cx.set_reduce_motion(reduce));
+            return;
+        };
+        cx.update(|cx| cx.set_reduce_motion(reduces(now)));
+        let Ok(mut changes) = settings.receive_reduced_motion_changed().await else { return };
+        while let Some(p) = changes.next().await {
+            cx.update(|cx| {
+                cx.set_reduce_motion(reduces(p));
+                cx.refresh_windows();
+            });
+        }
     })
     .detach();
+}
+
+/// GNOME's enable-animations is off.
+async fn gnome_reduces() -> bool {
+    std::process::Command::new("gsettings")
+        .args(["get", "org.gnome.desktop.interface", "enable-animations"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .is_some_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "false")
 }

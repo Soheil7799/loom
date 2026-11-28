@@ -9,6 +9,10 @@ license = "MIT"
 loom-proto = { path = "../proto" }
 gpui = { path = "../../../nevis/vendor/zed/crates/gpui", default-features = false, features = ["font-kit", "wayland", "x11"] }
 unicode-segmentation = "1"
+# The desktop portal's reduced-motion setting, followed live (as gpui-base does); the same
+# ashpd and features GPUI's Linux platform already builds.
+ashpd = { version = "0.13", default-features = false, features = ["async-io", "settings"] }
+futures = "0.3"
 
 [dev-dependencies]
 gpui_wgpu = { path = "../../../nevis/vendor/zed/crates/gpui_wgpu" }
