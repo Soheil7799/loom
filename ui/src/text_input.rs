@@ -626,8 +626,25 @@ impl TextInput {
         }
     }
 
-    fn on_mouse_up(&mut self, _: &MouseUpEvent, _window: &mut Window, _: &mut Context<Self>) {
-        self.is_selecting = false;
+    fn on_mouse_up(&mut self, _: &MouseUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.is_selecting) {
+            self.offer_primary(cx);
+        }
+    }
+
+    /// The selection offered as the primary selection (a middle click pastes it anywhere).
+    fn offer_primary(&self, cx: &mut Context<Self>) {
+        if !self.selected_range.is_empty() {
+            cx.write_to_primary(ClipboardItem::new_string(self.content[self.selected_range.clone()].to_string()));
+        }
+    }
+
+    /// A middle click: the primary selection pasted where it is clicked.
+    fn on_middle_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(text) = cx.read_from_primary().and_then(|c| c.text()) else { return };
+        let at = self.index_for_mouse_position(e.position);
+        self.move_to(at, window, cx);
+        self.replace_text_in_range(None, &text.replace("\r\n", "\n").replace('\r', "\n"), window, cx);
     }
 
     fn on_mouse_move(
@@ -1313,6 +1330,7 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::undo_action))
             .on_action(cx.listener(Self::redo_action))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_middle_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))

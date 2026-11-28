@@ -1724,7 +1724,17 @@ fn selection_listeners(list: ListState, sel: SharedSel, chat: gpui::WeakEntity<C
             // A click (nothing selected by it) on a link follows the link, unless something
             // lies over the chat there.
             let link = shared.selection.filter(|s| s.anchor == s.head && e.click_count == 1 && over.is_hovered(window)).and_then(|_| shared.link_under(e.position));
+            let selected = shared.selection.is_some_and(|s| s.anchor != s.head);
             drop(shared);
+            // Selected: offered as the primary selection, for a middle click anywhere.
+            if selected && link.is_none() {
+                chat.update(cx, |c, cx| {
+                    if let Some(text) = c.selected_text() {
+                        cx.write_to_primary(gpui::ClipboardItem::new_string(text));
+                    }
+                })
+                .ok();
+            }
             if let Some(link) = link {
                 chat.update(cx, |c, cx| c.open_link(&link, cx)).ok();
             }

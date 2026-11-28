@@ -435,6 +435,11 @@ impl Terminal {
 
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
         let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else { return };
+        self.paste_text(text);
+    }
+
+    /// `text` typed into the shell as one paste.
+    fn paste_text(&mut self, text: String) {
         // A pasted text's own end-of-paste mark would let it run commands: taken out.
         let text = text.replace("\x1b[201~", "").replace("\r\n", "\r").replace('\n', "\r");
         let bytes = if self.screen.bracketed_paste() { format!("\x1b[200~{text}\x1b[201~") } else { text };
@@ -531,6 +536,12 @@ impl Render for Terminal {
                     t.screen.select_from(at);
                     cx.notify();
                 }
+                // A middle click pastes what was last selected anywhere (the primary selection).
+                if e.button == gpui::MouseButton::Middle
+                    && let Some(text) = cx.read_from_primary().and_then(|c| c.text())
+                {
+                    t.paste_text(text);
+                }
             }))
             .on_mouse_move(cx.listener(|t, e: &gpui::MouseMoveEvent, _, cx| {
                 if t.to_program(ghostty_vt::mouse::Action::Motion, e.pressed_button, e.position, &e.modifiers, e.pressed_button.is_some()) {
@@ -550,6 +561,11 @@ impl Render for Terminal {
                 if e.button == gpui::MouseButton::Left && t.screen.selection_ends().is_some_and(|(a, b)| a == b) {
                     t.screen.selection = None;
                     cx.notify();
+                } else if e.button == gpui::MouseButton::Left
+                    && let Some(text) = t.screen.selected_text()
+                {
+                    // Selected: offered as the primary selection, for a middle click anywhere.
+                    cx.write_to_primary(ClipboardItem::new_string(text));
                 }
             }))
             .size_full()

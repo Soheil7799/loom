@@ -74,10 +74,14 @@ fn run(line: &str, any: AnyWindowHandle, cx: &mut AsyncApp) -> Result<(), String
     match command {
         "quit" => cx.update_window(any, |_, window, _| window.remove_window()).map_err(|e| e.to_string()),
         "snap" => snap(Path::new(argument)),
-        "click" | "rclick" => {
+        "click" | "rclick" | "mclick" => {
             let n: Vec<f32> = argument.split(',').filter_map(|v| v.trim().parse().ok()).collect();
             let [x, y] = n[..] else { return Err(format!("{command}:<x>,<y>")) };
-            let button = if command == "rclick" { gpui::MouseButton::Right } else { gpui::MouseButton::Left };
+            let button = match command {
+                "rclick" => gpui::MouseButton::Right,
+                "mclick" => gpui::MouseButton::Middle,
+                _ => gpui::MouseButton::Left,
+            };
             cx.update_window(any, |_, window, cx| {
                 use gpui::{PlatformInput, point, px};
                 let position = point(px(x), px(y));
