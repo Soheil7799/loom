@@ -169,20 +169,30 @@ impl Settings {
         });
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
-        let field = |name: &'static str, label: &'static str, placeholder: &'static str, cx: &mut Context<Self>| {
+        let field = |name: &'static str, label: &'static str, placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>| {
             let input = cx.new(|cx| {
                 let mut input = TextInput::new(label, placeholder, cx);
                 input.keep_on_submit = true;
                 input
             });
             cx.subscribe(&input, move |_, _, Submit(text): &Submit, _| Settings::set(name, json!(text.trim()))).detach();
+            // Saved on leaving it too, as gpui-kit's setting fields save as they change: a
+            // value typed and tabbed away from isn't lost.
+            let (left, handle) = (input.clone(), input.read(cx).focus_handle.clone());
+            cx.on_blur(&handle, window, move |s, _, cx| {
+                let text = left.read(cx).content.trim().to_owned();
+                if s.values()[name].as_str().unwrap_or_default() != text {
+                    Settings::set(name, json!(text));
+                }
+            })
+            .detach();
             (name, input, String::new())
         };
         let fields = vec![
-            field("stt_url", "Speech to text: address", "https://api.groq.com/openai/v1  ·  http://127.0.0.1:8000/v1", cx),
-            field("stt_model", "Speech to text: model", "none", cx),
-            field("stt_language", "Speech to text: language", "fa, en…", cx),
-            field("remote_relay", "Remote: relay", "empty: n0's public relays", cx),
+            field("stt_url", "Speech to text: address", "https://api.groq.com/openai/v1  ·  http://127.0.0.1:8000/v1", window, cx),
+            field("stt_model", "Speech to text: model", "none", window, cx),
+            field("stt_language", "Speech to text: language", "fa, en…", window, cx),
+            field("remote_relay", "Remote: relay", "empty: n0's public relays", window, cx),
         ];
         let new_names = Kind::ALL
             .iter()
@@ -985,7 +995,7 @@ impl Settings {
         let stacked = || div().flex().flex_col().gap(px(4.)).px(px(10.)).py(px(10.));
         let note = |text: &'static str| div().text_size(px(12.)).text_color(theme.quiet).child(text);
         let key_set = values["stt_key_set"].as_bool().unwrap_or(false);
-        body.child(div().px(px(10.)).pb(px(8.)).text_size(px(12.)).text_color(theme.quiet).child("The microphone in the message box, and voice messages sent to the Telegram bot. Enter saves what you type."))
+        body.child(div().px(px(10.)).pb(px(8.)).text_size(px(12.)).text_color(theme.quiet).child("The microphone in the message box, and voice messages sent to the Telegram bot. What you type is saved on Enter or on leaving the field."))
             .child(stacked().child("Address").child(note("An OpenAI-style transcription API: Groq, OpenAI, or a Whisper server of your own (speaches, LocalAI, whisper.cpp).")).child(self.field("stt_url")))
             .child(
                 stacked().child("API key").child(note("Empty for a local server. Copy it from the service, then paste it here.")).child(
