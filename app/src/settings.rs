@@ -232,7 +232,7 @@ impl Settings {
         }
         // The theme follows the settings live.
         let s = self.values();
-        let theme = crate::themes::theme(s["theme"].as_str().unwrap_or("nocturne"), s["theme_mode"].as_str() != Some("light"));
+        let theme = crate::themes::theme(s["theme"].as_str().unwrap_or("nocturne"), crate::themes::is_dark(s["theme_mode"].as_str().unwrap_or(""), cx));
         if theme != Theme::of(cx) {
             cx.set_global(theme);
             cx.refresh_windows();
@@ -414,7 +414,7 @@ impl Render for Settings {
         match PAGES[self.page] {
             "General" => body = switches(body, GENERAL),
             "Appearance" => {
-                let dark = values["theme_mode"].as_str() != Some("light");
+                let dark = crate::themes::is_dark(values["theme_mode"].as_str().unwrap_or(""), cx);
                 // "system" is no palette of loom's: drawn as Nocturne until GPUI reads GTK's colours.
                 let mut themes: Vec<(String, String, Theme)> = vec![("system".to_owned(), "System (GTK)".to_owned(), Theme::named("system", dark))];
                 themes.extend(THEMES.iter().map(|(id, name, ..)| ((*id).to_owned(), (*name).to_owned(), Theme::named(id, dark))));

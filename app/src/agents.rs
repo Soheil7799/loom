@@ -368,6 +368,8 @@ pub struct Agents {
     renaming: Option<(u32, Entity<TextInput>)>,
     /// Applies what loomd sends while the view lives.
     _follow: Task<()>,
+    /// Tab with nothing focused, and the desktop turning dark or light.
+    _window_subs: [gpui::Subscription; 2],
 }
 
 impl Agents {
@@ -477,7 +479,12 @@ impl Agents {
         page: None,
         overlay: None,
         toast: None,
+        _window_subs: [unfocused_tab(window, cx), cx.observe_window_appearance(window, |a, window, cx| {
+            cx.set_global(crate::themes::SystemDark(appearance_dark(window)));
+            a.apply_settings(cx);
+        })],
         feeds, focused: None, running: Vec::new(), chats: HashMap::new(), shown: None, renaming: None, _follow: follow };
+        cx.set_global(crate::themes::SystemDark(appearance_dark(window)));
         // The feeds took their first snapshots when made: settings applied from them now.
         agents.apply_settings(cx);
         agents.update(cx);
@@ -995,7 +1002,7 @@ impl Agents {
         }
         // This process's own copy (speech to text and Scribe read it), as the GTK window keeps.
         loom_core::settings::adopt(loom_core::settings::from_item(&s, &loom_core::settings::get()));
-        let theme = crate::themes::theme(s["theme"].as_str().unwrap_or("nocturne"), s["theme_mode"].as_str() != Some("light"));
+        let theme = crate::themes::theme(s["theme"].as_str().unwrap_or("nocturne"), crate::themes::is_dark(s["theme_mode"].as_str().unwrap_or(""), cx));
         let scale = s["text_scale"].as_f64().unwrap_or(1.0) as f32;
         let old = cx.try_global::<TextScale>().map_or(1.0, |t| t.0);
         if theme != Theme::of(cx) || scale != old {
@@ -2273,6 +2280,31 @@ impl Agents {
 /// `status` as the GTK sidebar draws it: a ring while starting, working or resting (in the
 /// accent while it works), a small dot when done, a diamond while it waits for you, a square
 /// when it failed.
+/// Whether the window's appearance (the desktop's) is dark.
+fn appearance_dark(window: &Window) -> bool {
+    matches!(window.appearance(), gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark)
+}
+
+/// Tab and Shift+Tab with nothing focused: GPUI dispatches them from the window's root, above
+/// the `Window` key context, so their bindings match nothing there. As gpui-base's Root: a key
+/// no binding took, with nothing focused, moves the focus if it is bound to them.
+fn unfocused_tab(window: &Window, cx: &mut Context<Agents>) -> gpui::Subscription {
+    let handle = window.window_handle();
+    cx.observe_keystrokes(move |_, event, window, cx| {
+        if event.action.is_some() || window.window_handle() != handle || window.focused(cx).is_some() {
+            return;
+        }
+        let bound_to = |action: &dyn gpui::Action, cx: &App| {
+            cx.key_bindings().borrow().bindings_for_action(action).any(|b| b.match_keystrokes(std::slice::from_ref(&event.keystroke)) == Some(false))
+        };
+        if bound_to(&loom_ui::focus::Next, cx) {
+            window.focus_next(cx);
+        } else if bound_to(&loom_ui::focus::Previous, cx) {
+            window.focus_prev(cx);
+        }
+    })
+}
+
 fn status_mark(status: Status, theme: &Theme, reduce: bool) -> gpui::AnyElement {
     // What works breathes (every working agent in step, on the GPU); the rest stays still.
     if matches!(status, Status::Working | Status::Starting) {

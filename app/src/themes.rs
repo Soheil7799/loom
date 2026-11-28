@@ -5,6 +5,21 @@
 
 use loom_ui::theme::Theme;
 
+/// Whether the desktop is dark, as the window last said (for the "System" mode).
+pub struct SystemDark(pub bool);
+
+impl gpui::Global for SystemDark {}
+
+/// Whether `mode` ("dark", "light", or "" for the desktop's) draws dark. As gpui-kit's
+/// `sync_system_appearance`, the desktop's is read from the window and followed live.
+pub fn is_dark(mode: &str, cx: &gpui::App) -> bool {
+    match mode {
+        "light" => false,
+        "dark" => true,
+        _ => cx.try_global::<SystemDark>().is_none_or(|d| d.0),
+    }
+}
+
 /// The roles, in the palettes' order.
 pub const ROLES: [&str; 12] = ["window", "sidebar", "pane", "bubble", "line", "fg", "quiet", "accent", "on_accent", "wait", "ok", "err"];
 
