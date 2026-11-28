@@ -317,14 +317,42 @@ impl Drop for Terminal {
 
 const FONT_SIZE: f32 = 13.;
 
+/// The terminal font setting as loomd last said (set by the window as settings change).
+pub struct TerminalFont(pub String);
+
+impl gpui::Global for TerminalFont {}
+
+thread_local! {
+    /// The setting last read and its font, so a frame only compares a string.
+    static FONT: std::cell::RefCell<(String, gpui::Font, f32)> = std::cell::RefCell::new({
+        let spec = loom_core::settings::get().terminal_font;
+        let (font, size) = font_setting(&spec);
+        (spec, font, size)
+    });
+}
+
+/// The terminal font now, worked out again only when the setting changed.
+fn current_font(cx: &App) -> (gpui::Font, f32) {
+    FONT.with(|f| {
+        let mut f = f.borrow_mut();
+        if let Some(spec) = cx.try_global::<TerminalFont>().map(|t| t.0.as_str())
+            && spec != f.0
+        {
+            let (font, size) = font_setting(spec);
+            *f = (spec.to_owned(), font, size);
+        }
+        (f.1.clone(), f.2)
+    })
+}
+
 /// The terminal font setting ("JetBrains Mono, Vazirmatn 10": families, the first one's,
 /// then the size in points) as a font with its fallbacks (Vazirmatn always among them, for
 /// Persian) and its size in pixels.
 fn font_setting(spec: &str) -> (gpui::Font, f32) {
     let spec = spec.trim();
-    let (names, size) = match spec.rsplit_once(' ') {
-        Some((names, size)) if size.parse::<f32>().is_ok_and(|s| s > 0.) => (names, size.parse::<f32>().unwrap_or(10.) * 4. / 3.),
-        _ => (spec, FONT_SIZE),
+    let (names, size) = match spec.rsplit_once(' ').and_then(|(names, size)| Some((names, size.parse::<f32>().ok().filter(|s| *s > 0.)?))) {
+        Some((names, points)) => (names, points * 4. / 3.),
+        None => (spec, FONT_SIZE),
     };
     let mut families: Vec<String> = names.split(',').map(|f| f.trim().to_owned()).filter(|f| !f.is_empty()).collect();
     if families.is_empty() {
@@ -640,7 +668,7 @@ impl Element for Grid {
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&gpui::InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) -> Painted {
         let theme = Theme::of(cx);
         // The font the settings name (the scratch and tray terminals), read as drawn.
-        let (font, font_px) = font_setting(&loom_core::settings::get().terminal_font);
+        let (font, font_px) = current_font(cx);
         let font_size = px(font_px);
         let text_system = window.text_system();
         let font_id = text_system.resolve_font(&font);

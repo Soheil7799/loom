@@ -53,9 +53,12 @@ impl Render for Split {
                     if phase != DispatchPhase::Bubble {
                         return;
                     }
+                    // Only while dragging (not on every move in the window).
+                    if !moved.upgrade().is_some_and(|s| s.read(cx).dragging) {
+                        return;
+                    }
                     moved.update(cx, |s, cx| {
-                        if !s.dragging {
-                        } else if e.pressed_button != Some(MouseButton::Left) {
+                        if e.pressed_button != Some(MouseButton::Left) {
                             s.dragging = false;
                             cx.notify();
                         } else if s.bounds.size.width > px(0.) {

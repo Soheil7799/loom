@@ -43,6 +43,7 @@ pub fn follow_desktop(cx: &mut gpui::App) {
             Some((settings, now))
         };
         let Some((settings, now)) = portal.await else {
+            eprintln!("loom: no desktop portal answer for reduced motion; GNOME's setting is read instead");
             let reduce = cx.background_executor().spawn(gnome_reduces()).await;
             cx.update(|cx| cx.set_reduce_motion(reduce));
             return;

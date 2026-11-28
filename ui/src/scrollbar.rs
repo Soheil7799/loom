@@ -112,6 +112,8 @@ struct State {
     /// Dragging the thumb: where on the thumb it was grabbed.
     grab: Option<Pixels>,
     hovered: bool,
+    /// A redraw is due when the rest is over (one timer, not a frame each frame).
+    waking: bool,
 }
 
 /// Where the thumb is on a track: its top, length and how far it can travel; and how far the
@@ -146,7 +148,8 @@ fn offset_for(t: Thumb, track: Bounds<Pixels>, y: Pixels, grab: Pixels) -> Pixel
 
 impl Element for Scrollbar {
     type RequestLayoutState = ();
-    type PrepaintState = Hitbox;
+    /// Its hitbox, only while there is something to scroll.
+    type PrepaintState = Option<Hitbox>;
 
     fn id(&self) -> Option<ElementId> {
         Some(self.id.clone())
@@ -157,20 +160,25 @@ impl Element for Scrollbar {
     }
 
     fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
-        let mut style = Style::default();
-        style.position = gpui::Position::Absolute;
-        style.inset.top = px(0.).into();
-        style.inset.bottom = px(0.).into();
-        style.inset.right = px(0.).into();
-        style.size.width = WIDTH.into();
+        let style = Style {
+            position: gpui::Position::Absolute,
+            inset: gpui::Edges { top: px(0.).into(), bottom: px(0.).into(), right: px(0.).into(), left: gpui::Length::Auto },
+            size: Size { width: WIDTH.into(), height: gpui::Length::Auto },
+            ..Style::default()
+        };
         (window.request_layout(style, [], cx), ())
     }
 
-    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, _: &mut App) -> Hitbox {
-        window.insert_hitbox(bounds, HitboxBehavior::BlockMouse)
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, _: &mut App) -> Option<Hitbox> {
+        // As gpui-base's: a Normal hitbox, and none when everything shows, so the strip under
+        // it stays the content's.
+        let h = &self.handle;
+        thumb(bounds, h.viewport_bounds().size.height, h.content_size().height, h.offset().y)?;
+        Some(window.insert_hitbox(bounds, HitboxBehavior::Normal))
     }
 
-    fn paint(&mut self, id: Option<&GlobalElementId>, _: Option<&InspectorElementId>, track: Bounds<Pixels>, _: &mut (), hitbox: &mut Hitbox, window: &mut Window, cx: &mut App) {
+    fn paint(&mut self, id: Option<&GlobalElementId>, _: Option<&InspectorElementId>, track: Bounds<Pixels>, _: &mut (), hitbox: &mut Option<Hitbox>, window: &mut Window, cx: &mut App) {
+        let Some(hitbox) = hitbox.as_ref() else { return };
         let handle = self.handle.clone();
         let viewport = handle.viewport_bounds().size.height;
         let offset = handle.offset();
@@ -192,7 +200,21 @@ impl Element for Scrollbar {
                 1.
             } else {
                 match s.moved_at.map(|at| now.duration_since(at)) {
-                    Some(d) if d < IDLE => 1.,
+                    Some(d) if d < IDLE => {
+                        // Drawn again once, when the rest is over, to start fading.
+                        if !s.waking {
+                            s.waking = true;
+                            let state = state.clone();
+                            window
+                                .spawn(cx, async move |cx| {
+                                    cx.background_executor().timer(IDLE - d).await;
+                                    state.borrow_mut().waking = false;
+                                    cx.update(|window, _| window.refresh()).ok();
+                                })
+                                .detach();
+                        }
+                        1.
+                    }
                     Some(d) if d < IDLE + FADE => {
                         window.request_animation_frame();
                         1. - (d - IDLE).as_secs_f32() / FADE.as_secs_f32()
@@ -200,10 +222,6 @@ impl Element for Scrollbar {
                     _ => 0.,
                 }
             };
-            if alpha > 0. && alpha == 1. && !active && cx.should_auto_hide_scrollbars() {
-                // Still shown: drawn again until it fades.
-                window.request_animation_frame();
-            }
             (alpha, active)
         };
         if alpha > 0. {
@@ -215,8 +233,10 @@ impl Element for Scrollbar {
         }
 
         let (down_handle, down_state, down_hitbox) = (handle.clone(), state.clone(), hitbox.clone());
+        let shown = alpha > 0.;
         window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
-            if phase != DispatchPhase::Bubble || e.button != MouseButton::Left || !down_hitbox.is_hovered(window) {
+            // A faded bar takes no press: the content's under it.
+            if phase != DispatchPhase::Bubble || e.button != MouseButton::Left || !shown || !down_hitbox.is_hovered(window) {
                 return;
             }
             // The bar's press: nothing under it (a chat's selection) starts too.

@@ -381,7 +381,9 @@ impl Files {
 
     /// Opens folder `dir` in the tree (its entries asked of loomd), or closes it.
     fn toggle_dir(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
-        if self.open.remove(&dir).is_some() || self.listing.remove(&dir) {
+        // Both: a folder open and being listed again (a refresh) is closed for good.
+        let (was_open, was_listing) = (self.open.remove(&dir).is_some(), self.listing.remove(&dir));
+        if was_open || was_listing {
             self.tree_cache.take();
             return cx.notify();
         }
@@ -1015,7 +1017,6 @@ impl Files {
             .flex_1()
             .min_h_0()
             .relative()
-            .child(loom_ui::scrollbar::vertical("tree-bar", &self.tree_scroll))
             .child(
                 // Only the rows in view are drawn: a tree of any size.
                 uniform_list("tree-rows", count, move |range, _, cx| {
@@ -1079,7 +1080,9 @@ impl Files {
                 })
                 .track_scroll(&self.tree_scroll)
                 .size_full(),
-            );
+            )
+            // Over the list (after it), so its thumb can be taken.
+            .child(loom_ui::scrollbar::vertical("tree-bar", &self.tree_scroll));
         div()
             .flex_1()
             .min_h_0()

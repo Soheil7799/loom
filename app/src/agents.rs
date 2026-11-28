@@ -342,6 +342,8 @@ pub struct Agents {
     _save_widths: Option<Task<()>>,
     /// A right-click menu open, and where (window pixels).
     menu: loom_ui::menu::Open,
+    /// A dialog open over the window.
+    dialog: Option<Entity<loom_ui::dialog::Dialog>>,
     /// The sidebar's scroll, and where each agent's row was last drawn: the focused agent is
     /// scrolled into view (picked by keys it may be out of sight), and Shift+F10 opens its
     /// menu at its row, as gpui-base's lists do.
@@ -462,6 +464,7 @@ impl Agents {
         terminal_shown: false,
         terminal_folder: None,
         menu: None,
+        dialog: None,
         sidebar_scroll: gpui::ScrollHandle::new(),
         row_bounds: Default::default(),
         revealed: None,
@@ -694,6 +697,18 @@ impl Agents {
     fn show_overlay<V: gpui::EventEmitter<gpui::DismissEvent> + Render>(&mut self, view: Entity<V>, window: &mut Window, cx: &mut Context<Self>) {
         cx.subscribe_in(&view, window, |a, _, _: &gpui::DismissEvent, window, cx| a.close_overlay(window, cx)).detach();
         self.overlay = Some(view.into());
+        cx.notify();
+    }
+
+    /// A dialog over the window: it draws its own scrim and gives the focus back itself.
+    fn show_dialog(&mut self, dialog: Entity<loom_ui::dialog::Dialog>, window: &mut Window, cx: &mut Context<Self>) {
+        cx.subscribe_in(&dialog, window, |a, _, _: &gpui::DismissEvent, _, cx| {
+            a.dialog = None;
+            cx.notify();
+        })
+        .detach();
+        dialog.update(cx, |d, cx| d.focus_first(window, cx));
+        self.dialog = Some(dialog);
         cx.notify();
     }
 
@@ -1002,6 +1017,11 @@ impl Agents {
         }
         // This process's own copy (speech to text and Scribe read it), as the GTK window keeps.
         loom_core::settings::adopt(loom_core::settings::from_item(&s, &loom_core::settings::get()));
+        let terminal_font = s["terminal_font"].as_str().unwrap_or(loom_core::settings::TERMINAL_FONT);
+        if cx.try_global::<crate::terminal::TerminalFont>().is_none_or(|f| f.0 != terminal_font) {
+            cx.set_global(crate::terminal::TerminalFont(terminal_font.to_owned()));
+            cx.refresh_windows();
+        }
         let theme = crate::themes::theme(s["theme"].as_str().unwrap_or("nocturne"), crate::themes::is_dark(s["theme_mode"].as_str().unwrap_or(""), cx));
         let scale = s["text_scale"].as_f64().unwrap_or(1.0) as f32;
         let old = cx.try_global::<TextScale>().map_or(1.0, |t| t.0);
@@ -1061,8 +1081,7 @@ impl Agents {
             "failed" => cx.new(|cx| loom_ui::dialog::Dialog::new("loomd refuses this window", tip, cx).button("Close", |_, _| {}, cx)),
             _ => return,
         };
-        dialog.update(cx, |d, cx| d.focus_first(window, cx));
-        self.show_overlay(dialog, window, cx);
+        self.show_dialog(dialog, window, cx);
     }
 
     /// loomd stopped, then started again as this window's version; the connection follows.
@@ -1339,8 +1358,7 @@ impl Agents {
                 .button("Copy, files as they are", rewind(false), cx)
                 .button("Copy, files back too", rewind(true), cx)
         });
-        dialog.update(cx, |d, cx| d.focus_first(window, cx));
-        self.show_overlay(dialog, window, cx);
+        self.show_dialog(dialog, window, cx);
     }
 
     /// `menu` shown at `at` until it is dismissed (then the window has the keys again).
@@ -1596,8 +1614,7 @@ impl Agents {
     pub fn about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = format!("loom {} — the GPUI window, being ported from GTK. A light, keyboard-first home for coding agents. MIT licence; GPUI by Zed Industries (Apache-2.0).", env!("CARGO_PKG_VERSION"));
         let dialog = cx.new(|cx| loom_ui::dialog::Dialog::new("About loom", text, cx).button("Close", |_, _| {}, cx));
-        dialog.update(cx, |d, cx| d.focus_first(window, cx));
-        self.show_overlay(dialog, window, cx);
+        self.show_dialog(dialog, window, cx);
     }
 
     /// The folders that waited for loomd's agents, opened now.
@@ -2297,9 +2314,6 @@ impl Agents {
     }
 }
 
-/// `status` as the GTK sidebar draws it: a ring while starting, working or resting (in the
-/// accent while it works), a small dot when done, a diamond while it waits for you, a square
-/// when it failed.
 /// Whether the window's appearance (the desktop's) is dark.
 fn appearance_dark(window: &Window) -> bool {
     matches!(window.appearance(), gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark)
@@ -2325,6 +2339,9 @@ fn unfocused_tab(window: &Window, cx: &mut Context<Agents>) -> gpui::Subscriptio
     })
 }
 
+/// `status` as the GTK sidebar draws it: a ring while starting, working or resting (in the
+/// accent while it works), a small dot when done, a diamond while it waits for you, a square
+/// when it failed.
 fn status_mark(status: Status, theme: &Theme, reduce: bool) -> gpui::AnyElement {
     // What works breathes (every working agent in step, on the GPU); the rest stays still.
     if matches!(status, Status::Working | Status::Starting) {
@@ -2347,7 +2364,6 @@ fn status_shape(status: Status, theme: &Theme) -> gpui::Div {
 
 
 impl Agents {
-    /// The sidebar's list (the agents and projects, or the Notes chats), as its `Part` draws it.
     /// The focused agent's row scrolled into the sidebar's view once, after it became focused
     /// (by Ctrl+Tab, Alt+↓, Ctrl+1…9 or a click).
     fn reveal_focused(&mut self) {
@@ -2374,6 +2390,7 @@ impl Agents {
         self.revealed = focused;
     }
 
+    /// The sidebar's list (the agents and projects, or the Notes chats), as its `Part` draws it.
     fn side_list(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let theme = Theme::of(cx);
         let synced = self.feeds.agents.as_ref().is_some_and(Feed::synced);
@@ -2451,6 +2468,8 @@ impl Agents {
                 .child(format!("Away until {}: agents decide · End", loom_core::settings::clock(away_until)))
         });
         self.reveal_focused();
+        // Drawn again below: a row not drawn this frame (a folded project) has no place.
+        self.row_bounds.borrow_mut().clear();
         let bar = loom_ui::scrollbar::vertical("sidebar-bar", &self.sidebar_scroll);
         let scrolled = div()
             .id("sidebar")
@@ -2835,6 +2854,7 @@ impl Render for Agents {
             .children(self.overlay.clone().map(|view| {
                 loom_ui::motion::fade_in(div().id("overlay").absolute().inset_0().flex().justify_center().pt(px(80.)).bg(gpui::hsla(0., 0., 0., 0.3)).occlude().child(view), "overlay-in", 150)
             }))
+            .children(self.dialog.clone())
             .children(self.toast.clone())
             .children(self.menu.as_ref().map(|(menu, at)| loom_ui::popover::place(*at, menu.clone())))
     }

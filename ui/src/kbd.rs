@@ -11,7 +11,8 @@ use gpui::{Action, KeybindingKeystroke, Window};
 /// the plain key, Ctrl+N), then the first bound.
 pub fn binding_for(action: &dyn Action, window: &Window) -> Option<String> {
     let bindings = window.bindings_for_action(action);
-    let binding = bindings.iter().min_by_key(|b| b.keystrokes().len())?;
+    // (of equally short ones, the last bound: the highest precedence, as GPUI's own lookup)
+    let binding = bindings.iter().rev().min_by_key(|b| b.keystrokes().len())?;
     let keys: Vec<String> = binding.keystrokes().iter().map(format).collect();
     (!keys.is_empty()).then(|| keys.join(" "))
 }

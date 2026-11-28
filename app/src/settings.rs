@@ -572,7 +572,7 @@ impl Render for Settings {
                 .rounded(px(8.))
                 .cursor_pointer()
                 .hover(|d| d.bg(theme.fg.opacity(0.08)))
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)))
+                .on_click(cx.listener(|s, _, _, cx| s.close(cx)))
                 .child(crate::icons::icon(crate::icons::CLOSE, theme.quiet, 16.)),
             &theme,
         );
@@ -587,7 +587,7 @@ impl Render for Settings {
                 .aria_label("Settings")
                 .key_context("Settings")
                 .track_focus(&self.focus_handle)
-                .on_action(cx.listener(|_, _: &Close, _, cx| cx.emit(DismissEvent)))
+                .on_action(cx.listener(|s, _: &Close, _, cx| s.close(cx)))
                 // A modal: Tab stays inside it.
                 .on_action(cx.listener(|s, _: &focus::Next, window, cx| focus::next_within(&s.focus_handle, window, cx)))
                 .on_action(cx.listener(|s, _: &focus::Previous, window, cx| focus::previous_within(&s.focus_handle, window, cx)))
@@ -836,6 +836,18 @@ impl Settings {
     }
 
     /// ↑/↓ in the list of pages: the one before or after shown, and focused.
+    /// Closes the settings, a text field's unsaved value saved first (closing doesn't blur it).
+    fn close(&mut self, cx: &mut Context<Self>) {
+        let values = self.values();
+        for (name, input, _) in &self.fields {
+            let text = input.read(cx).content.trim().to_owned();
+            if values[*name].as_str().unwrap_or_default() != text {
+                Settings::set(name, json!(text));
+            }
+        }
+        cx.emit(DismissEvent);
+    }
+
     fn step_page(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
         let page = (self.page as isize + by).rem_euclid(PAGES.len() as isize) as usize;
         self.go_page(page, window, cx);

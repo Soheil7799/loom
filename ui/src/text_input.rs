@@ -87,7 +87,7 @@ pub struct TextInput {
     drag_anchor: Range<usize>,
     /// The x ↑/↓ aim for, kept across short lines until the caret moves otherwise.
     goal_x: Option<Pixels>,
-    undo: Vec<Snapshot>,
+    undo: std::collections::VecDeque<Snapshot>,
     redo: Vec<Snapshot>,
     /// The kind of the last edit and the caret after it: typing on from there, or deleting on,
     /// joins that undo step.
@@ -118,6 +118,17 @@ struct Snapshot {
 
 /// Undo keeps this many steps.
 const UNDO_STEPS: usize = 200;
+
+/// Whether an edit of kind `group` at `range` goes on from the last one (`last`: its kind and
+/// the caret after it), so both undo as one step: typing on from its caret, or deleting next
+/// to it (Backspace before it, Delete at it).
+fn joins(group: Option<Group>, last: Option<(Group, usize)>, range: &Range<usize>) -> bool {
+    match (group, last) {
+        (Some(Group::Typing), Some((Group::Typing, at))) => at == range.start,
+        (Some(Group::Deleting), Some((Group::Deleting, at))) => at == range.start || at == range.end,
+        _ => false,
+    }
+}
 
 /// Enter was pressed with this text (the box empties itself).
 pub struct Submit(pub String);
@@ -239,7 +250,7 @@ impl TextInput {
             drag_unit: Unit::Char,
             drag_anchor: 0..0,
             goal_x: None,
-            undo: Vec::new(),
+            undo: Default::default(),
             redo: Vec::new(),
             group: None,
             ime_stale: false,
@@ -508,15 +519,10 @@ impl TextInput {
     /// Keeps the text as it is now for undo, unless this edit (`group`, at `range`) goes on
     /// from the last one: typing on from its caret, or deleting next to it.
     fn record(&mut self, group: Option<Group>, range: &Range<usize>) {
-        let joins = match (group, self.group) {
-            (Some(Group::Typing), Some((Group::Typing, at))) => at == range.start,
-            (Some(Group::Deleting), Some((Group::Deleting, at))) => at == range.start || at == range.end,
-            _ => false,
-        };
-        if !joins {
-            self.undo.push(self.snapshot());
+        if !joins(group, self.group, range) {
+            self.undo.push_back(self.snapshot());
             if self.undo.len() > UNDO_STEPS {
-                self.undo.remove(0);
+                self.undo.pop_front();
             }
         }
         self.redo.clear();
@@ -535,7 +541,7 @@ impl TextInput {
     }
 
     fn undo_action(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
-        match self.undo.pop() {
+        match self.undo.pop_back() {
             Some(s) => {
                 self.redo.push(self.snapshot());
                 self.restore(s, window, cx);
@@ -547,7 +553,7 @@ impl TextInput {
     fn redo_action(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
         match self.redo.pop() {
             Some(s) => {
-                self.undo.push(self.snapshot());
+                self.undo.push_back(self.snapshot());
                 self.restore(s, window, cx);
             }
             None => window.play_system_bell(),
@@ -642,6 +648,8 @@ impl TextInput {
     /// A middle click: the primary selection pasted where it is clicked.
     fn on_middle_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(text) = cx.read_from_primary().and_then(|c| c.text()) else { return };
+        cx.stop_propagation();
+        self.focus_handle.focus(window, cx);
         let at = self.index_for_mouse_position(e.position);
         self.move_to(at, window, cx);
         self.replace_text_in_range(None, &text.replace("\r\n", "\n").replace('\r', "\n"), window, cx);
@@ -1382,6 +1390,19 @@ mod tests {
         assert_eq!(word_at("", 0), 0..0);
         assert_eq!(word_left("abc", 0), 0);
         assert_eq!(word_right("abc ", 3), 4, "only spaces after: the end");
+    }
+
+    #[test]
+    fn undo_joins_typing_on_and_deleting_next_to_it() {
+        let typed = Some((Group::Typing, 5));
+        assert!(joins(Some(Group::Typing), typed, &(5..5)), "typing on from the caret");
+        assert!(!joins(Some(Group::Typing), typed, &(3..3)), "typing elsewhere: a new step");
+        assert!(!joins(Some(Group::Deleting), typed, &(4..5)), "deleting after typing: a new step");
+        let deleted = Some((Group::Deleting, 4));
+        assert!(joins(Some(Group::Deleting), deleted, &(3..4)), "Backspace again");
+        assert!(joins(Some(Group::Deleting), deleted, &(4..5)), "Delete again");
+        assert!(!joins(None, deleted, &(4..4)), "a paste or completion: its own step");
+        assert!(!joins(Some(Group::Typing), None, &(0..0)), "after a caret move: a new step");
     }
 
     #[test]

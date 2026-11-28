@@ -145,8 +145,9 @@ impl Render for Board {
         let theme = Theme::of(cx);
         let lanes = self.lanes.clone();
         let adding = self.adding.clone();
-        for card in lanes.iter().flat_map(|l| l["cards"].as_array().into_iter().flatten()) {
-            let id = card["id"].as_i64().unwrap_or_default();
+        let ids: Vec<i64> = lanes.iter().flat_map(|l| l["cards"].as_array().into_iter().flatten()).filter_map(|c| c["id"].as_i64()).collect();
+        self.card_focus.retain(|id, _| ids.contains(id));
+        for id in ids {
             self.card_focus.entry(id).or_insert_with(|| cx.focus_handle().tab_stop(true));
         }
         let card_focus = self.card_focus.clone();

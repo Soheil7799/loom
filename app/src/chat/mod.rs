@@ -391,16 +391,19 @@ impl Chat {
         // Scrolled up from the end or back: drawn again, for the jump-to-latest button (as
         // gpui-kit's message scroller does; only when that changes).
         // (read after the scroll: the list is borrowed while its handler runs)
+        // (the list reached through the chat, not held: the handler lives in the list)
         let chat = cx.weak_entity();
         let was_up = Rc::new(std::cell::Cell::new(false));
-        let probe = list.clone();
         list.set_scroll_handler(move |_, _, cx| {
-            let (chat, was_up, probe) = (chat.clone(), was_up.clone(), probe.clone());
+            let (chat, was_up) = (chat.clone(), was_up.clone());
             cx.defer(move |cx| {
-                let up = scrolled_up(&probe);
-                if was_up.replace(up) != up {
-                    chat.update(cx, |_, cx| cx.notify()).ok();
-                }
+                chat.update(cx, |c, cx| {
+                    let up = scrolled_up(&c.list);
+                    if was_up.replace(up) != up {
+                        cx.notify();
+                    }
+                })
+                .ok();
             });
         });
         Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, scale: 1.0, sel: SharedSel::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, agent: None, forms: Rc::default(), diagrams: Rc::default(), plan: None, crew: None, usage: None, draft_seen: String::new(), inputs: None, agents: None, history_at: None, history_draft: String::new(), completion: None, completing: None, option_menu: None, images: Vec::new(), finding: None, found: Vec::new(), found_at: 0, found_query: String::new(), _follow: None, pace: None, stream_cache: Default::default(), visible: false, _pacer: None, fresh: Rc::default(), _copied: None }
