@@ -10,8 +10,18 @@ use gpui::{AppContext, Context, Entity, Window};
 use loom_core::window::conn;
 use serde_json::{Value, json};
 
-use super::{Agents, PALETTE};
-use crate::picker::{Item, Picked, Picker};
+use super::{Agents, PALETTE, View};
+use crate::picker::{Item, MoreOf, Picked, Picker, Prefix};
+
+/// The palette's first characters: each narrows it to some groups.
+const PREFIXES: &[Prefix] = &[
+    Prefix { mark: ">", what: "loom's commands, and the agent's and conversation's in front", groups: &["This agent", "This conversation", "loom", "Files", "Selected file", "Notes", "Review"] },
+    Prefix { mark: "@", what: "agents", groups: &["Agents"] },
+    Prefix { mark: "#", what: "projects", groups: &["Projects"] },
+    Prefix { mark: "/", what: "Claude's commands, to send the agent in front", groups: &["Claude's commands"] },
+    Prefix { mark: ",", what: "settings", groups: &["Settings"] },
+    Prefix { mark: "!", what: "jobs, scheduled prompts and Scribe", groups: &["Jobs", "Scheduled", "Scribe"] },
+];
 
 /// The permission modes' names when an agent gives only ids.
 fn mode_name(id: &str) -> String {
@@ -43,6 +53,10 @@ impl Agents {
             if !commands.is_empty() {
                 items.push(Item::new("chat:commands", "Claude's commands…").group(group).keywords("slash compact init review"));
             }
+            for (name, about) in &commands {
+                items.push(Item::new(format!("slash:{name}"), format!("/{name}")).group("Claude's commands").keywords(about.clone()));
+            }
+            items.push(Item::new("chat:schedule", "Schedule a prompt for this agent…").group(group).keywords("later timer every cron remind"));
             // Answering and moving about, as its keys do.
             for (id, label, key, words) in [
                 ("allow", "Allow what it asks", "Alt+Y", "yes permission approve"),
@@ -56,6 +70,45 @@ impl Agents {
                 ("input", "Back to the message box", "Ctrl+L", "composer type"),
             ] {
                 items.push(Item::new(format!("chat:{id}"), label).group(group).keywords(words).key(Some(key.into())));
+            }
+        }
+        if let Some((path, dir)) = self.files.read(cx).selected() {
+            let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
+            let group = "Selected file";
+            let verbs: &[(&str, &str)] = if dir {
+                &[("open", "Fold or unfold"), ("app", "Open in the file manager")]
+            } else {
+                &[("open", "Open"), ("edit", "Edit"), ("app", "Open in its app"), ("reveal", "Show in the file manager")]
+            };
+            for (verb, label) in verbs.iter().chain(&[("mention", "Mention in the chat"), ("copy", "Copy its path"), ("copy-rel", "Copy its path in the project"), ("rename", "Rename…")]) {
+                items.push(Item::new(format!("sel:{verb}"), format!("{label}: {name}")).group(group));
+            }
+            items.push(Item::new("sel:trash", format!("Move to the trash: {name}")).group(group).danger());
+        }
+        if self.page.as_ref().is_some_and(|p| p.clone().downcast::<crate::review::ReviewPage>().is_ok()) {
+            for (id, label, key) in [("next", "Next change", "J"), ("previous", "Previous change", "K"), ("revert", "Revert this change", "R"), ("close", "Close the review", "Esc")] {
+                let item = Item::new(format!("review:{id}"), label).group("Review").key(Some(key.into()));
+                items.push(if id == "revert" { item.danger() } else { item });
+            }
+        }
+        if let Some(scribe) = loom_core::window::feed::Feed::new("scribe", || {}) {
+            for q in scribe.items().iter().filter(|i| i["list"] == "question") {
+                items.push(Item::new(format!("scribe-q:{}", q["id"].as_str().unwrap_or_default()), format!("Scribe asks: {}…", q["question"].as_str().unwrap_or_default())).group("Scribe").more());
+            }
+            for p in scribe.items().iter().filter(|i| i["list"] == "proposal") {
+                let what = p["note"].as_str().or(p["path"].as_str()).or(p["topic"].as_str()).unwrap_or("a note");
+                items.push(Item::new(format!("scribe-p:{}", p["id"].as_str().unwrap_or_default()), format!("Scribe would write {what}…")).group("Scribe").more());
+            }
+        }
+        if self.notes.is_some() {
+            items.push(Item::new("scribe:topics", "Scribe: topics").group("Scribe"));
+            items.push(Item::new("scribe:history", "Scribe: full history").group("Scribe"));
+        }
+        if let Some(schedules) = loom_core::window::feed::Feed::new("schedules", || {}) {
+            for s in schedules.items().iter() {
+                let when = loom_core::schedule::Schedule::from_item(s).map(|s| s.describe()).unwrap_or_default();
+                let prompt: String = s["prompt"].as_str().unwrap_or_default().lines().next().unwrap_or_default().chars().take(60).collect();
+                items.push(Item::new(format!("sched:{}", s["id"].as_str().unwrap_or_default()), format!("{prompt} ({when})…")).group("Scheduled").keywords("schedule timer").more());
             }
         }
         items.push(Item::new("files:new-file", "New file…").group("Files").keywords("create touch"));
@@ -81,18 +134,18 @@ impl Agents {
         // Each project and each agent: a page of what can be done with it.
         for p in self.projects().iter() {
             let path = p.path.to_string_lossy();
-            items.push(Item::new(format!("project:{path}"), format!("{}…", p.name)).group("Projects").keywords("project folder"));
+            items.push(Item::new(format!("project:{path}"), format!("{}…", p.name)).group("Projects").keywords("project folder").more());
             items.push(Item::new(format!("new:{path}"), format!("New agent in {}", p.name)).group("Projects"));
             items.push(Item::new(format!("board:{path}"), format!("{}: board and past conversations", p.name)).group("Projects").keywords("kanban cards resume history"));
         }
         for a in self.agents().iter() {
-            items.push(Item::new(format!("agent:{}", a.id), format!("{} · {}", a.title, a.project_name)).group("Agents").keywords("go to switch"));
+            items.push(Item::new(format!("agent:{}", a.id), format!("{} · {}", a.title, a.project_name)).group("Agents").keywords("go to switch").more());
         }
         // The project's jobs.
         for job in self.tray.read(cx).jobs() {
             let (id, name) = (job["id"].as_str().unwrap_or_default(), job["name"].as_str().or(job["command"].as_str()).unwrap_or("job"));
             let state = if job["status"] == "exited" { "finished" } else { "running" };
-            items.push(Item::new(format!("job:{id}"), format!("{name} ({state})…")).group("Jobs").keywords("tray command terminal"));
+            items.push(Item::new(format!("job:{id}"), format!("{name} ({state})")).group("Jobs").keywords("tray command terminal").more());
         }
         // Every setting: switches toggle here; choices and pages open.
         let values = self.settings();
@@ -103,14 +156,26 @@ impl Agents {
         items.push(Item::new("theme-mode", format!("Dark or light… ({})", match mode { "dark" => "Dark", "light" => "Light", _ => "System" })).group("Settings").keywords("theme appearance"));
         items.push(Item::new("theme", "Theme…").group("Settings").keywords("colours palette appearance"));
         items.push(Item::new("default-mode", "Permission mode for new agents…").group("Settings").keywords("default plan accept"));
+        for (_, name, label) in crate::settings::Settings::fields() {
+            items.push(Item::new(format!("field:{name}"), format!("Setting: {label}")).group("Settings").keywords("change edit"));
+        }
         for page in crate::settings::Settings::pages() {
             items.push(Item::new(format!("page:{page}"), format!("Settings: {page}")).group("Settings").keywords("preferences options"));
         }
-        let picker = cx.new(|cx| Picker::new("Every action", items, window, cx).remembering("palette").fallback("Ask the agent"));
+        let picker = cx.new(|cx| {
+            let mut p = Picker::new("Every action", items, window, cx).remembering("palette").fallback("Ask the agent").prefixes(PREFIXES);
+            p.set_placeholder("Type to find anything · > commands · @ agents · # projects · / Claude · , settings · ? more", cx);
+            p
+        });
         cx.subscribe_in(&picker, window, |a, picker, Picked(id): &Picked, window, cx| {
             if a.run_palette(id, picker.clone(), window, cx) {
                 a.close_overlay(window, cx);
             }
+        })
+        .detach();
+        // Ctrl+K on a row: its page of what else can be done with it.
+        cx.subscribe_in(&picker, window, |a, picker, MoreOf(id): &MoreOf, window, cx| {
+            a.more_of(id, picker.clone(), window, cx);
         })
         .detach();
         self.show_overlay(picker, window, cx);
@@ -174,10 +239,11 @@ impl Agents {
             }
             "quit" => cx.quit(),
             "away-end" => conn::command("loom window", "set_settings", json!({ "changes": { "away_until": 0 } })),
+            // Enter goes to it; Ctrl+K opens its page (`more_of`).
             "agent" => {
-                let Ok(agent) = rest.parse::<u32>() else { return true };
-                let title = self.agents().iter().find(|a| a.id == agent).map_or_else(|| "The agent".to_owned(), |a| a.title.clone());
-                return push(title, self.agent_items(agent, false, cx), cx);
+                if let Ok(agent) = rest.parse::<u32>() {
+                    self.focus(agent, window, cx);
+                }
             }
             "project" => {
                 let name = self.projects().iter().find(|p| p.path.to_string_lossy() == rest).map_or_else(|| rest.to_owned(), |p| p.name.clone());
@@ -270,18 +336,61 @@ impl Agents {
                 }
                 return false;
             }
-            "job" => {
-                let job = self.tray.read(cx).jobs().iter().find(|j| j["id"].as_str() == Some(rest)).cloned().unwrap_or(Value::Null);
-                let running = job["status"] != "exited";
-                let mut items = vec![Item::new(format!("j:show:{rest}"), "Show its output under the chat"), Item::new(format!("j:again:{rest}"), "Run again")];
-                if running {
-                    items.push(Item::new(format!("j:stop:{rest}"), "Stop").keywords("kill"));
+            // Enter shows its output; Ctrl+K opens its page.
+            "job" => self.tray.update(cx, |t, cx| t.toggle_pin(rest, cx)),
+            "sched" | "scribe-q" | "scribe-p" => {
+                self.more_of(id, picker.clone(), window, cx);
+                return false;
+            }
+            "sc" => {
+                let (act, schedule) = rest.split_once(':').unwrap_or((rest, ""));
+                conn::command("loom window", "schedule_act", json!({ "id": schedule, "act": act }));
+            }
+            "scribe" => {
+                let (method, params) = rest.split_once('|').unwrap_or((rest, "{}"));
+                match method {
+                    "topics" | "history" => {
+                        if let Some(notes) = self.notes.clone() {
+                            self.view = View::Notes;
+                            self.notes_panel_open = true;
+                            let tool = if method == "topics" { crate::notes::Tool::Topics } else { crate::notes::Tool::History };
+                            notes.update(cx, |n, cx| n.pick(tool, window, cx));
+                        }
+                    }
+                    _ => conn::command("loom window", method, serde_json::from_str(params).unwrap_or(json!({}))),
                 }
-                items.push(Item::new(format!("j:copy:{rest}"), "Copy the command"));
-                if !running {
-                    items.push(Item::new(format!("j:remove:{rest}"), "Remove from the jobs").danger());
+            }
+            "sel" => {
+                let fg = gpui::Hsla::from(loom_ui::theme::Theme::of(cx).fg).to_rgb();
+                let fg = [fg.r, fg.g, fg.b].map(|c| (c * 255.0).round() as u8);
+                if matches!(rest, "rename" | "trash") {
+                    self.close_overlay(window, cx);
+                    self.files.update(cx, |f, cx| f.act_on_selected(rest, fg, window, cx));
+                    return false;
                 }
-                return push(job["name"].as_str().or(job["command"].as_str()).unwrap_or("The job").to_owned(), items, cx);
+                self.files.update(cx, |f, cx| f.act_on_selected(rest, fg, window, cx));
+            }
+            "review" => {
+                if let Some(review) = self.page.clone().and_then(|p| p.downcast::<crate::review::ReviewPage>().ok()) {
+                    match rest {
+                        "next" => review.update(cx, |r, cx| r.step(true, cx)),
+                        "previous" => review.update(cx, |r, cx| r.step(false, cx)),
+                        "revert" => {
+                            self.close_overlay(window, cx);
+                            review.update(cx, |r, cx| r.revert_here(window, cx));
+                            return false;
+                        }
+                        _ => review.update(cx, |_, cx| cx.emit(crate::review::Close)),
+                    }
+                }
+            }
+            "field" => {
+                self.close_overlay(window, cx);
+                let name = rest.to_owned();
+                let settings = cx.new(|cx| crate::settings::Settings::new(window, cx));
+                self.show_overlay(settings.clone(), window, cx);
+                settings.update(cx, |s, cx| s.focus_setting(&name, window, cx));
+                return false;
             }
             "j" => {
                 let (verb, job) = rest.split_once(':').unwrap_or((rest, ""));
@@ -336,6 +445,64 @@ impl Agents {
         true
     }
 
+    /// Ctrl+K on row `id` (and Enter on the ones with no single action): its page.
+    fn more_of(&mut self, id: &str, picker: Entity<Picker>, window: &mut Window, cx: &mut Context<Self>) {
+        let _ = window;
+        let (kind, rest) = id.split_once(':').unwrap_or((id, ""));
+        let page: Option<(String, Vec<Item>)> = match kind {
+            "agent" => rest.parse::<u32>().ok().map(|agent| {
+                let title = self.agents().iter().find(|a| a.id == agent).map_or_else(|| "The agent".to_owned(), |a| a.title.clone());
+                (title, self.agent_items(agent, false, cx))
+            }),
+            "project" => {
+                let name = self.projects().iter().find(|p| p.path.to_string_lossy() == rest).map_or_else(|| rest.to_owned(), |p| p.name.clone());
+                Some((name, self.project_items(rest)))
+            }
+            "job" => {
+                let job = self.tray.read(cx).jobs().iter().find(|j| j["id"].as_str() == Some(rest)).cloned().unwrap_or(Value::Null);
+                let running = job["status"] != "exited";
+                let mut items = vec![Item::new(format!("j:show:{rest}"), "Show its output under the chat"), Item::new(format!("j:again:{rest}"), "Run again")];
+                if running {
+                    items.push(Item::new(format!("j:stop:{rest}"), "Stop").keywords("kill"));
+                }
+                items.push(Item::new(format!("j:copy:{rest}"), "Copy the command"));
+                if !running {
+                    items.push(Item::new(format!("j:remove:{rest}"), "Remove from the jobs").danger());
+                }
+                Some((job["name"].as_str().or(job["command"].as_str()).unwrap_or("The job").to_owned(), items))
+            }
+            "sched" => {
+                let s = loom_core::window::feed::Feed::new("schedules", || {}).and_then(|f| f.items().iter().find(|s| s["id"].as_str() == Some(rest)).cloned()).unwrap_or(Value::Null);
+                let paused = s["paused"] == true;
+                Some((
+                    s["prompt"].as_str().unwrap_or("The schedule").lines().next().unwrap_or_default().to_owned(),
+                    vec![
+                        Item::new(format!("sc:run_now:{rest}"), "Run it now"),
+                        Item::new(format!("sc:pause:{rest}"), if paused { "Resume it" } else { "Pause it" }),
+                        Item::new(format!("sc:remove:{rest}"), "Remove it").danger(),
+                    ],
+                ))
+            }
+            "scribe-q" => {
+                let q = loom_core::window::feed::Feed::new("scribe", || {}).and_then(|f| f.items().iter().find(|i| i["id"].as_str() == Some(rest)).cloned()).unwrap_or(Value::Null);
+                let mut items: Vec<Item> = q["options"].as_array().into_iter().flatten().filter_map(|o| o.as_str()).map(|o| Item::new(format!("scribe:scribe_answer|{}", json!({ "id": rest, "answer": o })), o)).collect();
+                items.push(Item::new(format!("scribe:scribe_drop|{}", json!({ "id": rest })), "Skip it"));
+                Some((q["question"].as_str().unwrap_or("Scribe asks").to_owned(), items))
+            }
+            "scribe-p" => Some((
+                "Scribe would write".to_owned(),
+                vec![
+                    Item::new(format!("scribe:scribe_decide|{}", json!({ "id": rest, "write": true })), "Write it"),
+                    Item::new(format!("scribe:scribe_decide|{}", json!({ "id": rest, "write": false })), "Don't"),
+                ],
+            )),
+            _ => None,
+        };
+        if let Some((title, items)) = page {
+            picker.update(cx, |p, cx| p.push(title, items, cx));
+        }
+    }
+
     /// The palette's items on the conversation in front.
     fn run_chat(&mut self, what: &str, picker: &Entity<Picker>, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(chat) = self.shown.clone() else { return true };
@@ -350,6 +517,17 @@ impl Agents {
         };
         match what {
             "find" => dispatch(Box::new(crate::chat::Find), window, cx),
+            "schedule" => {
+                let Some(agent) = self.focused() else { return true };
+                let title = self.agents().iter().find(|a| a.id == agent).map(|a| a.title.clone()).unwrap_or_default();
+                let has_conversation = self.feeds.agents.as_ref().and_then(|f| f.items().iter().find(|a| a["id"].as_str() == Some(&agent.to_string())).map(|a| a["session"].is_string())).unwrap_or(false);
+                self.close_overlay(window, cx);
+                self.open_overview(window, cx);
+                if let Some(overview) = self.overview.clone() {
+                    overview.update(cx, |o, cx| o.ask_schedule(agent, title, has_conversation, window, cx));
+                }
+                return false;
+            }
             "stop" => dispatch(Box::new(crate::chat::Stop), window, cx),
             "send-now" => dispatch(Box::new(crate::chat::SendNow), window, cx),
             "allow" => dispatch(Box::new(crate::chat::Allow), window, cx),

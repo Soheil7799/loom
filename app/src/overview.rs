@@ -82,7 +82,7 @@ impl Overview {
     }
 
     /// Schedule… on `agent`'s card: what to send it, and when, asked.
-    fn ask_schedule(&mut self, agent: u32, title: String, has_conversation: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn ask_schedule(&mut self, agent: u32, title: String, has_conversation: bool, window: &mut Window, cx: &mut Context<Self>) {
         let prompt = cx.new(|cx| TextInput::new("The prompt", "What to send it", cx));
         let when = cx.new(|cx| TextInput::new("When", "09:00, weekdays 9:30, every 2h, in 20m… then Enter", cx));
         // (the box empties itself on Enter: what was in it comes with the event)

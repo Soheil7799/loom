@@ -578,6 +578,33 @@ impl Files {
     }
 
     /// A name asked for, in the tree: a new file or folder, or a new name.
+    /// The entry selected in the tree, and whether it is a folder.
+    pub fn selected(&self) -> Option<(PathBuf, bool)> {
+        self.selected_row().map(|(_, _, path, dir)| (path, dir))
+    }
+
+    /// The palette's `verb` on the selected entry, as its menu does it.
+    pub fn act_on_selected(&mut self, verb: &str, fg: [u8; 3], window: &mut Window, cx: &mut Context<Self>) {
+        let Some((path, dir)) = self.selected() else { return };
+        match verb {
+            "open" if dir => self.toggle_dir(path, cx),
+            "open" => self.show(&path, fg, cx),
+            "edit" => cx.emit(EditFile(path)),
+            "app" => cx.open_with_system(&path),
+            "reveal" => cx.reveal_path(&path),
+            "mention" => cx.emit(Mention(path)),
+            "copy" => cx.write_to_clipboard(gpui::ClipboardItem::new_string(path.display().to_string())),
+            "copy-rel" => {
+                if let Some(rel) = self.project.as_ref().and_then(|root| path.strip_prefix(root).ok()) {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(rel.display().to_string()));
+                }
+            }
+            "rename" => self.ask_name(Naming::Rename(path), window, cx),
+            "trash" => self.confirm_trash(window, cx),
+            _ => {}
+        }
+    }
+
     /// A new file (or `folder`) in the selected folder, its name asked (the palette's).
     pub fn new_entry(&mut self, folder: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(dir) = self.target_dir() {

@@ -270,6 +270,41 @@ impl Settings {
         PAGES
     }
 
+    /// The settings with a box or a control of their own, for the palette: (page, setting, what
+    /// it is called). Opening one shows its page with the focus on it.
+    pub fn fields() -> &'static [(&'static str, &'static str, &'static str)] {
+        &[
+            ("Appearance", "theme", "Theme"),
+            ("Appearance", "theme_mode", "Dark or light"),
+            ("Appearance", "text_scale", "Conversation text size"),
+            ("Appearance", "terminal_font", "Terminal font"),
+            ("Agents", "default_mode", "Permission mode for new agents"),
+            ("Notes", "scribe_model", "Scribe's model"),
+            ("Notes", "scribe_effort", "Scribe's effort"),
+            ("Speech to text", "stt_url", "Speech to text: address"),
+            ("Speech to text", "stt_model", "Speech to text: model"),
+            ("Speech to text", "stt_language", "Speech to text: language"),
+            ("Remote", "remote_relay", "Remote: relay"),
+            ("Telegram", "telegram_user", "Telegram: your account"),
+        ]
+    }
+
+    /// The page holding setting `name` shown, the focus on its box or control (or, for a
+    /// switch, on the page).
+    pub fn focus_setting(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let page = Self::fields().iter().find(|(_, n, _)| *n == name).map(|(p, ..)| *p).or_else(|| Self::switches().into_iter().find(|(_, n, _)| *n == name).map(|(p, ..)| p));
+        if let Some(page) = page {
+            self.show_named(page, cx);
+        }
+        if name == "telegram_user" {
+            self.telegram_user.read(cx).focus_handle.clone().focus(window, cx);
+        } else if let Some((_, input, _)) = self.fields.iter().find(|(n, ..)| *n == name) {
+            input.read(cx).focus_handle.clone().focus(window, cx);
+        } else if let Some((_, handle)) = self.controls.iter().find(|(n, _)| *n == name) {
+            handle.focus(window, cx);
+        }
+    }
+
     /// Shows the page called `name`.
     pub fn show_named(&mut self, name: &str, cx: &mut Context<Self>) {
         if let Some(page) = PAGES.iter().position(|p| *p == name) {

@@ -17,7 +17,7 @@ use gpui::{
 use loom_ui::text_input::TextInput;
 use loom_ui::theme::Theme;
 
-actions!(picker, [Up, Down, PageUp, PageDown, Take, Close, Back]);
+actions!(picker, [Up, Down, PageUp, PageDown, Take, Close, Back, More]);
 
 /// How far PageUp and PageDown move.
 const PAGE: isize = 8;
@@ -34,11 +34,23 @@ pub fn bind_keys(cx: &mut App) {
         // and its Backspace (which does nothing in an empty box).
         KeyBinding::new("enter", Take, Some("Picker > TextInput")),
         KeyBinding::new("backspace", Back, Some("Picker > TextInput")),
+        // What else can be done with the row (as Raycast's action panel).
+        KeyBinding::new("ctrl-k", More, context),
     ]);
 }
 
 /// An item was taken: its id.
 pub struct Picked(pub String);
+
+/// Ctrl+K on an item that has more to do: its id (the owner opens a page of it).
+pub struct MoreOf(pub String);
+
+/// A first character that narrows the list to some groups (`>` loom's commands, `@` agents…).
+pub struct Prefix {
+    pub mark: &'static str,
+    pub what: &'static str,
+    pub groups: &'static [&'static str],
+}
 
 /// One thing to pick.
 #[derive(Clone, Default, Debug)]
@@ -55,6 +67,8 @@ pub struct Item {
     pub checked: Option<bool>,
     /// It destroys or can't be undone: shown in the error colour, and taken by a second Enter.
     pub danger: bool,
+    /// Ctrl+K opens a page of what else can be done with it.
+    pub more: bool,
 }
 
 impl Item {
@@ -84,6 +98,11 @@ impl Item {
 
     pub fn danger(mut self) -> Item {
         self.danger = true;
+        self
+    }
+
+    pub fn more(mut self) -> Item {
+        self.more = true;
         self
     }
 }
@@ -118,8 +137,11 @@ pub struct Picker {
     /// With something typed, a last item doing this with it ("Ask the agent": the words go to
     /// the agent), so a filter that matches nothing still leads somewhere.
     fallback: Option<&'static str>,
+    /// The first characters that narrow the list (`?` lists them).
+    prefixes: &'static [Prefix],
 }
 
+impl EventEmitter<MoreOf> for Picker {}
 impl EventEmitter<Picked> for Picker {}
 impl EventEmitter<DismissEvent> for Picker {}
 
@@ -267,6 +289,12 @@ impl Picker {
         self
     }
 
+    /// First characters that narrow the list to some groups; `?` lists them.
+    pub fn prefixes(mut self, prefixes: &'static [Prefix]) -> Picker {
+        self.prefixes = prefixes;
+        self
+    }
+
     /// What is taken is remembered (as `name`) and listed first the next time.
     pub fn remembering(mut self, name: &'static str) -> Picker {
         self.recent = Some(name);
@@ -283,7 +311,12 @@ impl Picker {
         .detach();
         let focus = input.read(cx).focus_handle.clone();
         focus.focus(window, cx);
-        Picker { title, items, below: Vec::new(), input, selected: 0, scroll: ScrollHandle::new(), asking, recent: None, armed: None, fallback: None }
+        Picker { title, items, below: Vec::new(), input, selected: 0, scroll: ScrollHandle::new(), asking, recent: None, armed: None, fallback: None, prefixes: &[] }
+    }
+
+    /// What the empty filter says.
+    pub fn set_placeholder(&mut self, text: &'static str, cx: &mut Context<Self>) {
+        self.input.update(cx, |input, _| input.placeholder = text.into());
     }
 
     /// More items, at the end (they arrived later: past conversations).
@@ -327,9 +360,20 @@ impl Picker {
 
     fn shown(&self, cx: &App) -> Vec<(Item, Vec<usize>)> {
         let recent = self.recent();
-        let query = self.input.read(cx).content.trim().to_owned();
-        let mut shown: Vec<(Item, Vec<usize>)> = ranked(&self.items, &query, &recent).into_iter().map(|(i, m)| (i.clone(), m)).collect();
-        if let (Some(label), false, true) = (self.fallback, query.is_empty(), self.below.is_empty()) {
+        let query = self.input.read(cx).content.trim_start().to_owned();
+        let on_first = self.below.is_empty();
+        // `?`: the prefixes, each taken puts its mark in the box.
+        if on_first && query == "?" && !self.prefixes.is_empty() {
+            return self.prefixes.iter().map(|p| (Item::new(format!("prefix:{}", p.mark), format!("{}  {}", p.mark, p.what)).group("Narrow the list"), Vec::new())).collect();
+        }
+        // A prefix: only its groups, filtered by the rest.
+        let narrowed = self.prefixes.iter().find(|p| on_first && query.starts_with(p.mark));
+        let (items, query): (Vec<Item>, String) = match narrowed {
+            Some(p) => (self.items.iter().filter(|i| p.groups.contains(&i.group.as_ref())).cloned().collect(), query[p.mark.len()..].trim().to_owned()),
+            None => (self.items.clone(), query.trim().to_owned()),
+        };
+        let mut shown: Vec<(Item, Vec<usize>)> = ranked(&items, &query, &recent).into_iter().map(|(i, m)| (i.clone(), m)).collect();
+        if let (Some(label), false, true, None) = (self.fallback, query.is_empty(), on_first, narrowed) {
             shown.push((Item::new(format!("ask:{query}"), format!("{label}: {query}")), Vec::new()));
         }
         shown
@@ -337,6 +381,10 @@ impl Picker {
 
     fn take(&mut self, cx: &mut Context<Self>) {
         match self.shown(cx).get(self.selected) {
+            Some((item, _)) if item.id.starts_with("prefix:") => {
+                let mark = item.id["prefix:".len()..].to_owned();
+                self.input.update(cx, |input, cx| input.set_text(mark, true, cx));
+            }
             Some((item, _)) => {
                 // Destructive: the first Enter arms it, the second takes it.
                 if item.danger && self.armed.as_deref() != Some(&item.id) {
@@ -366,6 +414,13 @@ impl Picker {
         self.armed = None;
         self.scroll.scroll_to_item(self.selected);
         cx.notify();
+    }
+
+    /// Ctrl+K: the selected item's page of what else can be done with it.
+    fn more(&mut self, cx: &mut Context<Self>) {
+        if let Some((item, _)) = self.shown(cx).get(self.selected).filter(|(i, _)| i.more) {
+            cx.emit(MoreOf(item.id.clone()));
+        }
     }
 
     /// Esc: a typed filter cleared first, then back a page, then the picker closed.
@@ -448,6 +503,7 @@ impl Render for Picker {
                         div().flex_shrink_0().text_size(px(11.)).text_color(if on { theme.accent } else { theme.quiet }).child(if on { "On" } else { "Off" })
                     }))
                     .children(item.key.clone().map(|k| div().flex_shrink_0().text_size(px(11.)).text_color(theme.quiet).child(k)))
+                    .when(item.more && i == self.selected, |d| d.child(div().flex_shrink_0().text_size(px(11.)).text_color(theme.quiet).child("Ctrl+K more")))
                     .into_any_element(),
             );
         }
@@ -468,6 +524,7 @@ impl Render for Picker {
             .on_action(cx.listener(|p, _: &Take, _, cx| p.take(cx)))
             .on_action(cx.listener(|p, _: &Close, _, cx| p.close(cx)))
             .on_action(cx.listener(|p, _: &Back, _, cx| p.back(cx)))
+            .on_action(cx.listener(|p, _: &More, _, cx| p.more(cx)))
             .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)))
             .w(px(560.))
             // As tall as what it lists, not the overlay.

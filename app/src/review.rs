@@ -11,7 +11,7 @@ use loom_ui::button::small;
 use loom_ui::theme::Theme;
 use serde_json::{Value, json};
 
-actions!(review, [NextHunk, PreviousHunk, CloseReview]);
+actions!(review, [NextHunk, PreviousHunk, CloseReview, RevertHunk]);
 
 pub fn bind_keys(cx: &mut App) {
     let c = Some("Review");
@@ -19,6 +19,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("j", NextHunk, c),
         KeyBinding::new("k", PreviousHunk, c),
         KeyBinding::new("escape", CloseReview, c),
+        KeyBinding::new("r", RevertHunk, c),
     ]);
 }
 
@@ -107,8 +108,15 @@ impl ReviewPage {
         .detach();
     }
 
+    /// The hunk last gone to reverted (asked first): R, or the palette.
+    pub fn revert_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Row::Head(file, hunk)) = self.rows.get(self.at).cloned() {
+            self.confirm_revert(file, hunk, window, cx);
+        }
+    }
+
     /// The next (or previous) hunk's head brought to the top.
-    fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
+    pub fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
         let heads: Vec<usize> = self.rows.iter().enumerate().filter(|(_, r)| matches!(r, Row::Head(..))).map(|(i, _)| i).collect();
         let next = if forward { heads.iter().find(|i| **i > self.at).or(heads.last()) } else { heads.iter().rev().find(|i| **i < self.at).or(heads.first()) };
         if let Some(&row) = next {
@@ -170,6 +178,7 @@ impl Render for ReviewPage {
             .on_action(cx.listener(|p, _: &NextHunk, _, cx| p.step(true, cx)))
             .on_action(cx.listener(|p, _: &PreviousHunk, _, cx| p.step(false, cx)))
             .on_action(cx.listener(|_, _: &CloseReview, _, cx| cx.emit(Close)))
+            .on_action(cx.listener(|p, _: &RevertHunk, window, cx| p.revert_here(window, cx)))
             .size_full()
             .relative()
             .flex()
@@ -187,7 +196,7 @@ impl Render for ReviewPage {
                     .child(div().text_color(theme.ok).child(format!("+{added}")))
                     .child(div().text_color(theme.err).child(format!("−{removed}")))
                     .child(div().flex_1())
-                    .child(div().text_size(px(12.)).text_color(theme.quiet).child("j / k: next / previous change · Esc closes"))
+                    .child(div().text_size(px(12.)).text_color(theme.quiet).child("j / k: next / previous change · R reverts it · Esc closes"))
                     .child(small("review-close", "Close", &theme, move |_, cx| {
                         close.update(cx, |_, cx| cx.emit(Close)).ok();
                     })),
