@@ -1126,7 +1126,19 @@ impl Agents {
 
     /// Ctrl+Shift+P: every action by name (the cheatsheet's, those the GPUI window has).
     fn palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let items = PALETTE.iter().enumerate().map(|(i, (label, _))| (i.to_string(), (*label).to_owned())).collect();
+        // Each action's key as bound now (the labels' own hint is only kept for those with no
+        // binding of their own: a slash command, a pair of keys).
+        let items = PALETTE
+            .iter()
+            .enumerate()
+            .map(|(i, (label, make))| {
+                let label = match loom_ui::kbd::binding_for(&*make(), window) {
+                    Some(keys) => format!("{} ({keys})", label.rsplit_once(" (").filter(|_| label.ends_with(')')).map_or(*label, |(name, _)| name)),
+                    None => (*label).to_owned(),
+                };
+                (i.to_string(), label)
+            })
+            .collect();
         let picker = cx.new(|cx| Picker::new("Every action", items, window, cx));
         cx.subscribe_in(&picker, window, |a, _, Picked(id): &Picked, window, cx| {
             a.close_overlay(window, cx);

@@ -10,6 +10,7 @@ pub mod code_editor;
 pub mod dialog;
 pub mod focus;
 pub mod fonts;
+pub mod kbd;
 pub mod lines;
 pub mod menu;
 pub mod motion;
