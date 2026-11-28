@@ -31,17 +31,21 @@ pub fn previous_within(inside: &gpui::FocusHandle, window: &mut Window, cx: &mut
     step_within(inside, false, window, cx);
 }
 
+/// As gpui-base's `advance_focus`: GPUI's tab order can cycle short of the whole window, so
+/// the walk ends at the first stop seen twice, and with no stop reachable inside, the modal's
+/// own handle takes the focus rather than leaving it outside.
 fn step_within(inside: &gpui::FocusHandle, forward: bool, window: &mut Window, cx: &mut App) {
-    // Bounded: a window with more stops than this outside the modal is not one loom draws.
-    for _ in 0..500 {
-        if forward {
-            window.focus_next(cx);
-        } else {
-            window.focus_prev(cx);
-        }
-        if inside.contains_focused(window, cx) {
+    let advance = |window: &mut Window, cx: &mut App| if forward { window.focus_next(cx) } else { window.focus_prev(cx) };
+    advance(window, cx);
+    let mut seen = Vec::new();
+    while !inside.contains_focused(window, cx) {
+        let focused = window.focused(cx);
+        if seen.contains(&focused) {
+            inside.focus(window, cx);
             return;
         }
+        seen.push(focused);
+        advance(window, cx);
     }
 }
 

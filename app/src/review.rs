@@ -225,6 +225,6 @@ impl Render for ReviewPage {
                     .size_full(),
                 ),
             )
-            .children(self.confirming.clone().map(|d| div().absolute().inset_0().flex().justify_center().pt(px(80.)).bg(gpui::hsla(0., 0., 0., 0.3)).child(d)))
+            .children(self.confirming.clone())
     }
 }
