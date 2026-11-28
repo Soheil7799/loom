@@ -1929,12 +1929,13 @@ impl Agents {
                         .flex()
                         .flex_col()
                         .gap(px(2.))
-                        .children(mine.iter().map(|a| self.row(a, many, focused == Some(a.id), theme, cx))),
+                        .children(mine.iter().enumerate().map(|(at, a)| self.row(a, at, many, focused == Some(a.id), theme, cx))),
                 )
             })
     }
 
-    fn row(&self, a: &SideAgent, show_used: bool, focused: bool, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// Agent `a`'s row, `at` its place among its project's agents.
+    fn row(&self, a: &SideAgent, at: usize, show_used: bool, focused: bool, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let id = a.id;
         let label: SharedString = format!("{}, {}, {}{}{}", a.title, a.project_name, a.status.css(), if a.unseen { ", new" } else { "" }, if a.awake { ", kept awake" } else { "" }).into();
         let renaming = self.renaming.as_ref().filter(|(r, _)| *r == id).map(|(_, input)| input.clone());
@@ -1987,10 +1988,15 @@ impl Agents {
                 agents.agent_menu(id, e.position, window, cx);
             }))
             // Dragged onto another agent of its project: it takes that one's place.
-            .on_drag(DraggedAgent { id, project: a.project.clone(), title: a.title.clone() }, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+            .on_drag(DraggedAgent { id, project: a.project.clone(), title: a.title.clone(), at }, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
             .drag_over::<DraggedAgent>({
                 let (project, accent) = (a.project.clone(), theme.accent);
-                move |style, dragged: &DraggedAgent, _, _| if dragged.project == project { style.border_t_2().border_color(accent) } else { style }
+                // Where it will land: above this row when moving up, below it when moving down.
+                move |style, dragged: &DraggedAgent, _, _| match (dragged.project == project, dragged.at.cmp(&at)) {
+                    (true, std::cmp::Ordering::Greater) => style.border_t_2().border_color(accent),
+                    (true, std::cmp::Ordering::Less) => style.border_b_2().border_color(accent),
+                    _ => style,
+                }
             })
             .on_drop(cx.listener(move |agents, dragged: &DraggedAgent, _, _| agents.drop_agent(dragged, id)))
             .child(status_mark(a.status, theme, cx.reduce_motion()))
@@ -2269,6 +2275,8 @@ struct DraggedAgent {
     id: u32,
     project: PathBuf,
     title: String,
+    /// Its place among its project's agents as the drag began.
+    at: usize,
 }
 
 impl Render for DraggedAgent {
