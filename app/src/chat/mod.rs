@@ -388,6 +388,21 @@ impl Chat {
         // reply streams in, until the user scrolls up (and again once they scroll back down).
         let list = ListState::new(0, ListAlignment::Bottom, px(1000.));
         list.set_follow_mode(FollowMode::Tail);
+        // Scrolled up from the end or back: drawn again, for the jump-to-latest button (as
+        // gpui-kit's message scroller does; only when that changes).
+        // (read after the scroll: the list is borrowed while its handler runs)
+        let chat = cx.weak_entity();
+        let was_up = Rc::new(std::cell::Cell::new(false));
+        let probe = list.clone();
+        list.set_scroll_handler(move |_, _, cx| {
+            let (chat, was_up, probe) = (chat.clone(), was_up.clone(), probe.clone());
+            cx.defer(move |cx| {
+                let up = scrolled_up(&probe);
+                if was_up.replace(up) != up {
+                    chat.update(cx, |_, cx| cx.notify()).ok();
+                }
+            });
+        });
         Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, scale: 1.0, sel: SharedSel::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, agent: None, forms: Rc::default(), diagrams: Rc::default(), plan: None, crew: None, usage: None, draft_seen: String::new(), inputs: None, agents: None, history_at: None, history_draft: String::new(), completion: None, completing: None, option_menu: None, images: Vec::new(), finding: None, found: Vec::new(), found_at: 0, found_query: String::new(), _follow: None, pace: None, stream_cache: Default::default(), visible: false, _pacer: None, fresh: Rc::default(), _copied: None }
     }
 
@@ -1717,6 +1732,12 @@ fn selection_listeners(list: ListState, sel: SharedSel, chat: gpui::WeakEntity<C
     });
 }
 
+/// Whether the reader has scrolled up from the latest messages (gpui-kit's
+/// `MessageScrollerState::is_scrolled_up`).
+fn scrolled_up(list: &ListState) -> bool {
+    list.max_offset_for_scrollbar().y > px(0.) && !list.is_following_tail() && !list.is_scrolled_to_end().unwrap_or(false)
+}
+
 /// Moves the selection's head to the text under `p`, held inside the list's viewport.
 fn drag_to(list: &ListState, sel: &SharedSel, p: Point<Pixels>, window: &mut Window) {
     let view = list.viewport_bounds();
@@ -1995,7 +2016,37 @@ impl Render for Chat {
                 // the messages will be.
                 let empty = self.sources.is_empty() && self.agent.is_some();
                 let hint = |keys: &'static str, what: &'static str| div().flex().gap(px(10.)).child(div().w(px(150.)).flex().justify_end().font(fonts::font(fonts::MONO, gpui::FontWeight::NORMAL)).text_color(theme.fg.opacity(0.8)).child(keys)).child(div().text_color(theme.quiet).child(what));
-                div().relative().flex_1().min_h_0().flex().flex_col().child(rows).child(loom_ui::scrollbar::vertical("chat-bar", &self.list)).when(empty, |d| {
+                let jump = scrolled_up(&self.list).then(|| {
+                    loom_ui::motion::enter(
+                        loom_ui::focus::ring(div(), &theme)
+                            .id("jump-latest")
+                            .role(A11yRole::Button)
+                            .aria_label("Jump to the latest message")
+                            .tab_index(0)
+                            .tooltip(loom_ui::tooltip::text("To the latest  Ctrl+End"))
+                            .absolute()
+                            .bottom(px(12.))
+                            .right(px(20.))
+                            .size(px(32.))
+                            .rounded_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .bg(theme.pane)
+                            .shadow_md()
+                            .cursor_pointer()
+                            .hover(|d| d.bg(theme.bubble))
+                            .on_click(cx.listener(|c, _, _, cx| {
+                                c.list.scroll_to_end();
+                                cx.notify();
+                            }))
+                            .child(crate::icons::icon(crate::icons::CHEVRON_DOWN, theme.fg, 16.)),
+                        "jump-in",
+                        160,
+                        6.,
+                    )
+                });
+                div().relative().flex_1().min_h_0().flex().flex_col().child(rows).child(loom_ui::scrollbar::vertical("chat-bar", &self.list)).children(jump).when(empty, |d| {
                     d.child(
                         div().absolute().inset_0().flex().items_center().justify_center().child(
                             loom_ui::motion::enter(
