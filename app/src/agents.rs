@@ -2307,12 +2307,13 @@ fn appearance_dark(window: &Window) -> bool {
     matches!(window.appearance(), gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark)
 }
 
-/// Tab and Shift+Tab with nothing focused: GPUI dispatches them from the window's root, above
-/// the `Window` key context, so their bindings match nothing there. As gpui-base's Root: a key
-/// no binding took, with nothing focused, moves the focus if it is bound to them.
+/// Keys with nothing focused: GPUI dispatches them from the window's root, above the `Window`
+/// and `Agents` key contexts, so their bindings match nothing there. As gpui-base's Root does
+/// for Tab: a key no binding took, with nothing focused, moves the focus (Tab, Shift+Tab), or
+/// gives it to the window's root and runs the key again there (Ctrl+Shift+P and the rest).
 fn unfocused_tab(window: &Window, cx: &mut Context<Agents>) -> gpui::Subscription {
     let handle = window.window_handle();
-    cx.observe_keystrokes(move |_, event, window, cx| {
+    cx.observe_keystrokes(move |agents, event, window, cx| {
         if event.action.is_some() || window.window_handle() != handle || window.focused(cx).is_some() {
             return;
         }
@@ -2323,6 +2324,13 @@ fn unfocused_tab(window: &Window, cx: &mut Context<Agents>) -> gpui::Subscriptio
             window.focus_next(cx);
         } else if bound_to(&loom_ui::focus::Previous, cx) {
             window.focus_prev(cx);
+        } else if event.keystroke.modifiers.modified() || event.keystroke.key.starts_with('f') && event.keystroke.key.len() > 1 {
+            // (only shortcuts: a letter typed with nothing focused is no command)
+            agents.focus_handle.focus(window, cx);
+            let keystroke = event.keystroke.clone();
+            window.defer(cx, move |window, cx| {
+                window.dispatch_keystroke(keystroke, cx);
+            });
         }
     })
 }

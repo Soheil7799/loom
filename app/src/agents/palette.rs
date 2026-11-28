@@ -43,6 +43,27 @@ impl Agents {
             if !commands.is_empty() {
                 items.push(Item::new("chat:commands", "Claude's commands…").group(group).keywords("slash compact init review"));
             }
+            // Answering and moving about, as its keys do.
+            for (id, label, key, words) in [
+                ("allow", "Allow what it asks", "Alt+Y", "yes permission approve"),
+                ("deny", "Deny what it asks", "Alt+N", "no permission refuse"),
+                ("attention", "Next message that needs you", "F8", "question waiting"),
+                ("attention-back", "Previous message that needs you", "Shift+F8", "question waiting"),
+                ("mine-back", "My previous message", "Ctrl+↑", "jump"),
+                ("mine", "My next message", "Ctrl+↓", "jump"),
+                ("top", "To the conversation's start", "Ctrl+Home", "top first"),
+                ("end", "To the latest message", "Ctrl+End", "bottom last"),
+                ("input", "Back to the message box", "Ctrl+L", "composer type"),
+            ] {
+                items.push(Item::new(format!("chat:{id}"), label).group(group).keywords(words).key(Some(key.into())));
+            }
+        }
+        items.push(Item::new("files:new-file", "New file…").group("Files").keywords("create touch"));
+        items.push(Item::new("files:new-folder", "New folder…").group("Files").keywords("create mkdir directory"));
+        if self.notes.is_some() {
+            for (id, label, key) in [("notes:new", "New notes chat", "Ctrl+N"), ("notes:previous", "Previous notes chat", "Alt+↑"), ("notes:next", "Next notes chat", "Alt+↓")] {
+                items.push(Item::new(id, label).group("Notes").key(Some(key.into())));
+            }
         }
         // loom's own actions, each with its key as bound now.
         for (i, (label, make)) in PALETTE.iter().enumerate() {
@@ -210,6 +231,20 @@ impl Agents {
                 }
             }
             "chat" => return self.run_chat(rest, &picker, window, cx),
+            "files" => {
+                self.close_overlay(window, cx);
+                let folder = rest == "new-folder";
+                self.files.update(cx, |f, cx| f.new_entry(folder, window, cx));
+                return false;
+            }
+            "notes" => {
+                let action: Box<dyn gpui::Action> = match rest {
+                    "new" => Box::new(crate::notes::NewChat),
+                    "previous" => Box::new(crate::notes::PreviousChat),
+                    _ => Box::new(crate::notes::NextChat),
+                };
+                window.defer(cx, move |window, cx| window.dispatch_action(action, cx));
+            }
             "mode" => {
                 if let Some(agent) = self.focused() {
                     conn::command("loom window", "set_mode", json!({ "agent": agent.to_string(), "mode": rest }));
@@ -317,6 +352,15 @@ impl Agents {
             "find" => dispatch(Box::new(crate::chat::Find), window, cx),
             "stop" => dispatch(Box::new(crate::chat::Stop), window, cx),
             "send-now" => dispatch(Box::new(crate::chat::SendNow), window, cx),
+            "allow" => dispatch(Box::new(crate::chat::Allow), window, cx),
+            "deny" => dispatch(Box::new(crate::chat::Deny), window, cx),
+            "attention" => dispatch(Box::new(crate::chat::NextAttention), window, cx),
+            "attention-back" => dispatch(Box::new(crate::chat::PreviousAttention), window, cx),
+            "mine" => dispatch(Box::new(crate::chat::NextMine), window, cx),
+            "mine-back" => dispatch(Box::new(crate::chat::PreviousMine), window, cx),
+            "top" => dispatch(Box::new(crate::chat::Top), window, cx),
+            "end" => dispatch(Box::new(crate::chat::End), window, cx),
+            "input" => dispatch(Box::new(crate::chat::BackToInput), window, cx),
             "mode" => {
                 let items = modes.into_iter().map(|(id, name)| {
                     let name = if name == id { mode_name(&id) } else { name };

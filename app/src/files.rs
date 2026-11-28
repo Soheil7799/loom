@@ -578,6 +578,13 @@ impl Files {
     }
 
     /// A name asked for, in the tree: a new file or folder, or a new name.
+    /// A new file (or `folder`) in the selected folder, its name asked (the palette's).
+    pub fn new_entry(&mut self, folder: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(dir) = self.target_dir() {
+            self.ask_name(if folder { Naming::Folder(dir) } else { Naming::File(dir) }, window, cx);
+        }
+    }
+
     fn ask_name(&mut self, naming: Naming, window: &mut Window, cx: &mut Context<Self>) {
         let (label, start) = match &naming {
             Naming::File(_) => ("New file's name", String::new()),
@@ -590,7 +597,11 @@ impl Files {
             input
         });
         let what = naming.clone();
-        cx.subscribe(&input, move |f, _, Submit(name): &Submit, cx| f.named(what.clone(), name.trim(), cx)).detach();
+        cx.subscribe_in(&input, window, move |f, _, Submit(name): &Submit, window, cx| {
+            f.named(what.clone(), name.trim(), cx);
+            f.tree_focus.focus(window, cx);
+        })
+        .detach();
         input.read(cx).focus_handle.clone().focus(window, cx);
         self.naming = Some((naming, input));
         cx.notify();
@@ -1109,8 +1120,10 @@ impl Files {
             .children(self.naming.as_ref().map(|(_, input)| {
                 div()
                     .key_context("TreeName")
-                    .on_action(cx.listener(|f, _: &TreeCancel, _, cx| {
+                    .on_action(cx.listener(|f, _: &TreeCancel, window, cx| {
                         f.naming = None;
+                        // The keys back to the tree (the box they were in is gone).
+                        f.tree_focus.focus(window, cx);
                         cx.notify();
                     }))
                     .px(px(8.))
