@@ -19,13 +19,15 @@ use loom_ui::text_input::{Submit, TextInput};
 use loom_ui::theme::Theme;
 use serde_json::{Value, json};
 
-actions!(settings, [Close, PreviousPage, NextPage]);
+actions!(settings, [Close, PreviousPage, NextPage, FirstPage, LastPage]);
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("escape", Close, Some("Settings")),
         KeyBinding::new("up", PreviousPage, Some("SettingsPages")),
         KeyBinding::new("down", NextPage, Some("SettingsPages")),
+        KeyBinding::new("home", FirstPage, Some("SettingsPages")),
+        KeyBinding::new("end", LastPage, Some("SettingsPages")),
     ]);
 }
 
@@ -517,6 +519,13 @@ impl Render for Settings {
         }
         let viewport = window.viewport_size();
         let page = self.page;
+        // As gpui-base's tabs: the list is one tab stop, the shown page's (Tab enters on it
+        // and leaves with the next Tab); ↑/↓ go round, Home/End to the ends.
+        for (i, handle) in self.tabs.iter_mut().enumerate() {
+            if handle.tab_stop != (i == page) {
+                *handle = handle.clone().tab_stop(i == page);
+            }
+        }
         let tab = |i: usize, name: &'static str| {
             let selected = i == page;
             let row = div()
@@ -602,6 +611,8 @@ impl Render for Settings {
                                 .key_context("SettingsPages")
                                 .on_action(cx.listener(|s, _: &PreviousPage, window, cx| s.step_page(-1, window, cx)))
                                 .on_action(cx.listener(|s, _: &NextPage, window, cx| s.step_page(1, window, cx)))
+                                .on_action(cx.listener(|s, _: &FirstPage, window, cx| s.go_page(0, window, cx)))
+                                .on_action(cx.listener(|s, _: &LastPage, window, cx| s.go_page(PAGES.len() - 1, window, cx)))
                                 .flex_1()
                                 .min_h_0()
                                 .overflow_y_scroll()
@@ -816,7 +827,11 @@ impl Settings {
 
     /// ↑/↓ in the list of pages: the one before or after shown, and focused.
     fn step_page(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let page = self.page.saturating_add_signed(by).min(PAGES.len() - 1);
+        let page = (self.page as isize + by).rem_euclid(PAGES.len() as isize) as usize;
+        self.go_page(page, window, cx);
+    }
+
+    fn go_page(&mut self, page: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.show_page(page, cx);
         self.tabs[page].focus(window, cx);
     }

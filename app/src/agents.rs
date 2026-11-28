@@ -342,6 +342,12 @@ pub struct Agents {
     _save_widths: Option<Task<()>>,
     /// A right-click menu open, and where (window pixels).
     menu: loom_ui::menu::Open,
+    /// The sidebar's scroll, and where each agent's row was last drawn: the focused agent is
+    /// scrolled into view (picked by keys it may be out of sight), and Shift+F10 opens its
+    /// menu at its row, as gpui-base's lists do.
+    sidebar_scroll: gpui::ScrollHandle,
+    row_bounds: std::rc::Rc<std::cell::RefCell<HashMap<u32, gpui::Bounds<Pixels>>>>,
+    revealed: Option<u32>,
     /// After a rewind: the agents there were then; the first new one is opened when it shows.
     open_next_new: Option<Vec<u32>>,
     /// Ctrl+B z: the sidebar and the files panel hidden; Ctrl+B b: the sidebar alone.
@@ -454,6 +460,9 @@ impl Agents {
         terminal_shown: false,
         terminal_folder: None,
         menu: None,
+        sidebar_scroll: gpui::ScrollHandle::new(),
+        row_bounds: Default::default(),
+        revealed: None,
         project_icons: HashMap::new(),
         icons_asked: false,
         running_folded: false,
@@ -1316,14 +1325,14 @@ impl Agents {
     }
 
     /// `menu` shown at `at` until it is dismissed (then the window has the keys again).
-    fn open_menu(&mut self, menu: Entity<loom_ui::menu::Menu>, at: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_menu(&mut self, menu: Entity<loom_ui::menu::Menu>, at: loom_ui::popover::Place, window: &mut Window, cx: &mut Context<Self>) {
         loom_ui::menu::show(self, |v| &mut v.menu, menu, at, window, cx, |v, window, cx| {
             v.focus_handle.focus(window, cx);
         });
     }
 
     /// An agent's right-click menu, as the GTK sidebar's.
-    fn agent_menu(&mut self, id: u32, at: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    fn agent_menu(&mut self, id: u32, at: impl Into<loom_ui::popover::Place>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(item) = self.feeds.agents.as_ref().and_then(|f| f.items().iter().find(|a| a["id"].as_str() == Some(&id.to_string())).cloned()) else { return };
         let this = cx.entity().downgrade();
         let with = move |f: fn(&mut Agents, u32, &mut Window, &mut Context<Agents>)| {
@@ -1370,7 +1379,7 @@ impl Agents {
                 .hint("Ctrl+W")
                 .danger()
         });
-        self.open_menu(menu, at, window, cx);
+        self.open_menu(menu, at.into(), window, cx);
     }
 
     /// A project's right-click menu, as the GTK sidebar's.
@@ -1400,7 +1409,7 @@ impl Agents {
                 .item("Remove from the sidebar", move |_, _| conn::command("loom window", "remove_project", json!({ "project": remove })))
                 .danger()
         });
-        self.open_menu(menu, at, window, cx);
+        self.open_menu(menu, at.into(), window, cx);
     }
 
     /// The sidebar's menu on its empty part.
@@ -1434,7 +1443,7 @@ impl Agents {
                 .item("Hide every project's agents", all(true))
                 .enabled(any_open)
         });
-        self.open_menu(menu, at, window, cx);
+        self.open_menu(menu, at.into(), window, cx);
     }
 
     /// The focused project's folder (else the first project's).
@@ -1921,7 +1930,10 @@ impl Agents {
             .child(div().min_w_0().truncate().font_weight(if a.unseen { FontWeight::BOLD } else { FontWeight::MEDIUM }).when(resting && !focused, |t| t.text_color(theme.quiet)).child(a.title.clone()))
             .when(show_used && a.used > 0, |t| t.child(div().flex_shrink_0().text_size(px(12.)).text_color(meta).child(format!("· {}", loom_core::paths::ago(Self::now().saturating_sub(a.used))))));
         let title = div().flex_1().min_w_0().flex().flex_col().child(title).when(!a.place.is_empty(), |d| d.child(div().truncate().text_size(px(12.)).text_color(meta).child(a.place.clone())));
+        let placed = self.row_bounds.clone();
+        let row_id = a.id;
         loom_ui::focus::ring(div(), theme)
+            .child(gpui::canvas(move |b, _, _| { placed.borrow_mut().insert(row_id, b); }, |_, _, _, _| {}).absolute().inset_0())
             .id(("agent", a.id as usize))
             .role(Role::ListItem)
             .aria_label(label)
@@ -2284,6 +2296,32 @@ fn status_shape(status: Status, theme: &Theme) -> gpui::Div {
 
 impl Agents {
     /// The sidebar's list (the agents and projects, or the Notes chats), as its `Part` draws it.
+    /// The focused agent's row scrolled into the sidebar's view once, after it became focused
+    /// (by Ctrl+Tab, Alt+↓, Ctrl+1…9 or a click).
+    fn reveal_focused(&mut self) {
+        let focused = self.focused();
+        if focused == self.revealed {
+            return;
+        }
+        let (Some(id), view) = (focused, self.sidebar_scroll.bounds()) else {
+            self.revealed = None;
+            return;
+        };
+        // Drawn yet (a first frame has no bounds): tried again on the next.
+        let Some(row) = self.row_bounds.borrow().get(&id).copied() else { return };
+        if view.size.height <= px(0.) {
+            return;
+        }
+        let mut offset = self.sidebar_scroll.offset();
+        if row.top() < view.top() {
+            offset.y += view.top() - row.top();
+        } else if row.bottom() > view.bottom() {
+            offset.y -= row.bottom() - view.bottom();
+        }
+        self.sidebar_scroll.set_offset(offset);
+        self.revealed = focused;
+    }
+
     fn side_list(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let theme = Theme::of(cx);
         let synced = self.feeds.agents.as_ref().is_some_and(Feed::synced);
@@ -2360,11 +2398,13 @@ impl Agents {
                 .on_click(|_, _, _| conn::command("loom window", "set_settings", json!({ "changes": { "away_until": 0 } })))
                 .child(format!("Away until {}: agents decide · End", loom_core::settings::clock(away_until)))
         });
+        self.reveal_focused();
         div()
             .id("sidebar")
             .size_full()
             .pb(px(8.))
             .overflow_y_scroll()
+            .track_scroll(&self.sidebar_scroll)
             .on_mouse_down(gpui::MouseButton::Right, cx.listener(|a, e: &gpui::MouseDownEvent, window, cx| if a.view != View::Notes { a.sidebar_menu(e.position, window, cx) }))
             .children(away_banner)
             .map(|d| match (self.view, self.notes.clone()) {
@@ -2462,10 +2502,13 @@ impl Render for Agents {
             .on_action(cx.listener(Self::rename))
             // Shift+F10: the focused agent's menu (the sidebar's, with none), near the sidebar's top.
             .on_action(cx.listener(|a, _: &RowMenu, window, cx| {
-                let at = gpui::point(px(24.), px(96.));
-                match a.focused() {
-                    Some(id) => a.agent_menu(id, at, window, cx),
-                    None => a.sidebar_menu(at, window, cx),
+                // From the focused agent's row, where it was last drawn (above it with no room below).
+                let row = a.focused().and_then(|id| a.row_bounds.borrow().get(&id).copied());
+                let top = gpui::point(px(24.), px(96.));
+                match (a.focused(), row) {
+                    (Some(id), Some(row)) => a.agent_menu(id, row, window, cx),
+                    (Some(id), None) => a.agent_menu(id, top, window, cx),
+                    (None, _) => a.sidebar_menu(top, window, cx),
                 }
             }))
             .on_action(cx.listener(Self::cancel_rename))
