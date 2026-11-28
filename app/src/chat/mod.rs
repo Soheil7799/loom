@@ -163,7 +163,7 @@ pub struct Chat {
     completion: Option<Completion>,
     completing: Option<Task<()>>,
     /// A session setting's menu open (model, effort…), and where.
-    option_menu: Option<(Entity<loom_ui::menu::Menu>, gpui::Point<Pixels>)>,
+    option_menu: loom_ui::menu::Open,
     /// Pictures pasted or dropped, shown in the composer and sent with the next message.
     images: Vec<std::sync::Arc<gpui::Image>>,
     /// Ctrl+F: the find box, the matches, and which one is shown.
@@ -980,7 +980,7 @@ impl Chat {
     }
 
     /// The menu of setting `option`'s values, at `at`; the one picked is set (`set_option`).
-    fn open_option_menu(&mut self, option: Value, at: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_option_menu(&mut self, option: Value, at: gpui::Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(agent) = self.agent else { return };
         let id = option["id"].as_str().unwrap_or_default().to_owned();
         let name = option["name"].as_str().unwrap_or(&id).to_owned();
@@ -1107,11 +1107,15 @@ impl Chat {
                 let shown = shown.split(" (").next().unwrap_or_default().to_owned();
                 let name = option["name"].as_str().unwrap_or_default().trim_end_matches(" mode").to_owned();
                 let this = this.clone();
-                pill(("option", i).into(), name, shown, false).on_click(move |_, window, cx| {
-                    let at = window.mouse_position();
-                    let option = option.clone();
-                    this.update(cx, |c, cx| c.open_option_menu(option, at, window, cx)).ok();
-                })
+                // Where it is drawn, for its menu to drop from it (above, with no room below).
+                let placed = Rc::new(std::cell::Cell::new(gpui::Bounds::default()));
+                let at = placed.clone();
+                pill(("option", i).into(), name, shown, false)
+                    .on_click(move |_, window, cx| {
+                        let option = option.clone();
+                        this.update(cx, |c, cx| c.open_option_menu(option, at.get(), window, cx)).ok();
+                    })
+                    .child(gpui::canvas(move |b, _, _| placed.set(b), |_, _, _, _| {}).absolute().inset_0())
             })))
             .child(
                 loom_ui::focus::ring(div(), theme)
@@ -2005,7 +2009,7 @@ impl Render for Chat {
             .children(self.plan_card(&theme))
             .children(self.crew_strip(&theme, cx))
             .children(self.input_bar(&theme, cx))
-            .children(self.option_menu.as_ref().map(|(menu, at)| loom_ui::popover::at(*at, menu.clone())))
+            .children(self.option_menu.as_ref().map(|(menu, at)| loom_ui::popover::place(*at, menu.clone())))
             .children(self.composer.clone().map(|composer| {
                 let completing = self.completion.is_some();
                 let focused = composer.read(cx).focus_handle.is_focused(window);

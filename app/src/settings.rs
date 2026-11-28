@@ -638,7 +638,7 @@ impl Render for Settings {
                         // Its own scroll place per page: another page starts at its top.
                         .child(div().id(("settings-page", page)).flex_1().min_h_0().overflow_y_scroll().px(px(32.)).pb(px(32.)).child(body.finish())),
                 )
-                .children(self.menu.as_ref().map(|(menu, at)| loom_ui::popover::at(*at, menu.clone()))),
+                .children(self.menu.as_ref().map(|(menu, at)| loom_ui::popover::place(*at, menu.clone()))),
         )
     }
 }
@@ -792,8 +792,7 @@ impl Settings {
             .cursor_pointer()
             .hover(|d| d.bg(theme.fg.opacity(0.1)))
             .on_click(cx.listener(move |s, _, window, cx| {
-                let under = bounds.get().bottom_left() + gpui::point(px(0.), px(4.));
-                s.open_menu(name, label, &choices, &current, under, window, cx);
+                s.open_menu(name, label, &choices, &current, bounds.get(), window, cx);
             }))
             .child(div().flex_1().min_w_0().truncate().child(shown))
             .child(crate::icons::icon(crate::icons::CHEVRON_DOWN, theme.quiet, 16.))
@@ -803,7 +802,7 @@ impl Settings {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn open_menu(&mut self, name: &'static str, label: &'static str, choices: &[Choice], current: &str, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_menu(&mut self, name: &'static str, label: &'static str, choices: &[Choice], current: &str, at: gpui::Bounds<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let menu = cx.new(|cx| {
             choices.iter().fold(Menu::new(label, window, cx).min_width(px(240.)), |menu, (value, text, detail)| {
                 let (saved, chosen) = (value.clone(), value == current);

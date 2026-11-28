@@ -72,7 +72,7 @@ pub struct Tray {
     /// The job whose whole output shows under the chat (its card clicked).
     pinned: Option<String>,
     /// A job chip's right-click menu, and where.
-    menu: Option<(Entity<loom_ui::menu::Menu>, gpui::Point<gpui::Pixels>)>,
+    menu: loom_ui::menu::Open,
     _follow: Task<()>,
 }
 
@@ -462,7 +462,7 @@ impl Tray {
             .when(empty, |d| d.child(div().text_size(px(13.)).text_color(theme.quiet).child("No jobs in this project yet.")))
             .children(browser.map(|b| div().flex().child(b)))
             .children(cards)
-            .children(self.menu.as_ref().map(|(menu, at)| loom_ui::popover::at(*at, menu.clone())))
+            .children(self.menu.as_ref().map(|(menu, at)| loom_ui::popover::place(*at, menu.clone())))
     }
 }
 

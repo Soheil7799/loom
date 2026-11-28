@@ -251,7 +251,7 @@ pub struct Files {
     status: std::rc::Rc<std::collections::HashMap<PathBuf, char>>,
     naming: Option<(Naming, Entity<TextInput>)>,
     /// A right-click menu open on the tree, and where.
-    menu: Option<(Entity<loom_ui::menu::Menu>, gpui::Point<gpui::Pixels>)>,
+    menu: loom_ui::menu::Open,
     /// The project's commit graph, opened by its heading: every branch's commits as git read
     /// them (with the remotes, for the badges), or why it couldn't.
     graph: Option<Result<Graph, String>>,
@@ -1416,7 +1416,7 @@ impl Render for Files {
                     .child(div().id("files-tab-panel").role(Role::TabPanel).aria_label(label).flex_1().min_h_0().flex().flex_col().child(body)),
             )
             .children(self.confirming.clone())
-            .children(self.menu.as_ref().map(|(menu, at)| loom_ui::popover::at(*at, menu.clone())))
+            .children(self.menu.as_ref().map(|(menu, at)| loom_ui::popover::place(*at, menu.clone())))
     }
 }
 

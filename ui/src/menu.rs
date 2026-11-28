@@ -29,7 +29,7 @@ pub fn bind_keys(cx: &mut App) {
 type Command = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// Where a view keeps its open menu: the menu, and where it shows.
-pub type Open = Option<(gpui::Entity<Menu>, gpui::Point<gpui::Pixels>)>;
+pub type Open = Option<(gpui::Entity<Menu>, crate::popover::Place)>;
 
 /// `menu` shown at `at`, kept in the owner's `slot` until it closes; then `closed` runs (the
 /// focus put back). Only this menu's own closing counts: a right click elsewhere may already
@@ -38,7 +38,7 @@ pub fn show<V: 'static>(
     owner: &mut V,
     slot: fn(&mut V) -> &mut Open,
     menu: gpui::Entity<Menu>,
-    at: gpui::Point<gpui::Pixels>,
+    at: impl Into<crate::popover::Place>,
     window: &mut Window,
     cx: &mut Context<V>,
     closed: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
@@ -53,7 +53,7 @@ pub fn show<V: 'static>(
         cx.notify();
     })
     .detach();
-    *slot(owner) = Some((menu, at));
+    *slot(owner) = Some((menu, at.into()));
     cx.notify();
 }
 
@@ -274,9 +274,16 @@ impl Render for Menu {
                     )
                     .children(item.hint.clone().map(|k| div().text_size(px(12.)).text_color(theme.quiet).child(k)));
                 let row = if item.enabled {
+                    // As gpui-kit's popup menu: the pointer moves the selection, so one row
+                    // shows lit and Enter runs that one.
                     row.cursor_pointer()
                         .when(i == self.selected, |d| d.bg(theme.selected()))
-                        .hover(|d| d.bg(theme.selected()))
+                        .on_hover(cx.listener(move |m, hovered: &bool, _, cx| {
+                            if *hovered && m.selected != i {
+                                m.selected = i;
+                                cx.notify();
+                            }
+                        }))
                         .active(|d| d.bg(theme.accent.opacity(0.32)))
                         .on_click(cx.listener(move |m, _, window, cx| m.run(i, window, cx)))
                 } else {

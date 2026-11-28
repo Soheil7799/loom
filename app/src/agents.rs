@@ -341,7 +341,7 @@ pub struct Agents {
     notes_width: f32,
     _save_widths: Option<Task<()>>,
     /// A right-click menu open, and where (window pixels).
-    menu: Option<(Entity<loom_ui::menu::Menu>, gpui::Point<Pixels>)>,
+    menu: loom_ui::menu::Open,
     /// After a rewind: the agents there were then; the first new one is opened when it shows.
     open_next_new: Option<Vec<u32>>,
     /// Ctrl+B z: the sidebar and the files panel hidden; Ctrl+B b: the sidebar alone.
@@ -1159,7 +1159,7 @@ impl Agents {
         self.split = match (self.focused, self.beside) {
             (Some(focused), Some(beside)) if focused != beside && self.agents().iter().any(|a| a.id == beside) => {
                 let (left, right) = (self.chat_of(focused, window, cx), self.chat_of(beside, window, cx));
-                Some(cx.new(|_| loom_ui::split::Split::new(left.into(), right.into())))
+                Some(cx.new(|cx| loom_ui::split::Split::new(left.into(), right.into(), cx)))
             }
             _ => None,
         };
@@ -2739,7 +2739,7 @@ impl Render for Agents {
                 loom_ui::motion::fade_in(div().id("overlay").absolute().inset_0().flex().justify_center().pt(px(80.)).bg(gpui::hsla(0., 0., 0., 0.3)).occlude().child(view), "overlay-in", 150)
             }))
             .children(self.toast.clone())
-            .children(self.menu.as_ref().map(|(menu, at)| loom_ui::popover::at(*at, menu.clone())))
+            .children(self.menu.as_ref().map(|(menu, at)| loom_ui::popover::place(*at, menu.clone())))
     }
 }
 

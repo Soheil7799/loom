@@ -57,7 +57,7 @@ impl Gallery {
         .detach();
         let focus = input.read(cx).focus_handle.clone();
         focus.focus(window, cx);
-        let split = cx.new(|cx| Split::new(cx.new(|_| Pane("Left pane")).into(), cx.new(|_| Pane("Right pane")).into()));
+        let split = cx.new(|cx| Split::new(cx.new(|_| Pane("Left pane")).into(), cx.new(|_| Pane("Right pane")).into(), cx));
         let stop = |cx: &mut Context<Self>| cx.focus_handle().tab_stop(true);
         Gallery {
             input,
