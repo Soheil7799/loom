@@ -14,7 +14,8 @@ use gpui::{
     App, Context, DismissEvent, Entity, EventEmitter, FontWeight, HighlightStyle, KeyBinding, Role, ScrollHandle,
     SharedString, StyledText, Window, accesskit, actions, div, prelude::*, px,
 };
-use loom_ui::text_input::TextInput;
+use crate::field::Input;
+use gpui::Focusable as _;
 use loom_ui::theme::Theme;
 
 actions!(picker, [Up, Down, PageUp, PageDown, Take, Close, Back, More]);
@@ -32,8 +33,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", Close, context),
         // At the filter itself, ahead of its own Enter (which sends nothing while it is empty)
         // and its Backspace (which does nothing in an empty box).
-        KeyBinding::new("enter", Take, Some("Picker > TextInput")),
-        KeyBinding::new("backspace", Back, Some("Picker > TextInput")),
+        KeyBinding::new("enter", Take, Some("Picker > Input")),
+        KeyBinding::new("backspace", Back, Some("Picker > Input")),
         // What else can be done with the row (as Raycast's action panel).
         KeyBinding::new("ctrl-k", More, context),
     ]);
@@ -125,7 +126,7 @@ pub struct Picker {
     items: Vec<Item>,
     /// The pages under this one (an action that asked for a choice opened this one).
     below: Vec<Page>,
-    input: Entity<TextInput>,
+    input: Entity<Input>,
     selected: usize,
     scroll: ScrollHandle,
     /// Asking for words, not choosing: Enter with nothing listed takes what was typed.
@@ -144,15 +145,6 @@ pub struct Picker {
 impl EventEmitter<MoreOf> for Picker {}
 impl EventEmitter<Picked> for Picker {}
 impl EventEmitter<DismissEvent> for Picker {}
-
-/// The items whose label holds every word of `query` (case ignored), in their order.
-pub fn filter<'a>(items: &'a [(String, String)], query: &str) -> Vec<&'a (String, String)> {
-    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
-    items.iter().filter(|(_, label)| {
-        let label = label.to_lowercase();
-        words.iter().all(|w| label.contains(w.as_str()))
-    }).collect()
-}
 
 /// How well `word` (lowercase) matches `text` as letters in order, and the bytes it matched;
 /// None when it doesn't. A run of letters, a word's start and the text's start score more, a
@@ -183,8 +175,8 @@ pub fn fuzzy(text: &str, word: &str) -> Option<(i32, Vec<usize>)> {
             })
         };
         let mut chosen = None;
-        for k in at..lower.len() {
-            if lower[k].1 == *c {
+        for (k, (_, l)) in lower.iter().enumerate().skip(at) {
+            if l == c {
                 if chosen.is_none() {
                     chosen = Some(k);
                 }
@@ -302,21 +294,21 @@ impl Picker {
     }
 
     fn make(title: SharedString, placeholder: &'static str, items: Vec<Item>, asking: bool, window: &mut Window, cx: &mut Context<Self>) -> Picker {
-        let input = cx.new(|cx| TextInput::new(title.clone(), placeholder, cx));
+        let input = crate::field::new(title.clone(), placeholder, cx);
         cx.observe(&input, |picker, _, cx| {
             picker.selected = 0;
             picker.armed = None;
             cx.notify();
         })
         .detach();
-        let focus = input.read(cx).focus_handle.clone();
+        let focus = input.read(cx).focus_handle(cx);
         focus.focus(window, cx);
         Picker { title, items, below: Vec::new(), input, selected: 0, scroll: ScrollHandle::new(), asking, recent: None, armed: None, fallback: None, prefixes: &[] }
     }
 
     /// What the empty filter says.
     pub fn set_placeholder(&mut self, text: &'static str, cx: &mut Context<Self>) {
-        self.input.update(cx, |input, _| input.placeholder = text.into());
+        self.input.update(cx, |input, cx| input.set_placeholder(text, cx));
     }
 
     /// More items, at the end (they arrived later: past conversations).
@@ -328,11 +320,11 @@ impl Picker {
     /// A second list over this one (the choice an action asks for); Backspace in its empty
     /// filter, or Esc, goes back.
     pub fn push(&mut self, title: impl Into<SharedString>, items: Vec<Item>, cx: &mut Context<Self>) {
-        let query = self.input.read(cx).content.to_string();
+        let query = self.input.read(cx).text().to_string();
         let title = std::mem::replace(&mut self.title, title.into());
         let items = std::mem::replace(&mut self.items, items);
         self.below.push(Page { title, items, query });
-        self.input.update(cx, |input, cx| input.set_text("", true, cx));
+        self.input.update(cx, |input, cx| input.set_text("", cx));
         self.selected = 0;
         self.armed = None;
         cx.notify();
@@ -343,7 +335,7 @@ impl Picker {
         let Some(page) = self.below.pop() else { return false };
         self.title = page.title;
         self.items = page.items;
-        self.input.update(cx, |input, cx| input.set_text(page.query, true, cx));
+        self.input.update(cx, |input, cx| input.set_text(&page.query, cx));
         self.selected = 0;
         self.armed = None;
         cx.notify();
@@ -360,7 +352,7 @@ impl Picker {
 
     fn shown(&self, cx: &App) -> Vec<(Item, Vec<usize>)> {
         let recent = self.recent();
-        let query = self.input.read(cx).content.trim_start().to_owned();
+        let query = self.input.read(cx).text().trim_start().to_owned();
         let on_first = self.below.is_empty();
         // `?`: the prefixes, each taken puts its mark in the box.
         if on_first && query == "?" && !self.prefixes.is_empty() {
@@ -383,7 +375,7 @@ impl Picker {
         match self.shown(cx).get(self.selected) {
             Some((item, _)) if item.id.starts_with("prefix:") => {
                 let mark = item.id["prefix:".len()..].to_owned();
-                self.input.update(cx, |input, cx| input.set_text(mark, true, cx));
+                self.input.update(cx, |input, cx| input.set_text(&mark, cx));
             }
             Some((item, _)) => {
                 // Destructive: the first Enter arms it, the second takes it.
@@ -397,7 +389,7 @@ impl Picker {
                 cx.emit(Picked(item.id.clone()));
             }
             None if self.asking => {
-                let words = self.input.read(cx).content.trim().to_owned();
+                let words = self.input.read(cx).text().trim().to_owned();
                 if !words.is_empty() {
                     cx.emit(Picked(words));
                 }
@@ -425,8 +417,8 @@ impl Picker {
 
     /// Esc: a typed filter cleared first, then back a page, then the picker closed.
     fn close(&mut self, cx: &mut Context<Self>) {
-        if !self.input.read(cx).content.is_empty() {
-            return self.input.update(cx, |input, cx| input.set_text("", true, cx));
+        if !self.input.read(cx).text().is_empty() {
+            return self.input.update(cx, |input, cx| input.set_text("", cx));
         }
         if !self.pop(cx) {
             cx.emit(DismissEvent);
@@ -435,7 +427,7 @@ impl Picker {
 
     /// Backspace: in an empty filter, back a page; else the box's own.
     fn back(&mut self, cx: &mut Context<Self>) {
-        if !self.input.read(cx).content.is_empty() || !self.pop(cx) {
+        if !self.input.read(cx).text().is_empty() || !self.pop(cx) {
             cx.propagate();
         }
     }
@@ -445,7 +437,7 @@ impl Render for Picker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx);
         let shown = self.shown(cx);
-        let query = self.input.read(cx).content.clone();
+        let query = self.input.read(cx).text().to_owned();
         let searching = !query.trim().is_empty();
         let nothing = shown.is_empty() && !self.asking && searching;
         let mark = HighlightStyle { color: Some(theme.accent), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() };
@@ -594,16 +586,6 @@ fn marks_to_ranges(text: &str, marks: &[usize]) -> Vec<Range<usize>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn every_word_must_be_in_the_label() {
-        let items = vec![("1".into(), "Fix tests · loom".into()), ("2".into(), "بررسی کد · loom".into()), ("3".into(), "Docs · site".into())];
-        let ids = |q: &str| super::filter(&items, q).iter().map(|(id, _)| id.clone()).collect::<Vec<_>>();
-        assert_eq!(ids("loom"), ["1", "2"]);
-        assert_eq!(ids("FIX loom"), ["1"]);
-        assert_eq!(ids("بررسی"), ["2"]);
-        assert_eq!(ids(""), ["1", "2", "3"]);
-    }
 
     #[test]
     fn fuzzy_finds_letters_in_order_word_starts_first() {

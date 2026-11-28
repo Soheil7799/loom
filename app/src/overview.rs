@@ -8,7 +8,8 @@ use loom_core::agent::Status;
 use loom_core::window::conn;
 use loom_core::window::feed::{Feed, SideAgent};
 use loom_ui::button::small;
-use loom_ui::text_input::{Submit, TextInput};
+use crate::field::{Input, InputEvent};
+use gpui::Focusable as _;
 use loom_ui::theme::Theme;
 use serde_json::{Value, json};
 
@@ -32,8 +33,8 @@ struct Asking {
     agent: u32,
     title: String,
     has_conversation: bool,
-    prompt: Entity<TextInput>,
-    when: Entity<TextInput>,
+    prompt: Entity<Input>,
+    when: Entity<Input>,
     same: bool,
 }
 
@@ -83,11 +84,16 @@ impl Overview {
 
     /// Schedule… on `agent`'s card: what to send it, and when, asked.
     pub fn ask_schedule(&mut self, agent: u32, title: String, has_conversation: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let prompt = cx.new(|cx| TextInput::new("The prompt", "What to send it", cx));
-        let when = cx.new(|cx| TextInput::new("When", "09:00, weekdays 9:30, every 2h, in 20m… then Enter", cx));
+        let prompt = crate::field::new("The prompt", "What to send it", cx);
+        let when = crate::field::new("When", "09:00, weekdays 9:30, every 2h, in 20m… then Enter", cx);
         // (the box empties itself on Enter: what was in it comes with the event)
-        cx.subscribe(&when, |o, _, Submit(typed): &Submit, cx| o.schedule(Some(typed.clone()), cx)).detach();
-        prompt.read(cx).focus_handle.clone().focus(window, cx);
+        cx.subscribe(&when, |o, _, e: &InputEvent, cx| {
+            if let InputEvent::Submit(typed) = e {
+                o.schedule(Some(typed.clone()), cx);
+            }
+        })
+        .detach();
+        prompt.read(cx).focus_handle(cx).focus(window, cx);
         self.asking = Some(Asking { agent, title, has_conversation, prompt, when, same: has_conversation });
         cx.notify();
     }
@@ -96,8 +102,8 @@ impl Overview {
     /// as just entered.
     fn schedule(&mut self, typed: Option<String>, cx: &mut Context<Self>) {
         let Some(a) = &self.asking else { return };
-        let prompt = a.prompt.read(cx).content.trim().to_owned();
-        let when = typed.unwrap_or_else(|| a.when.read(cx).content.to_string()).trim().to_owned();
+        let prompt = a.prompt.read(cx).text().trim().to_owned();
+        let when = typed.unwrap_or_else(|| a.when.read(cx).text().to_string()).trim().to_owned();
         if prompt.is_empty() || when.is_empty() {
             conn::tell("A schedule needs a prompt and when to send it.");
             return;

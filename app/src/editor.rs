@@ -38,7 +38,7 @@ pub struct EditorPage {
 }
 
 /// loom's theme as libnevis's style (its README's mapping).
-fn style(theme: &Theme) -> Style {
+pub fn style(theme: &Theme) -> Style {
     Style::from_colors(theme.pane, theme.fg, theme.accent)
         .with_surface(theme.sidebar)
         .with_quiet(theme.quiet)

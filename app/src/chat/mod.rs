@@ -20,7 +20,8 @@ use gpui::{
 };
 use loom_core::window::{conn, feed::{Changed, Feed}};
 use loom_ui::fonts;
-use loom_ui::text_input::{Submit, TextInput};
+use crate::field::{Input, InputEvent};
+use gpui::Focusable as _;
 use loom_ui::theme::Theme;
 use serde_json::{Value, json};
 
@@ -48,6 +49,10 @@ actions!(
         CloseFind, CompleteUp, CompleteDown, CompleteTake, CompleteClose
     ]
 );
+
+/// An agent's permission modes (id, name), the one on, its session settings and Claude's
+/// commands (name, about), for the palette.
+pub type PaletteFacts = (Vec<(String, String)>, String, Vec<Value>, Vec<(String, String)>);
 
 /// Picks option n (from 1) of the waiting question.
 #[derive(Clone, Debug, PartialEq, gpui::Action, serde::Deserialize, schemars::JsonSchema)]
@@ -84,15 +89,15 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-l", BackToInput, Some("Chat")),
         KeyBinding::new("ctrl-f", Find, Some("Chat")),
         // At the find box itself, ahead of the text input's own Enter (send) and Shift+Enter.
-        KeyBinding::new("enter", FindNext, Some("Find > TextInput")),
-        KeyBinding::new("shift-enter", FindPrevious, Some("Find > TextInput")),
+        KeyBinding::new("enter", FindNext, Some("Find > Input")),
+        KeyBinding::new("shift-enter", FindPrevious, Some("Find > Input")),
         KeyBinding::new("escape", CloseFind, Some("Find")),
         // While a completion list is open, at the composer itself: ahead of its own keys.
-        KeyBinding::new("up", CompleteUp, Some("Completing > TextInput")),
-        KeyBinding::new("down", CompleteDown, Some("Completing > TextInput")),
-        KeyBinding::new("tab", CompleteTake, Some("Completing > TextInput")),
-        KeyBinding::new("enter", CompleteTake, Some("Completing > TextInput")),
-        KeyBinding::new("escape", CompleteClose, Some("Completing > TextInput")),
+        KeyBinding::new("up", CompleteUp, Some("Completing > Input")),
+        KeyBinding::new("down", CompleteDown, Some("Completing > Input")),
+        KeyBinding::new("tab", CompleteTake, Some("Completing > Input")),
+        KeyBinding::new("enter", CompleteTake, Some("Completing > Input")),
+        KeyBinding::new("escape", CompleteClose, Some("Completing > Input")),
     ]);
     const DIGITS: [&str; 9] = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
     const ALT_DIGITS: [&str; 9] = ["alt-1", "alt-2", "alt-3", "alt-4", "alt-5", "alt-6", "alt-7", "alt-8", "alt-9"];
@@ -139,7 +144,9 @@ pub struct Chat {
     /// The chat's own focus: its keys work while nothing inside it (the composer) has focus.
     focus_handle: gpui::FocusHandle,
     /// Where the user writes to the agent (none for a fixture).
-    composer: Option<Entity<TextInput>>,
+    composer: Option<Entity<Input>>,
+    /// What the message box says while empty, as last set.
+    hint_shown: gpui::SharedString,
     /// The agent followed (none for a fixture: answers are printed instead).
     agent: Option<u32>,
     /// Forms being filled in, by question entry.
@@ -167,7 +174,7 @@ pub struct Chat {
     /// Pictures pasted or dropped, shown in the composer and sent with the next message.
     images: Vec<std::sync::Arc<gpui::Image>>,
     /// Ctrl+F: the find box, the matches, and which one is shown.
-    finding: Option<Entity<TextInput>>,
+    finding: Option<Entity<Input>>,
     found: Vec<select::Selection>,
     found_at: usize,
     /// What was searched for (the matches are found again when it changes, or the chat does).
@@ -194,13 +201,15 @@ pub struct Chat {
 impl Chat {
     /// Agent `agent`'s conversation, kept up to date as loomd sends it.
     pub fn follow(agent: u32, window: &mut Window, cx: &mut Context<Self>) -> Chat {
-        let composer = cx.new(|cx| {
-            let mut input = TextInput::new("Message", COMPOSER_HINT, cx);
-            input.bare = true;
-            input
-        });
+        let composer = crate::field::make("Message", COMPOSER_HINT, crate::field::Kind { bare: true, ..Default::default() }, cx);
         cx.observe(&composer, |chat, composer, cx| chat.complete(&composer, cx)).detach();
-        cx.subscribe(&composer, move |chat, _, Submit(text), cx| {
+        cx.subscribe(&composer, move |chat, _, e: &InputEvent, cx| {
+            // A picture pasted (the clipboard had no text): it goes with the next message.
+            if let InputEvent::PastePictures(pictures) = e {
+                chat.images.extend(pictures.iter().cloned().map(std::sync::Arc::new));
+                return cx.notify();
+            }
+            let InputEvent::Submit(text) = e else { return };
             let pictures = std::mem::take(&mut chat.images);
             let images: Vec<String> = pictures.iter().map(|image| loom_core::api::wire::base64(&image.bytes)).collect();
             let mut message = serde_json::json!({ "agent": agent.to_string(), "text": text });
@@ -219,7 +228,7 @@ impl Chat {
                 if back.recv().await.is_ok() {
                     this.update(cx, |chat, cx| {
                         if let Some(composer) = chat.composer.clone() {
-                            composer.update(cx, |c, cx| if c.content.is_empty() { c.set_text(text, true, cx) });
+                            composer.update(cx, |c, cx| if c.text().is_empty() { c.set_text(&text, cx) });
                         }
                         chat.images = pictures;
                         cx.notify();
@@ -234,7 +243,7 @@ impl Chat {
             cx.notify();
         })
         .detach();
-        let focus = composer.read(cx).focus_handle.clone();
+        let focus = composer.read(cx).focus_handle(cx);
         focus.focus(window, cx);
         let (wake, woken) = async_channel::bounded::<()>(1);
         let plan_wake = wake.clone();
@@ -406,7 +415,7 @@ impl Chat {
                 .ok();
             });
         });
-        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, scale: 1.0, sel: SharedSel::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, agent: None, forms: Rc::default(), diagrams: Rc::default(), plan: None, crew: None, usage: None, draft_seen: String::new(), inputs: None, agents: None, history_at: None, history_draft: String::new(), completion: None, completing: None, option_menu: None, images: Vec::new(), finding: None, found: Vec::new(), found_at: 0, found_query: String::new(), _follow: None, pace: None, stream_cache: Default::default(), visible: false, _pacer: None, fresh: Rc::default(), _copied: None }
+        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, scale: 1.0, sel: SharedSel::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, hint_shown: gpui::SharedString::default(), agent: None, forms: Rc::default(), diagrams: Rc::default(), plan: None, crew: None, usage: None, draft_seen: String::new(), inputs: None, agents: None, history_at: None, history_draft: String::new(), completion: None, completing: None, option_menu: None, images: Vec::new(), finding: None, found: Vec::new(), found_at: 0, found_query: String::new(), _follow: None, pace: None, stream_cache: Default::default(), visible: false, _pacer: None, fresh: Rc::default(), _copied: None }
     }
 
     /// Applies what loomd sent: compared from the first message it changed.
@@ -422,9 +431,9 @@ impl Chat {
         if draft != self.draft_seen {
             if !draft.is_empty()
                 && let Some(composer) = &self.composer
-                && composer.read(cx).content.is_empty()
+                && composer.read(cx).text().is_empty()
             {
-                composer.update(cx, |c, cx| c.set_text(draft.clone(), true, cx));
+                composer.update(cx, |c, cx| c.set_text(&draft.clone(), cx));
             }
             self.draft_seen = draft;
         }
@@ -437,11 +446,9 @@ impl Chat {
                 None if self.mine(&self.agents).is_some_and(|me| me["status"] == "suspended") => ASLEEP_HINT.into(),
                 None => COMPOSER_HINT.into(),
             };
-            if composer.read(cx).placeholder != placeholder {
-                composer.update(cx, |c, cx| {
-                    c.placeholder = placeholder;
-                    cx.notify();
-                });
+            if self.hint_shown != placeholder {
+                self.hint_shown = placeholder.clone();
+                composer.update(cx, |c, cx| c.set_placeholder(placeholder, cx));
             }
         }
         let Some(feed) = self.feed.take() else { return };
@@ -787,11 +794,11 @@ impl Chat {
     pub fn mention(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(composer) = self.composer.clone() else { return };
         composer.update(cx, |c, cx| {
-            let before = c.content.to_string();
+            let before = c.text().to_string();
             let gap = if before.is_empty() || before.ends_with(char::is_whitespace) { "" } else { " " };
-            c.set_text(format!("{before}{gap}@{path} "), true, cx);
+            c.set_text(&format!("{before}{gap}@{path} "), cx);
         });
-        let focus = composer.read(cx).focus_handle.clone();
+        let focus = composer.read(cx).focus_handle(cx);
         focus.focus(window, cx);
     }
 
@@ -800,11 +807,11 @@ impl Chat {
         let Some(composer) = self.composer.clone() else { return };
         let quote: String = text.lines().map(|l| format!("> {l}\n")).collect();
         composer.update(cx, |c, cx| {
-            let before = c.content.trim_end().to_owned();
+            let before = c.text().trim_end().to_owned();
             let joined = if before.is_empty() { format!("{quote}\n") } else { format!("{before}\n\n{quote}\n") };
-            c.set_text(joined, true, cx);
+            c.set_text(&joined, cx);
         });
-        let focus = composer.read(cx).focus_handle.clone();
+        let focus = composer.read(cx).focus_handle(cx);
         focus.focus(window, cx);
     }
 
@@ -904,7 +911,7 @@ impl Chat {
 
     /// What the palette offers for this agent: its permission modes (id, name) and the one on,
     /// its session settings (model, effort…), and Claude's slash commands (name, about).
-    pub fn palette_facts(&self) -> (Vec<(String, String)>, String, Vec<Value>, Vec<(String, String)>) {
+    pub fn palette_facts(&self) -> PaletteFacts {
         let me = self.mine(&self.agents);
         let modes = me.as_ref().and_then(|m| m["modes"].as_array().cloned()).unwrap_or_default().iter().filter_map(|m| {
             let id = m.as_str().or(m["id"].as_str())?.to_owned();
@@ -925,8 +932,8 @@ impl Chat {
     /// `text` put in the message box (replacing what is there), focused, the caret at its end.
     pub fn put_in_composer(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(composer) = &self.composer {
-            composer.update(cx, |c, cx| c.set_text(text.to_owned(), true, cx));
-            composer.read(cx).focus_handle.clone().focus(window, cx);
+            composer.update(cx, |c, cx| c.set_text(text, cx));
+            composer.read(cx).focus_handle(cx).focus(window, cx);
         }
     }
 
@@ -947,10 +954,10 @@ impl Chat {
     }
 
     /// Ctrl+Enter: what is typed goes too, and the queue goes into the running turn now.
-    fn send_now(&mut self, _: &SendNow, window: &mut Window, cx: &mut Context<Self>) {
+    fn send_now(&mut self, _: &SendNow, _: &mut Window, cx: &mut Context<Self>) {
         let Some(agent) = self.agent else { return };
         if let Some(composer) = &self.composer {
-            composer.update(cx, |c, cx| c.send(window, cx));
+            composer.update(cx, |c, cx| c.submit(cx));
         }
         conn::command("loom window", "send_now", json!({ "agent": agent.to_string() }));
     }
@@ -968,12 +975,12 @@ impl Chat {
 
     /// Whether the composer has the keyboard focus.
     fn composer_focused(&self, window: &Window, cx: &App) -> bool {
-        self.composer.as_ref().is_some_and(|c| c.read(cx).focus_handle.is_focused(window))
+        self.composer.as_ref().is_some_and(|c| c.read(cx).is_focused(window))
     }
 
     /// Whether the find box has the keyboard focus.
     fn finding_focused(&self, window: &Window, cx: &App) -> bool {
-        self.finding.as_ref().is_some_and(|f| f.read(cx).focus_handle.is_focused(window))
+        self.finding.as_ref().is_some_and(|f| f.read(cx).is_focused(window))
     }
 
     /// Tab in an empty composer: the agent's suggested next message (otherwise Tab moves on).
@@ -983,7 +990,7 @@ impl Chat {
         }
         let suggestion = self.mine(&self.inputs).and_then(|i| i["suggestion"].as_str().filter(|s| !s.is_empty()).map(str::to_owned));
         match (suggestion, &self.composer) {
-            (Some(text), Some(composer)) if composer.read(cx).content.is_empty() => composer.update(cx, |c, cx| c.set_text(text, true, cx)),
+            (Some(text), Some(composer)) if composer.read(cx).text().is_empty() => composer.update(cx, |c, cx| c.set_text(&text, cx)),
             _ => cx.propagate(),
         }
     }
@@ -998,7 +1005,7 @@ impl Chat {
         }
         let next = match (self.history_at, older) {
             (None, true) => {
-                self.history_draft = composer.read(cx).content.to_string();
+                self.history_draft = composer.read(cx).text().to_string();
                 Some(history.len() - 1)
             }
             (None, false) => return,
@@ -1009,7 +1016,13 @@ impl Chat {
         };
         self.history_at = next;
         let text = next.map_or_else(|| self.history_draft.clone(), |i| history[i].clone());
-        composer.update(cx, |c, cx| c.set_text(text, !older, cx));
+        // Going back, the caret at the start (↑ again goes on back); forward, at the end.
+        composer.update(cx, |c, cx| {
+            c.set_text(&text, cx);
+            if older {
+                c.select(0..0, cx);
+            }
+        });
     }
 
     /// A session setting's values (`options`, flattened from groups): (value, name).
@@ -1131,7 +1144,7 @@ impl Chat {
                 .child(crate::icons::icon(crate::icons::CHEVRON_DOWN, theme.quiet, 12.))
         };
         let send_this = this.clone();
-        let empty = self.composer.as_ref().is_none_or(|i| i.read(cx).content.is_empty());
+        let empty = self.composer.as_ref().is_none_or(|i| i.read(cx).text().is_empty());
         div()
             .flex()
             .items_center()
@@ -1187,7 +1200,7 @@ impl Chat {
                                 if busy {
                                     c.stop(&Stop, window, cx)
                                 } else if let Some(composer) = c.composer.clone() {
-                                    composer.update(cx, |input, cx| input.send(window, cx));
+                                    composer.update(cx, |input, cx| input.submit(cx));
                                 }
                             })
                             .ok();
@@ -1329,9 +1342,9 @@ impl Chat {
         let input = match &self.finding {
             Some(input) => input.clone(),
             None => {
-                let input = cx.new(|cx| TextInput::new("Find in the conversation", "Find… (Enter: next, Shift+Enter: previous, Esc: close)", cx));
+                let input = crate::field::new("Find in the conversation", "Find… (Enter: next, Shift+Enter: previous, Esc: close)", cx);
                 cx.observe(&input, |chat, input, cx| {
-                    let query = input.read(cx).content.to_string();
+                    let query = input.read(cx).text().to_string();
                     // Only a new query searches again (the box notifies on caret moves too).
                     if query != chat.found_query {
                         chat.found_query = query;
@@ -1343,7 +1356,7 @@ impl Chat {
                 input
             }
         };
-        let focus = input.read(cx).focus_handle.clone();
+        let focus = input.read(cx).focus_handle(cx);
         focus.focus(window, cx);
         cx.notify();
     }
@@ -1383,7 +1396,7 @@ impl Chat {
         self.found.clear();
         self.found_query.clear();
         if let Some(composer) = &self.composer {
-            let focus = composer.read(cx).focus_handle.clone();
+            let focus = composer.read(cx).focus_handle(cx);
             focus.focus(window, cx);
         }
         cx.notify();
@@ -1391,10 +1404,10 @@ impl Chat {
 
     /// What the composer's word at the caret could become: `/` at the start, the agent's
     /// commands; after `@`, the project's files (asked of loomd).
-    fn complete(&mut self, composer: &Entity<TextInput>, cx: &mut Context<Self>) {
+    fn complete(&mut self, composer: &Entity<Input>, cx: &mut Context<Self>) {
         let (text, caret) = {
             let c = composer.read(cx);
-            (c.content.to_string(), c.selected_range.end.min(c.content.len()))
+            (c.text().to_string(), c.selection().end.min(c.text().len()))
         };
         let before = &text[..caret];
         let word_start = before.rfind(char::is_whitespace).map_or(0, |i| i + before[i..].chars().next().map_or(1, char::len_utf8));
@@ -1426,7 +1439,7 @@ impl Chat {
                 if let Ok(files) = answer.recv().await {
                     this.update(cx, |chat, cx| {
                         // Still the word it was asked for (an answer can come after more typing).
-                        let still = chat.composer.as_ref().is_some_and(|c| c.read(cx).content.get(range.clone()) == Some(word.as_str()));
+                        let still = chat.composer.as_ref().is_some_and(|c| c.read(cx).text().get(range.clone()) == Some(word.as_str()));
                         if still {
                             chat.offer(range, files.into_iter().map(|f| (format!("@{f}"), String::new())).collect(), cx);
                         }
@@ -1469,10 +1482,10 @@ impl Chat {
         let (pictures, others): (Vec<_>, Vec<_>) = paths.iter().cloned().partition(|p| crate::files::picture_format(p).is_some());
         let mentions: String = others.iter().map(|p| format!("@{} ", p.display())).collect();
         composer.update(cx, |input, cx| {
-            let at = input.selected_range.clone();
+            let at = input.selection();
             input.replace_range(at, &mentions, cx);
         });
-        composer.read(cx).focus_handle.clone().focus(window, cx);
+        composer.read(cx).focus_handle(cx).focus(window, cx);
         if pictures.is_empty() {
             return;
         }
@@ -1512,17 +1525,6 @@ impl Chat {
     /// The conversation as markdown (see `model::markdown`).
     pub fn markdown(&self) -> String {
         model::markdown(&self.sources)
-    }
-
-    /// A picture pasted into the composer: sent with the next message.
-    fn paste_picture(&mut self, cx: &mut Context<Self>) {
-        let Some(item) = cx.read_from_clipboard() else { return };
-        for entry in item.entries() {
-            if let gpui::ClipboardEntry::Image(image) = entry {
-                self.images.push(std::sync::Arc::new(image.clone()));
-            }
-        }
-        cx.notify();
     }
 
     /// Files copied in a file manager and pasted (their paths or file:// links, one a line):
@@ -1669,7 +1671,7 @@ impl Chat {
     /// Gives the chat the keyboard focus: its composer's, or its own (a fixed one has none).
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         match &self.composer {
-            Some(composer) => composer.read(cx).focus_handle.clone().focus(window, cx),
+            Some(composer) => composer.read(cx).focus_handle(cx).focus(window, cx),
             None => self.focus_handle.focus(window, cx),
         }
     }
@@ -1968,7 +1970,7 @@ impl Render for Chat {
             .track_focus(&self.focus_handle)
             .on_drop(cx.listener(|c, paths: &gpui::ExternalPaths, window, cx| c.dropped(paths.paths(), window, cx)))
             .on_action(cx.listener(Self::copy))
-            .on_action(cx.listener(|c, _: &loom_ui::text_input::Copy, w, cx| c.copy(&CopySelection, w, cx)))
+            .on_action(cx.listener(|c, _: &libnevis::input::InputCopy, w, cx| c.copy(&CopySelection, w, cx)))
             .on_action(cx.listener(|c, _: &Allow, _, _| c.allow(true)))
             .on_action(cx.listener(|c, _: &Deny, _, _| c.allow(false)))
             .on_action(cx.listener(|c, _: &SendForm, _, _| {
@@ -1979,7 +1981,7 @@ impl Render for Chat {
             .on_action(cx.listener(|c, Pick(n): &Pick, window, cx| {
                 // Digits pick only while the composer is empty, and never from the find box
                 // (a digit searched for must not answer a question); otherwise they are typed.
-                let empty = c.composer.as_ref().is_none_or(|i| i.read(cx).content.is_empty());
+                let empty = c.composer.as_ref().is_none_or(|i| i.read(cx).text().is_empty());
                 if c.finding_focused(window, cx) || !(empty && c.pick(*n, cx)) {
                     cx.propagate();
                 }
@@ -2011,7 +2013,7 @@ impl Render for Chat {
             .on_action(cx.listener(|c, _: &PreviousAttention, _, cx| c.jump(false, needs_attention, cx)))
             .on_action(cx.listener(|c, _: &BackToInput, window, cx| {
                 if let Some(composer) = &c.composer {
-                    let focus = composer.read(cx).focus_handle.clone();
+                    let focus = composer.read(cx).focus_handle(cx);
                     focus.focus(window, cx);
                 }
             }))
@@ -2023,8 +2025,7 @@ impl Render for Chat {
                 c.completion = None;
                 cx.notify();
             }))
-            .on_action(cx.listener(|c, _: &loom_ui::text_input::Paste, _, cx| c.paste_picture(cx)))
-            .capture_action(cx.listener(|c, _: &loom_ui::text_input::Paste, window, cx| if c.composer_focused(window, cx) { c.paste_files(window, cx) }))
+            .capture_action(cx.listener(|c, _: &libnevis::input::InputPaste, window, cx| if c.composer_focused(window, cx) { c.paste_files(window, cx) }))
             .on_action(cx.listener(|c, _: &FindNext, _, cx| c.find_step(1, cx)))
             .on_action(cx.listener(|c, _: &FindPrevious, _, cx| c.find_step(-1, cx)))
             .on_action(cx.listener(|c, _: &CloseFind, window, cx| c.close_find(window, cx)))
@@ -2087,7 +2088,7 @@ impl Render for Chat {
                         6.,
                     )
                 });
-                div().relative().flex_1().min_h_0().flex().flex_col().child(rows).child(loom_ui::scrollbar::vertical("chat-bar", &self.list)).children(jump).when(empty, |d| {
+                div().relative().flex_1().min_h_0().flex().flex_col().child(rows).child(libnevis::scrollbar::vertical("chat-bar", &self.list).color(theme.fg)).children(jump).when(empty, |d| {
                     d.child(
                         div().absolute().inset_0().flex().items_center().justify_center().child(
                             loom_ui::motion::enter(
@@ -2120,7 +2121,7 @@ impl Render for Chat {
             .children(self.option_menu.as_ref().map(|(menu, at)| loom_ui::popover::place(*at, menu.clone())))
             .children(self.composer.clone().map(|composer| {
                 let completing = self.completion.is_some();
-                let focused = composer.read(cx).focus_handle.is_focused(window);
+                let focused = composer.read(cx).is_focused(window);
                 let controls = self.agent.map(|_| self.composer_controls(&theme, cx));
                 let pictures = self.pictures(&theme, cx);
                 div()
@@ -2158,7 +2159,7 @@ impl Render for Chat {
                         move |_, window, _| {
                             let mut view = list.viewport_bounds();
                             if list.max_offset_for_scrollbar().y > px(0.) {
-                                view.size.width = (view.size.width - loom_ui::scrollbar::WIDTH).max(px(0.));
+                                view.size.width = (view.size.width - libnevis::scrollbar::WIDTH).max(px(0.));
                             }
                             window.insert_hitbox(view, gpui::HitboxBehavior::Normal)
                         }

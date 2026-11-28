@@ -13,7 +13,8 @@ use loom_core::agent::Status;
 use loom_core::window::conn;
 use loom_core::window::feed::{Feed, SideAgent, SideProject};
 use loom_ui::fonts;
-use loom_ui::text_input::{Submit, TextInput};
+use crate::field::{Input, InputEvent};
+use gpui::Focusable as _;
 use loom_ui::theme::Theme;
 use serde_json::{Value, json};
 
@@ -369,7 +370,7 @@ pub struct Agents {
     /// A notice at the bottom (a refusal from loomd).
     toast: Option<Entity<loom_ui::toast::Toast>>,
     /// The agent being renamed, and the box its new name is typed in.
-    renaming: Option<(u32, Entity<TextInput>)>,
+    renaming: Option<(u32, Entity<Input>)>,
     /// Applies what loomd sends while the view lives.
     _follow: Task<()>,
     /// Tab with nothing focused, and the desktop turning dark or light.
@@ -1505,7 +1506,7 @@ impl Agents {
             }
         }
         if let Some(term) = self.terminals.get(&folder) {
-            term.read(cx).focus_handle.clone().focus(window, cx);
+            term.read(cx).focus_handle(cx).focus(window, cx);
         }
         self.terminal_shown = true;
         self.terminal_folder = Some(folder);
@@ -1690,20 +1691,20 @@ impl Agents {
 
     fn rename_agent(&mut self, agent: u32, window: &mut Window, cx: &mut Context<Self>) {
         let title = self.agents().iter().find(|a| a.id == agent).cloned().map(|a| a.title).unwrap_or_default();
-        let input = cx.new(|cx| {
-            let mut input = TextInput::new("New name", "A name for the agent", cx);
-            input.content = title.into();
-            input.selected_range = 0..input.content.len();
-            input
+        let input = crate::field::new("New name", "A name for the agent", cx);
+        input.update(cx, |i, cx| {
+            i.set_text(&title, cx);
+            i.select_all(cx);
         });
-        cx.subscribe_in(&input, window, move |agents, _, Submit(name), window, cx| {
+        cx.subscribe_in(&input, window, move |agents, _, e: &InputEvent, window, cx| {
+            let InputEvent::Submit(name) = e else { return };
             conn::command("loom window", "rename", json!({ "agent": agent.to_string(), "title": name.trim() }));
             agents.renaming = None;
             agents.focus_handle.focus(window, cx);
             cx.notify();
         })
         .detach();
-        let focus = input.read(cx).focus_handle.clone();
+        let focus = input.read(cx).focus_handle(cx);
         focus.focus(window, cx);
         self.renaming = Some((agent, input));
         cx.notify();
@@ -2466,7 +2467,7 @@ impl Agents {
         self.reveal_focused();
         // Drawn again below: a row not drawn this frame (a folded project) has no place.
         self.row_bounds.borrow_mut().clear();
-        let bar = loom_ui::scrollbar::vertical("sidebar-bar", &self.sidebar_scroll);
+        let bar = libnevis::scrollbar::vertical("sidebar-bar", &self.sidebar_scroll).color(Theme::of(cx).fg);
         let scrolled = div()
             .id("sidebar")
             .size_full()

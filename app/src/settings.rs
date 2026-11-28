@@ -15,7 +15,8 @@ use loom_ui::button::small;
 use loom_ui::choice::{Segmented, Slider};
 use loom_ui::focus;
 use loom_ui::menu::Menu;
-use loom_ui::text_input::{Submit, TextInput};
+use crate::field::{Input, InputEvent};
+use gpui::Focusable as _;
 use loom_ui::theme::Theme;
 use serde_json::{Value, json};
 
@@ -112,17 +113,17 @@ pub struct Settings {
     bridges: Option<Feed>,
     pairing: Option<Feed>,
     /// Telegram: the user's account ID, typed (Enter saves it).
-    telegram_user: Entity<TextInput>,
+    telegram_user: Entity<Input>,
     /// The ID last saved, as shown in that box.
     telegram_user_saved: String,
     /// Text settings typed in (Enter saves): each one's name, box, and value last saved.
-    fields: Vec<(&'static str, Entity<TextInput>, String)>,
+    fields: Vec<(&'static str, Entity<Input>, String)>,
     /// Speech to text's test: what it said.
     stt_test: Option<String>,
     /// The Claude page, as read when it was opened (or after a change made on it).
     claude: Option<ClaudePage>,
     /// Its "New skill / agent / command" names (Enter makes one).
-    new_names: Vec<(Kind, Entity<TextInput>)>,
+    new_names: Vec<(Kind, Entity<Input>)>,
     /// Each control's place in the Tab order, by its setting's name (`CONTROLS`).
     controls: Vec<(&'static str, FocusHandle)>,
     /// A dropdown's open menu, and whose.
@@ -149,15 +150,14 @@ impl Settings {
             })
         };
         let (feed, bridges, pairing) = (follow_feed("settings"), follow_feed("bridges"), follow_feed("pairing"));
-        let telegram_user = cx.new(|cx| {
-            let mut input = TextInput::new("Your Telegram account", "Its user ID: linked with the code above, or typed here, then Enter", cx);
-            input.keep_on_submit = true;
-            input
-        });
-        cx.subscribe(&telegram_user, |_, _, Submit(text): &Submit, _| match text.trim().parse::<i64>() {
-            Ok(id) if id > 0 => Settings::set("telegram_user", json!(id)),
-            _ if text.trim().is_empty() => Settings::set("telegram_user", json!(0)),
-            _ => conn::tell("A Telegram user ID is a number."),
+        let telegram_user = crate::field::kept("Your Telegram account", "Its user ID: linked with the code above, or typed here, then Enter", cx);
+        cx.subscribe(&telegram_user, |_, _, e: &InputEvent, _| {
+            let InputEvent::Submit(text) = e else { return };
+            match text.trim().parse::<i64>() {
+                Ok(id) if id > 0 => Settings::set("telegram_user", json!(id)),
+                _ if text.trim().is_empty() => Settings::set("telegram_user", json!(0)),
+                _ => conn::tell("A Telegram user ID is a number."),
+            }
         })
         .detach();
         let follow = cx.spawn(async move |this, cx| {
@@ -172,17 +172,18 @@ impl Settings {
         // Dropped without closing (another overlay took its place): what was typed kept too.
         cx.on_release(|s, cx| s.save_fields(cx)).detach();
         let field = |name: &'static str, label: &'static str, placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>| {
-            let input = cx.new(|cx| {
-                let mut input = TextInput::new(label, placeholder, cx);
-                input.keep_on_submit = true;
-                input
-            });
-            cx.subscribe(&input, move |_, _, Submit(text): &Submit, _| Settings::set(name, json!(text.trim()))).detach();
+            let input = crate::field::kept(label, placeholder, cx);
+            cx.subscribe(&input, move |_, _, e: &InputEvent, _| {
+                if let InputEvent::Submit(text) = e {
+                    Settings::set(name, json!(text.trim()));
+                }
+            })
+            .detach();
             // Saved on leaving it too, as gpui-kit's setting fields save as they change: a
             // value typed and tabbed away from isn't lost.
-            let (left, handle) = (input.clone(), input.read(cx).focus_handle.clone());
+            let (left, handle) = (input.clone(), input.read(cx).focus_handle(cx));
             cx.on_blur(&handle, window, move |s, _, cx| {
-                let text = left.read(cx).content.trim().to_owned();
+                let text = left.read(cx).text().trim().to_owned();
                 if s.values()[name].as_str().unwrap_or_default() != text {
                     Settings::set(name, json!(text));
                 }
@@ -200,8 +201,13 @@ impl Settings {
             .iter()
             .map(|kind| {
                 let kind = *kind;
-                let input = cx.new(|cx| TextInput::new(format!("New {}: its name", kind.one()), "name, then Enter", cx));
-                cx.subscribe(&input, move |s, _, Submit(name): &Submit, cx| s.create(kind, name.trim(), cx)).detach();
+                let input = crate::field::new(format!("New {}: its name", kind.one()), "name, then Enter", cx);
+                cx.subscribe(&input, move |s, _, e: &InputEvent, cx| {
+                    if let InputEvent::Submit(name) = e {
+                        s.create(kind, name.trim(), cx);
+                    }
+                })
+                .detach();
                 (kind, input)
             })
             .collect();
@@ -227,8 +233,8 @@ impl Settings {
         let user = self.values()["telegram_user"].as_i64().unwrap_or(0);
         let saved = if user == 0 { String::new() } else { user.to_string() };
         if saved != self.telegram_user_saved {
-            if self.telegram_user.read(cx).content.as_ref() == self.telegram_user_saved {
-                self.telegram_user.update(cx, |t, cx| t.set_text(saved.clone(), true, cx));
+            if self.telegram_user.read(cx).text() == self.telegram_user_saved {
+                self.telegram_user.update(cx, |t, cx| t.set_text(&saved.clone(), cx));
             }
             self.telegram_user_saved = saved;
         }
@@ -236,8 +242,8 @@ impl Settings {
         for (name, input, last) in &mut self.fields {
             let saved = values[*name].as_str().unwrap_or_default().to_owned();
             if saved != *last {
-                if input.read(cx).content.as_ref() == last.as_str() {
-                    input.update(cx, |t, cx| t.set_text(saved.clone(), true, cx));
+                if input.read(cx).text() == last.as_str() {
+                    input.update(cx, |t, cx| t.set_text(&saved.clone(), cx));
                 }
                 *last = saved;
             }
@@ -297,9 +303,9 @@ impl Settings {
             self.show_named(page, cx);
         }
         if name == "telegram_user" {
-            self.telegram_user.read(cx).focus_handle.clone().focus(window, cx);
+            self.telegram_user.read(cx).focus_handle(cx).focus(window, cx);
         } else if let Some((_, input, _)) = self.fields.iter().find(|(n, ..)| *n == name) {
-            input.read(cx).focus_handle.clone().focus(window, cx);
+            input.read(cx).focus_handle(cx).focus(window, cx);
         } else if let Some((_, handle)) = self.controls.iter().find(|(n, _)| *n == name) {
             handle.focus(window, cx);
         }
@@ -908,7 +914,7 @@ impl Settings {
     fn save_fields(&self, cx: &App) {
         let values = self.values();
         for (name, input, _) in &self.fields {
-            let text = input.read(cx).content.trim().to_owned();
+            let text = input.read(cx).text().trim().to_owned();
             if values[*name].as_str().unwrap_or_default() != text {
                 Settings::set(name, json!(text));
             }
@@ -942,7 +948,7 @@ impl Settings {
                 cx.open_with_system(&file);
                 self.claude = Some(ClaudePage::read());
                 if let Some((_, input)) = self.new_names.iter().find(|(k, _)| *k == kind) {
-                    input.update(cx, |t, cx| t.set_text("", true, cx));
+                    input.update(cx, |t, cx| t.set_text("", cx));
                 }
             }
             Err(why) => {
@@ -1064,7 +1070,7 @@ impl Settings {
     }
 
     /// The box of the text setting `name`.
-    fn field(&self, name: &str) -> Entity<TextInput> {
+    fn field(&self, name: &str) -> Entity<Input> {
         self.fields.iter().find(|(n, ..)| *n == name).map(|(_, input, _)| input.clone()).expect("a field made in Settings::new")
     }
 
@@ -1133,7 +1139,7 @@ impl Settings {
     /// The fields as typed saved first (Enter may not have been pressed), then a second of
     /// silence sent; what came back said beside the button.
     fn test_speech(&mut self, cx: &mut Context<Self>) {
-        let changes: serde_json::Map<String, Value> = self.fields.iter().filter(|(name, ..)| name.starts_with("stt_")).map(|(name, input, _)| ((*name).to_owned(), json!(input.read(cx).content.trim()))).collect();
+        let changes: serde_json::Map<String, Value> = self.fields.iter().filter(|(name, ..)| name.starts_with("stt_")).map(|(name, input, _)| ((*name).to_owned(), json!(input.read(cx).text().trim()))).collect();
         self.stt_test = Some("Sending a second of silence…".into());
         cx.notify();
         let typed = |name: &str| changes[name].as_str().unwrap_or_default().to_owned();

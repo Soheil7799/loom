@@ -9,7 +9,8 @@ use loom_core::hub::{RECENT, when};
 use loom_core::window::conn;
 use loom_core::window::feed::Feed;
 use loom_ui::button::small;
-use loom_ui::text_input::{Submit, TextInput};
+use crate::field::{Input, InputEvent};
+use gpui::Focusable as _;
 use loom_ui::theme::Theme;
 use serde_json::{Value, json};
 
@@ -29,7 +30,7 @@ pub struct ScribePanel {
     pub tabs: bool,
     /// The boxes typed in, by what they are for and their item's id ("answer:question:3",
     /// "why:teach:2", "rule:teach:2", "fix:change:5"): Enter sends what is in them.
-    boxes: HashMap<String, Entity<TextInput>>,
+    boxes: HashMap<String, Entity<Input>>,
     /// Itself, for what its buttons ask of it.
     this: gpui::WeakEntity<ScribePanel>,
     _follow: Task<()>,
@@ -93,12 +94,10 @@ impl ScribePanel {
                 continue;
             }
             let id = key.split_once(':').map(|(_, id)| id.to_owned()).unwrap_or_default();
-            let input = cx.new(|cx| {
-                let mut input = TextInput::new(label, placeholder, cx);
-                input.set_text(text, true, cx);
-                input
-            });
-            cx.subscribe(&input, move |_, _, Submit(said): &Submit, _| {
+            let input = crate::field::new(label, placeholder, cx);
+            input.update(cx, |i, cx| i.set_text(&text, cx));
+            cx.subscribe(&input, move |_, _, e: &InputEvent, _| {
+                let InputEvent::Submit(said) = e else { return };
                 if !said.trim().is_empty() {
                     scribe(method, json!({ "id": id, field: said.trim() }));
                 }
@@ -361,7 +360,7 @@ pub struct CloseHistory;
 /// filtered by topic, what wasn't written shown or not; each written change to undo.
 pub struct HistoryPage {
     changes: Vec<Value>,
-    search: Entity<TextInput>,
+    search: Entity<Input>,
     topic: String,
     dropped: bool,
 }
@@ -370,9 +369,9 @@ impl EventEmitter<CloseHistory> for HistoryPage {}
 
 impl HistoryPage {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> HistoryPage {
-        let search = cx.new(|cx| TextInput::new("Search the history", "Search the notes, reasons and lines", cx));
+        let search = crate::field::new("Search the history", "Search the notes, reasons and lines", cx);
         cx.observe(&search, |_, _, cx| cx.notify()).detach();
-        search.read(cx).focus_handle.clone().focus(window, cx);
+        search.read(cx).focus_handle(cx).focus(window, cx);
         let page = HistoryPage { changes: Vec::new(), search, topic: String::new(), dropped: false };
         page.read(cx);
         page
@@ -399,7 +398,7 @@ impl HistoryPage {
 impl Render for HistoryPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx);
-        let search = self.search.read(cx).content.to_lowercase();
+        let search = self.search.read(cx).text().to_lowercase();
         let mut topics: Vec<String> = self.changes.iter().filter_map(|v| v["topic"].as_str().map(str::to_owned)).collect();
         topics.sort();
         topics.dedup();

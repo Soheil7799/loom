@@ -10,7 +10,8 @@ use loom_ui::chip::Chip;
 use loom_ui::dialog::Dialog;
 use loom_ui::menu::Menu;
 use loom_ui::split::Split;
-use loom_ui::text_input::{Submit, TextInput};
+use crate::field::{Input, InputEvent};
+use gpui::Focusable as _;
 use loom_ui::theme::Theme;
 use loom_ui::toast::Toast;
 use loom_ui::{focus, fonts, popover, scroll, tooltip};
@@ -32,7 +33,7 @@ impl Render for Pane {
 }
 
 pub struct Gallery {
-    input: Entity<TextInput>,
+    input: Entity<Input>,
     send: FocusHandle,
     cancel: FocusHandle,
     more: FocusHandle,
@@ -49,13 +50,14 @@ pub struct Gallery {
 
 impl Gallery {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Gallery {
-        let input = cx.new(|cx| TextInput::new("Message", "پیامی بنویسید… or type in English", cx));
-        cx.subscribe(&input, |gallery, _, Submit(text), cx| {
+        let input = crate::field::new("Message", "پیامی بنویسید… or type in English", cx);
+        cx.subscribe(&input, |gallery, _, e: &InputEvent, cx| {
+            let InputEvent::Submit(text) = e else { return };
             gallery.said = format!("Submitted: {text}").into();
             cx.notify();
         })
         .detach();
-        let focus = input.read(cx).focus_handle.clone();
+        let focus = input.read(cx).focus_handle(cx);
         focus.focus(window, cx);
         let split = cx.new(|cx| Split::new(cx.new(|_| Pane("Left pane")).into(), cx.new(|_| Pane("Right pane")).into(), cx));
         let stop = |cx: &mut Context<Self>| cx.focus_handle().tab_stop(true);

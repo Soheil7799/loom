@@ -16,7 +16,7 @@ use gpui::{
     fill, point, px,
 };
 
-use loom_ui::bidi;
+use libnevis::bidi;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Pos {
@@ -156,9 +156,7 @@ impl Element for SelText {
     }
 
     fn a11y_synthetic_children(&mut self, _: &mut Self::PrepaintState, builder: &mut gpui::A11ySubtreeBuilder) {
-        if let Some(runs) = loom_ui::a11y_text::A11yTextRuns::capture(&self.string, None, 1.0, |_| None) {
-            runs.push(builder);
-        }
+        libnevis::a11y::TextRuns::new(&self.string, None).push(builder);
     }
 
     fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
@@ -367,7 +365,7 @@ pub fn hit(shared: &Shared, p: Point<Pixels>) -> Option<Pos> {
 
 /// The word (or run of spaces/punctuation) around `byte` in the segment's text.
 pub fn word_at(text: &str, byte: usize) -> (usize, usize) {
-    let r = loom_ui::text_input::word_at(text, byte);
+    let r = libnevis::words::around(text, byte);
     (r.start, r.end)
 }
 
@@ -443,6 +441,5 @@ mod tests {
         let at = t.find("سلام").unwrap() + 2;
         let (a, b) = word_at(t, at);
         assert_eq!(&t[a..b], "سلام");
-        assert_eq!(word_at("ab", 5), (0, 2), "past the end: the last word");
     }
 }

@@ -361,7 +361,7 @@ impl Agents {
                 }
             }
             "sel" => {
-                let fg = gpui::Hsla::from(loom_ui::theme::Theme::of(cx).fg).to_rgb();
+                let fg = loom_ui::theme::Theme::of(cx).fg.to_rgb();
                 let fg = [fg.r, fg.g, fg.b].map(|c| (c * 255.0).round() as u8);
                 if matches!(rest, "rename" | "trash") {
                     self.close_overlay(window, cx);

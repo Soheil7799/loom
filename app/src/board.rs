@@ -11,7 +11,8 @@ use gpui::{
     prelude::*, px,
 };
 use loom_core::window::conn;
-use loom_ui::text_input::{Submit, TextInput};
+use crate::field::{Input, InputEvent};
+use gpui::Focusable as _;
 use loom_ui::theme::Theme;
 use serde_json::{Value, json};
 
@@ -50,7 +51,7 @@ pub struct Board {
     lanes: Vec<Value>,
     past: Vec<Value>,
     /// The lane a card is being added to, and the box its title is typed in.
-    adding: Option<(String, Entity<TextInput>)>,
+    adding: Option<(String, Entity<Input>)>,
     /// Each card's focus, kept by its id: moved to another lane it keeps the focus, so
     /// Alt+→ twice moves it twice (an element-path focus would be lost with its old lane).
     card_focus: std::collections::HashMap<i64, gpui::FocusHandle>,
@@ -125,15 +126,16 @@ impl Board {
     }
 
     fn start_adding(&mut self, lane: String, window: &mut Window, cx: &mut Context<Self>) {
-        let input = cx.new(|cx| TextInput::new("New card", "A card's title, then Enter", cx));
+        let input = crate::field::new("New card", "A card's title, then Enter", cx);
         let target = lane.clone();
-        cx.subscribe(&input, move |b, _, Submit(title), cx| {
+        cx.subscribe(&input, move |b, _, e: &InputEvent, cx| {
+            let InputEvent::Submit(title) = e else { return };
             conn::command("loom window", "board_add", json!({ "project": b.project, "title": title.trim(), "lane": target }));
             b.adding = None;
             b.read(cx);
         })
         .detach();
-        let focus = input.read(cx).focus_handle.clone();
+        let focus = input.read(cx).focus_handle(cx);
         focus.focus(window, cx);
         self.adding = Some((lane, input));
         cx.notify();

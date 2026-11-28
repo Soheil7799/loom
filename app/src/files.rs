@@ -8,7 +8,8 @@ use gpui::{
     App, Context, Entity, FocusHandle, FontWeight, Hsla, KeyBinding, Role, SharedString, Task,
     Window, actions, div, prelude::*, px, uniform_list,
 };
-use loom_ui::text_input::{Submit, TextInput};
+use crate::field::{Input, InputEvent};
+use gpui::Focusable as _;
 
 actions!(file_tree, [TreeUp, TreeDown, TreeIn, TreeOut, TreeOpen, TreeRename, TreeTrash, TreeCancel, CloseFile]);
 
@@ -259,7 +260,7 @@ pub struct Files {
     /// chat or by an agent shows where it is in the tree).
     revealing: Option<PathBuf>,
     status: std::rc::Rc<std::collections::HashMap<PathBuf, char>>,
-    naming: Option<(Naming, Entity<TextInput>)>,
+    naming: Option<(Naming, Entity<Input>)>,
     /// A right-click menu open on the tree, and where.
     menu: loom_ui::menu::Open,
     /// The project's commit graph, opened by its heading: every branch's commits as git read
@@ -618,18 +619,16 @@ impl Files {
             Naming::Folder(_) => ("New folder's name", String::new()),
             Naming::Rename(path) => ("New name", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
         };
-        let input = cx.new(|cx| {
-            let mut input = TextInput::new(label, format!("{label}, then Enter"), cx);
-            input.set_text(start, true, cx);
-            input
-        });
+        let input = crate::field::new(label, format!("{label}, then Enter"), cx);
+        input.update(cx, |i, cx| i.set_text(&start, cx));
         let what = naming.clone();
-        cx.subscribe_in(&input, window, move |f, _, Submit(name): &Submit, window, cx| {
+        cx.subscribe_in(&input, window, move |f, _, e: &InputEvent, window, cx| {
+            let InputEvent::Submit(name) = e else { return };
             f.named(what.clone(), name.trim(), cx);
             f.tree_focus.focus(window, cx);
         })
         .detach();
-        input.read(cx).focus_handle.clone().focus(window, cx);
+        input.read(cx).focus_handle(cx).focus(window, cx);
         self.naming = Some((naming, input));
         cx.notify();
     }
@@ -1137,7 +1136,7 @@ impl Files {
                 .size_full(),
             )
             // Over the list (after it), so its thumb can be taken.
-            .child(loom_ui::scrollbar::vertical("tree-bar", &self.tree_scroll));
+            .child(libnevis::scrollbar::vertical("tree-bar", &self.tree_scroll).color(Theme::of(cx).fg));
         div()
             .flex_1()
             .min_h_0()

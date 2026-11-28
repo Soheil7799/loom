@@ -6,6 +6,7 @@ mod browser;
 mod chat;
 mod diffview;
 mod editor;
+mod field;
 mod cheatsheet;
 mod devhooks;
 mod files;

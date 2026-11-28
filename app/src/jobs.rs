@@ -14,7 +14,8 @@ use loom_core::api::{Body, Op, wire};
 use loom_core::window::conn::{self, Sub};
 use loom_core::window::feed::Feed;
 use loom_ui::fonts;
-use loom_ui::text_input::{Submit, TextInput};
+use crate::field::{Input, InputEvent};
+use gpui::Focusable as _;
 use loom_ui::theme::Theme;
 use serde_json::{Value, json};
 
@@ -65,7 +66,7 @@ pub struct Tray {
     /// Each job's status as last seen (an exit is noticed once).
     seen: HashMap<String, String>,
     /// Ctrl+J: the command being typed.
-    command: Option<Entity<TextInput>>,
+    command: Option<Entity<Input>>,
     /// Where the focus goes back to once the command is run or dropped (the shell's).
     return_focus: Option<gpui::FocusHandle>,
     wake: async_channel::Sender<()>,
@@ -229,13 +230,14 @@ impl Tray {
     /// Ctrl+J: a box to type a command in; Enter runs it in the project's tray.
     pub fn ask_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(project) = self.project.clone() else { return };
-        let input = cx.new(|cx| TextInput::new("Command to run", "A command to run in the tray, then Enter", cx));
-        cx.subscribe_in(&input, window, move |tray, _, Submit(command), window, cx| {
+        let input = crate::field::new("Command to run", "A command to run in the tray, then Enter", cx);
+        cx.subscribe_in(&input, window, move |tray, _, e: &InputEvent, window, cx| {
+            let InputEvent::Submit(command) = e else { return };
             conn::command("loom window", "run_job", json!({ "project": project, "command": command.trim() }));
             tray.close_command(window, cx);
         })
         .detach();
-        let focus = input.read(cx).focus_handle.clone();
+        let focus = input.read(cx).focus_handle(cx);
         focus.focus(window, cx);
         self.command = Some(input);
         cx.notify();
