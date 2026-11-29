@@ -943,7 +943,7 @@ fn rgb([r, g, b]: [u8; 3]) -> Hsla {
 
 /// A small icon button (a header's): its `id`, what it does (its label and tooltip), its icon,
 /// and what a click, Enter or Space does.
-fn icon_button(id: &'static str, label: &'static str, icon: &'static str, theme: &Theme, press: impl Fn(&mut Window, &mut App) + 'static) -> gpui::Stateful<gpui::Div> {
+fn icon_button(id: &'static str, label: &'static str, icon: &'static str, theme: &Theme, cx: &mut App, press: impl Fn(&mut Window, &mut App) + 'static) -> gpui::Stateful<gpui::Div> {
     let press = std::rc::Rc::new(press);
     let on_key = press.clone();
     let hover = theme.fg.opacity(0.06);
@@ -959,7 +959,7 @@ fn icon_button(id: &'static str, label: &'static str, icon: &'static str, theme:
         .rounded(px(6.))
         .cursor_pointer()
         .hover(move |d| d.bg(hover))
-        .map(|d| crate::tips::tip(d, label, None))
+        .map(|d| crate::tips::tip_focus(d, id, label, None, cx))
         .child(crate::icons::icon(icon, theme.quiet, 16.))
 }
 
@@ -1013,10 +1013,10 @@ impl Files {
         let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let header = header_row(theme)
             .child(div().flex_1().min_w_0().truncate().child(name))
-            .child(icon_button("new-file", "New file (in the selected folder)", crate::icons::FILE_PLUS, theme, move |window, cx| {
+            .child(icon_button("new-file", "New file (in the selected folder)", crate::icons::FILE_PLUS, theme, cx, move |window, cx| {
                 new_file.update(cx, |f, cx| if let Some(dir) = f.target_dir() { f.ask_name(Naming::File(dir), window, cx) }).ok();
             }))
-            .child(icon_button("new-folder", "New folder (in the selected folder)", crate::icons::FOLDER_PLUS, theme, move |window, cx| {
+            .child(icon_button("new-folder", "New folder (in the selected folder)", crate::icons::FOLDER_PLUS, theme, cx, move |window, cx| {
                 new_folder.update(cx, |f, cx| if let Some(dir) = f.target_dir() { f.ask_name(Naming::Folder(dir), window, cx) }).ok();
             }));
         let (rows, open_dirs) = self.tree();
@@ -1200,7 +1200,7 @@ impl Files {
                     .rounded(px(6.))
                     .cursor_pointer()
                     .hover(|d| d.bg(theme.fg.opacity(0.08)))
-                    .map(|d| crate::tips::tip(d, "Close", Some("Esc")))
+                    .map(|d| crate::tips::tip_focus(d, "close-file", "Close", Some("Esc"), cx))
                     .on_click(cx.listener(|f, _, window, cx| f.close_file(window, cx)))
                     .child(crate::icons::icon(crate::icons::CLOSE, theme.quiet, 14.)),
             );

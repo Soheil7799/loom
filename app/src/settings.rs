@@ -1,6 +1,6 @@
 //! Settings (Ctrl+,): loomd's `settings`, page by page, each change saved at once
 //! (`set_settings`). Esc closes. The theme follows a change live. A sheet over the dimmed
-//! window: the pages on the left (↑/↓ move between them), the page on the right.
+//! window: the pages on the left (↑/↓ move between them, Enter opens one), the page on the right.
 
 use gpui::{
     App, ClipboardItem, Context, DismissEvent, Div, Entity, EventEmitter, FocusHandle, FontWeight,
@@ -17,6 +17,9 @@ use loom_ui::focus;
 use loom_ui::menu::Menu;
 use crate::field::{Input, InputEvent};
 use gpui::Focusable as _;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
 use loom_ui::theme::Theme;
 use serde_json::{Value, json};
 
@@ -132,7 +135,16 @@ pub struct Settings {
     /// The monospaced font families installed (fontconfig's), for the terminal font.
     fonts: Vec<String>,
     page: usize,
-    /// Each page's name in the list on the left, a tab stop (↑/↓ move focus with the page).
+    /// The page's scroll, so a setting the palette jumps to is brought into view.
+    page_scroll: gpui::ScrollHandle,
+    /// Where each control the palette can jump to was drawn (window coordinates), and the one
+    /// to bring into view once it is drawn.
+    marks: Rc<RefCell<HashMap<&'static str, gpui::Bounds<gpui::Pixels>>>>,
+    /// (its name, frames left to wait for it: a control a page hides is never drawn)
+    reveal: Option<(&'static str, u8)>,
+    /// The tab the arrows last moved to (the list's one tab stop); Enter or Space opens it.
+    cursor: usize,
+    /// Each page's name in the list on the left.
     tabs: Vec<FocusHandle>,
     focus_handle: FocusHandle,
     _follow: Task<()>,
@@ -222,7 +234,7 @@ impl Settings {
         })
         .detach();
         let controls = CONTROLS.iter().map(|name| (*name, cx.focus_handle().tab_stop(true))).collect();
-        Settings { rules_open: false, user_themes: crate::themes::user_themes(), feed, bridges, pairing, claude: None, new_names, telegram_user, telegram_user_saved: String::new(), fields, stt_test: None, controls, menu: None, menu_of: "", fonts: Vec::new(), page: 0, tabs: PAGES.iter().map(|_| cx.focus_handle().tab_stop(true)).collect(), focus_handle, _follow: follow }
+        Settings { rules_open: false, user_themes: crate::themes::user_themes(), feed, bridges, pairing, claude: None, new_names, telegram_user, telegram_user_saved: String::new(), fields, stt_test: None, controls, menu: None, menu_of: "", fonts: Vec::new(), page: 0, cursor: 0, page_scroll: gpui::ScrollHandle::new(), marks: Rc::default(), reveal: None, tabs: PAGES.iter().map(|_| cx.focus_handle().tab_stop(true)).collect(), focus_handle, _follow: follow }
     }
 
     fn update(&mut self, cx: &mut Context<Self>) {
@@ -298,6 +310,7 @@ impl Settings {
     /// The page holding setting `name` shown, the focus on its box or control (or, for a
     /// switch, on the page).
     pub fn focus_setting(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.reveal = Self::fields().iter().find(|(_, n, _)| *n == name).map(|(_, n, _)| (*n, 10));
         let page = Self::fields().iter().find(|(_, n, _)| *n == name).map(|(p, ..)| *p).or_else(|| Self::switches().into_iter().find(|(_, n, _)| *n == name).map(|(p, ..)| p));
         if let Some(page) = page {
             self.show_named(page, cx);
@@ -474,6 +487,7 @@ fn theme_preview(t: &Theme) -> Div {
 
 impl Render for Settings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.reveal_marked(window, cx);
         let theme = Theme::of(cx);
         let values = self.values();
         let on = |name: &str| values[name].as_bool().unwrap_or(false);
@@ -511,13 +525,13 @@ impl Render for Settings {
                 body = body
                     .section("Colours")
                     .child(div().px(px(10.)).pt(px(8.)).pb(px(10.)).child("Theme"))
-                    .child(self.theme_grid(themes, values["theme"].as_str().unwrap_or("nocturne"), &theme, window))
-                    .child(control_row("Dark or light", "", segmented("theme_mode", "Dark or light", self.control("theme_mode"), &[("dark", "Dark"), ("light", "Light"), ("", "System")], values["theme_mode"].as_str().unwrap_or("")), &theme))
+                    .child(self.mark("theme", self.theme_grid(themes, values["theme"].as_str().unwrap_or("nocturne"), &theme, window)))
+                    .child(control_row("Dark or light", "", self.mark("theme_mode", segmented("theme_mode", "Dark or light", self.control("theme_mode"), &[("dark", "Dark"), ("light", "Light"), ("", "System")], values["theme_mode"].as_str().unwrap_or(""))), &theme))
                     .section("Text")
                     .child(control_row(
                         "Conversation text size",
                         "Ctrl+= and Ctrl+- change it too.",
-                        Slider::new("text_scale", "Conversation text size", self.control("text_scale"), SCALES.len(), stop, |i, _, _| Settings::set("text_scale", json!(SCALES[i]))).value(scale, format!("{:.0}%", scale * 100.)).range(SCALES[0], SCALES[SCALES.len() - 1]),
+                        self.mark("text_scale", Slider::new("text_scale", "Conversation text size", self.control("text_scale"), SCALES.len(), stop, |i, _, _| Settings::set("text_scale", json!(SCALES[i]))).value(scale, format!("{:.0}%", scale * 100.)).range(SCALES[0], SCALES[SCALES.len() - 1])),
                         &theme,
                     ))
                     .child(control_row("Terminal font", "The scratch terminal and the tray's terminals.", self.dropdown("terminal_font", "Terminal font", fonts, &font, Some(first), &theme, cx), &theme));
@@ -548,7 +562,7 @@ impl Render for Settings {
                             .child(small("choose-vault", "Choose…", &theme, |_, cx| choose_vault(cx)).aria_label("Choose the vault's folder")),
                     )
                     .section("Scribe")
-                    .child(control_row("Model", "", segmented("scribe_model", "Model", self.control("scribe_model"), &[("haiku", "Haiku"), ("sonnet", "Sonnet"), ("opus", "Opus")], values["scribe_model"].as_str().unwrap_or("haiku")), &theme))
+                    .child(control_row("Model", "", self.mark("scribe_model", segmented("scribe_model", "Model", self.control("scribe_model"), &[("haiku", "Haiku"), ("sonnet", "Sonnet"), ("opus", "Opus")], values["scribe_model"].as_str().unwrap_or("haiku"))), &theme))
                     .child({
                         // Calls a day, 20 to 2,000, in steps of 20 (as the GTK window's spin button).
                         let calls = values["notes_daily_calls"].as_u64().unwrap_or(300);
@@ -596,12 +610,13 @@ impl Render for Settings {
             page => body = body.child(div().p(px(10.)).text_color(theme.quiet).child(format!("{page} isn't in the GPUI window yet: change it in the GTK window's settings (Ctrl+,)."))),
         }
         let viewport = window.viewport_size();
-        let page = self.page;
-        // As gpui-base's tabs: the list is one tab stop, the shown page's (Tab enters on it
-        // and leaves with the next Tab); ↑/↓ go round, Home/End to the ends.
+        let (page, cursor) = (self.page, self.cursor);
+        // As gpui-base's tabs: the list is one tab stop, the tab last moved to (Tab enters on
+        // it and leaves with the next Tab); ↑/↓ go round, Home/End to the ends, and Enter or
+        // Space opens the page (manual activation: GPUI clicks a focused tab on their release).
         for (i, handle) in self.tabs.iter_mut().enumerate() {
-            if handle.tab_stop != (i == page) {
-                *handle = handle.clone().tab_stop(i == page);
+            if handle.tab_stop != (i == cursor) {
+                *handle = handle.clone().tab_stop(i == cursor);
             }
         }
         let tab = |i: usize, name: &'static str| {
@@ -724,8 +739,8 @@ impl Render for Settings {
                                 .child(esc)
                                 .child(close),
                         )
-                        // Its own scroll place per page: another page starts at its top.
-                        .child(div().id(("settings-page", page)).flex_1().min_h_0().overflow_y_scroll().px(px(32.)).pb(px(32.)).child(body.finish())),
+                        // One scroll place, set back to the top when another page is shown (show_page).
+                        .child(div().id(("settings-page", page)).flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.page_scroll).px(px(32.)).pb(px(32.)).child(body.finish())),
                 )
                 .children(self.menu.as_ref().map(|(menu, at)| loom_ui::popover::place(*at, menu.clone()))),
         )
@@ -887,7 +902,7 @@ impl Settings {
             .child(crate::icons::icon(crate::icons::CHEVRON_DOWN, theme.quiet, 16.))
             // Where it is drawn, for its menu to open under it.
             .child(gpui::canvas(move |b, _, _| placed.set(b), |_, _, _, _| {}).absolute().inset_0());
-        focus::ring(button, theme)
+        self.mark(name, focus::ring(button, theme))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -903,7 +918,6 @@ impl Settings {
         loom_ui::menu::show(self, |s| &mut s.menu, menu, at, window, cx, move |s, window, cx| s.control(name).focus(window, cx));
     }
 
-    /// ↑/↓ in the list of pages: the one before or after shown, and focused.
     /// Closes the settings, a text field's unsaved value saved first (closing doesn't blur it).
     fn close(&mut self, cx: &mut Context<Self>) {
         self.save_fields(cx);
@@ -921,18 +935,27 @@ impl Settings {
         }
     }
 
+    /// ↑/↓ in the list of pages: the tab before or after focused (its page opens on Enter).
     fn step_page(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let page = (self.page as isize + by).rem_euclid(PAGES.len() as isize) as usize;
-        self.go_page(page, window, cx);
+        let tab = (self.cursor as isize + by).rem_euclid(PAGES.len() as isize) as usize;
+        self.go_page(tab, window, cx);
     }
 
-    fn go_page(&mut self, page: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.show_page(page, cx);
-        self.tabs[page].focus(window, cx);
+    /// Moves to tab `tab` without opening its page (Enter or Space opens it).
+    fn go_page(&mut self, tab: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.cursor = tab;
+        self.tabs[tab].focus(window, cx);
+        cx.notify();
     }
 
     fn show_page(&mut self, page: usize, cx: &mut Context<Self>) {
+        if page != self.page {
+            // Another page starts at its top; the last page's marks are stale.
+            self.page_scroll.set_offset(gpui::Point::default());
+            self.marks.borrow_mut().clear();
+        }
         self.page = page;
+        self.cursor = page;
         // Read when shown: the folder may have changed since (an editor, another window).
         if PAGES[page] == "Claude" {
             self.claude = Some(ClaudePage::read());
@@ -1070,8 +1093,38 @@ impl Settings {
     }
 
     /// The box of the text setting `name`.
-    fn field(&self, name: &str) -> Entity<Input> {
-        self.fields.iter().find(|(n, ..)| *n == name).map(|(_, input, _)| input.clone()).expect("a field made in Settings::new")
+    fn field(&self, name: &'static str) -> Div {
+        let input = self.fields.iter().find(|(n, ..)| *n == name).map(|(_, input, _)| input.clone()).expect("a field made in Settings::new");
+        self.mark(name, input)
+    }
+
+    /// `el`, the control of setting `name`, its place recorded as it is drawn (for the palette's
+    /// jump to it).
+    fn mark(&self, name: &'static str, el: impl IntoElement) -> Div {
+        let marks = self.marks.clone();
+        div().relative().child(el).child(gpui::canvas(move |b, _, _| { marks.borrow_mut().insert(name, b); }, |_, _, _, _| {}).absolute().inset_0())
+    }
+
+    /// The control the palette jumped to, scrolled into view once drawn (tried each frame
+    /// until then: a page just shown has no marks yet).
+    fn reveal_marked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((name, left)) = self.reveal else { return };
+        let (view, mark) = (self.page_scroll.bounds(), self.marks.borrow().get(name).copied());
+        let Some(mark) = mark.filter(|_| view.size.height > px(0.)) else {
+            self.reveal = left.checked_sub(1).map(|left| (name, left));
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+            return;
+        };
+        let mut offset = self.page_scroll.offset();
+        if mark.top() < view.top() {
+            offset.y += view.top() - mark.top();
+        } else if mark.bottom() > view.bottom() {
+            // A tall control (the themes) shows from its top.
+            offset.y -= (mark.bottom() - view.bottom()).min(mark.top() - view.top());
+        }
+        self.page_scroll.set_offset(offset);
+        self.reveal = None;
+        cx.notify();
     }
 
     /// Speech to text: the user's own service (Groq, OpenAI…) or a Whisper server of their
@@ -1385,7 +1438,7 @@ impl Settings {
                 stacked()
                     .child("Your Telegram account")
                     .child(div().text_size(px(12.)).text_color(theme.quiet).child("Its user ID, linked with the code above or typed here (Enter saves it). The bot ignores everyone else."))
-                    .child(div().w_full().child(self.telegram_user.clone())),
+                    .child(div().w_full().child(self.mark("telegram_user", self.telegram_user.clone()))),
             )
             .child(div().px(px(10.)).pt(px(8.)).text_size(px(12.)).text_color(theme.quiet).child("Messages pass through Telegram's servers. “Always allow” and ! commands stay in loom."))
     }

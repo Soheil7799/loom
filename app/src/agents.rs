@@ -272,6 +272,9 @@ struct Feeds {
     asks: Option<Feed>,
     /// loomd's settings: the theme, the text zoom and away mode follow them live.
     settings: Option<Feed>,
+    /// For the palette only, brought up to date when it opens (no wake: nothing draws them).
+    schedules: Option<Feed>,
+    scribe: Option<Feed>,
 }
 
 pub struct Agents {
@@ -390,7 +393,7 @@ impl Agents {
                 let _ = wake.try_send(());
             })
         };
-        let feeds = Feeds { agents: feed("agents"), projects: feed("projects"), closed: feed("closed"), asks: feed("asks"), settings: feed("settings") };
+        let feeds = Feeds { agents: feed("agents"), projects: feed("projects"), closed: feed("closed"), asks: feed("asks"), settings: feed("settings"), schedules: Feed::new("schedules", || {}), scribe: Feed::new("scribe", || {}) };
         let follow = cx.spawn(async move |this, cx| {
             while woken.recv().await.is_ok() {
                 if this.update(cx, |agents, cx| agents.update(cx)).is_err() {
@@ -626,7 +629,11 @@ impl Agents {
     fn focus(&mut self, agent: u32, window: &mut Window, cx: &mut Context<Self>) {
         // (made through chat_of: its events — files to open, subagents — reach the shell)
         let chat = self.chat_of(agent, window, cx);
-        chat.update(cx, |chat, cx| chat.focus(window, cx));
+        // Not one of the agents' chats, so render() doesn't mark it as on screen: marked here.
+        chat.update(cx, |chat, cx| {
+            chat.set_visible(true);
+            chat.focus(window, cx);
+        });
         self.shown = Some(chat);
         if self.focused != Some(agent) {
             self.previous = self.focused;
@@ -1622,7 +1629,11 @@ impl Agents {
     pub fn show_chat(&mut self, items: Vec<serde_json::Value>, window: &mut Window, cx: &mut Context<Self>) {
         let chat = cx.new(|cx| Chat::fixed(items, cx));
         // What had the focus went with the chat shown before: the new one takes it.
-        chat.update(cx, |chat, cx| chat.focus(window, cx));
+        // Not one of the agents' chats, so render() doesn't mark it as on screen: marked here.
+        chat.update(cx, |chat, cx| {
+            chat.set_visible(true);
+            chat.focus(window, cx);
+        });
         self.shown = Some(chat);
         cx.notify();
     }
@@ -1901,7 +1912,7 @@ impl Agents {
                     .p(px(1.))
                     .rounded(px(6.))
                     .hover(|d| d.bg(theme.fg.opacity(0.08)))
-                    .map(|d| crate::tips::tip(d, "Board and conversations", None))
+                    .map(|d| crate::tips::tip_focus(d, format!("board-{}", board_of.display()), "Board and conversations", None, cx))
                     .on_click(cx.listener(move |a, _, window, cx| {
                         cx.stop_propagation();
                         a.open_board(board_of.clone(), window, cx);
@@ -1917,7 +1928,7 @@ impl Agents {
                     .p(px(1.))
                     .rounded(px(6.))
                     .hover(|d| d.bg(theme.fg.opacity(0.08)))
-                    .map(|d| crate::tips::tip(d, "New agent here", None))
+                    .map(|d| crate::tips::tip_focus(d, format!("new-in-{new_in}"), "New agent here", None, cx))
                     .on_click(move |_, _, cx| {
                         cx.stop_propagation();
                         conn::command("loom window", "new_agent", json!({ "folder": new_in }));
@@ -2079,10 +2090,11 @@ fn side_row(id: &'static str, label: &'static str, keys: &'static str, on: bool,
         .child(div().text_size(px(12.)).text_color(theme.quiet).child(keys))
 }
 
-fn strip_button(id: SharedString, icon: &'static str, label: String, keys: &'static str, on: bool, bar_left: bool, badge: Option<usize>, theme: &Theme) -> gpui::Stateful<gpui::Div> {
+#[allow(clippy::too_many_arguments)]
+fn strip_button(id: SharedString, icon: &'static str, label: String, keys: &'static str, on: bool, bar_left: bool, badge: Option<usize>, theme: &Theme, cx: &mut App) -> gpui::Stateful<gpui::Div> {
     let accent = theme.accent;
     loom_ui::focus::ring(div(), theme)
-        .id(id)
+        .id(id.clone())
         .role(Role::Tab)
         .aria_label(label.clone())
         .aria_keyshortcuts(keys)
@@ -2098,7 +2110,7 @@ fn strip_button(id: SharedString, icon: &'static str, label: String, keys: &'sta
         .when(on, |d| d.bg(theme.selected()))
         .when(!on, |d| d.hover(|d| d.bg(theme.fg.opacity(0.06))))
         .active(|d| d.bg(theme.fg.opacity(0.12)))
-        .map(|d| crate::tips::tip(d, label.clone(), Some(keys)))
+        .map(|d| crate::tips::tip_focus(d, id, label.clone(), Some(keys), cx))
         .child(crate::icons::icon(icon, if on { theme.fg } else { theme.quiet }, 18.))
         .when(on, |d| {
             let bar = div().absolute().top(px(8.)).bottom(px(8.)).w(px(2.)).rounded_full().bg(accent);
@@ -2112,14 +2124,14 @@ fn strip_button(id: SharedString, icon: &'static str, label: String, keys: &'sta
 impl Agents {
     /// The left strip: the views (the workshop, the Notes, the overview); settings and every key
     /// at its foot.
-    fn left_strip(&self, theme: &Theme) -> impl IntoElement + use<> {
-        let view_button = |id: &'static str, icon: &'static str, label: &str, keys: &'static str, view: View, action: fn() -> Box<dyn gpui::Action>| {
+    fn left_strip(&self, theme: &Theme, cx: &mut App) -> impl IntoElement + use<> {
+        let view_button = |cx: &mut App, id: &'static str, icon: &'static str, label: &str, keys: &'static str, view: View, action: fn() -> Box<dyn gpui::Action>| {
             // The overview is part of the workshop: its button stays lit there.
             let on = self.view == view || (view == View::Workshop && self.view == View::Overview);
-            strip_button(id.into(), icon, label.to_owned(), keys, on, true, None, theme).on_click(move |_, window, cx| window.dispatch_action(action(), cx))
+            strip_button(id.into(), icon, label.to_owned(), keys, on, true, None, theme, cx).on_click(move |_, window, cx| window.dispatch_action(action(), cx))
         };
-        let foot = |id: &'static str, icon: &'static str, label: &str, keys: &'static str, action: fn() -> Box<dyn gpui::Action>| {
-            strip_button(id.into(), icon, label.to_owned(), keys, false, true, None, theme).role(Role::Button).on_click(move |_, window, cx| window.dispatch_action(action(), cx))
+        let foot = |cx: &mut App, id: &'static str, icon: &'static str, label: &str, keys: &'static str, action: fn() -> Box<dyn gpui::Action>| {
+            strip_button(id.into(), icon, label.to_owned(), keys, false, true, None, theme, cx).role(Role::Button).on_click(move |_, window, cx| window.dispatch_action(action(), cx))
         };
         div()
             .w(px(48.))
@@ -2140,12 +2152,12 @@ impl Agents {
                     .flex()
                     .flex_col()
                     .gap(px(4.))
-                    .child(view_button("view-workshop", crate::icons::WORKSHOP, "Workshop", "Ctrl+Alt+1", View::Workshop, || Box::new(ShowWorkshop)))
-                    .child(view_button("view-notes", crate::icons::NOTES, "Notes", "Ctrl+Alt+2", View::Notes, || Box::new(ShowNotes))),
+                    .child(view_button(cx, "view-workshop", crate::icons::WORKSHOP, "Workshop", "Ctrl+Alt+1", View::Workshop, || Box::new(ShowWorkshop)))
+                    .child(view_button(cx, "view-notes", crate::icons::NOTES, "Notes", "Ctrl+Alt+2", View::Notes, || Box::new(ShowNotes))),
             )
             .child(div().flex_1())
-            .child(foot("strip-settings", crate::icons::GEAR, "Settings", "Ctrl+,", || Box::new(OpenSettings)))
-            .child(foot("strip-help", crate::icons::HELP, "Every key", "Ctrl+/", || Box::new(ShowCheatsheet)))
+            .child(foot(cx, "strip-settings", crate::icons::GEAR, "Settings", "Ctrl+,", || Box::new(OpenSettings)))
+            .child(foot(cx, "strip-help", crate::icons::HELP, "Every key", "Ctrl+/", || Box::new(ShowCheatsheet)))
     }
 
     /// The right strip: the shown view's tools (Alt+1 to 4); the shown one again hides the
@@ -2169,7 +2181,7 @@ impl Agents {
                 let tool = notes.read(cx).tool;
                 for (i, &(t, icon, name)) in NOTES_TOOLS.iter().enumerate() {
                     let on = !self.jobs_open && self.notes_panel_open && tool == t;
-                    strip = strip.child(strip_button(SharedString::from(format!("tool-{i}")), icon, name.to_owned(), TOOL_KEYS[i], on, false, None, theme).on_click(cx.listener(move |a, _, w, cx| a.pick_tool(i, w, cx))));
+                    strip = strip.child(strip_button(SharedString::from(format!("tool-{i}")), icon, name.to_owned(), TOOL_KEYS[i], on, false, None, theme, cx).on_click(cx.listener(move |a, _, w, cx| a.pick_tool(i, w, cx))));
                 }
             }
             _ => {
@@ -2178,22 +2190,22 @@ impl Agents {
                 for (i, &(t, icon, name)) in WORKSHOP_TOOLS.iter().enumerate() {
                     let on = !self.jobs_open && self.files_open && tab == t;
                     let badge = (t == crate::files::Tab::Changes && count > 0).then_some(count);
-                    strip = strip.child(strip_button(SharedString::from(format!("tool-{i}")), icon, name.to_owned(), TOOL_KEYS[i], on, false, badge, theme).on_click(cx.listener(move |a, _, w, cx| a.pick_tool(i, w, cx))));
+                    strip = strip.child(strip_button(SharedString::from(format!("tool-{i}")), icon, name.to_owned(), TOOL_KEYS[i], on, false, badge, theme, cx).on_click(cx.listener(move |a, _, w, cx| a.pick_tool(i, w, cx))));
                 }
             }
         }
         // At its foot, what runs beside the chat: the scratch terminal, a command (buttons).
-        let foot = |id: &'static str, icon: &'static str, label: &str, keys: &'static str, action: fn() -> Box<dyn gpui::Action>| {
-            strip_button(id.into(), icon, label.to_owned(), keys, false, false, None, theme).role(Role::Button).on_click(move |_, window, cx| window.dispatch_action(action(), cx))
+        let foot = |cx: &mut App, id: &'static str, icon: &'static str, label: &str, keys: &'static str, action: fn() -> Box<dyn gpui::Action>| {
+            strip_button(id.into(), icon, label.to_owned(), keys, false, false, None, theme, cx).role(Role::Button).on_click(move |_, window, cx| window.dispatch_action(action(), cx))
         };
         let strip = strip
             .child(div().flex_1())
-            .child(foot("strip-terminal", crate::icons::TERMINAL, "Scratch terminal", "Ctrl+`", || Box::new(ToggleTerminal)))
-            .child(foot("strip-run", crate::icons::RUN, "Run a command", "Ctrl+J", || Box::new(jobs::RunCommand)))
+            .child(foot(cx, "strip-terminal", crate::icons::TERMINAL, "Scratch terminal", "Ctrl+`", || Box::new(ToggleTerminal)))
+            .child(foot(cx, "strip-run", crate::icons::RUN, "Run a command", "Ctrl+J", || Box::new(jobs::RunCommand)))
             .child({
                 // The project's jobs, their count on it (0 too): a tool, their cards in the panel.
                 let count = self.tray.read(cx).count();
-                strip_button("strip-jobs".into(), crate::icons::JOBS, format!("Jobs, {count}"), "Ctrl+Shift+J", self.jobs_open, false, Some(count), theme)
+                strip_button("strip-jobs".into(), crate::icons::JOBS, format!("Jobs, {count}"), "Ctrl+Shift+J", self.jobs_open, false, Some(count), theme, cx)
                     .on_click(cx.listener(|a, _, _, cx| a.toggle_jobs(cx)))
             });
         strip
@@ -2529,7 +2541,7 @@ impl Render for Agents {
             .role(Role::Button)
             .aria_label(if tip.is_empty() { words.clone() } else { tip.clone() })
             .tab_index(0)
-            .map(|d| crate::tips::tip(d, if tip.is_empty() { words.clone() } else { tip }, None))
+            .map(|d| crate::tips::tip_focus(d, "loomd", if tip.is_empty() { words.clone() } else { tip }, None, cx))
             .flex()
             .items_center()
             .gap(px(6.))
@@ -2563,7 +2575,7 @@ impl Render for Agents {
             )
             .child(div().flex_1())
             .child(loomd);
-        div()
+        let root = div()
             .id("loom")
             .relative()
             .role(Role::Application)
@@ -2716,7 +2728,7 @@ impl Render for Agents {
             .text_color(theme.fg)
             .font(fonts::font(fonts::SANS, FontWeight::NORMAL))
             .text_size(px(14.))
-            .child(self.left_strip(&theme))
+            .child(self.left_strip(&theme, cx))
             .when(!self.zoomed && !self.sidebar_hidden && fits_sidebar, |d| d.child(
                 div()
                     .w(px(sidebar_width))
@@ -2859,7 +2871,8 @@ impl Render for Agents {
             .children(self.dialog.clone())
             .children(self.toast.clone())
             .child(self.tooltips.clone())
-            .children(self.menu.as_ref().map(|(menu, at)| loom_ui::popover::place(*at, menu.clone())))
+            .children(self.menu.as_ref().map(|(menu, at)| loom_ui::popover::place(*at, menu.clone())));
+        crate::frame::wrap(root, window, cx)
     }
 }
 

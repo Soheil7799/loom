@@ -26,6 +26,9 @@
 //! - `click:<x>,<y>`: a left click there (window pixels); `rclick:<x>,<y>`: a right click
 //! - `drag:<x1>,<y1>,<x2>,<y2>`: the mouse pressed at one point (window pixels), moved to the
 //!   other in steps, and released there (a card dragged to another lane)
+//! - `hover:<x>,<y>`: the pointer moved there, no button held
+//! - `press:<x>,<y>`, `move:<x>,<y>`, `release:<x>,<y>`: one drag over several commands, the
+//!   left button held between them (what runs while it is held: a selection's autoscroll)
 //! - `wheel:<x>,<y>,<lines>`: the wheel turned there, lines up (positive) or down (negative)
 //! - `treedrop:<folder>:<path>,<path>…`: files dropped on that folder of the files panel's tree
 //!   (as from a file manager; synthetic platform drop events don't reach GPUI's on_drop)
@@ -109,6 +112,34 @@ fn run(line: &str, any: AnyWindowHandle, cx: &mut AsyncApp) -> Result<(), String
                     window.dispatch_event(PlatformInput::MouseMove(gpui::MouseMoveEvent { position, pressed_button: Some(MouseButton::Left), modifiers: Default::default() }), cx);
                 }
                 window.dispatch_event(PlatformInput::MouseUp(gpui::MouseUpEvent { button: MouseButton::Left, position: at(x2, y2), modifiers: Default::default(), click_count: 1 }), cx);
+            })
+            .map_err(|e| e.to_string())
+        }
+        "hover" => {
+            // The pointer moved there, no button held (a tooltip's rest).
+            let n: Vec<f32> = argument.split(',').filter_map(|v| v.trim().parse().ok()).collect();
+            let [x, y] = n[..] else { return Err("hover:<x>,<y>".into()) };
+            cx.update_window(any, |_, window, cx| {
+                let position = gpui::point(gpui::px(x), gpui::px(y));
+                window.dispatch_event(gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent { position, pressed_button: None, modifiers: Default::default() }), cx);
+            })
+            .map_err(|e| e.to_string())
+        }
+        "press" | "move" | "release" => {
+            // A drag held across commands (press, any moves with pauses, release), so what runs
+            // while a button is held (autoscroll) can be watched.
+            let n: Vec<f32> = argument.split(',').filter_map(|v| v.trim().parse().ok()).collect();
+            let [x, y] = n[..] else { return Err(format!("{command}:<x>,<y>")) };
+            cx.update_window(any, |_, window, cx| {
+                use gpui::{MouseButton, PlatformInput, point, px};
+                let position = point(px(x), px(y));
+                let (button, modifiers) = (MouseButton::Left, Default::default());
+                let event = match command {
+                    "press" => PlatformInput::MouseDown(gpui::MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false }),
+                    "move" => PlatformInput::MouseMove(gpui::MouseMoveEvent { position, pressed_button: Some(button), modifiers }),
+                    _ => PlatformInput::MouseUp(gpui::MouseUpEvent { button, position, modifiers, click_count: 1 }),
+                };
+                window.dispatch_event(event, cx);
             })
             .map_err(|e| e.to_string())
         }

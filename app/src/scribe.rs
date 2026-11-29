@@ -370,7 +370,13 @@ impl EventEmitter<CloseHistory> for HistoryPage {}
 impl HistoryPage {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> HistoryPage {
         let search = crate::field::new("Search the history", "Search the notes, reasons and lines", cx);
-        cx.observe(&search, |_, _, cx| cx.notify()).detach();
+        // Filtered again on a new query only (the box also notifies as its caret blinks).
+        cx.subscribe(&search, |_, _, event: &crate::field::InputEvent, cx| {
+            if matches!(event, crate::field::InputEvent::Changed) {
+                cx.notify();
+            }
+        })
+        .detach();
         search.read(cx).focus_handle(cx).focus(window, cx);
         let page = HistoryPage { changes: Vec::new(), search, topic: String::new(), dropped: false };
         page.read(cx);

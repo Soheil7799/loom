@@ -91,7 +91,9 @@ impl Agents {
                 items.push(if id == "revert" { item.danger() } else { item });
             }
         }
-        if let Some(scribe) = loom_core::window::feed::Feed::new("scribe", || {}) {
+        // Kept subscribed by the window (a feed made here would still be empty).
+        if let Some(scribe) = self.feeds.scribe.as_ref() {
+            scribe.update();
             for q in scribe.items().iter().filter(|i| i["list"] == "question") {
                 items.push(Item::new(format!("scribe-q:{}", q["id"].as_str().unwrap_or_default()), format!("Scribe asks: {}…", q["question"].as_str().unwrap_or_default())).group("Scribe").more());
             }
@@ -104,7 +106,8 @@ impl Agents {
             items.push(Item::new("scribe:topics", "Scribe: topics").group("Scribe"));
             items.push(Item::new("scribe:history", "Scribe: full history").group("Scribe"));
         }
-        if let Some(schedules) = loom_core::window::feed::Feed::new("schedules", || {}) {
+        if let Some(schedules) = self.feeds.schedules.as_ref() {
+            schedules.update();
             for s in schedules.items().iter() {
                 let when = loom_core::schedule::Schedule::from_item(s).map(|s| s.describe()).unwrap_or_default();
                 let prompt: String = s["prompt"].as_str().unwrap_or_default().lines().next().unwrap_or_default().chars().take(60).collect();
@@ -472,7 +475,7 @@ impl Agents {
                 Some((job["name"].as_str().or(job["command"].as_str()).unwrap_or("The job").to_owned(), items))
             }
             "sched" => {
-                let s = loom_core::window::feed::Feed::new("schedules", || {}).and_then(|f| f.items().iter().find(|s| s["id"].as_str() == Some(rest)).cloned()).unwrap_or(Value::Null);
+                let s = self.feeds.schedules.as_ref().and_then(|f| f.items().iter().find(|s| s["id"].as_str() == Some(rest)).cloned()).unwrap_or(Value::Null);
                 let paused = s["paused"] == true;
                 Some((
                     s["prompt"].as_str().unwrap_or("The schedule").lines().next().unwrap_or_default().to_owned(),
@@ -484,7 +487,7 @@ impl Agents {
                 ))
             }
             "scribe-q" => {
-                let q = loom_core::window::feed::Feed::new("scribe", || {}).and_then(|f| f.items().iter().find(|i| i["id"].as_str() == Some(rest)).cloned()).unwrap_or(Value::Null);
+                let q = self.feeds.scribe.as_ref().and_then(|f| f.items().iter().find(|i| i["id"].as_str() == Some(rest)).cloned()).unwrap_or(Value::Null);
                 let mut items: Vec<Item> = q["options"].as_array().into_iter().flatten().filter_map(|o| o.as_str()).map(|o| Item::new(format!("scribe:scribe_answer|{}", json!({ "id": rest, "answer": o })), o)).collect();
                 items.push(Item::new(format!("scribe:scribe_drop|{}", json!({ "id": rest })), "Skip it"));
                 Some((q["question"].as_str().unwrap_or("Scribe asks").to_owned(), items))

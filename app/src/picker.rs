@@ -295,10 +295,13 @@ impl Picker {
 
     fn make(title: SharedString, placeholder: &'static str, items: Vec<Item>, asking: bool, window: &mut Window, cx: &mut Context<Self>) -> Picker {
         let input = crate::field::new(title.clone(), placeholder, cx);
-        cx.observe(&input, |picker, _, cx| {
-            picker.selected = 0;
-            picker.armed = None;
-            cx.notify();
+        // On a new query only (the box also notifies as its caret blinks).
+        cx.subscribe(&input, |picker, _, event: &crate::field::InputEvent, cx| {
+            if matches!(event, crate::field::InputEvent::Changed) {
+                picker.selected = 0;
+                picker.armed = None;
+                cx.notify();
+            }
         })
         .detach();
         let focus = input.read(cx).focus_handle(cx);
@@ -503,7 +506,6 @@ impl Render for Picker {
             let trail = self.below.iter().map(|p| p.title.to_string()).chain([self.title.to_string()]).collect::<Vec<_>>().join(" › ");
             div().px(px(4.)).text_size(px(12.)).text_color(theme.quiet).child(format!("{trail}  ·  Backspace goes back"))
         });
-        let _ = window;
         div()
             .id("picker")
             .role(Role::Dialog)
@@ -551,17 +553,21 @@ impl Render for Picker {
                     .overflow_hidden(),
             )
             .child(
-                div()
-                    .id("picked")
-                    .role(Role::ListBox)
-                    .aria_label(self.title.clone())
-                    .flex()
-                    .flex_col()
-                    .max_h(px(420.))
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .children(rows)
-                    .when(nothing, |d| d.child(div().px(px(10.)).py(px(5.)).text_color(theme.quiet).child("No matches"))),
+                div().relative().child(
+                    div()
+                        .id("picked")
+                        .role(Role::ListBox)
+                        .aria_label(self.title.clone())
+                        .flex()
+                        .flex_col()
+                        // Up to 420 px, less in a short window: it stays inside it.
+                        .max_h((window.viewport_size().height - px(220.)).clamp(px(120.), px(420.)))
+                        .overflow_y_scroll()
+                        .track_scroll(&self.scroll)
+                        .children(rows)
+                        .when(nothing, |d| d.child(div().px(px(10.)).py(px(5.)).text_color(theme.quiet).child("No matches"))),
+                )
+                .child(libnevis::scrollbar::vertical("picked-bar", &self.scroll).color(theme.fg)),
             )
     }
 }

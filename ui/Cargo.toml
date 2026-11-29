@@ -13,6 +13,9 @@ unicode-segmentation = "1"
 # ashpd and features GPUI's Linux platform already builds.
 ashpd = { version = "0.13", default-features = false, features = ["async-io", "settings"] }
 futures = "0.3"
+# libnevis's scrollbar on long menus. shortcut: local check only, nevis checked out beside loom;
+# a git or crates.io dependency once libnevis has its own repo.
+libnevis = { path = "../../../nevis/libnevis" }
 
 [dev-dependencies]
 gpui_wgpu = { path = "../../../nevis/vendor/zed/crates/gpui_wgpu" }

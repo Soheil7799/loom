@@ -232,13 +232,8 @@ impl Render for Menu {
             .on_action(cx.listener(|m, _: &Run, window, cx| m.run(m.selected, window, cx)))
             .on_action(cx.listener(|_, _: &Close, _, cx| cx.emit(DismissEvent)))
             .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)))
-            .flex()
-            .flex_col()
+            .relative()
             .min_w(self.min_width)
-            // A long one (fonts) scrolls, the selected item kept in view.
-            .max_h(px(360.))
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
             .p(px(4.))
             .rounded(px(8.))
             .border_1()
@@ -246,7 +241,8 @@ impl Render for Menu {
             .border_color(theme.fg.opacity(0.12))
             .bg(theme.pane)
             .shadow_lg()
-            .children(self.items.iter().enumerate().map(|(i, item)| {
+            // A long one (fonts) scrolls, the selected item kept in view, its bar over it.
+            .child(div().id("menu-items").flex().flex_col().max_h(px(360.)).overflow_y_scroll().track_scroll(&self.scroll).children(self.items.iter().enumerate().map(|(i, item)| {
                 let row = div()
                     .id(i)
                     .role(if item.chosen.is_some() { Role::MenuItemRadio } else { Role::MenuItem })
@@ -292,6 +288,7 @@ impl Render for Menu {
                 div()
                     .when(item.after_line, |d| d.child(div().mx(px(8.)).my(px(4.)).h(px(1.)).bg(theme.fg.opacity(0.1))))
                     .child(row)
-            })), "menu-in", 120, -4.)
+            })))
+            .child(libnevis::scrollbar::vertical("menu-bar", &self.scroll).color(theme.fg)), "menu-in", 120, -4.)
     }
 }

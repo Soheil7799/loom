@@ -7,6 +7,7 @@ mod chat;
 mod diffview;
 mod editor;
 mod field;
+mod frame;
 mod cheatsheet;
 mod devhooks;
 mod files;
@@ -95,6 +96,10 @@ fn main() {
         cx.set_global(themes::SystemDark(matches!(cx.window_appearance(), gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark)));
         cx.set_global(themes::theme(&settings.theme, themes::is_dark(&settings.theme_mode, cx)));
 
+        // libnevis's keys first (its text box's): of two bindings matching as deep, the later
+        // wins, so loom's "Picker > Input", "Find > Input" and "Completing > Input" keys
+        // (Enter takes the item, not a submit) must come after.
+        editor::bind_keys(cx);
         loom_ui::bind_keys(cx);
         chat::bind_keys(cx);
         agents::bind_keys(cx);
@@ -105,7 +110,6 @@ fn main() {
         settings::bind_keys(cx);
         board::bind_keys(cx);
         notes::bind_keys(cx);
-        editor::bind_keys(cx);
         files::bind_keys(cx);
         review::bind_keys(cx);
         terminal::bind_keys(cx);
