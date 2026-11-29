@@ -27,7 +27,8 @@ podman run --rm \
     bash -euo pipefail -c "
         export DEBIAN_FRONTEND=noninteractive
         apt-get update -qq
-        apt-get install -y -qq --no-install-recommends ca-certificates curl unzip xz-utils git build-essential pkg-config $packages >/dev/null
+        # (python3 as GitHub's runner has it: loomd's tests run a fake claude written in it)
+        apt-get install -y -qq --no-install-recommends ca-certificates curl unzip xz-utils git build-essential pkg-config python3 $packages >/dev/null
         # As the workflow's Install Zig step (libghostty-vt builds with Zig 0.17).
         ci/install-zig.sh /root/.cargo/zig >/dev/null
         export PATH=/root/.cargo/zig:\$PATH
