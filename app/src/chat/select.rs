@@ -22,10 +22,7 @@ pub fn pos(msg: usize, seg: usize, byte: usize) -> Pos {
 /// `segments(m)` are message `m`'s segment texts.
 pub fn selected_text(segments: impl Fn(usize) -> Vec<String>, sel: &Selection) -> String {
     let (s, e) = sel.ordered();
-    // An end with nothing selected in it (a press past a line's end) adds no blank line.
-    let all = (s.seg.0..=e.seg.0)
-        .flat_map(|m| segments(m).into_iter().enumerate().map(move |(k, t)| ((m, k), t)))
-        .filter(|(k, t)| !((*k == s.seg || *k == e.seg) && sel.range_in(k, t).is_some_and(|r| r.is_empty())));
+    let all = (s.seg.0..=e.seg.0).flat_map(|m| segments(m).into_iter().enumerate().map(move |(k, t)| ((m, k), t)));
     libnevis::select::selected_text(sel, all, |a, b| if a.0 == b.0 { "\n" } else { "\n\n" })
 }
 

@@ -1730,10 +1730,10 @@ fn selection_listeners(list: ListState, sel: SharedSel, drag: Rc<Cell<Drag>>, ch
                 return;
             }
             if e.pressed_button != Some(MouseButton::Left) {
-                // Released outside the window: the drag ends (no click count, so no link is
-                // followed), the selection stays and is offered as the primary selection.
+                // Released outside the window: the drag ends, the selection stays and is
+                // offered as the primary selection.
                 let mut shared = sel.borrow_mut();
-                shared.release(e.position, 0);
+                shared.end_drag();
                 let selected = shared.selection().is_some_and(|s| !s.is_empty());
                 drop(shared);
                 if selected {
