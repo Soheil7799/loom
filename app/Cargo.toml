@@ -20,7 +20,7 @@ toml = "0.8"
 # The terminal engine (Ghostty's libghostty-vt 1.0.1; Apache-2.0, Ghostty MIT): built with Zig 0.17.
 ghostty-vt = { version = "=0.9.0", default-features = false }
 portable-pty = "0.9"
-gpui = { path = "../../../nevis/vendor/zed/crates/gpui", default-features = false, features = ["font-kit", "wayland", "x11"] }
-gpui_platform = { path = "../../../nevis/vendor/zed/crates/gpui_platform", default-features = false, features = ["font-kit", "wayland", "x11"] }
-# shortcut: local check only, nevis checked out beside loom; a git or crates.io dependency once libnevis has its own repo.
-libnevis = { path = "../../../nevis/libnevis" }
+gpui = { workspace = true }
+gpui_platform = { workspace = true }
+# The shared GPUI kit (the workspace's tag).
+libnevis = { workspace = true }

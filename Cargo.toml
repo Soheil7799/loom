@@ -26,16 +26,22 @@ strip = true
 
 [workspace]
 members = ["core", "proto", "link", "remote", "daemon", "ui", "app"]
-# Zed's GPUI crates, patched (vendor/PATCHES.md): built only as loom-gpui's dependencies.
-exclude = ["vendor"]
 
-# Zed's own [patch]es, which cargo ignores in a path dependency, so repeated here.
+# libnevis and the patched GPUI it builds on (its vendor/PATCHES.md), from one tag: a bump
+# changes it here and in the cosmic-text patch below (two tags of one repo would be two GPUIs).
+[workspace.dependencies]
+gpui = { git = "https://github.com/Soheil7799/libnevis", tag = "v0.1.0", default-features = false, features = ["font-kit", "wayland", "x11"] }
+gpui_platform = { git = "https://github.com/Soheil7799/libnevis", tag = "v0.1.0", default-features = false, features = ["font-kit", "wayland", "x11"] }
+gpui_wgpu = { git = "https://github.com/Soheil7799/libnevis", tag = "v0.1.0" }
+libnevis = { git = "https://github.com/Soheil7799/libnevis", tag = "v0.1.0" }
+
+# Zed's own [patch]es, which cargo ignores in a git dependency, so repeated here.
 [patch.crates-io]
 calloop = { git = "https://github.com/zed-industries/calloop", rev = "3759371fee14c40066d64777e2a36b6ffcc22590" }
 async-task = { git = "https://github.com/smol-rs/async-task", rev = "41fd3359c75e221bd8b187a8ee361aa309c1714c" }
 khronos-egl = { git = "https://github.com/zed-industries/khronos-egl", rev = "42214b36347b108fd9630ca6254b96dde59e04fe" }
-# libnevis (local check): nevis's cosmic-text with its right-to-left digit fix, as nevis builds it.
-cosmic-text = { path = "../../nevis/vendor/cosmic-text" }
+# cosmic-text with libnevis's right-to-left fixes, as libnevis builds it (its vendor/).
+cosmic-text = { git = "https://github.com/Soheil7799/libnevis", tag = "v0.1.0" }
 
 [dev-dependencies]
 tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }

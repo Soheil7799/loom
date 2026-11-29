@@ -128,5 +128,5 @@ view to settle, and Scribe leaves them alone.
 
 MIT
 
-Third-party code: `vendor/zed/` holds Zed's GPUI crates (Apache-2.0, `vendor/zed/LICENSE-APACHE`),
-with the patches listed in `vendor/PATCHES.md`.
+Third-party code: the GPUI window builds on [libnevis](https://github.com/Soheil7799/libnevis),
+which carries Zed's GPUI crates (Apache-2.0) with the patches listed in its `vendor/PATCHES.md`.
