@@ -13,8 +13,7 @@ use loom_ui::theme::Theme;
 
 thread_local! {
     static LAYER: RefCell<Option<Entity<TooltipLayer>>> = const { RefCell::new(None) };
-    /// `handle`'s focus handles, by key.
-    /// shortcut: never pruned (one per project's buttons at most); prune by frame if keys grow.
+    /// `handle`'s focus handles, by key (the sidebar's rows prune theirs: `retain`).
     static HANDLES: RefCell<HashMap<SharedString, FocusHandle>> = RefCell::new(HashMap::new());
 }
 
@@ -80,6 +79,11 @@ fn named<E: WithTooltip>(el: E, text: impl Into<SharedString>, keys: Option<&str
         Some(k) if !k.is_empty() => el.aria_keyshortcuts(k.to_owned()),
         _ => el,
     }
+}
+
+/// Only the handles whose key `keep` says.
+pub fn retain(keep: impl Fn(&SharedString) -> bool) {
+    HANDLES.with(|h| h.borrow_mut().retain(|k, _| keep(k)));
 }
 
 fn tooltip(text: impl Into<SharedString>, keys: Option<&str>) -> Tooltip {

@@ -23,11 +23,14 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 type Command = Rc<dyn Fn(&mut Window, &mut App)>;
+/// A dialog's own content in place of its title and text (About's lockup).
+type Body = Rc<dyn Fn(&Theme) -> gpui::AnyElement>;
 
 pub struct Dialog {
     title: SharedString,
     text: SharedString,
     buttons: Vec<(SharedString, FocusHandle, Command)>,
+    body: Option<Body>,
     focus_handle: FocusHandle,
     /// What had the focus as it opened, given it back as it closes.
     restore: Option<WeakFocusHandle>,
@@ -43,13 +46,22 @@ impl Focusable for Dialog {
 
 impl Dialog {
     pub fn new(title: impl Into<SharedString>, text: impl Into<SharedString>, cx: &mut Context<Self>) -> Dialog {
-        Dialog { title: title.into(), text: text.into(), buttons: Vec::new(), focus_handle: cx.focus_handle(), restore: None }
+        Dialog { title: title.into(), text: text.into(), buttons: Vec::new(), body: None, focus_handle: cx.focus_handle(), restore: None }
+    }
+
+    /// Draws `body` instead of the title and text (which still name it for a screen reader):
+    /// a dialog that tells rather than asks.
+    #[must_use]
+    pub fn body(mut self, body: impl Fn(&Theme) -> gpui::AnyElement + 'static) -> Dialog {
+        self.body = Some(Rc::new(body));
+        self
     }
 
     /// Adds a button; pressing it runs `run` and closes the dialog. The first one added has the
     /// focus when the dialog opens (the safe choice goes first).
     pub fn button(mut self, label: impl Into<SharedString>, run: impl Fn(&mut Window, &mut App) + 'static, cx: &mut Context<Self>) -> Dialog {
-        self.buttons.push((label.into(), cx.focus_handle(), Rc::new(run)));
+        // (tab stops: a dialog with a body walks every stop inside it)
+        self.buttons.push((label.into(), cx.focus_handle().tab_stop(true), Rc::new(run)));
         self
     }
 
@@ -74,6 +86,11 @@ impl Dialog {
 
     /// Tab inside the dialog: the next (or previous) of its buttons, round and round.
     fn cycle(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        // A body may hold stops of its own (About's link): every stop inside, in order.
+        if self.body.is_some() {
+            cx.stop_propagation();
+            return if by > 0 { focus::next_within(&self.focus_handle, window, cx) } else { focus::previous_within(&self.focus_handle, window, cx) };
+        }
         let count = self.buttons.len() as isize;
         if count == 0 {
             return;
@@ -91,7 +108,9 @@ impl Render for Dialog {
         let this = cx.entity().downgrade();
         let viewport = window.viewport_size();
         // Over the whole window, above everything else, wherever its owner puts it.
-        deferred(anchored().position(point(px(0.), px(0.))).child(div()
+        // Fading in, scrim and dialog as one surface (an occasional thing: ui-craft's modal);
+        // opacity only, nothing laid out again.
+        deferred(anchored().position(point(px(0.), px(0.))).child(crate::motion::fade_in(div()
             .id("dialog-scrim")
             .absolute()
             .top_0()
@@ -108,10 +127,11 @@ impl Render for Dialog {
                     .id("dialog")
                     // A question to confirm: an alert dialog, and the rest of the window
                     // inert to a screen reader while it is open.
-                    .role(Role::AlertDialog)
+                    .role(if self.body.is_some() { Role::Dialog } else { Role::AlertDialog })
                     .a11y_synthetic_children(|builder| builder.parent_node().set_modal())
                     .aria_label(self.title.clone())
-                    .aria_description(self.text.clone())
+                    // (a body says its text itself: said once)
+                    .when(self.body.is_none(), |d| d.aria_description(self.text.clone()))
                     .key_context("Dialog")
                     .track_focus(&self.focus_handle)
                     .on_action(cx.listener(|d, _: &focus::Next, window, cx| d.cycle(1, window, cx)))
@@ -127,8 +147,10 @@ impl Render for Dialog {
                     .border_1()
                     .border_color(theme.line)
                     .shadow_lg()
-                    .child(div().font_weight(gpui::FontWeight::BOLD).child(self.title.clone()))
-                    .child(div().text_color(theme.quiet).child(self.text.clone()))
+                    .map(|d| match self.body.clone() {
+                        Some(body) => d.child(body(&theme)),
+                        None => d.child(div().font_weight(gpui::FontWeight::BOLD).child(self.title.clone())).child(div().text_color(theme.quiet).child(self.text.clone())),
+                    })
                     .child(div().flex().justify_end().gap(px(8.)).children(self.buttons.iter().enumerate().map(|(i, (label, handle, run))| {
                         let (run, this) = (run.clone(), this.clone());
                         let button = Button::new(("dialog-button", i), label.clone(), handle, move |window, cx| {
@@ -137,7 +159,7 @@ impl Render for Dialog {
                         });
                         if i + 1 == self.buttons.len() { button.primary() } else { button }
                     }))),
-            )))
+            ), "dialog-in", 180)))
         .with_priority(10)
     }
 }

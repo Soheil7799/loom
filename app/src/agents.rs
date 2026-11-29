@@ -44,6 +44,8 @@ actions!(
         CancelRename,
         MoveUp,
         MoveDown,
+        SideUp,
+        SideDown,
         NextAgent,
         PreviousAgent,
         Agent1,
@@ -140,6 +142,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-f10", RowMenu, Some("Agents")),
         KeyBinding::new("escape", CancelRename, Some("Rename")),
         KeyBinding::new("alt-shift-up", MoveUp, Some("Agents")),
+        KeyBinding::new("up", SideUp, Some("SideList")),
+        KeyBinding::new("down", SideDown, Some("SideList")),
         KeyBinding::new("alt-shift-down", MoveDown, Some("Agents")),
         KeyBinding::new("ctrl-tab", NextAgent, Some("Agents")),
         KeyBinding::new("alt-down", NextAgent, Some("Agents")),
@@ -357,6 +361,10 @@ pub struct Agents {
     /// menu at its row, as gpui-base's lists do.
     sidebar_scroll: gpui::ScrollHandle,
     row_bounds: std::rc::Rc<std::cell::RefCell<HashMap<u32, gpui::Bounds<Pixels>>>>,
+    /// The sidebar's rows in order (their focus keys), and the one Tab enters it at: one tab
+    /// stop for the whole list, ↑/↓ between its rows.
+    side_order: Vec<SharedString>,
+    side_cursor: Option<SharedString>,
     revealed: Option<u32>,
     /// After a rewind: the agents there were then; the first new one is opened when it shows.
     open_next_new: Option<Vec<u32>>,
@@ -476,6 +484,8 @@ impl Agents {
         tooltips: crate::tips::layer(window, cx),
         sidebar_scroll: gpui::ScrollHandle::new(),
         row_bounds: Default::default(),
+        side_order: Vec::new(),
+        side_cursor: None,
         revealed: None,
         project_icons: HashMap::new(),
         icons_asked: false,
@@ -1616,8 +1626,42 @@ impl Agents {
 
     /// The about dialog: which loom this is.
     pub fn about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = format!("loom {} — the GPUI window, being ported from GTK. A light, keyboard-first home for coding agents. MIT licence; GPUI by Zed Industries (Apache-2.0).", env!("CARGO_PKG_VERSION"));
-        let dialog = cx.new(|cx| loom_ui::dialog::Dialog::new("About loom", text, cx).button("Close", |_, _| {}, cx));
+        let version = format!("loom {} · Claude Code", env!("CARGO_PKG_VERSION"));
+        let text = format!("{TAGLINE}. By shirvani.dev. {version}. MIT licence; GPUI by Zed Industries (Apache-2.0).");
+        // The lockup, as the GTK window's About: the wordmark, who made it, what it is, which.
+        let body = move |theme: &Theme| {
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .py(px(8.))
+                .child(gpui::img(wordmark(theme.window.l < 0.5)).h(px(75.)).w(px(170.)).object_fit(gpui::ObjectFit::Contain))
+                .child(
+                    div()
+                        .id("about-by")
+                        .mt(px(6.))
+                        .flex()
+                        .gap(px(4.))
+                        .text_color(theme.quiet)
+                        .child("by")
+                        .child(
+                            loom_ui::focus::ring(div(), theme)
+                                .id("about-site")
+                                .role(Role::Link)
+                                .aria_label("shirvani.dev")
+                                .tab_index(0)
+                                .text_color(theme.fg)
+                                .underline()
+                                .cursor_pointer()
+                                .on_click(|_, _, cx| cx.open_url("https://shirvani.dev"))
+                                .child("shirvani.dev"),
+                        ),
+                )
+                .child(div().mt(px(14.)).text_color(theme.quiet).child(TAGLINE))
+                .child(div().mt(px(18.)).font(fonts::font(fonts::MONO, FontWeight::NORMAL)).text_size(px(12.)).text_color(theme.quiet).child(version.clone()))
+                .into_any_element()
+        };
+        let dialog = cx.new(|cx| loom_ui::dialog::Dialog::new("About loom", text, cx).body(body).button("Close", |_, _| {}, cx));
         self.show_dialog(dialog, window, cx);
     }
 
@@ -1708,7 +1752,7 @@ impl Agents {
     }
 
     fn rename(&mut self, _: &Rename, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(agent) = self.focused() {
+        if let Some(agent) = self.side_agent(window, cx).or(self.focused()) {
             self.rename_agent(agent, window, cx);
         }
     }
@@ -1757,6 +1801,45 @@ impl Agents {
         }
     }
 
+    /// The focus handle of sidebar row `key`: a tab stop only if it is where Tab enters the
+    /// list (the row last stepped to, else the first).
+    fn side_handle(&self, key: impl Into<SharedString>, cx: &mut App) -> FocusHandle {
+        let key = key.into();
+        let entry = self.side_cursor.as_ref().filter(|c| self.side_order.contains(c)).or(self.side_order.first());
+        crate::tips::handle(key.clone(), cx).tab_stop(entry == Some(&key))
+    }
+
+    /// ↑/↓ in the sidebar: the row before or after the focused one.
+    fn side_step(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let handles: Vec<FocusHandle> = self.side_order.iter().map(|k| crate::tips::handle(k.clone(), cx)).collect();
+        let Some(at) = handles.iter().position(|h| h.is_focused(window)) else {
+            // Not on a row (an input inside the list): the key is its.
+            return cx.propagate();
+        };
+        let next = (at as isize + by).clamp(0, handles.len() as isize - 1) as usize;
+        handles[next].focus(window, cx);
+        self.side_cursor = Some(self.side_order[next].clone());
+        // An agent's row stepped to is scrolled into view (a project's name sits just above
+        // its first agent's).
+        // shortcut: section heads and project names aren't measured; measure them too if a
+        // long list hides one stepped to.
+        if let Some(id) = self.side_agent(window, cx) {
+            self.reveal_row(id);
+        }
+        cx.notify();
+    }
+
+    /// The agent of the sidebar row that has the focus (in Running or under its project).
+    fn side_agent(&self, window: &Window, cx: &mut App) -> Option<u32> {
+        let key = self.side_focused(window, cx)?;
+        key.strip_prefix("side-agent-").or(key.strip_prefix("side-run-"))?.parse().ok()
+    }
+
+    /// The sidebar row that has the focus, if one has (its key).
+    fn side_focused(&self, window: &Window, cx: &mut App) -> Option<SharedString> {
+        self.side_order.iter().find(|k| crate::tips::handle((*k).clone(), cx).is_focused(window)).cloned()
+    }
+
     /// A section's heading (Running, Projects): its chevron, name and count, folding it; the
     /// Projects one also moves the focused agent's project up and down.
     fn section_head(&self, id: &'static str, name: &str, count: usize, folded: bool, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1775,7 +1858,7 @@ impl Agents {
                     .role(Role::Button)
                     .aria_label(format!("{name}, {count}"))
                     .aria_expanded(!folded)
-                    .tab_index(0)
+                    .track_focus(&self.side_handle(format!("side-{id}"), cx))
                     .flex()
                     .items_center()
                     .gap(px(6.))
@@ -1840,7 +1923,7 @@ impl Agents {
             .role(Role::ListItem)
             .aria_label(format!("{}, {}, {doing}{}", a.title, a.project_name, if a.awake { ", kept awake" } else { "" }))
             .aria_selected(focused)
-            .tab_index(0)
+            .track_focus(&self.side_handle(format!("side-run-{id}"), cx))
             .flex()
             .items_center()
             .gap(px(10.))
@@ -1895,9 +1978,9 @@ impl Agents {
         let fold = loom_ui::focus::ring(div(), theme)
             .id(SharedString::from(format!("project-{project}")))
             .role(Role::Button)
-            .tab_index(0)
             .aria_label(format!("{}, {} agents", p.name, mine.len()))
             .aria_expanded(!collapsed)
+            .track_focus(&self.side_handle(format!("side-project-{}", p.path.display()), cx))
             .flex_1()
             .min_w_0()
             .flex()
@@ -1930,11 +2013,11 @@ impl Agents {
                     .id(SharedString::from(format!("board-{}", board_of.display())))
                     .role(Role::Button)
                     .aria_label(format!("{}'s board and past conversations", p.name))
-                    .tab_index(0)
                     .p(px(1.))
                     .rounded(px(6.))
                     .hover(|d| d.bg(theme.fg.opacity(0.08)))
-                    .map(|d| crate::tips::tip_focus(d, &crate::tips::handle(format!("board-{}", board_of.display()), cx), "Board and conversations", None))
+                    // (not a tab stop: Shift+F10 on the project has it too)
+                    .map(|d| crate::tips::tip(d, "Board and conversations", None))
                     .on_click(cx.listener(move |a, _, window, cx| {
                         cx.stop_propagation();
                         a.open_board(board_of.clone(), window, cx);
@@ -1946,11 +2029,10 @@ impl Agents {
                     .id(SharedString::from(format!("new-in-{new_in}")))
                     .role(Role::Button)
                     .aria_label(format!("New agent in {}", p.name))
-                    .tab_index(0)
                     .p(px(1.))
                     .rounded(px(6.))
                     .hover(|d| d.bg(theme.fg.opacity(0.08)))
-                    .map(|d| crate::tips::tip_focus(d, &crate::tips::handle(format!("new-in-{new_in}"), cx), "New agent here", None))
+                    .map(|d| crate::tips::tip(d, "New agent here", None))
                     .on_click(move |_, _, cx| {
                         cx.stop_propagation();
                         conn::command("loom window", "new_agent", json!({ "folder": new_in }));
@@ -2010,7 +2092,7 @@ impl Agents {
             .role(Role::ListItem)
             .aria_label(label)
             .aria_selected(focused)
-            .tab_index(0)
+            .track_focus(&self.side_handle(format!("side-agent-{id}"), cx))
             .flex()
             .items_center()
             .relative()
@@ -2105,7 +2187,6 @@ fn side_row(id: &'static str, label: &'static str, keys: &'static str, on: bool,
         .aria_label(label)
         .aria_keyshortcuts(keys)
         .aria_selected(on)
-        .tab_index(0)
         .flex()
         .items_center()
         .gap(px(8.))
@@ -2415,14 +2496,22 @@ impl Agents {
         if focused == self.revealed {
             return;
         }
-        let (Some(id), view) = (focused, self.sidebar_scroll.bounds()) else {
+        let Some(id) = focused else {
             self.revealed = None;
             return;
         };
+        if self.reveal_row(id) {
+            self.revealed = focused;
+        }
+    }
+
+    /// Agent `id`'s row scrolled into the sidebar's view; false if it isn't drawn yet.
+    fn reveal_row(&mut self, id: u32) -> bool {
+        let view = self.sidebar_scroll.bounds();
         // Drawn yet (a first frame has no bounds): tried again on the next.
-        let Some(row) = self.row_bounds.borrow().get(&id).copied() else { return };
+        let Some(row) = self.row_bounds.borrow().get(&id).copied() else { return false };
         if view.size.height <= px(0.) {
-            return;
+            return false;
         }
         let mut offset = self.sidebar_scroll.offset();
         if row.top() < view.top() {
@@ -2431,11 +2520,15 @@ impl Agents {
             offset.y -= row.bottom() - view.bottom();
         }
         self.sidebar_scroll.set_offset(offset);
-        self.revealed = focused;
+        true
     }
 
     /// The sidebar's list (the agents and projects, or the Notes chats), as its `Part` draws it.
-    fn side_list(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn side_list(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        // Tab comes back into the list where the focus last was in it, however it got there.
+        if let Some(key) = self.side_focused(window, cx) {
+            self.side_cursor = Some(key);
+        }
         let theme = Theme::of(cx);
         let synced = self.feeds.agents.as_ref().is_some_and(Feed::synced);
         let agents = self.agents();
@@ -2462,14 +2555,38 @@ impl Agents {
             }
             icons.insert(p.clone(), icon);
         }
-        let mut list = div().id("agents").role(Role::List).aria_label("Agents").flex().flex_col();
+        // Running: what works or waits, numbered for Alt+1…9.
+        let running: Vec<&SideAgent> = self.running.iter().filter_map(|id| agents.iter().find(|a| a.id == *id)).collect();
+        // The rows ↑/↓ go through, in the order they are drawn (one tab stop among them).
+        let mut order: Vec<SharedString> = vec!["side-overview".into(), "side-running".into()];
+        if !self.running_folded {
+            order.extend(running.iter().map(|a| SharedString::from(format!("side-run-{}", a.id))));
+        }
+        order.push("side-projects".into());
+        if !self.projects_folded {
+            for p in all_projects.iter() {
+                order.push(format!("side-project-{}", p.path.display()).into());
+                if !p.collapsed {
+                    order.extend(agents.iter().filter(|a| a.project == p.path).map(|a| SharedString::from(format!("side-agent-{}", a.id))));
+                }
+            }
+        }
+        crate::tips::retain(|key| !key.starts_with("side-") || order.contains(key));
+        self.side_order = order;
+        let mut list = div()
+            .id("agents")
+            .role(Role::List)
+            .aria_label("Agents")
+            .key_context("SideList")
+            .on_action(cx.listener(|a, _: &SideUp, window, cx| a.side_step(-1, window, cx)))
+            .on_action(cx.listener(|a, _: &SideDown, window, cx| a.side_step(1, window, cx)))
+            .flex()
+            .flex_col();
         if agents.is_empty() && !synced {
             list = list.child(div().p(px(16.)).text_color(theme.quiet).child("Connecting to loomd…"));
         }
-        // Running: what works or waits, numbered for Alt+1…9.
-        let running: Vec<&SideAgent> = self.running.iter().filter_map(|id| agents.iter().find(|a| a.id == *id)).collect();
         // The overview of every agent on top (the new agent and project rows sit at the foot).
-        list = list.child(side_row("overview-row", "Overview", "Ctrl+Alt+3", self.view == View::Overview, &theme).on_click(|_, window, cx| window.dispatch_action(Box::new(ShowOverview), cx)));
+        list = list.child(side_row("overview-row", "Overview", "Ctrl+Alt+3", self.view == View::Overview, &theme).track_focus(&self.side_handle("side-overview", cx)).on_click(|_, window, cx| window.dispatch_action(Box::new(ShowOverview), cx)));
         // Running is always there (what works or waits); its count says when nothing does.
         list = list.child(self.section_head("running", "Running", running.len(), self.running_folded, &theme, cx));
         if !self.running_folded {
@@ -2560,10 +2677,12 @@ impl Render for Agents {
         let centre_room = room - 96. - if fits_sidebar && !self.zoomed && !self.sidebar_hidden { sidebar_width + 6. } else { 0. } - if files_shown { files_width + 6. } else { 0. } - 8.;
         let dark = theme.window.l < 0.5;
         let terminal = self.terminal_shown.then(|| self.terminal_folder.clone()).flatten().and_then(|f| self.terminals.get(&f).cloned());
-        // loom's mark at the top of the left strip, loomd's state a dot on its corner (the story
-        // in its tooltip, a click to restart it); its words at the sidebar's top when it fails.
+        // loom's mark at the top of the left strip, opening About; loomd's state a dot on its
+        // corner (the story in its tooltip), and its words at the sidebar's top when it failed,
+        // waits or stopped (a click there restarts it).
         let (state, words, tip) = self.loomd_sign.clone();
-        let calm = !matches!(state, "failed" | "blocked");
+        // (a stopped loomd too: its line is the way to start it again)
+        let calm = !matches!(state, "failed" | "blocked" | "suspended");
         let sign = match state {
             "done" => theme.ok,
             "failed" => theme.err,
@@ -2573,9 +2692,9 @@ impl Render for Agents {
         let logo = loom_ui::focus::ring(div(), &theme)
             .id("loomd")
             .role(Role::Button)
-            .aria_label("loom")
+            .aria_label("About loom")
             .tab_index(0)
-            // (named loom; loomd's state is its description, as the tooltip tells it)
+            // (it opens About; loomd's state is its description, as the tooltip tells it)
             .map(|d| crate::tips::tip_focus(d, &crate::tips::handle("loomd", cx), if tip.is_empty() { words.clone() } else { tip }, None))
             .relative()
             .size(px(36.))
@@ -2586,7 +2705,7 @@ impl Render for Agents {
             .rounded(px(8.))
             .cursor_pointer()
             .hover(|d| d.bg(theme.fg.opacity(0.06)))
-            .on_click(cx.listener(|a, _, window, cx| a.loomd_clicked(window, cx)))
+            .on_click(cx.listener(|a, _, window, cx| a.about(window, cx)))
             .child(gpui::img(mark(dark)).size(px(24.)).object_fit(gpui::ObjectFit::Contain))
             // (all well: no dot, the tooltip says so)
             .when(state != "done", |d| d.child(div().absolute().right(px(3.)).bottom(px(3.)).size(px(9.)).rounded_full().border_2().border_color(theme.sidebar).bg(sign)));
@@ -2624,9 +2743,17 @@ impl Render for Agents {
             // Shift+F10: the focused agent's menu (the sidebar's, with none), near the sidebar's top.
             .on_action(cx.listener(|a, _: &RowMenu, window, cx| {
                 // From the focused agent's row, where it was last drawn (above it with no room below).
-                let row = a.focused().and_then(|id| a.row_bounds.borrow().get(&id).copied());
+                // The agent of the row the keyboard is on, else the shown one.
+                let agent = a.side_agent(window, cx).or(a.focused());
+                let row = agent.and_then(|id| a.row_bounds.borrow().get(&id).copied());
                 let top = gpui::point(px(24.), px(96.));
-                match (a.focused(), row) {
+                // On a project's name: its menu (its board and a new agent in it are there).
+                // (found by its key, not parsed back from it: a path needn't be UTF-8)
+                let key = a.side_focused(window, cx);
+                if let Some(path) = a.projects().iter().map(|p| p.path.clone()).find(|path| key.as_deref() == Some(format!("side-project-{}", path.display()).as_str())) {
+                    return a.project_menu(path, top, window, cx);
+                }
+                match (agent, row) {
                     (Some(id), Some(row)) => a.agent_menu(id, row, window, cx),
                     (Some(id), None) => a.agent_menu(id, top, window, cx),
                     (None, _) => a.sidebar_menu(top, window, cx),
@@ -2778,10 +2905,10 @@ impl Render for Agents {
                     .child(div().flex_1().min_h_0().child(self.sidebar.clone().cached(gpui::StyleRefinement::default().size_full())))
                     // At the foot, what makes something new: the view's own.
                     .child(div().flex_shrink_0().flex().flex_col().gap(px(2.)).pt(px(6.)).pb(px(10.)).border_t_1().border_color(theme.line).map(|d| match (self.view, self.notes.clone()) {
-                        (View::Notes, Some(notes)) => d.child(side_row("new-chat", "New chat", "Ctrl+N", false, &theme).on_click(move |_, window, cx| notes.update(cx, |n, cx| n.open(None, window, cx)))),
+                        (View::Notes, Some(notes)) => d.child(side_row("new-chat", "New chat", "Ctrl+N", false, &theme).tab_index(0).on_click(move |_, window, cx| notes.update(cx, |n, cx| n.open(None, window, cx)))),
                         _ => d
-                            .child(side_row("new-agent", "New agent", "Ctrl+N", false, &theme).on_click(|_, window, cx| window.dispatch_action(Box::new(NewAgent), cx)))
-                            .child(side_row("new-project", "New project", "Ctrl+Shift+N", false, &theme).on_click(|_, window, cx| window.dispatch_action(Box::new(OpenFolder), cx))),
+                            .child(side_row("new-agent", "New agent", "Ctrl+N", false, &theme).tab_index(0).on_click(|_, window, cx| window.dispatch_action(Box::new(NewAgent), cx)))
+                            .child(side_row("new-project", "New project", "Ctrl+Shift+N", false, &theme).tab_index(0).on_click(|_, window, cx| window.dispatch_action(Box::new(OpenFolder), cx))),
                     }))
 
             ).child(self.edge(Resize::Sidebar, &theme, cx)))
@@ -2916,6 +3043,18 @@ impl Render for Agents {
 /// A cached view's box: the whole of the room it is given.
 fn full() -> gpui::StyleRefinement {
     gpui::StyleRefinement::default().size_full()
+}
+
+/// What loom is, in a line (as the GTK window says it).
+const TAGLINE: &str = "Your Claude Code agents, side by side";
+
+/// loom's wordmark for a dark or light window (decoded once): a PNG at twice the size About
+/// draws it.
+fn wordmark(dark: bool) -> std::sync::Arc<gpui::Image> {
+    static DARK: std::sync::OnceLock<std::sync::Arc<gpui::Image>> = std::sync::OnceLock::new();
+    static LIGHT: std::sync::OnceLock<std::sync::Arc<gpui::Image>> = std::sync::OnceLock::new();
+    let (cell, bytes): (_, &'static [u8]) = if dark { (&DARK, include_bytes!("../../data/logo/wordmark-small-dark.png")) } else { (&LIGHT, include_bytes!("../../data/logo/wordmark-small-light.png")) };
+    cell.get_or_init(|| std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes.to_vec()))).clone()
 }
 
 /// loom's mark (the fox, its small cut: thicker lines for 16 to 32 px) for a dark or light

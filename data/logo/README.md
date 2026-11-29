@@ -20,6 +20,7 @@ for m in dark light; do
   rsvg-convert -w 256 agile-l-$m.svg -o agile-l-$m.png
   rsvg-convert -w 720 wordmark-$m.svg -o wordmark-$m.png
   rsvg-convert -w 48 -h 48 agile-l-small-$m.svg -o agile-l-small-$m.png  # the GPUI strip's mark (24 px, at 2x)
+  rsvg-convert -w 340 wordmark-$m.svg -o wordmark-small-$m.png  # the GPUI About's wordmark (170 px, at 2x)
 done
 ```
 

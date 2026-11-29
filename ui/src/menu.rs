@@ -213,7 +213,9 @@ impl Render for Menu {
         }
         let theme = Theme::of(cx);
         let count = self.items.len();
-        crate::motion::enter(div()
+        // A fade only: placed above its button when there is no room below, a slide from
+        // above would come from the wrong side.
+        crate::motion::fade_in(div()
             .id("menu")
             .role(Role::Menu)
             .aria_label(self.label.clone())
@@ -289,6 +291,6 @@ impl Render for Menu {
                     .when(item.after_line, |d| d.child(div().mx(px(8.)).my(px(4.)).h(px(1.)).bg(theme.fg.opacity(0.1))))
                     .child(row)
             })))
-            .child(libnevis::scrollbar::vertical("menu-bar", &self.scroll).color(theme.fg)), "menu-in", 120, -4.)
+            .child(libnevis::scrollbar::vertical("menu-bar", &self.scroll).color(theme.fg)), "menu-in", 120)
     }
 }
