@@ -950,7 +950,6 @@ fn icon_button(id: &'static str, label: &'static str, icon: &'static str, theme:
     loom_ui::focus::ring(div(), theme)
         .id(id)
         .role(Role::Button)
-        .aria_label(label)
         .tab_index(0)
         .key_context("Button")
         .on_action(move |_: &loom_ui::button::Press, window, cx| on_key(window, cx))
@@ -959,7 +958,7 @@ fn icon_button(id: &'static str, label: &'static str, icon: &'static str, theme:
         .rounded(px(6.))
         .cursor_pointer()
         .hover(move |d| d.bg(hover))
-        .map(|d| crate::tips::tip_focus(d, &crate::tips::handle(id, cx), label, None))
+        .map(|d| crate::tips::tip_focus_label(d, &crate::tips::handle(id, cx), label, None))
         .child(crate::icons::icon(icon, theme.quiet, 16.))
 }
 
@@ -1194,13 +1193,12 @@ impl Files {
                 loom_ui::focus::ring(div(), theme)
                     .id("close-file")
                     .role(Role::Button)
-                    .aria_label("Close the file (Esc)")
                     .tab_index(0)
                     .p(px(3.))
                     .rounded(px(6.))
                     .cursor_pointer()
                     .hover(|d| d.bg(theme.fg.opacity(0.08)))
-                    .map(|d| crate::tips::tip_focus(d, &crate::tips::handle("close-file", cx), "Close", Some("Esc")))
+                    .map(|d| crate::tips::tip_focus_label(d, &crate::tips::handle("close-file", cx), "Close the file", Some("Esc")))
                     .on_click(cx.listener(|f, _, window, cx| f.close_file(window, cx)))
                     .child(crate::icons::icon(crate::icons::CLOSE, theme.quiet, 14.)),
             );

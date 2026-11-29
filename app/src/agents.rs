@@ -2100,8 +2100,6 @@ fn strip_button(id: SharedString, icon: &'static str, label: String, keys: &'sta
     loom_ui::focus::ring(div(), theme)
         .id(id.clone())
         .role(Role::Tab)
-        .aria_label(label.clone())
-        .aria_keyshortcuts(keys)
         .aria_selected(on)
         .tab_index(0)
         .relative()
@@ -2114,7 +2112,7 @@ fn strip_button(id: SharedString, icon: &'static str, label: String, keys: &'sta
         .when(on, |d| d.bg(theme.selected()))
         .when(!on, |d| d.hover(|d| d.bg(theme.fg.opacity(0.06))))
         .active(|d| d.bg(theme.fg.opacity(0.12)))
-        .map(|d| crate::tips::tip_focus(d, &crate::tips::handle(id, cx), label.clone(), Some(keys)))
+        .map(|d| crate::tips::tip_focus_label(d, &crate::tips::handle(id, cx), label.clone(), Some(keys)))
         .child(crate::icons::icon(icon, if on { theme.fg } else { theme.quiet }, 18.))
         .when(on, |d| {
             let bar = div().absolute().top(px(8.)).bottom(px(8.)).w(px(2.)).rounded_full().bg(accent);
@@ -2542,9 +2540,8 @@ impl Render for Agents {
         let loomd = loom_ui::focus::ring(div(), &theme)
             .id("loomd")
             .role(Role::Button)
-            .aria_label(if tip.is_empty() { words.clone() } else { tip.clone() })
             .tab_index(0)
-            .map(|d| crate::tips::tip_focus(d, &crate::tips::handle("loomd", cx), if tip.is_empty() { words.clone() } else { tip }, None))
+            .map(|d| crate::tips::tip_focus_label(d, &crate::tips::handle("loomd", cx), if tip.is_empty() { words.clone() } else { tip }, None))
             .flex()
             .items_center()
             .gap(px(6.))

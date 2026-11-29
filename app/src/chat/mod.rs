@@ -8,7 +8,7 @@ pub mod render;
 pub mod rows;
 pub mod select;
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
@@ -22,6 +22,7 @@ use loom_core::window::{conn, feed::{Changed, Feed}};
 use loom_ui::fonts;
 use crate::field::{Input, InputEvent};
 use gpui::Focusable as _;
+use libnevis::autoscroll::Autoscroll;
 use loom_ui::theme::Theme;
 use serde_json::{Value, json};
 
@@ -140,7 +141,7 @@ pub struct Chat {
     scale: f32,
     sel: SharedSel,
     /// A selection drag's autoscroll.
-    drag: Rc<Cell<Drag>>,
+    drag: Rc<RefCell<Autoscroll>>,
     /// A fixed conversation's items (debug).
     fixed: Vec<Value>,
     /// The chat's own focus: its keys work while nothing inside it (the composer) has focus.
@@ -1138,8 +1139,7 @@ impl Chat {
             loom_ui::focus::ring(div(), theme)
                 .id(id)
                 .role(A11yRole::Button)
-                .aria_label(format!("{name}: {value}"))
-                .map(|d| crate::tips::tip(d, format!("{name}: {value}"), None))
+                .map(|d| crate::tips::tip_label(d, format!("{name}: {value}"), None))
                 .tab_index(0)
                 .min_w_0()
                 .flex()
@@ -1193,7 +1193,6 @@ impl Chat {
                 loom_ui::focus::ring(div(), theme)
                     .id("send")
                     .role(A11yRole::Button)
-                    .aria_label(if busy { "Stop the turn (Esc)" } else { "Send (Enter)" })
                     .tab_index(0)
                     .size(px(32.))
                     .flex_shrink_0()
@@ -1206,7 +1205,7 @@ impl Chat {
                     .when(empty && !busy, |d| d.aria_description("nothing to send yet"))
                     .when(!empty && !busy, |d| d.hover(|d| d.bg(theme.accent.opacity(0.85))).active(|d| d.bg(theme.accent.opacity(0.7))))
                     .when(busy, |d| d.hover(|d| d.bg(theme.fg.opacity(0.14))).active(|d| d.bg(theme.fg.opacity(0.2))))
-                    .map(|d| if busy { crate::tips::tip_focus(d, &send_focus, "Stop the turn", Some("Esc")) } else { crate::tips::tip_focus(d, &send_focus, "Send", Some("Enter")) })
+                    .map(|d| if busy { crate::tips::tip_focus_label(d, &send_focus, "Stop the turn", Some("Esc")) } else { crate::tips::tip_focus_label(d, &send_focus, "Send", Some("Enter")) })
                     .on_click(move |_, window, cx| {
                         send_this
                             .update(cx, |c, cx| {
@@ -1299,8 +1298,7 @@ impl Chat {
             div()
                 .id("usage")
                 .role(A11yRole::Status)
-                .aria_label(tip.clone())
-                .map(|d| crate::tips::tip(d, tip, None))
+                .map(|d| crate::tips::tip_label(d, tip, None))
                 .px(px(8.))
                 .rounded(px(10.))
                 .bg(theme.fg.opacity(0.06))
@@ -1710,24 +1708,17 @@ impl Chat {
 
 }
 
-/// A drag's autoscroll: where the pointer was last seen during it, and whether it is running.
-#[derive(Clone, Copy, Default)]
-struct Drag {
-    point: Option<Point<Pixels>>,
-    scrolling: bool,
-}
-
 /// The chat's mouse handling for selection, registered each frame while painting (window-level
 /// listeners, so a drag keeps going outside the list and the window).
-fn selection_listeners(list: ListState, sel: SharedSel, drag: Rc<Cell<Drag>>, chat: gpui::WeakEntity<Chat>, over: gpui::Hitbox, window: &mut Window) {
+fn selection_listeners(list: ListState, sel: SharedSel, drag: Rc<RefCell<Autoscroll>>, chat: gpui::WeakEntity<Chat>, over: gpui::Hitbox, window: &mut Window) {
     {
         let (sel, over, drag) = (sel.clone(), over.clone(), drag.clone());
         window.on_mouse_event(move |e: &MouseDownEvent, phase, window, _cx| {
             if phase != DispatchPhase::Bubble || e.button != MouseButton::Left {
                 return;
             }
-            // The last drag's edge point goes, so its pending autoscroll frame stops.
-            drag.set(Drag { point: None, ..drag.get() });
+            // The last drag's autoscroll stops.
+            drag.borrow_mut().stop();
             let mut shared = sel.borrow_mut();
             if !over.is_hovered(window) {
                 // A click elsewhere clears the chat's selection.
@@ -1743,7 +1734,7 @@ fn selection_listeners(list: ListState, sel: SharedSel, drag: Rc<Cell<Drag>>, ch
         });
     }
     {
-        let (list, sel, chat) = (list, sel.clone(), chat.clone());
+        let (list, sel, chat, drag) = (list, sel.clone(), chat.clone(), drag.clone());
         window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
             if phase != DispatchPhase::Bubble || !sel.borrow().is_dragging() {
                 return;
@@ -1751,6 +1742,7 @@ fn selection_listeners(list: ListState, sel: SharedSel, drag: Rc<Cell<Drag>>, ch
             if e.pressed_button != Some(MouseButton::Left) {
                 // Released outside the window: the drag ends, the selection stays and is
                 // offered as the primary selection.
+                drag.borrow_mut().stop();
                 let mut shared = sel.borrow_mut();
                 shared.end_drag();
                 let selected = shared.selection().is_some_and(|s| !s.is_empty());
@@ -1761,11 +1753,14 @@ fn selection_listeners(list: ListState, sel: SharedSel, drag: Rc<Cell<Drag>>, ch
                 return;
             }
             drag_to(&list, &sel, e.position, window);
-            autoscroll(list.clone(), sel.clone(), drag.clone(), chat.clone(), e.position, window);
+            let (list, sel, chat) = (list.clone(), sel.clone(), chat.clone());
+            let view = list.viewport_bounds();
+            drag.borrow_mut().update(e.position, view, window, cx, move |delta, at, window, cx| autoscroll(&list, &sel, &chat, delta, at, window, cx));
         });
     }
     window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
         if phase == DispatchPhase::Bubble && e.button == MouseButton::Left {
+            drag.borrow_mut().stop();
             let mut shared = sel.borrow_mut();
             // A click (nothing selected by it) on a link follows the link, unless something
             // lies over the chat there.
@@ -1809,55 +1804,21 @@ fn drag_to(list: &ListState, sel: &SharedSel, p: Point<Pixels>, window: &mut Win
     }
 }
 
-/// How fast a drag at `y` scrolls the list in `view`, per frame: from 16 px inside an edge, faster
-/// the further past it, up to 64 px. From gpui-base's `AutoScroll::compute_delta` (Longbridge
-/// gpui-kit, Apache-2.0).
-fn scroll_speed(y: Pixels, view: gpui::Bounds<Pixels>) -> Option<Pixels> {
-    const MIN_SPEED: f32 = 12.0;
-    const MAX_SPEED: f32 = 64.0;
-    // Starts inside the edge, so it works when the pointer can't leave the window (full screen).
-    const INNER_ZONE: f32 = 16.0;
-    const OUTER_RAMP: f32 = 80.0;
-    let (bottom, top) = (view.bottom() - px(INNER_ZONE), view.top() + px(INNER_ZONE));
-    let ramp = |past: Pixels| px(MIN_SPEED + (past / px(INNER_ZONE + OUTER_RAMP)).min(1.0) * (MAX_SPEED - MIN_SPEED));
-    if y > bottom {
-        Some(ramp(y - bottom))
-    } else if y < top {
-        Some(-ramp(top - y))
-    } else {
-        None
-    }
-}
-
-/// While a drag is held near the list's top or bottom edge (or past it), scroll toward it every
-/// frame.
-fn autoscroll(list: ListState, sel: SharedSel, drag: Rc<Cell<Drag>>, chat: gpui::WeakEntity<Chat>, p: Point<Pixels>, window: &mut Window) {
-    // The point is kept even outside the edges, so a running autoscroll sees the pointer left.
-    let was = drag.get();
-    let start = !was.scrolling && scroll_speed(p.y, list.viewport_bounds()).is_some();
-    drag.set(Drag { point: Some(p), scrolling: was.scrolling || start });
-    if !start {
-        return;
-    }
-    window.on_next_frame(move |window, cx| tick(list, sel, drag, chat, window, cx));
-}
-
-/// One frame of a drag's autoscroll. It stops when the drag ends, the pointer leaves the edges,
-/// or the chat is hidden or gone (its listeners would never see the button's release).
-fn tick(list: ListState, sel: SharedSel, drag: Rc<Cell<Drag>>, chat: gpui::WeakEntity<Chat>, window: &mut Window, cx: &mut App) {
+/// One tick of a drag's autoscroll: the list scrolled by `delta`, the selection's head to `at`.
+/// False (no more ticks) when the drag ended, the chat is hidden or gone (its listeners would
+/// never see the release), or the list has reached that edge.
+/// shortcut: untested (needs a Chat in a test window); add a gpui test if these rules grow.
+fn autoscroll(list: &ListState, sel: &SharedSel, chat: &gpui::WeakEntity<Chat>, delta: Pixels, at: Point<Pixels>, window: &mut Window, cx: &mut App) -> bool {
     let shown = chat.upgrade().is_some_and(|c| c.read(cx).visible);
-    let p = drag.get().point.filter(|_| shown && sel.borrow().is_dragging());
     let top = list.logical_scroll_top();
-    // Held past an edge the list has already reached: nothing left to scroll, so no more frames.
-    let can_move = |speed: Pixels| if speed > px(0.) { list.is_scrolled_to_end() != Some(true) } else { top.item_ix > 0 || top.offset_in_item > px(0.) };
-    let Some((p, speed)) = p.and_then(|p| Some((p, scroll_speed(p.y, list.viewport_bounds()).filter(|s| can_move(*s))?))) else {
-        drag.set(Drag::default());
-        return;
-    };
-    list.scroll_by(speed);
-    drag_to(&list, &sel, p, window);
+    let can_move = if delta > px(0.) { list.is_scrolled_to_end() != Some(true) } else { top.item_ix > 0 || top.offset_in_item > px(0.) };
+    if !shown || !sel.borrow().is_dragging() || !can_move {
+        return false;
+    }
+    list.scroll_by(delta);
+    drag_to(list, sel, at, window);
     window.refresh();
-    window.on_next_frame(move |window, cx| tick(list, sel, drag, chat, window, cx));
+    true
 }
 
 impl Render for Chat {
@@ -2221,7 +2182,7 @@ fn rail(ix: usize, msg: usize, mark: Option<Mark>, first: bool, working: Option<
         };
         let key = if mark == Mark::Turn { "Ctrl+↑/↓" } else { "F8" };
         let words: String = label.chars().take(70).collect();
-        let tip = format!("{}{} · {key}", words.replace('\n', " "), if label.chars().count() > 70 { "…" } else { "" });
+        let tip = format!("{}{}", words.replace('\n', " "), if label.chars().count() > 70 { "…" } else { "" });
         let act = act.clone();
         rail = rail.child(
             div()
@@ -2234,8 +2195,9 @@ fn rail(ix: usize, msg: usize, mark: Option<Mark>, first: bool, working: Option<
                 .flex()
                 .items_center()
                 .justify_center()
+                .role(A11yRole::Button)
                 .cursor_pointer()
-                .map(|d| crate::tips::tip(d, tip, None))
+                .map(|d| crate::tips::tip_label(d, tip, Some(key)))
                 .on_click(move |_, window, cx| act(render::Act::Reveal(msg), window, cx))
                 .child(shape),
         );
@@ -2345,17 +2307,3 @@ mod link_tests {
     }
 }
 
-#[cfg(test)]
-mod scroll_tests {
-    use gpui::{Bounds, point, px, size};
-
-    #[test]
-    fn a_drag_near_an_edge_scrolls_faster_further_out() {
-        let view = Bounds::new(point(px(0.), px(100.)), size(px(500.), px(400.)));
-        assert_eq!(super::scroll_speed(px(300.), view), None, "the middle: still");
-        assert_eq!(super::scroll_speed(px(110.), view).map(|v| v < px(0.)), Some(true), "inside the top edge: up");
-        let near = super::scroll_speed(px(490.), view).unwrap();
-        let far = super::scroll_speed(px(700.), view).unwrap();
-        assert!(px(0.) < near && near < far && far == px(64.), "down, faster further out, at most 64");
-    }
-}
