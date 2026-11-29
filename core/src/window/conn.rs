@@ -228,7 +228,7 @@ pub fn loomd_state(mine: &str) -> Option<(&'static str, String, String)> {
         return Some(("blocked", format!("loomd {version}"), format!("loomd is {version}, this window {mine}{lacks}. Click to restart it as this window's version.")));
     }
     if update_installed() {
-        return Some(("blocked", "loom updated".to_owned(), "A newer loom is installed than the one running. Click to restart into it.".to_owned()));
+        return Some(("blocked", "Restart to update".to_owned(), "A newer loom is installed than the one running. Click to restart into it.".to_owned()));
     }
     let closing = if crate::settings::get().keep_working {
         "Closing this window leaves them working."

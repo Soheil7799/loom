@@ -870,6 +870,10 @@ impl Agents {
         })
         .detach();
         self.page = Some(board.into());
+        // (Overview would stay drawn over it; focus left on a chat no longer drawn would swallow
+        // the window's keys)
+        self.view = View::Workshop;
+        window.focus(&self.focus_handle, cx);
         cx.notify();
     }
 
@@ -1886,11 +1890,16 @@ impl Agents {
         let project = path.to_string_lossy().into_owned();
         let (menu_path, board_of, new_in) = (path.clone(), path, project.clone());
         let many = mine.len() > 1;
-        let head = div()
+        // Its name folds it (a button, so the keyboard reaches it too); the board and + beside it,
+        // all in the project's heading.
+        let fold = loom_ui::focus::ring(div(), theme)
             .id(SharedString::from(format!("project-{project}")))
-            .role(Role::Heading)
+            .role(Role::Button)
+            .tab_index(0)
             .aria_label(format!("{}, {} agents", p.name, mine.len()))
             .aria_expanded(!collapsed)
+            .flex_1()
+            .min_w_0()
             .flex()
             .items_center()
             .gap(px(8.))
@@ -1900,13 +1909,22 @@ impl Agents {
             .cursor_pointer()
             .hover(|d| d.bg(theme.fg.opacity(0.03)))
             .on_click(move |_, _, _| conn::command("loom window", "set_collapsed", json!({ "project": project, "collapsed": !collapsed })))
+            .child(Self::project_icon(&p.name, icon, 24., None, theme))
+            .child(div().flex_1().min_w_0().truncate().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(p.name.clone()))
+            .child(div().text_size(px(12.)).text_color(theme.quiet).child(if collapsed { format!("{} hidden", mine.len()) } else { mine.len().to_string() }));
+        let head = div()
+            .id(SharedString::from(format!("project-head-{}", p.path.display())))
+            .role(Role::Heading)
+            .aria_label(p.name.clone())
+            // Its menu anywhere on it (the name, the board, the +).
             .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |a, e: &gpui::MouseDownEvent, window, cx| {
                 cx.stop_propagation();
                 a.project_menu(menu_path.clone(), e.position, window, cx);
             }))
-            .child(Self::project_icon(&p.name, icon, 24., None, theme))
-            .child(div().flex_1().min_w_0().truncate().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(p.name.clone()))
-            .child(div().text_size(px(12.)).text_color(theme.quiet).child(if collapsed { format!("{} hidden", mine.len()) } else { mine.len().to_string() }))
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .child(fold)
             .child(
                 loom_ui::focus::ring(div(), theme)
                     .id(SharedString::from(format!("board-{}", board_of.display())))
@@ -1942,16 +1960,21 @@ impl Agents {
         div()
             .mx(px(8.))
             // Flat: the project's name over its sessions, set in; no card around them.
-            .mt(px(16.))
+            .mt(px(20.))
             .px(px(4.))
             .flex()
             .flex_col()
             .gap(px(2.))
             .child(head)
-            // Its sessions hang from the project's icon: their marks under it, their titles under its name.
+            // Its sessions hang from the project's icon on a thin line: what belongs to it reads
+            // as one group, the next project's name as a new one.
             .when(!collapsed && !mine.is_empty(), |d| {
                 d.child(
                     div()
+                        .ml(px(21.))
+                        .pl(px(4.))
+                        .border_l_1()
+                        .border_color(theme.line)
                         .flex()
                         .flex_col()
                         .gap(px(2.))
@@ -1973,9 +1996,12 @@ impl Agents {
             .items_center()
             .gap(px(6.))
             .min_w_0()
-            .child(div().min_w_0().truncate().font_weight(if a.unseen { FontWeight::BOLD } else { FontWeight::MEDIUM }).when(resting && !focused, |t| t.text_color(theme.quiet)).child(a.title.clone()))
+            .child(div().min_w_0().truncate().text_size(px(13.)).font_weight(if a.unseen { FontWeight::SEMIBOLD } else { FontWeight::NORMAL }).when(resting && !focused, |t| t.text_color(theme.quiet)).child(a.title.clone()))
             .when(show_used && a.used > 0, |t| t.child(div().flex_shrink_0().text_size(px(12.)).text_color(meta).child(format!("· {}", loom_core::paths::ago(Self::now().saturating_sub(a.used))))));
-        let title = div().flex_1().min_w_0().flex().flex_col().child(title).when(!a.place.is_empty(), |d| d.child(div().truncate().text_size(px(12.)).text_color(meta).child(a.place.clone())));
+        // (the usual branch alone says nothing: shown when it is another, or has changes)
+        // shortcut: "main"/"master" by name; compare with the repo's default branch if a
+        // project on trunk or develop shows it on every row.
+        let title = div().flex_1().min_w_0().flex().flex_col().child(title).when(!matches!(a.place.as_str(), "" | "main" | "master"), |d| d.child(div().truncate().text_size(px(12.)).text_color(meta).child(a.place.clone())));
         let placed = self.row_bounds.clone();
         let row_id = a.id;
         loom_ui::focus::ring(div(), theme)
@@ -1988,10 +2014,10 @@ impl Agents {
             .flex()
             .items_center()
             .relative()
-            .gap(px(15.))
-            .pl(px(16.))
+            .gap(px(10.))
+            .pl(px(10.))
             .pr(px(8.))
-            .py(px(5.))
+            .py(px(4.))
             .rounded(px(6.))
             // Flat until it matters: a waiting or failed agent, the focused one, the pointer.
             .map(|row| match (a.status, focused) {
@@ -2005,7 +2031,8 @@ impl Agents {
             .when(!focused, |row| row.hover(|s| s.bg(theme.fg.opacity(0.05))).active(|s| s.bg(theme.fg.opacity(0.1))))
             // The focused row's bar on its left edge, coming in as the focus moves to it.
             .when(focused, |row| {
-                row.child(loom_ui::motion::enter(div().absolute().left(px(2.)).top(px(8.)).bottom(px(8.)).w(px(3.)).rounded_full().bg(theme.accent), ("focus-bar", id as usize), 160, 4.))
+                // (still: Alt+↑/↓ steps through the list, and list steps don't animate)
+                row.child(div().absolute().left(px(2.)).top(px(8.)).bottom(px(8.)).w(px(3.)).rounded_full().bg(theme.accent))
             })
             .cursor_pointer()
             .on_click(cx.listener(move |agents, _, window, cx| agents.focus(id, window, cx)))
@@ -2126,7 +2153,7 @@ fn strip_button(id: SharedString, icon: &'static str, label: String, keys: &'sta
 impl Agents {
     /// The left strip: the views (the workshop, the Notes, the overview); settings and every key
     /// at its foot.
-    fn left_strip(&self, theme: &Theme, cx: &mut App) -> impl IntoElement + use<> {
+    fn left_strip(&self, theme: &Theme, logo: gpui::AnyElement, cx: &mut App) -> impl IntoElement + use<> {
         let view_button = |cx: &mut App, id: &'static str, icon: &'static str, label: &str, keys: &'static str, view: View, action: fn() -> Box<dyn gpui::Action>| {
             // The overview is part of the workshop: its button stays lit there.
             let on = self.view == view || (view == View::Workshop && self.view == View::Overview);
@@ -2145,6 +2172,7 @@ impl Agents {
             .gap(px(4.))
             .pt(px(10.))
             .pb(px(8.))
+            .child(logo)
             // The views are tabs (one shows); settings and the keys, at the foot, are buttons.
             .child(
                 div()
@@ -2205,9 +2233,10 @@ impl Agents {
             .child(foot(cx, "strip-terminal", crate::icons::TERMINAL, "Scratch terminal", "Ctrl+`", || Box::new(ToggleTerminal)))
             .child(foot(cx, "strip-run", crate::icons::RUN, "Run a command", "Ctrl+J", || Box::new(jobs::RunCommand)))
             .child({
-                // The project's jobs, their count on it (0 too): a tool, their cards in the panel.
+                // The project's jobs, their count on it while there are some: a tool, their cards
+                // in the panel.
                 let count = self.tray.read(cx).count();
-                strip_button("strip-jobs".into(), crate::icons::JOBS, format!("Jobs, {count}"), "Ctrl+Shift+J", self.jobs_open, false, Some(count), theme, cx)
+                strip_button("strip-jobs".into(), crate::icons::JOBS, format!("Jobs, {count}"), "Ctrl+Shift+J", self.jobs_open, false, Some(count).filter(|n| *n > 0), theme, cx)
                     .on_click(cx.listener(|a, _, _, cx| a.toggle_jobs(cx)))
             })
     }
@@ -2441,11 +2470,8 @@ impl Agents {
         let running: Vec<&SideAgent> = self.running.iter().filter_map(|id| agents.iter().find(|a| a.id == *id)).collect();
         // The overview of every agent on top (the new agent and project rows sit at the foot).
         list = list.child(side_row("overview-row", "Overview", "Ctrl+Alt+3", self.view == View::Overview, &theme).on_click(|_, window, cx| window.dispatch_action(Box::new(ShowOverview), cx)));
-        // Running is always there (what works or waits); a quiet line when nothing does.
+        // Running is always there (what works or waits); its count says when nothing does.
         list = list.child(self.section_head("running", "Running", running.len(), self.running_folded, &theme, cx));
-        if !self.running_folded && running.is_empty() {
-            list = list.child(div().px(px(24.)).pb(px(6.)).text_size(px(13.)).text_color(theme.quiet).child("Nothing running"));
-        }
         if !self.running_folded {
             for (i, a) in running.iter().enumerate() {
                 let icon = icons.get(&a.project).cloned().flatten();
@@ -2523,7 +2549,8 @@ impl Render for Agents {
         });
         let room = f32::from(window.viewport_size().width);
         // A panel never past half the window (a width saved on a bigger screen).
-        let files_width = if self.view == View::Notes { self.notes_width } else { self.files.read(cx).width }.min((room * 0.5).max(300.));
+        // At most half the window, and the chat keeps 480 px beside it (300 at least).
+        let files_width = if self.view == View::Notes { self.notes_width } else { self.files.read(cx).width }.min((room * 0.5).min(room - 96. - 480.).max(300.));
         // The sidebar gives up width before it goes (the chat keeps 400 px): it hides only when
         // even its narrowest doesn't fit.
         let sidebar_width = self.sidebar_width.min(room - 400. - 96. - if files_shown { files_width } else { 0. });
@@ -2533,48 +2560,55 @@ impl Render for Agents {
         let centre_room = room - 96. - if fits_sidebar && !self.zoomed && !self.sidebar_hidden { sidebar_width + 6. } else { 0. } - if files_shown { files_width + 6. } else { 0. } - 8.;
         let dark = theme.window.l < 0.5;
         let terminal = self.terminal_shown.then(|| self.terminal_folder.clone()).flatten().and_then(|f| self.terminals.get(&f).cloned());
-        // loomd's state beside the wordmark: a dot while all is well (the story in its tooltip),
-        // the word too when it is not.
+        // loom's mark at the top of the left strip, loomd's state a dot on its corner (the story
+        // in its tooltip, a click to restart it); its words at the sidebar's top when it fails.
         let (state, words, tip) = self.loomd_sign.clone();
         let calm = !matches!(state, "failed" | "blocked");
-        let loomd = loom_ui::focus::ring(div(), &theme)
+        let sign = match state {
+            "done" => theme.ok,
+            "failed" => theme.err,
+            "blocked" => theme.wait,
+            _ => theme.quiet,
+        };
+        let logo = loom_ui::focus::ring(div(), &theme)
             .id("loomd")
             .role(Role::Button)
+            .aria_label("loom")
             .tab_index(0)
-            .map(|d| crate::tips::tip_focus_label(d, &crate::tips::handle("loomd", cx), if tip.is_empty() { words.clone() } else { tip }, None))
+            // (named loom; loomd's state is its description, as the tooltip tells it)
+            .map(|d| crate::tips::tip_focus(d, &crate::tips::handle("loomd", cx), if tip.is_empty() { words.clone() } else { tip }, None))
+            .relative()
+            .size(px(36.))
+            .mb(px(6.))
             .flex()
             .items_center()
-            .gap(px(6.))
-            .px(px(6.))
-            .py(px(4.))
-            .rounded(px(6.))
-            .text_size(px(12.))
+            .justify_center()
+            .rounded(px(8.))
             .cursor_pointer()
-            .hover(|d| d.bg(theme.fg.opacity(0.08)))
+            .hover(|d| d.bg(theme.fg.opacity(0.06)))
             .on_click(cx.listener(|a, _, window, cx| a.loomd_clicked(window, cx)))
-            .child(div().size(px(8.)).rounded_full().bg(match state {
-                "done" => theme.ok,
-                "failed" => theme.err,
-                "blocked" => theme.wait,
-                _ => theme.quiet,
-            }))
-            .when(!calm, |d| d.text_color(if state == "failed" { theme.err } else { theme.wait }).child(words));
-        // The brand.
-        let brand = div()
-            .flex()
-            .items_center()
-            .px(px(16.))
-            .pt(px(14.))
-            .pb(px(6.))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(gpui::img(wordmark(dark)).h(px(30.)).w(px(92.)).object_fit(gpui::ObjectFit::Contain))
-                    .child(div().text_size(px(12.)).text_color(theme.quiet).child("by shirvani.dev")),
-            )
-            .child(div().flex_1())
-            .child(loomd);
+            .child(gpui::img(mark(dark)).size(px(24.)).object_fit(gpui::ObjectFit::Contain))
+            // (all well: no dot, the tooltip says so)
+            .when(state != "done", |d| d.child(div().absolute().right(px(3.)).bottom(px(3.)).size(px(9.)).rounded_full().border_2().border_color(theme.sidebar).bg(sign)));
+        let trouble = (!calm).then(|| {
+            loom_ui::focus::ring(div(), &theme)
+                .id("loomd-trouble")
+                .role(Role::Button)
+                .aria_label(words.clone())
+                .tab_index(0)
+                .mx(px(8.))
+                .mt(px(8.))
+                .px(px(8.))
+                .py(px(6.))
+                .rounded(px(6.))
+                .text_size(px(12.))
+                .text_color(sign)
+                .bg(sign.opacity(0.12))
+                .cursor_pointer()
+                .hover(|d| d.bg(sign.opacity(0.2)))
+                .on_click(cx.listener(|a, _, window, cx| a.loomd_clicked(window, cx)))
+                .child(words)
+        });
         let root = div()
             .id("loom")
             .relative()
@@ -2728,7 +2762,7 @@ impl Render for Agents {
             .text_color(theme.fg)
             .font(fonts::font(fonts::SANS, FontWeight::NORMAL))
             .text_size(px(14.))
-            .child(self.left_strip(&theme, cx))
+            .child(self.left_strip(&theme, logo.into_any_element(), cx))
             .when(!self.zoomed && !self.sidebar_hidden && fits_sidebar, |d| d.child(
                 div()
                     .w(px(sidebar_width))
@@ -2737,7 +2771,8 @@ impl Render for Agents {
                     .flex()
                     .flex_col()
                     .bg(theme.sidebar)
-                    .child(brand)
+                    .pt(px(8.))
+                    .children(trouble)
                     // Its list: a view of its own, drawn again only when this one notifies
                     // (not on every chat delta that redraws the window).
                     .child(div().flex_1().min_h_0().child(self.sidebar.clone().cached(gpui::StyleRefinement::default().size_full())))
@@ -2814,7 +2849,9 @@ impl Render for Agents {
                             // corner (as GTK's scratchpad): nothing under it moves.
                             .children(terminal.map(|t| {
                                 let folder = self.terminal_folder.as_ref().and_then(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                                loom_ui::motion::enter(
+                                // Opened by a key, often: a fade only (a moving margin would lay the
+                                // terminal out again every frame).
+                                loom_ui::motion::fade_in(
                                     div()
                                         .absolute()
                                         .top(px(52.))
@@ -2847,8 +2884,7 @@ impl Render for Agents {
                                         )
                                         .child(div().flex_1().min_h_0().child(t.cached(full()))),
                                     "scratch-in",
-                                    160,
-                                    -8.,
+                                    120,
                                 )
                             })),
                     ).when(files_shown, |d| {
@@ -2866,7 +2902,8 @@ impl Render for Agents {
             )
             .child(self.right_strip(&theme, cx))
             .children(self.overlay.clone().map(|view| {
-                loom_ui::motion::fade_in(div().id("overlay").absolute().inset_0().flex().justify_center().pt(px(80.)).bg(gpui::hsla(0., 0., 0., 0.3)).occlude().child(view), "overlay-in", 150)
+                // (no fade: the palette opens by key many times a day)
+                div().id("overlay").absolute().inset_0().flex().justify_center().pt(px(80.)).bg(gpui::hsla(0., 0., 0., 0.3)).occlude().child(view)
             }))
             .children(self.dialog.clone())
             .children(self.toast.clone())
@@ -2881,10 +2918,12 @@ fn full() -> gpui::StyleRefinement {
     gpui::StyleRefinement::default().size_full()
 }
 
-/// loom's wordmark for a dark or light window (decoded once).
-fn wordmark(dark: bool) -> std::sync::Arc<gpui::Image> {
+/// loom's mark (the fox, its small cut: thicker lines for 16 to 32 px) for a dark or light
+/// window (decoded once): a PNG at twice the size it is drawn (GPUI rasterises an SVG image at
+/// its viewBox size, ~740 px here, then shrinks it unfiltered).
+fn mark(dark: bool) -> std::sync::Arc<gpui::Image> {
     static DARK: std::sync::OnceLock<std::sync::Arc<gpui::Image>> = std::sync::OnceLock::new();
     static LIGHT: std::sync::OnceLock<std::sync::Arc<gpui::Image>> = std::sync::OnceLock::new();
-    let (cell, bytes): (_, &'static [u8]) = if dark { (&DARK, include_bytes!("../../data/logo/wordmark-dark.png")) } else { (&LIGHT, include_bytes!("../../data/logo/wordmark-light.png")) };
+    let (cell, bytes): (_, &'static [u8]) = if dark { (&DARK, include_bytes!("../../data/logo/agile-l-small-dark.png")) } else { (&LIGHT, include_bytes!("../../data/logo/agile-l-small-light.png")) };
     cell.get_or_init(|| std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes.to_vec()))).clone()
 }

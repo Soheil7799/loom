@@ -501,6 +501,8 @@ pub enum Act {
     Menu(usize, gpui::Point<gpui::Pixels>),
     /// Scroll message `n` into view (its mark on the rail clicked).
     Reveal(usize),
+    /// Press notice `entry`'s button.
+    Press(String),
 }
 
 /// How a row reaches the chat.
@@ -577,7 +579,7 @@ fn tool_row(m: &Message, part: &Part, segs: &mut Segs, act: &Do) -> AnyElement {
     segs.next = part.seg0;
     let line = div().px(px(8.0)).py(px(2.0)).font_family(MONO).text_size(px(font_px() * 0.92)).text_color(fg(TOOL_ALPHA)).truncate().child(segs.text((text.clone().into(), runs, Links::new())));
     let (id, open) = match (m.folded, m.tools.get(part.block)) {
-        _ if m.tools.is_empty() => return line.into_any_element(),
+        _ if m.tools.is_empty() => return notice_row(m, line, act),
         (true, _) => (m.id.clone(), false),
         (false, Some(tool)) => (tool.id.clone(), tool.open),
         (false, None) => return line.into_any_element(),
@@ -625,6 +627,14 @@ fn tool_row(m: &Message, part: &Part, segs: &mut Segs, act: &Do) -> AnyElement {
         .child(div().flex().items_center().gap(px(4.0)).child(button.flex_1().min_w_0()).children(open_file))
         .children(tool.map(detail_view))
         .into_any_element()
+}
+
+/// A notice's line, with its button if it has one ("Undo its changes to files").
+fn notice_row(m: &Message, line: gpui::Div, act: &Do) -> AnyElement {
+    let Some(label) = m.button.clone() else { return line.into_any_element() };
+    let entry = m.id.clone();
+    let button = card_button(format!("press-{entry}").into(), label, false, act, move || Act::Press(entry.clone()));
+    div().flex().items_center().gap(px(8.0)).child(line.min_w_0()).child(div().flex_shrink_0().child(button)).into_any_element()
 }
 
 /// An open call's detail: its diffs (removed and added lines) and what it printed or said.

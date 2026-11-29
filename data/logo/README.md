@@ -11,13 +11,15 @@
   favicon is `../../web/public/favicon.svg` (the small mark on the same tile).
 
 **The PNGs** (`agile-l-*.png`, `wordmark-*.png`) are the SVGs rendered by librsvg, for the
-GTK app (`src/logo.rs`), which can't count on an SVG loader. After editing an SVG, render
+GTK app (`src/logo.rs`), which can't count on an SVG loader, and the GPUI window (which shrinks
+an SVG image unfiltered). After editing an SVG, render
 its PNG again:
 
 ```sh
 for m in dark light; do
   rsvg-convert -w 256 agile-l-$m.svg -o agile-l-$m.png
   rsvg-convert -w 720 wordmark-$m.svg -o wordmark-$m.png
+  rsvg-convert -w 48 -h 48 agile-l-small-$m.svg -o agile-l-small-$m.png  # the GPUI strip's mark (24 px, at 2x)
 done
 ```
 

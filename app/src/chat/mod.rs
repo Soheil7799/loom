@@ -205,6 +205,8 @@ pub struct Chat {
     fresh: Rc<RefCell<std::collections::HashMap<usize, std::time::Instant>>>,
     /// The Copied label's timer (a newer copy replaces it, so it can't clear that one early).
     _copied: Option<Task<()>>,
+    /// When each notice button was last pressed here (a second click within 2 s is dropped).
+    pressed: std::collections::HashMap<String, std::time::Instant>,
 }
 
 impl Chat {
@@ -424,7 +426,7 @@ impl Chat {
                 .ok();
             });
         });
-        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, scale: 1.0, sel: SharedSel::default(), drag: Rc::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, hint_shown: gpui::SharedString::default(), agent: None, forms: Rc::default(), diagrams: Rc::default(), plan: None, crew: None, usage: None, draft_seen: String::new(), inputs: None, agents: None, history_at: None, history_draft: String::new(), completion: None, completing: None, completed_at: (String::new(), 0), send_focus: cx.focus_handle().tab_stop(true), jump_focus: cx.focus_handle().tab_stop(true), option_menu: None, images: Vec::new(), finding: None, found: Vec::new(), found_at: 0, found_query: String::new(), _follow: None, pace: None, stream_cache: Default::default(), visible: false, _pacer: None, fresh: Rc::default(), _copied: None }
+        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, scale: 1.0, sel: SharedSel::default(), drag: Rc::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, hint_shown: gpui::SharedString::default(), agent: None, forms: Rc::default(), diagrams: Rc::default(), plan: None, crew: None, usage: None, draft_seen: String::new(), inputs: None, agents: None, history_at: None, history_draft: String::new(), completion: None, completing: None, completed_at: (String::new(), 0), send_focus: cx.focus_handle().tab_stop(true), jump_focus: cx.focus_handle().tab_stop(true), option_menu: None, images: Vec::new(), finding: None, found: Vec::new(), found_at: 0, found_query: String::new(), _follow: None, pace: None, stream_cache: Default::default(), visible: false, _pacer: None, fresh: Rc::default(), _copied: None, pressed: Default::default() }
     }
 
     /// Applies what loomd sent: compared from the first message it changed.
@@ -722,6 +724,16 @@ impl Chat {
         match act {
             Act::Toggle(id) => self.toggle(&id, cx),
             Act::Answer { entry, option } => self.answer(&entry, json!({ "option": option })),
+            // A double click presses once ("Log in" twice would start two logins); pressed
+            // again later (a retry), it runs again.
+            Act::Press(entry) if self.pressed.get(&entry).is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2)) => {}
+            Act::Press(entry) => {
+                self.pressed.insert(entry.clone(), std::time::Instant::now());
+                match self.agent {
+                    Some(agent) => conn::command("loom window", "press", json!({ "agent": agent.to_string(), "entry": entry })),
+                    None => println!("PRESS {entry}"),
+                }
+            }
             Act::Pick { entry, field, option } => {
                 if let Some(model) = self.forms.borrow_mut().get_mut(&entry) {
                     let on = match &model.fields.get(field).map(|f| &f.kind) {
@@ -1252,7 +1264,7 @@ impl Chat {
                 .flex_shrink_0()
                 .border_b_1()
                 .border_color(theme.line)
-                .child(div().flex_shrink_0().text_size(px(13.)).text_color(theme.quiet).child(crumb))
+                .child(div().min_w_0().max_w(relative(0.4)).truncate().text_size(px(13.)).text_color(theme.quiet).child(crumb))
                 .child(div().text_size(px(13.)).text_color(theme.quiet).child("›"))
                 .child({
                     if working {
@@ -1914,7 +1926,9 @@ impl Render for Chat {
                         // One of the user's messages, of an agent (not a read-only one): edit from there.
                         .when(message_end && messages[*msg].role == model::Role::User && editable, |d| d.child(render::rewind_button(*msg, &act))),
                 );
-            if new { loom_ui::motion::fade_in(row, ("msg-in", ix), 200).into_any_element() } else { row.into_any_element() }
+            // Only the user's own new message fades in (a reply's rows arrive streaming: fading
+            // whole row trees costs every frame and says nothing).
+            if new && messages[*msg].role == model::Role::User { loom_ui::motion::fade_in(row, ("msg-in", ix), 200).into_any_element() } else { row.into_any_element() }
         })
         .flex_1();
         div()

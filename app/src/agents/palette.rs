@@ -167,7 +167,7 @@ impl Agents {
         }
         let picker = cx.new(|cx| {
             let mut p = Picker::new("Every action", items, window, cx).remembering("palette").fallback("Ask the agent").prefixes(PREFIXES);
-            p.set_placeholder("Type to find anything · > commands · @ agents · # projects · / Claude · , settings · ? more", cx);
+            p.set_placeholder("Find anything · ? for prefixes", cx);
             p
         });
         cx.subscribe_in(&picker, window, |a, picker, Picked(id): &Picked, window, cx| {

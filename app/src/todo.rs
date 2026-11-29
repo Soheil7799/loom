@@ -190,7 +190,7 @@ fn card(a: &SideAgent, todo: &Value, open: bool, focused: bool, theme: &Theme) -
                     .flex_col()
                     .min_w_0()
                     .child(div().text_color(if status == "doing" { theme.fg } else if matches!(status, "done" | "skipped") { theme.quiet } else { theme.fg.opacity(0.85) }).when(status == "skipped", |d| d.line_through()).child(s["title"].as_str().unwrap_or_default().to_owned()))
-                    .when(!note.is_empty(), |d| d.child(div().text_size(px(11.)).text_color(theme.quiet).child(note))),
+                    .when(!note.is_empty(), |d| d.child(div().text_size(px(12.)).text_color(theme.quiet).child(note))),
             )
     };
     let mut body = div().flex().flex_col().gap(px(4.));

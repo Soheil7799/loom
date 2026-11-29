@@ -359,7 +359,7 @@ impl Picker {
         let on_first = self.below.is_empty();
         // `?`: the prefixes, each taken puts its mark in the box.
         if on_first && query == "?" && !self.prefixes.is_empty() {
-            return self.prefixes.iter().map(|p| (Item::new(format!("prefix:{}", p.mark), format!("{}  {}", p.mark, p.what)).group("Narrow the list"), Vec::new())).collect();
+            return self.prefixes.iter().map(|p| (Item::new(format!("prefix:{}", p.mark), format!("{}  {}", p.mark, p.what)), Vec::new())).collect();
         }
         // A prefix: only its groups, filtered by the rest.
         let narrowed = self.prefixes.iter().find(|p| on_first && query.starts_with(p.mark));
@@ -453,7 +453,7 @@ impl Render for Picker {
             // Headings while browsing (no filter); while filtering, best first with the group
             // at the right.
             if !searching && !item.group.is_empty() && last_group.as_ref() != Some(&item.group) {
-                rows.push(div().px(px(10.)).pt(px(8.)).pb(px(2.)).text_size(px(11.)).text_color(theme.quiet).child(item.group.clone()).into_any_element());
+                rows.push(div().px(px(10.)).pt(px(8.)).pb(px(2.)).text_size(px(12.)).text_color(theme.quiet).child(item.group.clone()).into_any_element());
             }
             last_group = Some(item.group.clone());
             let highlights = marks_to_ranges(&item.label, &marks).into_iter().map(|r| (r, mark)).collect::<Vec<_>>();
@@ -493,12 +493,12 @@ impl Render for Picker {
                         let _ = &id;
                     }))
                     .child(div().flex_1().min_w_0().truncate().child(if is_armed { StyledText::new(label) } else { StyledText::new(item.label.clone()).with_highlights(highlights) }))
-                    .when(searching && !item.group.is_empty(), |d| d.child(div().flex_shrink_0().text_size(px(11.)).text_color(theme.quiet).child(item.group.clone())))
+                    .when(searching && !item.group.is_empty(), |d| d.child(div().flex_shrink_0().text_size(px(12.)).text_color(theme.quiet).child(item.group.clone())))
                     .children(item.checked.map(|on| {
-                        div().flex_shrink_0().text_size(px(11.)).text_color(if on { theme.accent } else { theme.quiet }).child(if on { "On" } else { "Off" })
+                        div().flex_shrink_0().text_size(px(12.)).text_color(if on { theme.accent } else { theme.quiet }).child(if on { "On" } else { "Off" })
                     }))
-                    .children(item.key.clone().map(|k| div().flex_shrink_0().text_size(px(11.)).text_color(theme.quiet).child(k)))
-                    .when(item.more && i == self.selected, |d| d.child(div().flex_shrink_0().text_size(px(11.)).text_color(theme.quiet).child("Ctrl+K more")))
+                    .children(item.key.clone().map(|k| div().flex_shrink_0().text_size(px(12.)).text_color(theme.quiet).child(k)))
+                    .when(item.more && i == self.selected, |d| d.child(div().flex_shrink_0().text_size(px(12.)).text_color(theme.quiet).child("Ctrl+K more")))
                     .into_any_element(),
             );
         }

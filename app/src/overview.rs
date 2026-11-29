@@ -265,7 +265,7 @@ impl Render for Overview {
                     .border_1()
                     .border_color(if questions.is_empty() { theme.line } else { theme.wait })
                     .child(
-                        div()
+                        loom_ui::focus::ring(div(), &theme)
                             .id(("open", id as usize))
                             .role(Role::Button)
                             .aria_label(format!("Go to {}", agent.title))
@@ -274,7 +274,6 @@ impl Render for Overview {
                             .items_center()
                             .gap(px(8.))
                             .cursor_pointer()
-                            .focus_visible(|d| d.text_color(theme.accent))
                             .on_click(cx.listener(move |_, _, _, cx| cx.emit(Open(id))))
                             .child(div().size(px(8.)).rounded_full().bg(match agent.status {
                                 Status::Working | Status::Starting => theme.accent,
@@ -283,8 +282,8 @@ impl Render for Overview {
                                 Status::Idle => theme.ok,
                                 Status::Suspended => theme.quiet,
                             }))
-                            .child(div().flex_1().truncate().font_weight(FontWeight::BOLD).child(agent.title.clone()))
-                            .child(div().text_size(px(12.)).text_color(theme.quiet).child(agent.project_name.clone())),
+                            .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::BOLD).child(agent.title.clone()))
+                            .child(div().min_w_0().max_w(px(140.)).truncate().text_size(px(12.)).text_color(theme.quiet).child(agent.project_name.clone())),
                     )
                     .children(questions.into_iter().map(|q| {
                         let entry = q["entry"].as_str().unwrap_or_default().to_owned();
