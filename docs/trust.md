@@ -25,8 +25,6 @@ loom decides, when a connection is made; a client never says who it is.
 | web page | a UI in a browser or webview, on this computer | the session its one-time link was traded for; it is whoever opened the link (the window, or the CLI) |
 
 As loomd's client, the window is `loom` run as the window from the folder loomd runs from.
-While the window is being ported to GPUI, `loom-gpui` in that folder counts as the window too;
-that rule goes when the port replaces `loom`.
 
 Each agent's process, and each job an agent runs in the tray, starts in a systemd scope of
 its own (`loom-<pid>-a<agent>-<n>.scope`, through `systemd-run --user --scope`). A process

@@ -1,4 +1,4 @@
-//! `loom-gpui --gallery` (debug builds): every loom-ui widget in one window, to click through,
+//! `loom --gallery` (debug builds): every loom-ui widget in one window, to click through,
 //! check keyboard focus and type Persian into.
 
 use gpui::{

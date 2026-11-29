@@ -20,12 +20,8 @@ fi
 install -Dm755 "$built/loom" "$bindir/loom"
 install -Dm755 "$built/loom-remote" "$bindir/loom-remote"
 install -Dm755 "$built/loomd" "$bindir/loomd"
-# The GPUI window, while it is being ported (built from a checkout; releases ship GTK only).
-if [[ -x "$built/loom-gpui" ]]; then
-    install -Dm755 "$built/loom-gpui" "$bindir/loom-gpui"
-    mkdir -p "$apps"
-    sed "s|@BINDIR@|$bindir|" data/dev.shirvani.LoomGpui.desktop.in > "$apps/dev.shirvani.LoomGpui.desktop"
-fi
+# The GPUI window's name while it was being ported: it is `loom` now.
+rm -f "$bindir/loom-gpui" "$apps/dev.shirvani.LoomGpui.desktop"
 install -Dm644 data/loomd.service "$HOME/.config/systemd/user/loomd.service"
 install -Dm644 data/dev.shirvani.Loom.svg "$icons/dev.shirvani.Loom.svg"
 mkdir -p "$apps"

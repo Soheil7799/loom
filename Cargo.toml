@@ -1,22 +1,5 @@
-[package]
-name = "loom"
-version = "0.7.5"
-edition = "2024"
-description = "A light, keyboard-first home for coding agents (GTK4 + Claude Code)"
-license = "MIT"
-
-[dependencies]
-loom-core = { path = "core" }
-loom-proto = { path = "proto" }
-gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
-sourceview = { package = "sourceview5", version = "0.11" }
-vte = { package = "vte4", version = "0.10", features = ["v0_76"] }
-async-channel = "2"
-serde_json = { version = "1", features = ["preserve_order"] }
-libc = "0.2"
-# The Telegram bot (HTTPS via rustls).
-ureq = { version = "3", default-features = false, features = ["rustls"] }
-qrcode = { version = "0.14.1", default-features = false }
+# loom: its window (app/, the `loom` program), its core (core/), loomd (daemon/), the bridges and
+# the shared UI pieces (ui/).
 
 [profile.release]
 opt-level = 3
@@ -26,6 +9,7 @@ strip = true
 
 [workspace]
 members = ["core", "proto", "link", "remote", "daemon", "ui", "app"]
+resolver = "3"
 
 # libnevis and the patched GPUI it builds on (its vendor/PATCHES.md), from one tag: a bump
 # changes it here and in the cosmic-text patch below (two tags of one repo would be two GPUIs).
@@ -42,6 +26,3 @@ async-task = { git = "https://github.com/smol-rs/async-task", rev = "41fd3359c75
 khronos-egl = { git = "https://github.com/zed-industries/khronos-egl", rev = "42214b36347b108fd9630ca6254b96dde59e04fe" }
 # cosmic-text with libnevis's right-to-left fixes, as libnevis builds it (its vendor/).
 cosmic-text = { git = "https://github.com/Soheil7799/libnevis", tag = "v0.1.0" }
-
-[dev-dependencies]
-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }

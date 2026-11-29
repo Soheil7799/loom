@@ -316,10 +316,9 @@ fn window_programs() -> Vec<PathBuf> {
     std::env::current_exe().ok().and_then(|exe| exe.parent().map(windows_in)).unwrap_or_default()
 }
 
-/// The window programs in `dir`: `loom`, and `loom-gpui` while the GPUI window is being ported.
-// shortcut: two windows during the GTK-to-GPUI port; drop `loom-gpui` at the switch.
+/// The window program in `dir`: `loom`.
 fn windows_in(dir: &Path) -> Vec<PathBuf> {
-    vec![dir.join("loom"), dir.join("loom-gpui")]
+    vec![dir.join("loom")]
 }
 
 /// Who process `pid` speaks for: the first of its ancestors `owner` knows, else the CLI.
@@ -377,13 +376,12 @@ mod tests {
     }
 
     #[test]
-    fn loom_gpui_beside_loomd_is_the_window_too() {
+    fn only_loom_beside_loomd_is_the_window() {
         let windows = windows_in(Path::new("/home/u/.local/bin"));
         let window = |exe: &str, mode: Option<&str>| windows.iter().any(|w| is_window(exe, mode, w));
         assert!(window("/home/u/.local/bin/loom", None));
-        assert!(window("/home/u/.local/bin/loom-gpui", None));
-        assert!(!window("/home/u/.local/bin/loom-gpui", Some("api")), "a mode that isn't the window");
-        assert!(!window("/tmp/loom-gpui", None), "a copy elsewhere");
+        assert!(!window("/home/u/.local/bin/loom-gpui", None), "the port's old name is trusted no more");
+        assert!(!window("/home/u/.local/bin/loom", Some("api")), "a mode that isn't the window");
         assert!(!window("/home/u/.local/bin/loom-other", None), "another program");
     }
 

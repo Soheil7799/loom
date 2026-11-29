@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Zig 0.17.1 into $1 (default /opt/zig): loom-gpui's terminal engine, libghostty-vt, is built
+# Zig 0.17.1 into $1 (default /opt/zig): loom's terminal engine, libghostty-vt, is built
 # with it (Ubuntu has no 0.17). The official tarball, checked against its published sha256.
 # Used by the release workflow and by ci-check.sh, so both build with the same Zig.
 set -euo pipefail

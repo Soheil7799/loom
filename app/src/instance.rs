@@ -1,4 +1,4 @@
-//! One window per app id: launching `loom-gpui` again hands its arguments to the running window
+//! One window per app id: launching `loom` again hands its arguments to the running window
 //! (which comes to the front) and exits. The running window listens on a socket beside loomd's,
 //! in the user's own folder (0700, as loomd's), so only the user's processes reach it.
 
@@ -59,7 +59,7 @@ mod tests {
 
     #[test]
     fn a_second_launch_hands_its_arguments_over() {
-        let dir = std::env::temp_dir().join(format!("loom-gpui-instance-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("loom-instance-{}", std::process::id()));
         let path = dir.join("w.sock");
         assert!(!hand_over(&path, &["x".into()]), "nobody listens yet");
         let rx = listen(&path).unwrap();

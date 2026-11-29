@@ -150,6 +150,13 @@ impl EditorPage {
     }
 }
 
+impl EditorPage {
+    /// Whether it has changes not yet saved.
+    pub fn is_modified(&self, cx: &App) -> bool {
+        self.editor.read(cx).is_modified()
+    }
+}
+
 impl Render for EditorPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx);

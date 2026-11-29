@@ -120,6 +120,7 @@ fn relaunch(cx: &mut App) {
     });
     cx.spawn(async move |cx| {
         let _ = answer.recv().await;
+        crate::LOOMD_STOPPED.store(true, std::sync::atomic::Ordering::Relaxed);
         cx.update(|cx| cx.quit());
     })
     .detach();
@@ -604,6 +605,22 @@ impl Agents {
         cx.notify();
     }
 
+    /// What quitting would stop, said for a question: the agents working or waiting on one,
+    /// and the jobs running in any project.
+    pub fn busy(&self, cx: &App) -> Vec<String> {
+        let mut busy: Vec<String> = self.agents().iter().filter(|a| matches!(a.status, Status::Working | Status::Blocked)).map(|a| a.title.clone()).collect();
+        let jobs = self.tray.read(cx).running_all();
+        if jobs > 0 {
+            busy.push(if jobs == 1 { "a job".to_owned() } else { format!("{jobs} jobs") });
+        }
+        busy
+    }
+
+    /// Whether the file open to edit has changes not yet saved.
+    pub fn unsaved(&self, cx: &App) -> bool {
+        self.page.clone().and_then(|p| p.downcast::<crate::editor::EditorPage>().ok()).is_some_and(|p| p.read(cx).is_modified(cx))
+    }
+
     fn agents(&self) -> std::rc::Rc<Vec<SideAgent>> {
         self.side_agents.clone()
     }
@@ -671,7 +688,7 @@ impl Agents {
         cx.notify();
     }
 
-    /// `loom-gpui <folder>`: that folder's first agent, or a new one there.
+    /// `loom <folder>`: that folder's first agent, or a new one there.
     /// shortcut: the GTK window shows the project's page; GPUI has none yet (ticket 23).
     pub fn open_folder(&mut self, folder: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
         // loomd's agents not known yet (a cold start): it waits for them, or it would start a

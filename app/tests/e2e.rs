@@ -3,9 +3,7 @@
 //! client (what the screenshot checks used to do by hand).
 //!
 //! It opens a window, so it needs a display and is not run by default:
-//!     cargo build -p loomd && cargo test --test e2e -- --ignored --nocapture
-//! LOOM_E2E_BIN=loom-gpui runs it against the GPUI window instead (built beside loom:
-//! `cargo build -p loomd -p loom-gpui` first).
+//!     cargo build -p loomd && cargo test -p loom --test e2e -- --ignored --nocapture
 //! With LOOM_E2E_AGENT=1 it also has Claude Code do a turn that asks a question, answered
 //! through the API (a few cents of use).
 
@@ -57,7 +55,7 @@ fn start_as(app_id: &str, prepare: impl FnOnce(&Path), env: &[(&str, String)]) -
         std::fs::create_dir_all(root.join(dir)).unwrap();
     }
     prepare(&root);
-    let window = Path::new(env!("CARGO_BIN_EXE_loom")).with_file_name(std::env::var("LOOM_E2E_BIN").unwrap_or_else(|_| "loom".to_owned()));
+    let window = Path::new(env!("CARGO_BIN_EXE_loom")).to_path_buf();
     let loomd = window.with_file_name("loomd");
     assert!(loomd.is_file(), "{} is missing: cargo build -p loomd first", loomd.display());
     assert!(window.is_file(), "{} is missing: build it first", window.display());
@@ -156,7 +154,7 @@ fn timed_out(what: &str, items: &[Value]) -> ! {
 }
 
 #[test]
-#[ignore = "opens a window: cargo test --test e2e -- --ignored"]
+#[ignore = "opens a window: cargo test -p loom --test e2e -- --ignored"]
 fn loom_through_its_api() {
     let (instance, mut c) = start();
     let project = instance.root.join("project");
@@ -388,7 +386,7 @@ fn http_get(port: u16, path: &str, host: &str, cookie: Option<&str>) -> (u16, St
 }
 
 #[test]
-#[ignore = "opens a window: cargo test --test e2e -- --ignored"]
+#[ignore = "opens a window: cargo test -p loom --test e2e -- --ignored"]
 #[allow(clippy::result_large_err)]
 fn the_web_page_through_the_api() {
     use tungstenite::client::IntoClientRequest;

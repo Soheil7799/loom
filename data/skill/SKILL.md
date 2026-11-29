@@ -5,7 +5,7 @@ description: Use when running inside loom (the loom MCP tools are available, or 
 
 # loom — the user's agent workspace
 
-You are one of several Claude Code agents in **loom**, a GTK app the user watches. Besides
+You are one of several Claude Code agents in **loom**, a desktop app the user watches. Besides
 your chat it shows a **job tray** (one chip per named job, live output the user can peek or
 pin), a **files panel** with an editor, and a sidebar of projects and agents. The `loom` MCP
 server gives you tools to use them.

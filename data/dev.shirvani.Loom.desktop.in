@@ -6,6 +6,6 @@ Comment=Keyboard-first home for coding agents
 Exec=@BINDIR@/loom
 Icon=dev.shirvani.Loom
 Terminal=false
-Categories=Development;GTK;
+Categories=Development;
 Keywords=claude;agent;ai;terminal;
 StartupNotify=true

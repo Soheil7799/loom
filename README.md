@@ -1,6 +1,7 @@
 <h1><picture><source media="(prefers-color-scheme: dark)" srcset="data/logo/wordmark-dark.svg"><img alt="loom" src="data/logo/wordmark-light.svg" height="96"></picture></h1>
 
-A light, keyboard-first home for coding agents, written in Rust with GTK 4. Website: [loom.shirvani.dev](https://loom.shirvani.dev).
+A light, keyboard-first home for coding agents, written in Rust with GPUI (Zed's UI framework,
+through [libnevis](https://github.com/Soheil7799/libnevis)). Website: [loom.shirvani.dev](https://loom.shirvani.dev).
 
 Each agent is a Claude Code session, driven by loom and shown as a chat, not a terminal.
 Agents are grouped by project, and a project may hold several git repos.
@@ -49,8 +50,8 @@ Agents are grouped by project, and a project may hold several git repos.
     later.
   - **Speech to text.** Talk instead of typing, through any OpenAI-style transcription
     endpoint you set: Groq, OpenAI, or a local Whisper server.
-- **Themes**: loom's own (Nocturne, Klein, Kingfisher, Emerald, Peony), dark or light, or your GTK
-  theme's colours. Persian and right-to-left text work.
+- **Themes**: loom's own (Nocturne, Klein, Kingfisher, Emerald, Peony), dark or light, or
+  following the desktop's. Persian and right-to-left text work.
 
 ## Agents know about loom
 
@@ -66,13 +67,14 @@ switches them on and off, and opens them in loom's editor.
 
 loom runs on Linux and needs:
 
-- GTK 4.14 or later, GtkSourceView 5, VTE (gtk4) and librsvg (SVG pictures; for Mermaid diagrams also a Chromium-based browser)
+- A Wayland or X11 desktop with a Vulkan driver (Mesa's on most machines), fontconfig and
+  xkbcommon (for Mermaid diagrams also a Chromium-based browser)
 - Claude Code, logged in (loom uses your login)
 - git, for the Notes add-on
 
-On Arch: `pacman -S gtk4 gtksourceview5 vte4 git`. On Ubuntu 24.04 or Debian 13:
-`apt install libgtk-4-1 libgtksourceview-5-0 libvte-2.91-gtk4-0 git`. loom's themes reach every
-control through the adw-gtk3 theme where it is installed (Arch: `adw-gtk-theme`).
+On Arch: `pacman -S vulkan-icd-loader fontconfig libxkbcommon git` (and your GPU's Vulkan
+driver, such as `vulkan-radeon` or `vulkan-intel`). On Ubuntu 24.04 or Debian 13:
+`apt install mesa-vulkan-drivers libfontconfig1 libxkbcommon0 libxkbcommon-x11-0 git`.
 
 ### From a release
 
@@ -128,5 +130,6 @@ view to settle, and Scribe leaves them alone.
 
 MIT
 
-Third-party code: the GPUI window builds on [libnevis](https://github.com/Soheil7799/libnevis),
+Third-party code: the window builds on [libnevis](https://github.com/Soheil7799/libnevis),
 which carries Zed's GPUI crates (Apache-2.0) with the patches listed in its `vendor/PATCHES.md`.
+The licences of what is built into `loom` are in `data/licenses/`.

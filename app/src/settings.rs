@@ -519,8 +519,8 @@ impl Render for Settings {
             "General" => body = switches(body, GENERAL),
             "Appearance" => {
                 let dark = crate::themes::is_dark(values["theme_mode"].as_str().unwrap_or(""), cx);
-                // "system" is no palette of loom's: drawn as Nocturne until GPUI reads GTK's colours.
-                let mut themes: Vec<(String, String, Theme)> = vec![("system".to_owned(), "System (GTK)".to_owned(), Theme::named("system", dark))];
+                // "system" is no palette of loom's: drawn as Nocturne until loom reads the desktop's colours.
+                let mut themes: Vec<(String, String, Theme)> = vec![("system".to_owned(), "System".to_owned(), Theme::named("system", dark))];
                 themes.extend(THEMES.iter().map(|(id, name, ..)| ((*id).to_owned(), (*name).to_owned(), Theme::named(id, dark))));
                 // The user's own (<config>/loom/themes/*.toml).
                 themes.extend(self.user_themes.iter().map(|t| (t.id.clone(), format!("{} (yours)", t.name), t.theme(dark))));
@@ -619,7 +619,7 @@ impl Render for Settings {
             "Claude" => body = self.claude_page(body, &theme, cx),
             "Remote" => body = self.remote(body.child(switch_row("remote_enabled", "Reach your agents from your other devices", on("remote_enabled"), &theme)), &values, &theme),
             "Telegram" => body = self.telegram(body.child(switch_row("telegram_enabled", "Reach your agents from Telegram", on("telegram_enabled"), &theme)), &values, &theme),
-            page => body = body.child(div().p(px(10.)).text_color(theme.quiet).child(format!("{page} isn't in the GPUI window yet: change it in the GTK window's settings (Ctrl+,)."))),
+            page => body = body.child(div().p(px(10.)).text_color(theme.quiet).child(format!("{page} has no settings to show here yet."))),
         }
         let viewport = window.viewport_size();
         // Left the list: Tab enters it again at the open page's tab.

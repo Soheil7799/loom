@@ -38,7 +38,7 @@
 //! - `awayfor:<seconds>`: away mode on for that long
 //! - `loomdrestart`: loomd restarted as this window's version (the footer's click, unasked)
 //! - `snap:<file.png>`: a picture of the window. Needs headless gamescope (run under
-//!   `gamescope --backend headless --expose-wayland -- loom-gpui`): GPUI can't render a window
+//!   `gamescope --backend headless --expose-wayland -- loom`): GPUI can't render a window
 //!   offscreen on Linux, and a window on an unseen workspace can't be captured.
 //!   shortcut: gamescope only; implement GPUI's `render_to_image` for Linux to snap anywhere.
 

@@ -11,8 +11,7 @@
   favicon is `../../web/public/favicon.svg` (the small mark on the same tile).
 
 **The PNGs** (`agile-l-*.png`, `wordmark-*.png`) are the SVGs rendered by librsvg, for the
-GTK app (`src/logo.rs`), which can't count on an SVG loader, and the GPUI window (which shrinks
-an SVG image unfiltered). After editing an SVG, render
+window (GPUI draws an SVG image at its own size, then shrinks it unfiltered). After editing an SVG, render
 its PNG again:
 
 ```sh

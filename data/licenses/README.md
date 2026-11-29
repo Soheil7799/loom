@@ -1,0 +1,13 @@
+# Third-party licences
+
+loom itself is MIT (`LICENSE`). The `loom` program also contains:
+
+- **GPUI** (Zed Industries) and **cosmic-text** (System76), patched and built through
+  [libnevis](https://github.com/Soheil7799/libnevis): Apache-2.0, `APACHE-2.0.txt`.
+- **libghostty-vt** (the terminal engine, Ghostty): Apache-2.0 bindings (`APACHE-2.0.txt`)
+  over Ghostty's MIT code (`MIT-ghostty.txt`).
+- **The fonts** Onest, JetBrains Mono and Vazirmatn: SIL Open Font License 1.1,
+  `../fonts/OFL-*.txt`.
+- **Lucide icons**: ISC, `ISC-lucide.txt`.
+
+Each crate's own licence is in its source on crates.io or its repository.

@@ -5,7 +5,7 @@
 //!
 //! The bridges and agents' tools run as the `loom` beside loomd: `cargo build` first.
 
-#[path = "../../tests/support/telegram.rs"]
+#[path = "support/telegram.rs"]
 mod telegram;
 
 use std::path::{Path, PathBuf};

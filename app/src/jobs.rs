@@ -159,6 +159,11 @@ impl Tray {
         &self.mine
     }
 
+    /// Every project's jobs still running (what quitting would stop).
+    pub fn running_all(&self) -> usize {
+        self.jobs.as_ref().map_or(0, |f| f.items().iter().filter(|j| j["status"] != "exited").count())
+    }
+
     pub fn count(&self) -> usize {
         self.mine.len()
     }

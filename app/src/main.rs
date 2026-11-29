@@ -1,4 +1,5 @@
-//! loom's window in GPUI: a client of loomd, as the GTK window is. For now it lists the agents.
+//! loom: a light, keyboard-first home for coding agents. Its window (GPUI) is a client of
+//! loomd; `loom mcp`, `loom api`, `loom sandbox` and `loom bridge` run without one.
 
 mod agents;
 mod board;
@@ -36,10 +37,205 @@ use loom_core::window::conn;
 
 actions!(loom, [Quit]);
 
-/// The app id when `LOOM_APP_ID` is unset: the same loom (and loomd) as the GTK window's.
+/// `loom <mode> …` run without a window: its exit code; None for the window itself.
+fn windowless(args: &[String]) -> Option<i32> {
+    let rest = || args[1..].to_vec();
+    // Only a mode loomd knows is not the window (its trust list) runs as one.
+    let mode = args.first().map(String::as_str).filter(|m| socket::NOT_THE_WINDOW.contains(m))?;
+    Some(match mode {
+        // The MCP server an agent runs to reach loom.
+        "mcp" => loom_core::mcp::run(),
+        // An agent's program held to the strict sandbox.
+        "sandbox" => loom_core::sandbox::run(&rest()),
+        // The core API's command-line client.
+        "api" => loom_core::api::cli::run(&rest()),
+        // A bridge, started by loomd (core bridges.rs).
+        "bridge" => bridge(args.get(1).map(String::as_str)),
+        // How well the note agent does on a test set (with that vault's topics, else the defaults).
+        "scribe-eval" => {
+            let cases = args.get(1).cloned().unwrap_or_else(|| "data/scribe-cases.jsonl".to_owned());
+            loom_core::scribe::eval(std::path::Path::new(&cases), args.get(2).map(std::path::Path::new))
+        }
+        _ => return None,
+    })
+}
+
+/// `loom bridge <name>`: the Telegram bridge on a tokio loop of its own (as loomd's core runs);
+/// the remote one is its own program, iroh and its runtime staying out of loom.
+fn bridge(name: Option<&str>) -> i32 {
+    match name {
+        Some("telegram") => {
+            let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return 1 };
+            let local = tokio::task::LocalSet::new();
+            // Entered, so the core's spawns (as the bridge starts) land in this set; its loop
+            // runs them.
+            let _local = local.enter();
+            loom_core::rt::set_host(
+                |future| {
+                    tokio::task::spawn_local(future);
+                },
+                |after, f| {
+                    tokio::task::spawn_local(async move {
+                        tokio::time::sleep(after).await;
+                        f();
+                    });
+                },
+            );
+            loom_core::bridges::telegram::run(|| local.block_on(&runtime, std::future::pending::<()>()))
+        }
+        Some("remote") => {
+            use std::os::unix::process::CommandExt;
+            let Some(program) = loom_core::bridges::remote_program() else {
+                eprintln!("loom bridge remote: loom-remote is not installed beside loom");
+                return 2;
+            };
+            let err = std::process::Command::new(program).arg("bridge").exec();
+            eprintln!("loom bridge remote: {err}");
+            1
+        }
+        _ => {
+            eprintln!("loom bridge: no such bridge");
+            2
+        }
+    }
+}
+
+/// Set once loomd was stopped on purpose (a restart into a newer loom): quitting leaves it.
+pub static LOOMD_STOPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether quitting stops loomd (this window started it, and Settings don't keep agents
+/// working).
+fn stops_loomd() -> bool {
+    conn::started_loomd() && !loom_core::settings::get().keep_working
+}
+
+/// Closing or Ctrl+Q: true to go now. With agents working that quitting would stop (and
+/// Settings asking first), a question instead; Quit there quits.
+fn may_quit(window: &mut gpui::Window, cx: &mut App) -> bool {
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    static ASKED: AtomicBool = AtomicBool::new(false);
+    // One question at a time: closing again while it is up waits for its answer.
+    static ASKING: AtomicBool = AtomicBool::new(false);
+    if ASKED.load(Relaxed) {
+        return true;
+    }
+    if ASKING.load(Relaxed) {
+        return false;
+    }
+    let agents = window.root::<agents::Agents>().flatten();
+    // Unsaved changes always ask; work only when quitting stops it and Settings ask first.
+    let unsaved = agents.as_ref().is_some_and(|a| a.read(cx).unsaved(cx));
+    let busy = if stops_loomd() && loom_core::settings::get().confirm_quit { agents.map(|a| a.read(cx).busy(cx)).unwrap_or_default() } else { Vec::new() };
+    if !unsaved && busy.is_empty() {
+        return true;
+    }
+    let mut what = Vec::new();
+    if !busy.is_empty() {
+        what.push(format!("Working now: {}. Quitting stops them; their conversations are kept and go on next time.", busy.join(", ")));
+    }
+    if unsaved {
+        what.push("The file open to edit has unsaved changes, lost if you quit.".to_owned());
+    }
+    let detail = what.join(" ");
+    ASKING.store(true, Relaxed);
+    let answer = window.prompt(gpui::PromptLevel::Warning, "Quit loom?", Some(&detail), &["Cancel", "Quit"], cx);
+    cx.spawn(async move |cx| {
+        let quit = answer.await == Ok(1);
+        ASKING.store(false, Relaxed);
+        if quit {
+            ASKED.store(true, Relaxed);
+            cx.update(|cx| cx.quit());
+        }
+    })
+    .detach();
+    false
+}
+
+/// loom quitting: a loomd it started stops with it (its agents too), unless Settings keep
+/// agents working; else loomd is told at once that nobody looks. Both blocking: a command
+/// sent the usual way could still wait to go when the process ends.
+fn closing(app_id: &str) {
+    // A restart into a newer loom has stopped it already.
+    if LOOMD_STOPPED.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let path = socket::socket_path(app_id);
+    let done = if stops_loomd() {
+        stop_loomd(&path)
+    } else {
+        connect(&path).and_then(|mut c| c.command(&loom_core::rt::uuid(), "set_looking", serde_json::json!({ "active": false, "agents": [] })).map(|_| ()).map_err(|e| e.message))
+    };
+    if let Err(err) = done {
+        loom_core::log::write("loomd", &err);
+        eprintln!("loom: {err}");
+    }
+}
+
+/// loomd at `socket` stopped: asked, or (one too old to be asked) sent SIGTERM.
+fn stop_loomd(socket: &std::path::Path) -> Result<(), String> {
+    let mut connection = connect(socket)?;
+    let asks = connection.hello["capabilities"]["commands"].as_array().is_some_and(|c| c.iter().any(|c| c == "loomd_stop"));
+    if asks {
+        return connection.command(&loom_core::rt::uuid(), "loomd_stop", serde_json::json!({})).map(|_| ()).map_err(|e| e.message);
+    }
+    let pid = socket::server_pid(socket).ok_or("loomd's process not found")?;
+    conn::stop_old_loomd(pid)
+}
+
+/// A connection to loomd at `socket` whose reads and writes give up after 2 s: quitting never
+/// hangs on a loomd that doesn't answer.
+fn connect(socket: &std::path::Path) -> Result<loom_core::api::cli::Connection, String> {
+    let stream = std::os::unix::net::UnixStream::connect(socket).map_err(|e| format!("loomd is not reachable ({e})"))?;
+    let limit = Some(std::time::Duration::from_secs(2));
+    stream.set_read_timeout(limit).and_then(|()| stream.set_write_timeout(limit)).map_err(|e| e.to_string())?;
+    loom_core::api::cli::Connection::over(stream, "loom window").map_err(|e| e.message)
+}
+
+/// SIGTERM, SIGINT and SIGHUP blocked on this thread and every one started after it (so
+/// before GPUI's), and waited for on a thread of their own: the first one comes out of the
+/// channel. Programs loom starts get the default mask back (std resets it on spawn).
+fn quit_signals() -> Option<async_channel::Receiver<()>> {
+    // SAFETY: plain libc calls on a set this function owns, before other threads exist.
+    let set = unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+            libc::sigaddset(&mut set, signal);
+        }
+        if libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut()) != 0 {
+            return None;
+        }
+        set
+    };
+    let (sent, received) = async_channel::bounded(1);
+    std::thread::spawn(move || {
+        // The first quits properly; a second (quitting stuck) ends the process at once.
+        let mut first = true;
+        loop {
+            let mut signal = 0;
+            // SAFETY: waits on the set blocked above.
+            if unsafe { libc::sigwait(&set, &mut signal) } != 0 {
+                return;
+            }
+            if !first {
+                std::process::exit(128 + signal);
+            }
+            first = false;
+            let _ = sent.try_send(());
+        }
+    });
+    Some(received)
+}
+
+/// The app id when `LOOM_APP_ID` is unset.
 const APP_ID: &str = "dev.shirvani.Loom";
 
 fn main() {
+    // The modes with no window: each is in loom_core::api::socket::NOT_THE_WINDOW too (loomd
+    // gives the window's rights to `loom` run as anything else).
+    if let Some(code) = windowless(&std::env::args().skip(1).collect::<Vec<_>>()) {
+        std::process::exit(code);
+    }
     // LOOM_APP_ID: a separate instance (tests), with its own loomd, agents and settings.
     let app_id = std::env::var("LOOM_APP_ID").unwrap_or_else(|_| APP_ID.to_owned());
     // --gallery (debug builds): loom-ui's widgets, with no loomd.
@@ -53,6 +249,8 @@ fn main() {
         eprintln!("loom: handed over to the window already running");
         return;
     }
+    // kill, Ctrl+C in a terminal, the session ending: quit properly (`closing`), not die.
+    let signals = quit_signals();
     gpui_platform::application().with_assets(icons::Assets).run(move |cx: &mut App| {
         // Less motion when the desktop asks for it (GNOME's enable-animations): loom's small motions stop.
         loom_ui::motion::follow_desktop(cx);
@@ -71,22 +269,24 @@ fn main() {
                     .detach();
             },
         );
-        // loomd runs the agents; none runs: started now. During the port this window never
-        // stops it (shortcut: the GTK window may be open too; take GTK's "stop loomd on close"
-        // rule at the switch).
+        // loomd runs the agents; none runs: started now (and stopped with the last window,
+        // unless Settings keep agents working: `closing`).
         let path = socket::socket_path(&app_id);
         if !gallery
             && socket::running(&path).is_none()
             && let Err(err) = conn::start_loomd(&path, &app_id)
         {
             eprintln!("loom: {err}");
-            cx.quit();
-            return;
+            std::process::exit(1);
         }
         if !gallery {
             conn::use_remote(Remote::connect(path, "loom window"));
         }
         loom_core::settings::init(&app_id);
+        // The debug log (Settings → Advanced), this app id's own; panics go in it too.
+        loom_core::log::name_for(&app_id);
+        loom_core::log::install();
+        loom_core::log::set(loom_core::settings::get().debug_log);
         // loom's Claude folder for this app id (Settings → Claude): a test instance keeps its own.
         loom_core::plugin::init(&app_id);
 
@@ -114,13 +314,42 @@ fn main() {
         review::bind_keys(cx);
         terminal::bind_keys(cx);
         cx.bind_keys([KeyBinding::new("ctrl-q", Quit, None)]);
-        cx.on_action(|_: &Quit, cx| cx.quit());
+        // Ctrl+Q asks first as closing the window does (agents working would stop).
+        // (deferred: an action runs while its window is out of reach)
+        cx.on_action(|_: &Quit, cx| {
+            cx.defer(|cx| {
+                let window = cx.active_window().or_else(|| cx.windows().first().copied());
+                match window {
+                    Some(window) => window.update(cx, |_, window, cx| if may_quit(window, cx) { cx.quit() }).unwrap_or_else(|_| cx.quit()),
+                    None => cx.quit(),
+                }
+            });
+        });
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
             }
         })
         .detach();
+        // However it quits (the window closed, Ctrl+Q, the palette, a signal): loomd is told.
+        if !gallery {
+            let closing_id = app_id.clone();
+            cx.on_app_quit(move |_| {
+                closing(&closing_id);
+                async {}
+            })
+            .detach();
+        }
+        // A signal (blocked on every thread, waited for on its own): quit as Ctrl+Q does,
+        // without asking.
+        if let Some(signals) = signals {
+            cx.spawn(async move |cx| {
+                if signals.recv().await.is_ok() {
+                    cx.update(|cx| cx.quit());
+                }
+            })
+            .detach();
+        }
         let bounds = Bounds::centered(None, size(px(1260.), px(860.)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -145,7 +374,10 @@ fn main() {
             }
             return;
         }
-        match cx.open_window(options, |window, cx| cx.new(|cx| agents::Agents::new(window, cx))) {
+        match cx.open_window(options, |window, cx| {
+            window.on_window_should_close(cx, may_quit);
+            cx.new(|cx| agents::Agents::new(window, cx))
+        }) {
             Ok(window) => {
                 devhooks::start(window.into(), cx);
                 follow_launches(window, &window_socket, folders, cx);
