@@ -7,19 +7,200 @@
 //! once whichever agent's process asks; until all of a project's or vault's pieces have one,
 //! a search uses words alone and says how far the indexing is. loomd starts what it needs
 //! (`ollama serve` when nothing answers on this machine, the model pulled when missing) and
-//! says how it is in the `embeddings` resource.
+//! says how it is in the `embeddings` resource. Ollama runs only while it is used: a search
+//! (in loomd or an agent's tools) wakes it, and the Ollama loomd started is stopped after
+//! `IDLE_STOP` without one (an Ollama loom didn't start is never stopped).
+//! Nothing is indexed ahead: a project's or vault's first search starts it (and answers by
+//! words until it is done), so an agent that never searches never wakes the model.
 
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde_json::{Value, json};
 
 /// Pieces sent to the model at once.
 const BATCH: usize = 32;
+/// Indexing waits this many times as long as the model took on each chunk before the next,
+/// at most `MAX_IDLE` (under the model's keep_alive: a longer wait would reload it each chunk).
+const IDLE_PER_BUSY: u32 = 3;
+const MAX_IDLE: Duration = Duration::from_secs(45);
+/// The Ollama loomd started is stopped after this long without a search.
+const IDLE_STOP: Duration = Duration::from_secs(5 * 60);
+
+/// How this process gets Ollama running before it asks it: loomd starts it itself, an agent's
+/// tools ask loomd (`embed_wake`). None: nothing to wake (the call fails as it would).
+type Waker = Box<dyn Fn(&Model) + Send + Sync>;
+static WAKE: OnceLock<Waker> = OnceLock::new();
+/// loomd: when meaning search was last used (seconds since loomd began).
+static LAST_USE: AtomicU64 = AtomicU64::new(0);
+/// loomd: requests or downloads under way; Ollama is never stopped under them.
+static BUSY: AtomicUsize = AtomicUsize::new(0);
+/// loomd: the Ollama it started, while it runs (not yet waited for: its pid is its own).
+/// With the URL it serves.
+static OLLAMA: Mutex<Option<(std::process::Child, String)>> = Mutex::new(None);
+/// loomd: the idle stop is under way (a search seeing Ollama answer waits for it instead).
+static STOPPING: AtomicBool = AtomicBool::new(false);
+/// Whether this loomd has started Ollama since it began: a later start is a restart after an
+/// idle stop (the first is `ensure`'s, at the start or when Settings change).
+static EVER_STARTED: AtomicBool = AtomicBool::new(false);
+/// One start or stop at a time (searches in several threads may find it down together).
+static STARTING: Mutex<()> = Mutex::new(());
+/// A start for another process's search is under way (one thread for all of them).
+static WAKING: AtomicBool = AtomicBool::new(false);
+/// This process is loomd (its waker starts Ollama itself).
+static IN_LOOMD: AtomicBool = AtomicBool::new(false);
+
+/// How this process wakes Ollama (the first call wins).
+pub fn on_wake(wake: impl Fn(&Model) + Send + Sync + 'static) {
+    let _ = WAKE.set(Box::new(wake));
+}
+
+/// Seconds since this process began (a clock that never jumps).
+fn now() -> u64 {
+    static BEGAN: OnceLock<std::time::Instant> = OnceLock::new();
+    BEGAN.get_or_init(std::time::Instant::now).elapsed().as_secs()
+}
+
+fn used() {
+    LAST_USE.store(now(), Ordering::SeqCst);
+}
+
+/// Whether Ollama answers at `model.url` within `tries` half seconds (0: asked once).
+fn answers_within(model: &Model, tries: u32) -> bool {
+    let (quick, version) = (client(3), format!("{}/api/version", model.url));
+    for n in 0..=tries {
+        if call(&quick, &version, None).is_ok() {
+            return true;
+        }
+        if n < tries {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    }
+    false
+}
+
+/// loomd: meaning search is in use; Ollama started at `model.url` if nothing answers there
+/// (blocks up to 15 s: off the main thread).
+pub fn wake_here(model: &Model) -> Result<(), String> {
+    used();
+    // (stamped before looking: a stop that starts later sees the use and keeps it)
+    if !STOPPING.load(Ordering::SeqCst) && answers_within(model, 0) {
+        return Ok(());
+    }
+    let _one = STARTING.lock().unwrap_or_else(|e| e.into_inner());
+    // Another thread may have started it while this one waited (a stop is over by now).
+    if answers_within(model, 0) {
+        return Ok(());
+    }
+    if !local(&model.url) {
+        return Err(format!("nothing answers at {}", model.url));
+    }
+    let program = crate::paths::find_program("ollama").ok_or("Ollama isn't installed (on Arch: pacman -S ollama-cuda, or ollama without a GPU)")?;
+    start_ollama(&program, &model.url)?;
+    EVER_STARTED.store(true, Ordering::SeqCst);
+    used();
+    if answers_within(model, 30) { Ok(()) } else { Err("Ollama was started but doesn't answer yet; its log: ~/.local/state/loom/ollama.log".into()) }
+}
+
+/// loomd: meaning search used now; while `Busy` lives, Ollama isn't stopped.
+struct Busy(());
+
+impl Busy {
+    fn new() -> Busy {
+        BUSY.fetch_add(1, Ordering::SeqCst);
+        used();
+        Busy(())
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        used();
+        BUSY.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// loomd, for another process's search (`embed_wake`, on the main thread: never waits):
+/// seen as use; true when the Ollama loomd ran is being started again (worth waiting for).
+pub fn wake_soon(model: Model) -> bool {
+    used();
+    if WAKING.load(Ordering::SeqCst) {
+        return true;
+    }
+    let running = match OLLAMA.try_lock() {
+        Ok(slot) => slot.is_some(),
+        // Being stopped right now: started again once it is gone.
+        Err(_) => false,
+    };
+    if running || !EVER_STARTED.load(Ordering::SeqCst) || !local(&model.url) {
+        return false;
+    }
+    if !WAKING.swap(true, Ordering::SeqCst) {
+        std::thread::spawn(move || {
+            let _ = wake_here(&model);
+            WAKING.store(false, Ordering::SeqCst);
+        });
+    }
+    true
+}
+
+/// Waits (up to 30 s: an idle stop's end, then a start) for Ollama to answer at `model.url`:
+/// woken by another process.
+pub fn wait_for(model: &Model) {
+    answers_within(model, 60);
+}
+
+/// Unused for `idle_stop` with nothing under way: time to stop (`last_use` and `now` in
+/// seconds).
+fn idle(busy: usize, last_use: u64, now: u64, idle_stop: Duration) -> bool {
+    busy == 0 && now.saturating_sub(last_use) >= idle_stop.as_secs()
+}
+
+/// loomd: the Ollama it started stopped once unused for `IDLE_STOP` (checked every 30 s),
+/// unless a model is still loaded (a request from any process, or one under a minute ago).
+fn stop_when_idle() {
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(Duration::from_secs(30));
+            let quiet = || idle(BUSY.load(Ordering::SeqCst), LAST_USE.load(Ordering::SeqCst), now(), IDLE_STOP);
+            if !quiet() {
+                continue;
+            }
+            // No start while it stops, and a search that came meanwhile keeps it.
+            let _one = STARTING.lock().unwrap_or_else(|e| e.into_inner());
+            let mut slot = OLLAMA.lock().unwrap_or_else(|e| e.into_inner());
+            let Some((child, url)) = slot.as_mut() else { continue };
+            STOPPING.store(true, Ordering::SeqCst);
+            let loaded = call(&client(3), &format!("{url}/api/ps"), None).map(|ps| ps["models"].as_array().is_some_and(|m| !m.is_empty()));
+            if !quiet() || loaded.unwrap_or(false) {
+                STOPPING.store(false, Ordering::SeqCst);
+                continue;
+            }
+            if child.try_wait().is_ok_and(|done| done.is_none())
+                && let Ok(pid) = libc::pid_t::try_from(child.id())
+            {
+                // SAFETY: a signal to loomd's own child, not yet waited for, so its pid is
+                // still its own.
+                unsafe { libc::kill(pid, libc::SIGTERM) };
+                // Gone (the port free) before a new start may run: 10 s, then killed.
+                let gone = (0..100).any(|_| {
+                    std::thread::sleep(Duration::from_millis(100));
+                    child.try_wait().is_ok_and(|done| done.is_some())
+                });
+                if !gone {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+            }
+            *slot = None;
+            STOPPING.store(false, Ordering::SeqCst);
+        }
+    });
+}
 
 /// Where the model is and which: what loomd's settings say (`embed_info` for an agent's tools).
 #[derive(Clone, Debug, PartialEq)]
@@ -47,8 +228,23 @@ impl Model {
         }
     }
 
+    /// Ollama made ready for a request by this process's waker; in loomd, kept up until the
+    /// returned guard drops.
+    fn wake(&self) -> Option<Busy> {
+        let wake = WAKE.get()?;
+        wake(self);
+        IN_LOOMD.load(Ordering::SeqCst).then(Busy::new)
+    }
+
     /// Unit vectors for `texts` (questions when `query`), in their order.
     pub fn embed(&self, texts: &[String], query: bool) -> Result<Vec<Vec<f32>>, String> {
+        // Ollama running (started again after an idle stop), kept up until this is done.
+        let _busy = self.wake();
+        self.embed_awake(texts, query)
+    }
+
+    /// [`embed`](Self::embed) with Ollama already woken.
+    fn embed_awake(&self, texts: &[String], query: bool) -> Result<Vec<Vec<f32>>, String> {
         let client = client(300);
         let mut out = Vec::with_capacity(texts.len());
         for chunk in texts.chunks(BATCH) {
@@ -184,6 +380,15 @@ impl Vectors {
     }
 }
 
+/// A turn at indexing: the lock file held until dropped.
+struct Turn<'a>(&'a std::fs::File);
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// One process's meaning search over one set of pieces (a project's code, a vault): vectors
 /// for what lacks one are made in the background; a question is answered once all have one.
 pub struct Meaning {
@@ -191,12 +396,20 @@ pub struct Meaning {
     vectors: Arc<Mutex<Vectors>>,
     busy: Arc<AtomicBool>,
     failed: Arc<Mutex<Option<String>>>,
+    /// Set when this search is dropped (another model chosen): its indexing stops.
+    gone: Arc<AtomicBool>,
+}
+
+impl Drop for Meaning {
+    fn drop(&mut self) {
+        self.gone.store(true, Ordering::SeqCst);
+    }
 }
 
 impl Meaning {
     pub fn new(model: Model) -> Meaning {
         let vectors = Arc::new(Mutex::new(Vectors::open(&model.name)));
-        Meaning { model, vectors, busy: Arc::default(), failed: Arc::default() }
+        Meaning { model, vectors, busy: Arc::default(), failed: Arc::default(), gone: Arc::default() }
     }
 
     pub fn model(&self) -> &Model {
@@ -218,14 +431,53 @@ impl Meaning {
             }
             let total = missing.len();
             if !self.busy.swap(true, Ordering::SeqCst) {
-                let (model, vectors, busy, failed) = (self.model.clone(), self.vectors.clone(), self.busy.clone(), self.failed.clone());
+                let (model, vectors, busy, failed, gone) = (self.model.clone(), self.vectors.clone(), self.busy.clone(), self.failed.clone(), self.gone.clone());
                 std::thread::spawn(move || {
-                    for chunk in missing.chunks(BATCH * 4) {
+                    // One process embeds a chunk at a time, rest included (several agents would
+                    // embed the same pieces side by side): the others wait their turn, then skip
+                    // what it made.
+                    let path = vectors.lock().unwrap_or_else(|e| e.into_inner()).path.with_extension("lock");
+                    let _ = path.parent().map(std::fs::create_dir_all);
+                    let turn = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).ok();
+                    let chunks = missing.chunks(BATCH * 4);
+                    let last = chunks.len().saturating_sub(1);
+                    for (i, chunk) in chunks.enumerate() {
+                        if gone.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        // (unlocked when this turn's guard drops; no lock file: no turns)
+                        let _turn = turn.as_ref().filter(|f| f.lock().is_ok()).map(Turn);
+                        // Another agent's process may have embedded these meanwhile (each indexes
+                        // what it finds missing): only what is still missing.
+                        let chunk: Vec<&(u64, String)> = {
+                            let mut vectors = vectors.lock().unwrap_or_else(|e| e.into_inner());
+                            vectors.reload();
+                            chunk.iter().filter(|(h, _)| !vectors.has(*h)).collect()
+                        };
+                        if chunk.is_empty() {
+                            continue;
+                        }
                         let texts: Vec<String> = chunk.iter().map(|(_, t)| t.clone()).collect();
-                        let made = model.embed(&texts, false).and_then(|vs| vectors.lock().unwrap_or_else(|e| e.into_inner()).add(chunk.iter().map(|(h, _)| *h).zip(vs).collect()));
+                        // (a cold start's wait isn't the model's work)
+                        let _busy = model.wake();
+                        let started = std::time::Instant::now();
+                        let made = model.embed_awake(&texts, false);
+                        let took = started.elapsed();
+                        let made = made.and_then(|vs| vectors.lock().unwrap_or_else(|e| e.into_inner()).add(chunk.iter().map(|(h, _)| *h).zip(vs).collect()));
                         if let Err(why) = made {
                             *failed.lock().unwrap_or_else(|e| e.into_inner()) = Some(why);
                             break;
+                        }
+                        // Busy a quarter of the time: indexing a big project takes four times
+                        // as long but keeps a laptop's fans quiet (at full speed it ran its CPU and
+                        // GPU for minutes).
+                        if i < last {
+                            // In steps: a dropped search stops resting (and gives up its turn) soon.
+                            let rest = (took * IDLE_PER_BUSY).min(MAX_IDLE);
+                            let until = std::time::Instant::now() + rest;
+                            while std::time::Instant::now() < until && !gone.load(Ordering::SeqCst) {
+                                std::thread::sleep(Duration::from_millis(500).min(until.saturating_duration_since(std::time::Instant::now())));
+                            }
                         }
                     }
                     busy.store(false, Ordering::SeqCst);
@@ -283,22 +535,8 @@ fn local(url: &str) -> bool {
 /// Gets meaning search ready (off the main thread: it waits on the network): Ollama started
 /// when nothing answers on this machine, the model checked. Ok("pull"): it lacks the model.
 pub fn ensure(model: &Model) -> Result<&'static str, String> {
+    wake_here(model)?;
     let quick = client(3);
-    let version = format!("{}/api/version", model.url);
-    if call(&quick, &version, None).is_err() {
-        if !local(&model.url) {
-            return Err(format!("nothing answers at {}", model.url));
-        }
-        let program = crate::paths::find_program("ollama").ok_or("Ollama isn't installed (on Arch: pacman -S ollama-cuda, or ollama without a GPU)")?;
-        start_ollama(&program, &model.url)?;
-        let answered = (0..30).any(|_| {
-            std::thread::sleep(Duration::from_millis(500));
-            call(&quick, &version, None).is_ok()
-        });
-        if !answered {
-            return Err("Ollama was started but doesn't answer yet; its log: ~/.local/state/loom/ollama.log".into());
-        }
-    }
     let tags = call(&quick, &format!("{}/api/tags", model.url), None)?;
     let has = tags["models"].as_array().into_iter().flatten().filter_map(|m| m["name"].as_str()).any(|n| n == model.name || n.strip_suffix(":latest") == Some(&model.name));
     if !has {
@@ -344,10 +582,27 @@ fn start_ollama(program: &std::path::Path, url: &str) -> Result<(), String> {
     // The death signal comes when the *thread* that started it ends: started from a thread
     // that lives as long as Ollama (waiting on it), not from a pool thread that may end first.
     let (sent, started) = std::sync::mpsc::channel();
+    let url = url.trim_end_matches('/').to_owned();
     std::thread::spawn(move || match command.spawn() {
-        Ok(mut child) => {
+        Ok(child) => {
+            let pid = child.id();
+            *OLLAMA.lock().unwrap_or_else(|e| e.into_inner()) = Some((child, url));
             let _ = sent.send(Ok(()));
-            let _ = child.wait();
+            // Alive as long as this Ollama (its death signal is this thread's): it ends when
+            // Ollama exits on its own (cleared here) or the idle stop has taken it.
+            loop {
+                std::thread::sleep(Duration::from_secs(1));
+                let mut slot = OLLAMA.lock().unwrap_or_else(|e| e.into_inner());
+                match slot.as_mut() {
+                    Some((child, _)) if child.id() == pid => {
+                        if child.try_wait().is_ok_and(|done| done.is_some()) {
+                            *slot = None;
+                            break;
+                        }
+                    }
+                    _ => break,
+                }
+            }
         }
         Err(e) => {
             let _ = sent.send(Err(format!("can't start Ollama: {e}")));
@@ -362,6 +617,12 @@ pub fn serve() {
     use crate::api::{Error, Principal};
     let hub = crate::api::hub();
     hub.store("embeddings").set(vec![status("off", "Off: searches go by words.")]);
+    // loomd's own searches (code search, Scribe) start Ollama themselves.
+    IN_LOOMD.store(true, Ordering::SeqCst);
+    on_wake(|model| {
+        let _ = wake_here(model);
+    });
+    stop_when_idle();
     hub.handle_later("embeddings_check", |who, _, reply| {
         if !matches!(who, Principal::Window | Principal::Cli) {
             return reply(Err(Error::Forbidden("meaning search, but from loom's window or the CLI".into())));
@@ -400,18 +661,24 @@ fn check(reply: Option<crate::api::Reply>) {
     publish("checking", &format!("Looking for {} at {}…", model.name, model.url));
     crate::rt::spawn_local(async move {
         let asked = model.clone();
-        let mut done = crate::rt::spawn_blocking(move || ensure(&asked)).await.unwrap_or_else(|_| Err("the check stopped".into()));
+        let mut done = crate::rt::spawn_blocking(move || {
+            let _busy = Busy::new();
+            ensure(&asked)
+        }).await.unwrap_or_else(|_| Err("the check stopped".into()));
         if done == Ok("pull") {
             publish("pulling", &format!("Downloading {} (once: a few hundred MB)…", model.name));
             let asked = model.clone();
-            done = crate::rt::spawn_blocking(move || pull(&asked).and_then(|_| ensure(&asked))).await.unwrap_or_else(|_| Err("the download stopped".into()));
+            done = crate::rt::spawn_blocking(move || {
+                let _busy = Busy::new();
+                pull(&asked).and_then(|_| ensure(&asked))
+            }).await.unwrap_or_else(|_| Err("the download stopped".into()));
         }
         let item = match done {
             Ok("ready") => {
                 if crate::settings::get().embed_notes {
                     notes_ready(Some(model.clone()));
                 }
-                publish("ready", &format!("{} answers at {}: searches go by meaning.", model.name, model.url))
+                publish("ready", &format!("{} answers at {}: searches go by meaning (Ollama runs only while searching).", model.name, model.url))
             }
             Ok(_) => publish("failed", &format!("Ollama has no model named {}, even after the download.", model.name)),
             Err(why) => publish("failed", &why),
@@ -447,6 +714,14 @@ mod tests {
         other.reload();
         assert_eq!(other.get(hash("fn c")), Some(vec![0.5]));
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn ollama_stops_only_when_nothing_is_under_way_for_the_whole_wait() {
+        let wait = Duration::from_secs(300);
+        assert!(idle(0, 100, 400, wait));
+        assert!(!idle(0, 100, 399, wait), "used under 5 minutes ago");
+        assert!(!idle(1, 0, 10_000, wait), "a request or download under way");
     }
 
     #[test]

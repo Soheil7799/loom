@@ -28,6 +28,14 @@ static NOTES_MEANING: Mutex<Option<crate::embed::Meaning>> = Mutex::new(None);
 /// The model, if meaning search is on for `which` ("code", "notes"), as loom's settings say.
 fn meaning_model(socket: &str, which: &str) -> Option<crate::embed::Model> {
     let info = call(socket, "embed_info", json!({})).ok()?;
+    // Ollama runs only while used: loomd starts it (and sees it used) before each request;
+    // this waits only while loomd is starting it.
+    let socket = socket.to_owned();
+    crate::embed::on_wake(move |model| {
+        if call(&socket, "embed_wake", json!({})).is_ok_and(|w| w["starting"] == true) {
+            crate::embed::wait_for(model);
+        }
+    });
     info[which].as_bool().filter(|on| *on)?;
     Some(crate::embed::Model { url: info["url"].as_str()?.trim_end_matches('/').to_owned(), name: info["model"].as_str()?.to_owned() })
 }
@@ -81,11 +89,6 @@ pub fn run() -> i32 {
                 send(&stdout, json!({ "jsonrpc": "2.0", "id": id, "result": result }));
             });
             continue;
-        }
-        if method == "initialize" {
-            // meaning search's vectors made while the agent starts, not at its first search
-            let socket = socket.clone();
-            std::thread::spawn(move || warm(&socket));
         }
         let notes = matches!(method, "initialize" | "tools/list").then(|| vault(&socket)).flatten();
         let reply = match method {
@@ -333,17 +336,6 @@ fn tools(notes: Option<&std::path::Path>) -> Value {
         }));
     }
     all
-}
-
-/// loom_note_search / loom_note_read, from the index of the vault loom has now.
-/// Meaning search's indexing started for the code and the notes, when Settings has it on.
-fn warm(socket: &str) {
-    if meaning_model(socket, "code").is_some() {
-        let _ = find(socket, &json!({ "query": "warm up", "limit": 1 }));
-    }
-    if meaning_model(socket, "notes").is_some() && vault(socket).is_some() {
-        let _ = note_tool(socket, "loom_note_search", &json!({ "query": "warm up", "limit": 1 }));
-    }
 }
 
 /// The project's browser, started by loom, and how to drive it.

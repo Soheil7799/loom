@@ -535,6 +535,12 @@ impl Workspace {
                 let s = crate::settings::get();
                 Ok(json!({ "code": s.embed_code, "notes": s.embed_notes, "model": s.embed_model, "url": s.embed_url }))
             }
+            // An agent's search is about to ask Ollama: seen as use, and Ollama started if loom
+            // started it before and it isn't running (`starting`: worth waiting for).
+            "embed_wake" => {
+                let s = crate::settings::get();
+                Ok(json!({ "starting": (s.embed_code || s.embed_notes) && crate::embed::wake_soon(crate::embed::Model::from_settings(&s)) }))
+            }
             "list_agents" => Ok(json!(
                 self.agents_in_order()
                     .iter()
