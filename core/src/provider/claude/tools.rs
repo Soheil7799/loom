@@ -293,7 +293,7 @@ pub fn tool_call(tool: &ToolUse, cwd: &Path) -> Value {
 pub fn to_tray(input: &Value) -> Option<&'static str> {
     let long = input["run_in_background"].as_bool() == Some(true) || input["timeout"].as_u64().is_some_and(|ms| ms > 120_000);
     long.then_some(
-        "loom: long or background commands run in loom's job tray, where the user sees and can stop them. Run this with loom_run (a name, and timeout_seconds as its hard limit), then follow it with loom_wait or loom_output.",
+        "loom: long or background commands run in loom's job tray, where the user sees and can stop them. Run this with mcp__loom__loom_run (a name, and timeout_seconds as its hard limit), then follow it with mcp__loom__loom_wait or mcp__loom__loom_output. If those tools aren't loaded, load them first: ToolSearch with select:mcp__loom__loom_run,mcp__loom__loom_wait,mcp__loom__loom_output. A short command (under 2 minutes) may run in Bash.",
     )
 }
 
