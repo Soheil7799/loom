@@ -272,7 +272,7 @@ struct Feeds {
     asks: Option<Feed>,
     /// loomd's settings: the theme, the text zoom and away mode follow them live.
     settings: Option<Feed>,
-    /// For the palette only, brought up to date when it opens (no wake: nothing draws them).
+    /// For the palette only: drained as they change (nothing draws them).
     schedules: Option<Feed>,
     scribe: Option<Feed>,
 }
@@ -393,7 +393,7 @@ impl Agents {
                 let _ = wake.try_send(());
             })
         };
-        let feeds = Feeds { agents: feed("agents"), projects: feed("projects"), closed: feed("closed"), asks: feed("asks"), settings: feed("settings"), schedules: Feed::new("schedules", || {}), scribe: Feed::new("scribe", || {}) };
+        let feeds = Feeds { agents: feed("agents"), projects: feed("projects"), closed: feed("closed"), asks: feed("asks"), settings: feed("settings"), schedules: feed("schedules"), scribe: feed("scribe") };
         let follow = cx.spawn(async move |this, cx| {
             while woken.recv().await.is_ok() {
                 if this.update(cx, |agents, cx| agents.update(cx)).is_err() {
@@ -531,6 +531,9 @@ impl Agents {
     /// Applies what loomd sent: the Running list follows the agents, closed agents' chats go.
     fn update(&mut self, cx: &mut Context<Self>) {
         use loom_core::window::feed::Changed;
+        for f in [&self.feeds.schedules, &self.feeds.scribe].into_iter().flatten() {
+            f.update();
+        }
         let changed = |f: &Option<Feed>| f.as_ref().is_some_and(|f| f.update() != Changed::Nothing);
         let (agents_changed, projects_changed) = (changed(&self.feeds.agents), changed(&self.feeds.projects));
         let (closed_changed, asks_changed, settings_changed) = (changed(&self.feeds.closed), changed(&self.feeds.asks), changed(&self.feeds.settings));
@@ -629,11 +632,7 @@ impl Agents {
     fn focus(&mut self, agent: u32, window: &mut Window, cx: &mut Context<Self>) {
         // (made through chat_of: its events — files to open, subagents — reach the shell)
         let chat = self.chat_of(agent, window, cx);
-        // Not one of the agents' chats, so render() doesn't mark it as on screen: marked here.
-        chat.update(cx, |chat, cx| {
-            chat.set_visible(true);
-            chat.focus(window, cx);
-        });
+        chat.update(cx, |chat, cx| chat.focus(window, cx));
         self.shown = Some(chat);
         if self.focused != Some(agent) {
             self.previous = self.focused;
@@ -1629,12 +1628,17 @@ impl Agents {
     pub fn show_chat(&mut self, items: Vec<serde_json::Value>, window: &mut Window, cx: &mut Context<Self>) {
         let chat = cx.new(|cx| Chat::fixed(items, cx));
         // What had the focus went with the chat shown before: the new one takes it.
-        // Not one of the agents' chats, so render() doesn't mark it as on screen: marked here.
+        // Not one of the agents' chats, so render() doesn't mark it as on screen: marked here
+        // (and a fixed one it replaces, unmarked).
         chat.update(cx, |chat, cx| {
             chat.set_visible(true);
             chat.focus(window, cx);
         });
-        self.shown = Some(chat);
+        if let Some(old) = self.shown.replace(chat)
+            && !self.chats.values().any(|c| *c == old)
+        {
+            old.update(cx, |c, _| c.set_visible(false));
+        }
         cx.notify();
     }
 
@@ -1912,7 +1916,7 @@ impl Agents {
                     .p(px(1.))
                     .rounded(px(6.))
                     .hover(|d| d.bg(theme.fg.opacity(0.08)))
-                    .map(|d| crate::tips::tip_focus(d, format!("board-{}", board_of.display()), "Board and conversations", None, cx))
+                    .map(|d| crate::tips::tip_focus(d, &crate::tips::handle(format!("board-{}", board_of.display()), cx), "Board and conversations", None))
                     .on_click(cx.listener(move |a, _, window, cx| {
                         cx.stop_propagation();
                         a.open_board(board_of.clone(), window, cx);
@@ -1928,7 +1932,7 @@ impl Agents {
                     .p(px(1.))
                     .rounded(px(6.))
                     .hover(|d| d.bg(theme.fg.opacity(0.08)))
-                    .map(|d| crate::tips::tip_focus(d, format!("new-in-{new_in}"), "New agent here", None, cx))
+                    .map(|d| crate::tips::tip_focus(d, &crate::tips::handle(format!("new-in-{new_in}"), cx), "New agent here", None))
                     .on_click(move |_, _, cx| {
                         cx.stop_propagation();
                         conn::command("loom window", "new_agent", json!({ "folder": new_in }));
@@ -2110,7 +2114,7 @@ fn strip_button(id: SharedString, icon: &'static str, label: String, keys: &'sta
         .when(on, |d| d.bg(theme.selected()))
         .when(!on, |d| d.hover(|d| d.bg(theme.fg.opacity(0.06))))
         .active(|d| d.bg(theme.fg.opacity(0.12)))
-        .map(|d| crate::tips::tip_focus(d, id, label.clone(), Some(keys), cx))
+        .map(|d| crate::tips::tip_focus(d, &crate::tips::handle(id, cx), label.clone(), Some(keys)))
         .child(crate::icons::icon(icon, if on { theme.fg } else { theme.quiet }, 18.))
         .when(on, |d| {
             let bar = div().absolute().top(px(8.)).bottom(px(8.)).w(px(2.)).rounded_full().bg(accent);
@@ -2198,7 +2202,7 @@ impl Agents {
         let foot = |cx: &mut App, id: &'static str, icon: &'static str, label: &str, keys: &'static str, action: fn() -> Box<dyn gpui::Action>| {
             strip_button(id.into(), icon, label.to_owned(), keys, false, false, None, theme, cx).role(Role::Button).on_click(move |_, window, cx| window.dispatch_action(action(), cx))
         };
-        let strip = strip
+        strip
             .child(div().flex_1())
             .child(foot(cx, "strip-terminal", crate::icons::TERMINAL, "Scratch terminal", "Ctrl+`", || Box::new(ToggleTerminal)))
             .child(foot(cx, "strip-run", crate::icons::RUN, "Run a command", "Ctrl+J", || Box::new(jobs::RunCommand)))
@@ -2207,8 +2211,7 @@ impl Agents {
                 let count = self.tray.read(cx).count();
                 strip_button("strip-jobs".into(), crate::icons::JOBS, format!("Jobs, {count}"), "Ctrl+Shift+J", self.jobs_open, false, Some(count), theme, cx)
                     .on_click(cx.listener(|a, _, _, cx| a.toggle_jobs(cx)))
-            });
-        strip
+            })
     }
 }
 
@@ -2541,7 +2544,7 @@ impl Render for Agents {
             .role(Role::Button)
             .aria_label(if tip.is_empty() { words.clone() } else { tip.clone() })
             .tab_index(0)
-            .map(|d| crate::tips::tip_focus(d, "loomd", if tip.is_empty() { words.clone() } else { tip }, None, cx))
+            .map(|d| crate::tips::tip_focus(d, &crate::tips::handle("loomd", cx), if tip.is_empty() { words.clone() } else { tip }, None))
             .flex()
             .items_center()
             .gap(px(6.))

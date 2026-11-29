@@ -13,8 +13,8 @@ use loom_ui::theme::Theme;
 
 thread_local! {
     static LAYER: RefCell<Option<Entity<TooltipLayer>>> = const { RefCell::new(None) };
-    /// The focus handles of elements whose tooltip shows on keyboard focus, by key.
-    /// shortcut: never pruned (a few per project at most), prune by frame if keys ever grow.
+    /// `handle`'s focus handles, by key.
+    /// shortcut: never pruned (one per project's buttons at most); prune by frame if keys grow.
     static HANDLES: RefCell<HashMap<SharedString, FocusHandle>> = RefCell::new(HashMap::new());
 }
 
@@ -45,12 +45,17 @@ pub fn tip<E: WithTooltip>(el: E, text: impl Into<SharedString>, keys: Option<&s
 }
 
 /// `el`, a control in the tab order, with its tooltip shown on hover and when the keyboard
-/// focuses it (as gpui-base's): `el` tracks a focus handle kept under `key` (unique in the
-/// window), which puts it in the tab order.
-pub fn tip_focus<E: WithTooltip + InteractiveElement>(el: E, key: impl Into<SharedString>, text: impl Into<SharedString>, keys: Option<&str>, cx: &mut App) -> E {
+/// focuses it (as gpui-base's): `el` tracks `handle`, which puts it in the tab order. Each
+/// element on screen needs a handle of its own (a view drawn twice, two of them).
+pub fn tip_focus<E: WithTooltip + InteractiveElement>(el: E, handle: &FocusHandle, text: impl Into<SharedString>, keys: Option<&str>) -> E {
     let Some(layer) = LAYER.with(|l| l.borrow().clone()) else { return el };
-    let handle = HANDLES.with(|h| h.borrow_mut().entry(key.into()).or_insert_with(|| cx.focus_handle().tab_stop(true)).clone());
-    el.track_focus(&handle).with_tooltip(&layer, tooltip(text, keys).focus(&handle))
+    el.track_focus(handle).with_tooltip(&layer, tooltip(text, keys).focus(handle))
+}
+
+/// The focus handle of the window's one element called `key` (a button drawn once, by a
+/// function with no view to keep it in), made the first time.
+pub fn handle(key: impl Into<SharedString>, cx: &mut App) -> FocusHandle {
+    HANDLES.with(|h| h.borrow_mut().entry(key.into()).or_insert_with(|| cx.focus_handle().tab_stop(true)).clone())
 }
 
 fn tooltip(text: impl Into<SharedString>, keys: Option<&str>) -> Tooltip {

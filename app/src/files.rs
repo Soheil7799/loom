@@ -959,7 +959,7 @@ fn icon_button(id: &'static str, label: &'static str, icon: &'static str, theme:
         .rounded(px(6.))
         .cursor_pointer()
         .hover(move |d| d.bg(hover))
-        .map(|d| crate::tips::tip_focus(d, id, label, None, cx))
+        .map(|d| crate::tips::tip_focus(d, &crate::tips::handle(id, cx), label, None))
         .child(crate::icons::icon(icon, theme.quiet, 16.))
 }
 
@@ -1200,7 +1200,7 @@ impl Files {
                     .rounded(px(6.))
                     .cursor_pointer()
                     .hover(|d| d.bg(theme.fg.opacity(0.08)))
-                    .map(|d| crate::tips::tip_focus(d, "close-file", "Close", Some("Esc"), cx))
+                    .map(|d| crate::tips::tip_focus(d, &crate::tips::handle("close-file", cx), "Close", Some("Esc")))
                     .on_click(cx.listener(|f, _, window, cx| f.close_file(window, cx)))
                     .child(crate::icons::icon(crate::icons::CLOSE, theme.quiet, 14.)),
             );

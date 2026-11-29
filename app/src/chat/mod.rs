@@ -14,7 +14,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    App, ClipboardItem, Context, DispatchPhase, Entity, FollowMode, KeyBinding, ListAlignment,
+    App, ClipboardItem, Context, DispatchPhase, Entity, FocusHandle, FollowMode, KeyBinding, ListAlignment,
     ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
     Role as A11yRole, Task, Window, actions, canvas, div, list, point, prelude::*, px, relative,
 };
@@ -174,6 +174,9 @@ pub struct Chat {
     /// The composer's text and caret completion last looked at: the box also notifies as its
     /// caret blinks, which must not offer again (and reset the choice, or search files anew).
     completed_at: (String, usize),
+    /// The send and jump-to-latest buttons' focus (this chat's own: two chats show side by side).
+    send_focus: FocusHandle,
+    jump_focus: FocusHandle,
     /// A session setting's menu open (model, effort…), and where.
     option_menu: loom_ui::menu::Open,
     /// Pictures pasted or dropped, shown in the composer and sent with the next message.
@@ -420,13 +423,21 @@ impl Chat {
                 .ok();
             });
         });
-        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, scale: 1.0, sel: SharedSel::default(), drag: Rc::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, hint_shown: gpui::SharedString::default(), agent: None, forms: Rc::default(), diagrams: Rc::default(), plan: None, crew: None, usage: None, draft_seen: String::new(), inputs: None, agents: None, history_at: None, history_draft: String::new(), completion: None, completing: None, completed_at: (String::new(), 0), option_menu: None, images: Vec::new(), finding: None, found: Vec::new(), found_at: 0, found_query: String::new(), _follow: None, pace: None, stream_cache: Default::default(), visible: false, _pacer: None, fresh: Rc::default(), _copied: None }
+        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, scale: 1.0, sel: SharedSel::default(), drag: Rc::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, hint_shown: gpui::SharedString::default(), agent: None, forms: Rc::default(), diagrams: Rc::default(), plan: None, crew: None, usage: None, draft_seen: String::new(), inputs: None, agents: None, history_at: None, history_draft: String::new(), completion: None, completing: None, completed_at: (String::new(), 0), send_focus: cx.focus_handle().tab_stop(true), jump_focus: cx.focus_handle().tab_stop(true), option_menu: None, images: Vec::new(), finding: None, found: Vec::new(), found_at: 0, found_query: String::new(), _follow: None, pace: None, stream_cache: Default::default(), visible: false, _pacer: None, fresh: Rc::default(), _copied: None }
     }
 
     /// Applies what loomd sent: compared from the first message it changed.
     fn update(&mut self, cx: &mut Context<Self>) {
-        for side in [&self.plan, &self.crew, &self.usage, &self.inputs, &self.agents].into_iter().flatten() {
+        for side in [&self.plan, &self.crew, &self.usage].into_iter().flatten() {
             if side.update() != Changed::Nothing {
+                cx.notify();
+            }
+        }
+        for side in [&self.inputs, &self.agents].into_iter().flatten() {
+            if side.update() != Changed::Nothing {
+                // What completion offers may have come (Claude's commands, this agent): the word
+                // at the caret is looked at again.
+                self.completed_at = (String::new(), usize::MAX);
                 cx.notify();
             }
         }
@@ -1145,6 +1156,7 @@ impl Chat {
                 .child(crate::icons::icon(crate::icons::CHEVRON_DOWN, theme.quiet, 12.))
         };
         let send_this = this.clone();
+        let send_focus = self.send_focus.clone();
         let empty = self.composer.as_ref().is_none_or(|i| i.read(cx).text().is_empty());
         div()
             .flex()
@@ -1194,7 +1206,7 @@ impl Chat {
                     .when(empty && !busy, |d| d.aria_description("nothing to send yet"))
                     .when(!empty && !busy, |d| d.hover(|d| d.bg(theme.accent.opacity(0.85))).active(|d| d.bg(theme.accent.opacity(0.7))))
                     .when(busy, |d| d.hover(|d| d.bg(theme.fg.opacity(0.14))).active(|d| d.bg(theme.fg.opacity(0.2))))
-                    .map(|d| if busy { crate::tips::tip_focus(d, "send", "Stop the turn", Some("Esc"), cx) } else { crate::tips::tip_focus(d, "send", "Send", Some("Enter"), cx) })
+                    .map(|d| if busy { crate::tips::tip_focus(d, &send_focus, "Stop the turn", Some("Esc")) } else { crate::tips::tip_focus(d, &send_focus, "Send", Some("Enter")) })
                     .on_click(move |_, window, cx| {
                         send_this
                             .update(cx, |c, cx| {
@@ -2049,7 +2061,7 @@ impl Render for Chat {
                             .role(A11yRole::Button)
                             .aria_label("Jump to the latest message")
                             .tab_index(0)
-                            .map(|d| crate::tips::tip_focus(d, "jump-latest", "To the latest", Some("Ctrl+End"), cx))
+                            .map(|d| crate::tips::tip_focus(d, &self.jump_focus, "To the latest", Some("Ctrl+End")))
                             .absolute()
                             .bottom(px(12.))
                             .right(px(20.))

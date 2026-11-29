@@ -388,6 +388,18 @@ impl Sheet {
     }
 }
 
+/// The scroll offset `y` of a list in `view` once `mark` (window coordinates) is in view: as
+/// little moved as will do; a mark taller than the view shows from its top.
+fn revealed(y: gpui::Pixels, view: gpui::Bounds<gpui::Pixels>, mark: gpui::Bounds<gpui::Pixels>) -> gpui::Pixels {
+    if mark.top() < view.top() {
+        y + (view.top() - mark.top())
+    } else if mark.bottom() > view.bottom() {
+        y - (mark.bottom() - view.bottom()).min(mark.top() - view.top())
+    } else {
+        y
+    }
+}
+
 /// A heading over the settings' pages in their list.
 fn nav_heading(title: &'static str, theme: &Theme) -> Div {
     div().px(px(8.)).pb(px(4.)).text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(theme.quiet).child(title)
@@ -610,6 +622,10 @@ impl Render for Settings {
             page => body = body.child(div().p(px(10.)).text_color(theme.quiet).child(format!("{page} isn't in the GPUI window yet: change it in the GTK window's settings (Ctrl+,)."))),
         }
         let viewport = window.viewport_size();
+        // Left the list: Tab enters it again at the open page's tab.
+        if !self.tabs.iter().any(|t| t.is_focused(window)) {
+            self.cursor = self.page;
+        }
         let (page, cursor) = (self.page, self.cursor);
         // As gpui-base's tabs: the list is one tab stop, the tab last moved to (Tab enters on
         // it and leaves with the next Tab); ↑/↓ go round, Home/End to the ends, and Enter or
@@ -1110,19 +1126,16 @@ impl Settings {
     fn reveal_marked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((name, left)) = self.reveal else { return };
         let (view, mark) = (self.page_scroll.bounds(), self.marks.borrow().get(name).copied());
+        // Marks are the last frame's: this frame's drawing makes them again (a control hidden
+        // since is not found).
+        self.marks.borrow_mut().clear();
         let Some(mark) = mark.filter(|_| view.size.height > px(0.)) else {
             self.reveal = left.checked_sub(1).map(|left| (name, left));
             cx.on_next_frame(window, |_, _, cx| cx.notify());
             return;
         };
-        let mut offset = self.page_scroll.offset();
-        if mark.top() < view.top() {
-            offset.y += view.top() - mark.top();
-        } else if mark.bottom() > view.bottom() {
-            // A tall control (the themes) shows from its top.
-            offset.y -= (mark.bottom() - view.bottom()).min(mark.top() - view.top());
-        }
-        self.page_scroll.set_offset(offset);
+        let offset = self.page_scroll.offset();
+        self.page_scroll.set_offset(gpui::point(offset.x, revealed(offset.y, view, mark)));
         self.reveal = None;
         cx.notify();
     }
@@ -1462,6 +1475,18 @@ mod tests {
         assert_eq!(super::with_family("Monospace", "Iosevka"), "Iosevka");
         let listed = "JetBrains Mono,JetBrains Mono NL:spacing=100\nDejaVu Sans\nNoto Color Emoji:spacing=100\nFira Code:spacing=90\nJetBrains Mono:spacing=100\n";
         assert_eq!(super::mono_families(listed), ["Fira Code", "JetBrains Mono"]);
+    }
+
+    #[test]
+    fn a_mark_is_scrolled_just_into_view() {
+        use super::revealed;
+        use gpui::{Bounds, point, px, size};
+        let view = Bounds::new(point(px(0.), px(100.)), size(px(400.), px(300.)));
+        let at = |top: f32, h: f32| Bounds::new(point(px(0.), px(top)), size(px(100.), px(h)));
+        assert_eq!(revealed(px(0.), view, at(150., 40.)), px(0.), "in view: stays");
+        assert_eq!(revealed(px(-200.), view, at(60., 40.)), px(-160.), "above: down by 40");
+        assert_eq!(revealed(px(0.), view, at(420., 40.)), px(-60.), "below: up until its bottom shows");
+        assert_eq!(revealed(px(0.), view, at(350., 500.)), px(-250.), "taller than the view: its top at the top");
     }
 
     #[test]
