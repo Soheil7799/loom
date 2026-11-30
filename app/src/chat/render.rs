@@ -487,6 +487,8 @@ pub enum Act {
     Answer { entry: String, option: String },
     /// Pick option `option` of field `field` in form question `entry`.
     Pick { entry: String, field: usize, option: usize },
+    /// Tick or untick yes/no field `field` of form question `entry`.
+    Flag { entry: String, field: usize },
     /// Send form question `entry` as filled in, or skip it.
     Send { entry: String, skip: bool },
     /// Show file `path` (a call worked on it) in the files panel.
@@ -573,6 +575,9 @@ fn diagram_row(lang: &str, code: &str, lines: &[Vec<loom_proto::blocks::Run>], p
 
 /// The forms being filled in, by question entry.
 pub type Forms = Rc<std::cell::RefCell<std::collections::HashMap<String, loom_core::agent::form::FormModel>>>;
+
+/// The text boxes of the forms waiting, by (question entry, field).
+pub type FormBoxes = Rc<std::cell::RefCell<std::collections::HashMap<(String, usize), gpui::Entity<crate::field::Input>>>>;
 
 /// A tool message's row: the folded group's line, a call (its detail under it when open), or a
 /// plain quiet line.
@@ -743,7 +748,7 @@ fn card_button(id: SharedString, label: String, selected: bool, act: &Do, what: 
 }
 
 /// A question's row: waiting, its card (options, or the form's choices); answered, one line.
-fn question_row(q: &Question, act: &Do, forms: &Forms) -> AnyElement {
+fn question_row(q: &Question, act: &Do, forms: &Forms, boxes: &FormBoxes) -> AnyElement {
     if !q.waiting {
         return div().px(px(8.0)).py(px(2.0)).font_family(MONO).text_size(px(font_px() * 0.92)).text_color(fg(TOOL_ALPHA)).child(question_line(q)).into_any_element();
     }
@@ -770,17 +775,36 @@ fn question_row(q: &Question, act: &Do, forms: &Forms) -> AnyElement {
         let forms = forms.borrow();
         if let Some(model) = forms.get(&q.entry) {
             let mut numbered = false;
+            let boxes = boxes.borrow();
             for (f, field) in model.fields.iter().enumerate() {
-                let heading = if field.description.is_empty() { field.title.clone() } else { format!("{} · {}", field.title, field.description) };
-                card = card.child(div().text_color(quiet()).child(heading));
-                if let loom_core::agent::form::Kind::Choice { options, picked, .. } = &field.kind {
-                    let number = !numbered;
-                    numbered = true;
-                    card = card.child(div().flex().flex_wrap().gap(px(6.0)).children(options.iter().zip(picked).enumerate().map(|(i, (choice, on))| {
+                use loom_core::agent::form::Kind;
+                // Claude Code's per-question "Other" box sits under its options, no heading.
+                let other = matches!(field.kind, Kind::Text { .. }) && field.title == "Other";
+                if !other && !matches!(field.kind, Kind::Flag { .. }) {
+                    let heading = if field.description.is_empty() { field.title.clone() } else if field.title == field.key { field.description.clone() } else { format!("{} · {}", field.title, field.description) };
+                    card = card.child(div().pt(px(4.0)).font_weight(FontWeight::MEDIUM).child(heading));
+                }
+                match &field.kind {
+                    // Each option a row: its mark (a dot for one of them, a box for any), name,
+                    // what it means, and how it would look (Claude Code's previews).
+                    Kind::Choice { multi, options, picked } => {
+                        let number = !numbered;
+                        numbered = true;
+                        card = card.child(div().flex().flex_col().gap(px(2.0)).children(options.iter().zip(picked).enumerate().map(|(i, (choice, on))| {
+                            let entry = q.entry.clone();
+                            let label = if number && i < 9 { format!("{}  {}", i + 1, choice.name) } else { choice.name.clone() };
+                            option_row(format!("pick-{}-{f}-{i}", q.entry).into(), label, &choice.about, &choice.preview, *on, *multi, act, move || Act::Pick { entry: entry.clone(), field: f, option: i })
+                        })));
+                    }
+                    Kind::Flag { on } => {
                         let entry = q.entry.clone();
-                        let label = if number && i < 9 { format!("{}  {}", i + 1, choice.name) } else { choice.name.clone() };
-                        card_button(format!("pick-{}-{f}-{i}", q.entry).into(), label, *on, act, move || Act::Pick { entry: entry.clone(), field: f, option: i })
-                    })));
+                        card = card.child(option_row(format!("flag-{}-{f}", q.entry).into(), field.title.clone(), &field.description, "", *on, true, act, move || Act::Flag { entry: entry.clone(), field: f }));
+                    }
+                    Kind::Text { .. } => {
+                        if let Some(input) = boxes.get(&(q.entry.clone(), f)) {
+                            card = card.child(input.clone());
+                        }
+                    }
                 }
             }
         }
@@ -796,12 +820,65 @@ fn question_row(q: &Question, act: &Do, forms: &Forms) -> AnyElement {
     card.into_any_element()
 }
 
+/// One option of a form's question: its mark (a dot for one of them, a box for any of them),
+/// its name, what it means and how it would look; a click or Enter picks it.
+#[allow(clippy::too_many_arguments)]
+fn option_row(id: SharedString, name: String, about: &str, preview: &str, on: bool, multi: bool, act: &Do, what: impl Fn() -> Act + 'static) -> AnyElement {
+    let on_click = act.clone();
+    let mark = div()
+        .flex_shrink_0()
+        .mt(px(3.0))
+        .size(px(14.0))
+        .border_1()
+        .border_color(if on { accent(1.0) } else { fg(0.35) })
+        .when(multi, |d| d.rounded(px(3.0)))
+        .when(!multi, |d| d.rounded_full())
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(on, |d| d.child(div().size(px(8.0)).bg(accent(1.0)).when(multi, |d| d.rounded(px(1.0))).when(!multi, |d| d.rounded_full())));
+    div()
+        .id(id)
+        .role(if multi { A11yRole::CheckBox } else { A11yRole::RadioButton })
+        .aria_label(name.clone())
+        .aria_toggled(if on { gpui::Toggled::True } else { gpui::Toggled::False })
+        .tab_index(0)
+        .flex()
+        .gap(px(10.0))
+        .px(px(8.0))
+        .py(px(6.0))
+        .rounded(px(6.0))
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .when(on, |d| d.bg(accent(0.10)))
+        .hover(|d| d.bg(fg(0.05)))
+        .focus_visible(|d| d.border_color(accent(0.7)))
+        .cursor_pointer()
+        .on_click(move |_, window, cx| on_click(what(), window, cx))
+        .child(mark)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(div().child(name))
+                .when(!about.is_empty(), |d| d.child(div().text_size(px(font_px() * 0.88)).text_color(quiet()).child(about.to_owned())))
+                .when(!preview.is_empty(), |d| {
+                    d.child(div().mt(px(4.0)).px(px(10.0)).py(px(6.0)).rounded(px(6.0)).bg(fg(CODE_BG_ALPHA)).font_family(MONO).text_size(px(font_px() * 0.85)).whitespace_normal().child(preview.to_owned()))
+                }),
+        )
+        .into_any_element()
+}
+
 /// What draws a row needs of the chat besides its message.
 pub struct Ctx<'a> {
     pub act: &'a Do,
     pub forms: &'a Forms,
     pub diagrams: &'a Diagrams,
     pub pictures: &'a Pictures,
+    pub form_boxes: &'a FormBoxes,
     /// The message's place in the conversation (its pictures' element ids).
     pub msg: usize,
     /// Groups, calls and diagrams the user flipped.
@@ -813,7 +890,7 @@ pub fn row_body(m: &Message, part: &Part, first: bool, last: bool, segs: &mut Se
     match m.role {
         Role::Tool => tool_row(m, part, segs, act),
         Role::Question => match &m.question {
-            Some(q) => question_row(q, act, forms),
+            Some(q) => question_row(q, act, forms, ctx.form_boxes),
             None => div().into_any_element(),
         },
         Role::User | Role::Agent => {

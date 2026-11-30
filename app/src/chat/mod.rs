@@ -158,6 +158,8 @@ pub struct Chat {
     diagrams: render::Diagrams,
     /// The pictures sent messages carry, fetched from loomd once each.
     pictures: render::Pictures,
+    /// The text boxes of the forms waiting (an answer of your own, "Other").
+    form_boxes: render::FormBoxes,
     /// The agent's plan (its to-do list), as it last said it.
     plan: Option<Feed>,
     /// The agent's subagents (tasks it runs) while its turn goes on (`crew/<agent>`).
@@ -428,7 +430,7 @@ impl Chat {
                 .ok();
             });
         });
-        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, scale: 1.0, sel: SharedSel::default(), drag: Rc::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, hint_shown: gpui::SharedString::default(), agent: None, forms: Rc::default(), diagrams: Rc::default(), pictures: Rc::default(), plan: None, crew: None, usage: None, draft_seen: String::new(), inputs: None, agents: None, history_at: None, history_draft: String::new(), completion: None, completing: None, completed_at: (String::new(), 0), send_focus: cx.focus_handle().tab_stop(true), jump_focus: cx.focus_handle().tab_stop(true), option_menu: None, images: Vec::new(), finding: None, found: Vec::new(), found_at: 0, found_query: String::new(), _follow: None, pace: None, stream_cache: Default::default(), visible: false, _pacer: None, fresh: Rc::default(), _copied: None, pressed: Default::default() }
+        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, scale: 1.0, sel: SharedSel::default(), drag: Rc::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, hint_shown: gpui::SharedString::default(), agent: None, forms: Rc::default(), diagrams: Rc::default(), pictures: Rc::default(), form_boxes: Rc::default(), plan: None, crew: None, usage: None, draft_seen: String::new(), inputs: None, agents: None, history_at: None, history_draft: String::new(), completion: None, completing: None, completed_at: (String::new(), 0), send_focus: cx.focus_handle().tab_stop(true), jump_focus: cx.focus_handle().tab_stop(true), option_menu: None, images: Vec::new(), finding: None, found: Vec::new(), found_at: 0, found_query: String::new(), _follow: None, pace: None, stream_cache: Default::default(), visible: false, _pacer: None, fresh: Rc::default(), _copied: None, pressed: Default::default() }
     }
 
     /// Applies what loomd sent: compared from the first message it changed.
@@ -558,15 +560,23 @@ impl Chat {
             *index = RowIndex::new(&messages);
             self.list.splice(from..old_rows, index.len() - from);
         }
-        // A form question waiting: its form, to fill in (kept while it waits).
+        // A form question waiting: its form, to fill in (kept while it waits), and a box for
+        // each answer in words.
+        let mut wanted_boxes = Vec::new();
         {
             let mut forms = self.forms.borrow_mut();
             forms.retain(|entry, _| messages.iter().any(|m| m.question.as_ref().is_some_and(|q| q.waiting && q.entry == *entry)));
             for q in messages[same..].iter().filter_map(|m| m.question.as_ref()).filter(|q| q.waiting) {
                 if let Some(schema) = &q.form {
-                    forms.entry(q.entry.clone()).or_insert_with(|| loom_core::agent::form::FormModel::from_schema(schema));
+                    let model = forms.entry(q.entry.clone()).or_insert_with(|| loom_core::agent::form::FormModel::from_schema(schema));
+                    for (f, field) in model.fields.iter().enumerate() {
+                        if matches!(field.kind, loom_core::agent::form::Kind::Text { .. }) && !self.form_boxes.borrow().contains_key(&(q.entry.clone(), f)) {
+                            wanted_boxes.push((q.entry.clone(), f, field.title.clone()));
+                        }
+                    }
                 }
             }
+            self.form_boxes.borrow_mut().retain(|(entry, _), _| forms.contains_key(entry));
         }
         let fresh: Vec<(String, String)> = messages[same..]
             .iter()
@@ -579,6 +589,25 @@ impl Chat {
             .collect();
         let wanted: std::collections::BTreeSet<String> = messages[same..].iter().flat_map(|m| m.images.iter()).filter(|id| !self.pictures.borrow().contains_key(*id)).cloned().collect();
         drop((messages, index));
+        for (entry, field, title) in wanted_boxes {
+            let other = title == "Other";
+            let placeholder = if other { "Other: your own answer (optional)".to_owned() } else { title.clone() };
+            let input = crate::field::kept(if other { "Your own answer".to_owned() } else { title }, placeholder, cx);
+            let (at, box_of) = (entry.clone(), input.clone());
+            cx.subscribe(&input, move |chat, _, e: &InputEvent, cx| match e {
+                InputEvent::Changed => {
+                    let text = box_of.read(cx).text().to_string();
+                    if let Some(model) = chat.forms.borrow_mut().get_mut(&at) {
+                        model.set_text(field, &text);
+                    }
+                }
+                // Enter in an answer box sends the form, as Alt+Enter does.
+                InputEvent::Submit(_) => chat.send_form(&at, false),
+                _ => {}
+            })
+            .detach();
+            self.form_boxes.borrow_mut().insert((entry, field), input);
+        }
         for id in wanted {
             self.fetch_picture(id, cx);
         }
@@ -772,6 +801,13 @@ impl Chat {
                         _ => true,
                     };
                     model.set_picked(field, option, on);
+                }
+                self.redraw_question(&entry, cx);
+            }
+            Act::Flag { entry, field } => {
+                if let Some(model) = self.forms.borrow_mut().get_mut(&entry) {
+                    let on = matches!(model.fields.get(field).map(|f| &f.kind), Some(loom_core::agent::form::Kind::Flag { on: true }));
+                    model.set_flag(field, !on);
                 }
                 self.redraw_question(&entry, cx);
             }
@@ -1881,6 +1917,7 @@ impl Render for Chat {
         let forms = self.forms.clone();
         let diagrams = self.diagrams.clone();
         let pictures = self.pictures.clone();
+        let form_boxes = self.form_boxes.clone();
         let toggled = self.toggled.clone();
         let editable = self.agent.is_some();
         let fresh = self.fresh.clone();
@@ -1943,7 +1980,7 @@ impl Render for Chat {
                         .children(rail)
                         .w_full()
                         .max_w(px(COLUMN_MAX))
-                        .child(render::row_body(&messages[*msg], part, ix == mine.start, message_end, &mut segs, &render::Ctx { act: &act, forms: &forms, diagrams: &diagrams, pictures: &pictures, msg: *msg, toggled: &toggled }))
+                        .child(render::row_body(&messages[*msg], part, ix == mine.start, message_end, &mut segs, &render::Ctx { act: &act, forms: &forms, diagrams: &diagrams, pictures: &pictures, form_boxes: &form_boxes, msg: *msg, toggled: &toggled }))
                         // A finished reply: its text copied whole (as markdown).
                         .when(message_end && messages[*msg].role == model::Role::Agent && !messages[*msg].streaming, |d| d.child(render::copy_button(*msg, &act)))
                         // One of the user's messages, of an agent (not a read-only one): edit from there.

@@ -1353,8 +1353,6 @@ impl Agent {
         self.ready.set(true);
         self.refresh_header();
         self.refresh_status();
-        // The mode it has of its own (chosen while it rested, or as it last was), else the
-        // settings' default.
         // Every start (new, woken, retried): its own mode, else Settings' default.
         let wanted = self.chosen.borrow()["mode"].as_str().map(str::to_owned).unwrap_or_else(|| crate::settings::get().default_mode);
         if !wanted.is_empty() && *self.mode.borrow() != wanted && self.modes.borrow().contains(&wanted) {
@@ -2244,15 +2242,18 @@ impl Agent {
         (self.mode.borrow().clone(), modes)
     }
 
-    /// Mode `mode` asked for (one it can take): now if it runs, else when it starts.
     /// `mode` kept as the agent's own, with its other choices (Settings' default no longer
     /// applies to it).
-    fn keep_mode(&self, mode: &str) {
-        let mut chosen = self.chosen.borrow_mut();
-        if !chosen.is_object() {
-            *chosen = json!({});
+    fn keep_mode(self: &Rc<Self>, mode: &str) {
+        {
+            let mut chosen = self.chosen.borrow_mut();
+            if !chosen.is_object() {
+                *chosen = json!({});
+            }
+            chosen["mode"] = json!(mode);
         }
-        chosen["mode"] = json!(mode);
+        // Saved now: a crash before the next save would lose the pick.
+        self.emit(Event::Session);
     }
 
     /// The user's pick of a mode: the agent's own from now on (asked of every session it
@@ -3456,6 +3457,11 @@ fn own_mode(chosen: &Value, saved: &str, default: &str) -> Option<String> {
     // How much a mode lets the agent do unasked.
     // (an unknown mode reaches as far as bypass: never taken for more caution)
     let reach = |mode: &str| ["plan", "default", "acceptEdits", "auto", "bypassPermissions"].iter().position(|m| *m == if mode.is_empty() { "default" } else { mode }).unwrap_or(4);
+    // No Settings default: the session would start in whatever Claude Code's own config says
+    // (which may be more): a mode saved before is kept.
+    if default.is_empty() {
+        return (!saved.is_empty()).then(|| saved.to_owned());
+    }
     match saved {
         "" => None,
         "default" => (default == "bypassPermissions").then(|| "default".to_owned()),
@@ -3505,7 +3511,8 @@ mod tests {
         assert_eq!(own_mode(&json!({}), "plan", "auto").as_deref(), Some("plan"), "saved before choices were kept: as chosen");
         assert_eq!(own_mode(&json!({}), "auto", "auto"), None, "Settings' own default saved: still theirs");
         assert_eq!(own_mode(&json!({}), "bypassPermissions", "default"), None, "an old bypass follows Settings' lower default");
-        assert_eq!(own_mode(&json!({}), "plan", "").as_deref(), Some("plan"), "no Settings default: Claude Code's, and plan is less");
+        assert_eq!(own_mode(&json!({}), "plan", "").as_deref(), Some("plan"), "no Settings default: kept");
+        assert_eq!(own_mode(&json!({}), "acceptEdits", "").as_deref(), Some("acceptEdits"), "no Settings default: kept (Claude Code's config may give more)");
     }
 
     #[test]
