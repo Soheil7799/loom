@@ -389,6 +389,10 @@ fn spawn(command: &str, cwd: &Path, size: PtySize, by: Option<u32>) -> Result<Sp
     cmd.cwd(cwd);
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
+    // (a worktree's setup and jobs get its ports, as its agent does: provider/process.rs)
+    if let Some(port) = crate::worktrees::port(cwd) {
+        cmd.env("LOOM_PORT", port.to_string());
+    }
     let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
     // Only the child holds the other end now, so its exit ends the reading.
     drop(pair.slave);

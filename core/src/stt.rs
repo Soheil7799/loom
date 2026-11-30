@@ -3,8 +3,9 @@
 //! whisper.cpp's server) answer. Loom bundles no model: the user's choice of service, or their
 //! own server. Used by the composer's microphone and for Telegram voice messages.
 
+use std::io::Read;
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
@@ -19,14 +20,23 @@ pub fn configured() -> bool {
     s.stt_enabled && !s.stt_url.trim().is_empty()
 }
 
-/// `audio` (a file named `name`, of type `mime`) as text, to `done` on the main loop.
-pub fn transcribe(audio: Vec<u8>, name: &str, mime: &str, done: impl FnOnce(Result<String, String>) + 'static) {
+/// The vocabulary hint, at most this many characters (Whisper reads 224 tokens of it).
+const HINT_MOST: usize = 600;
+
+/// `audio` (a file named `name`, of type `mime`) as text, to `done` on the main loop. Said to
+/// `agent`: its project's words go along as a hint (`vocabulary`).
+pub fn transcribe(audio: Vec<u8>, name: &str, mime: &str, agent: Option<&crate::agent::Agent>, done: impl FnOnce(Result<String, String>) + 'static) {
     let s = settings::get();
     let (url, key, model, language) = (s.stt_url.trim().to_owned(), s.stt_key.trim().to_owned(), s.stt_model.trim().to_owned(), s.stt_language.trim().to_owned());
     let (name, mime) = (name.to_owned(), mime.to_owned());
     let size = audio.len();
+    // (the files it changed last: the end of its list)
+    let about = agent.map(|a| (a.project.clone(), a.cwd.clone(), a.files().into_iter().rev().take(5).map(|(f, _)| f).collect::<Vec<_>>()));
     crate::rt::spawn_local(async move {
-        let result = crate::rt::spawn_blocking(move || request(&url, &key, &model, &language, &audio, &name, &mime))
+        let result = crate::rt::spawn_blocking(move || {
+            let hint = about.map(|(project, folder, files)| vocabulary(&project, &folder, &files)).unwrap_or_default();
+            request(&url, &key, &model, &language, &hint, &audio, &name, &mime)
+        })
             .await
             .unwrap_or_else(|_| Err("the request stopped".to_owned()));
         crate::log::debug!("stt", "{size} bytes → {:?}", result.as_ref().map(|t| t.chars().count()));
@@ -41,7 +51,47 @@ fn endpoint(url: &str) -> String {
     if url.ends_with("/transcriptions") { url.to_owned() } else { format!("{url}/audio/transcriptions") }
 }
 
-fn request(url: &str, key: &str, model: &str, language: &str, audio: &[u8], name: &str, mime: &str) -> Result<String, String> {
+/// Words a recording about this work may hold, for the service's `prompt` (Whisper spells
+/// them as given instead of guessing): the project's name, the names at the top of `folder`,
+/// and names from `files` (identifiers written in snake_case or camelCase). Comma-separated, at
+/// most HINT_MOST characters.
+fn vocabulary(project: &Path, folder: &Path, files: &[PathBuf]) -> String {
+    let mut words: Vec<String> = project.file_name().map(|n| n.to_string_lossy().into_owned()).into_iter().collect();
+    let mut top: Vec<String> = std::fs::read_dir(folder).into_iter().flatten().flatten().filter_map(|e| {
+        let path = e.path();
+        let name = if path.is_dir() { path.file_name() } else { path.file_stem() }?.to_string_lossy().into_owned();
+        (!name.starts_with('.')).then_some(name)
+    }).collect();
+    top.sort();
+    words.extend(top);
+    for file in files {
+        // The start of each is enough (and a big or binary file costs nothing).
+        let mut head = Vec::new();
+        if std::fs::File::open(file).and_then(|f| f.take(16 << 10).read_to_end(&mut head)).is_err() || head.contains(&0) {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&head);
+        let named = |w: &&str| w.len() >= 4 && !w.starts_with(|c: char| c.is_ascii_digit()) && (w.trim_matches('_').contains('_') || w.as_bytes().windows(2).any(|p| p[0].is_ascii_lowercase() && p[1].is_ascii_uppercase()));
+        words.extend(text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').filter(named).map(str::to_owned));
+    }
+    let mut hint = String::new();
+    let mut seen = std::collections::HashSet::new();
+    for word in words.into_iter().filter(|w| !w.is_empty()) {
+        if hint.len() + word.len() + 2 > HINT_MOST {
+            break;
+        }
+        if seen.insert(word.clone()) {
+            if !hint.is_empty() {
+                hint.push_str(", ");
+            }
+            hint.push_str(&word);
+        }
+    }
+    hint
+}
+
+#[allow(clippy::too_many_arguments)]
+fn request(url: &str, key: &str, model: &str, language: &str, hint: &str, audio: &[u8], name: &str, mime: &str) -> Result<String, String> {
     if url.is_empty() {
         return Err("no speech-to-text address in the settings".to_owned());
     }
@@ -58,6 +108,9 @@ fn request(url: &str, key: &str, model: &str, language: &str, audio: &[u8], name
     field("response_format", "json");
     if !language.is_empty() {
         field("language", language);
+    }
+    if !hint.is_empty() {
+        field("prompt", hint);
     }
     // A name with quotes or line breaks would break the form.
     let name: String = name.chars().map(|c| if c == '"' || c == '\\' || c.is_control() { '_' } else { c }).collect();
@@ -197,6 +250,25 @@ mod tests {
     fn the_endpoint_is_found_under_a_base_address() {
         assert_eq!(super::endpoint("https://api.groq.com/openai/v1/"), "https://api.groq.com/openai/v1/audio/transcriptions");
         assert_eq!(super::endpoint("http://127.0.0.1:8000/v1/audio/transcriptions"), "http://127.0.0.1:8000/v1/audio/transcriptions");
+    }
+
+    #[test]
+    fn the_hint_is_the_projects_words() {
+        let root = std::env::temp_dir().join(format!("loom-stt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let project = root.join("tidepool");
+        std::fs::create_dir_all(project.join("src")).unwrap();
+        std::fs::create_dir_all(project.join(".git")).unwrap();
+        std::fs::write(project.join("Cargo.toml"), "").unwrap();
+        std::fs::write(project.join("src/lib.rs"), "fn wake_here() {}\nlet newWorktreeAgent = 2; let _x = 1; let plain = 3;\nfn wake_here() {}\n").unwrap();
+        let hint = super::vocabulary(&project, &project, &[project.join("src/lib.rs"), root.join("gone.rs")]);
+        assert_eq!(hint, "tidepool, Cargo, src, wake_here, newWorktreeAgent");
+        // capped, at a whole word
+        let many: String = (0..400).map(|i| format!("word_{i} ")).collect();
+        std::fs::write(project.join("src/lib.rs"), many).unwrap();
+        let hint = super::vocabulary(&project, &project, &[project.join("src/lib.rs")]);
+        assert!(hint.len() <= super::HINT_MOST && hint.ends_with(|c: char| c.is_ascii_digit()), "{hint}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

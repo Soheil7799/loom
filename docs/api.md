@@ -1271,6 +1271,7 @@ Who: window, cli, bridge. Result: `{text}`, once done.
 | `audio` | string | the recording, base64 |
 | `name` | string? | its file name |
 | `mime` | string? | its type |
+| `agent` | string? | the agent it is said to: its project's words go along as a hint |
 
 ### `bridge_state`
 

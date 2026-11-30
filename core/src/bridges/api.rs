@@ -3,8 +3,9 @@
 //! - `save` (`{agent, name, data}`: base64): a file for the agent, written in its folder
 //!   under `<bridge>-files/` (never elsewhere, never over another); `{path}` back. Bridges
 //!   only.
-//! - `transcribe` (`{audio, name?, mime?}`): speech to text with loom's settings (its key
-//!   never leaves loom); `{text}` back once heard. Loom's window, the CLI and bridges.
+//! - `transcribe` (`{audio, name?, mime?, agent?}`): speech to text with loom's settings (its
+//!   key never leaves loom), the agent's project's words as a hint; `{text}` back once heard.
+//!   Loom's window, the CLI and bridges.
 //! - `bridge_state` (any object): what the bridge says of itself, shown in Settings. Bridges
 //!   only, each its own.
 //! - `bridge` (`{method, params}`): a request of the bridge protocol (docs/bridges.md),
@@ -60,7 +61,9 @@ pub fn serve() {
         let Some(audio) = super::decode(params["audio"].as_str().unwrap_or("")) else {
             return reply(Err(Error::Invalid("that recording could not be read".into())));
         };
-        crate::stt::transcribe(audio, params["name"].as_str().unwrap_or("voice.ogg"), params["mime"].as_str().unwrap_or("audio/ogg"), move |heard| {
+        // Said to an agent: its project's words help (none for one not found: still heard).
+        let agent = params.get("agent").and_then(|_| crate::agent::commands::target(who, params, "be talked to").ok());
+        crate::stt::transcribe(audio, params["name"].as_str().unwrap_or("voice.ogg"), params["mime"].as_str().unwrap_or("audio/ogg"), agent.as_deref(), move |heard| {
             reply(heard.map(|text| json!({ "text": text })).map_err(Error::Failed));
         });
     });

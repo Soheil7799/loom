@@ -247,7 +247,7 @@ pub const COMMANDS: &[Command] = &[
     Command {
         name: "transcribe",
         who: ALL_BUT_AGENTS,
-        params: &[("audio", "string", true, "the recording, base64"), ("name", "string", false, "its file name"), ("mime", "string", false, "its type")],
+        params: &[("audio", "string", true, "the recording, base64"), ("name", "string", false, "its file name"), ("mime", "string", false, "its type"), ("agent", "string", false, "the agent it is said to: its project's words go along as a hint")],
         result: "{text}",
         later: true,
         about: "Speech to text with loom's settings (its key never leaves loom).",

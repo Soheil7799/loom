@@ -3348,6 +3348,10 @@
           "mime": {
             "type": "string",
             "description": "its type"
+          },
+          "agent": {
+            "type": "string",
+            "description": "the agent it is said to: its project's words go along as a hint"
           }
         },
         "required": [

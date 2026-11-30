@@ -325,7 +325,13 @@ impl Link {
                 }
                 Ok(json!({ "done": done, "problem": problem, "agent": self.view(&agent)? }))
             }
-            "transcribe" => Ok(self.api.call("transcribe", json!({ "audio": p["audio"], "name": p["name"], "mime": p["mime"] }))?["text"].clone()),
+            "transcribe" => {
+                let mut asked = json!({ "audio": p["audio"], "name": p["name"], "mime": p["mime"] });
+                if !agent.is_empty() {
+                    asked["agent"] = json!(agent);
+                }
+                Ok(self.api.call("transcribe", asked)?["text"].clone())
+            }
             "state" => self.api.call("bridge_state", p.clone()),
             other => Err(format!("unknown request {other}")),
         }

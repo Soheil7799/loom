@@ -456,7 +456,8 @@ impl Workspace {
                         }
                         Some(dir)
                     }
-                    None => None,
+                    // A worktree's agent: in its worktree, not the project's main checkout.
+                    None => crate::worktrees::made_from(&agent.cwd).map(|_| agent.cwd.clone()),
                 };
                 agent.jobs.run_named(&name, command, params["restart"].as_bool().unwrap_or(false), cwd, Some(agent.id))?;
                 Ok(json!({ "name": name }))

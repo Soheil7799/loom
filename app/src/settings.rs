@@ -1214,7 +1214,7 @@ impl Settings {
         loom_core::settings::adopt(loom_core::settings::Settings { stt_url: typed("stt_url"), stt_model: typed("stt_model"), stt_language: typed("stt_language"), ..loom_core::settings::get() });
         let (done, answer) = async_channel::bounded::<String>(1);
         conn::command_then("loom window", "set_settings", json!({ "changes": changes }), move |_| {
-            loom_core::stt::transcribe(loom_core::stt::silence(), "test.wav", "audio/wav", move |result| {
+            loom_core::stt::transcribe(loom_core::stt::silence(), "test.wav", "audio/wav", None, move |result| {
                 let _ = done.try_send(match result {
                     Ok(_) => "It works.".to_owned(),
                     Err(why) => format!("It doesn't: {why}"),
