@@ -4,13 +4,24 @@
 //! As gpui-kit's `Kbd::binding_for_action` and `Kbd::format` (Longbridge, Apache-2.0), in loom's
 //! key names (arrows as ↑↓←→, as the cheatsheet writes them).
 
-use gpui::{Action, KeybindingKeystroke, Window};
+use gpui::{Action, FocusHandle, KeyBinding, KeybindingKeystroke, Window};
 
 /// The binding that runs `action` in the focused element's context, written out: a sequence's
 /// keys apart by spaces. Of several, the shortest (loom binds chord aliases, Ctrl+B C, beside
 /// the plain key, Ctrl+N), then the last bound (the highest precedence).
 pub fn binding_for(action: &dyn Action, window: &Window) -> Option<String> {
-    let bindings = window.bindings_for_action(action);
+    written(&window.bindings_for_action(action))
+}
+
+/// The binding that runs `action` where `focus` is, written out as `binding_for`'s. GPUI's
+/// plain lookup goes by the contexts of the element drawn last, so a pane's own keys (the
+/// chat's, the file tree's) are looked up from its focus.
+pub fn binding_in(action: &dyn Action, focus: &FocusHandle, window: &Window) -> Option<String> {
+    written(&window.bindings_for_action_in(action, focus))
+}
+
+/// The shortest of `bindings`, written out.
+fn written(bindings: &[KeyBinding]) -> Option<String> {
     // (of equally short ones, the last bound: the highest precedence, as GPUI's own lookup)
     let binding = bindings.iter().rev().min_by_key(|b| b.keystrokes().len())?;
     let keys: Vec<String> = binding.keystrokes().iter().map(format).collect();
