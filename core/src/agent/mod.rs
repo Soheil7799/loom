@@ -323,8 +323,6 @@ pub struct Agent {
     shell_pid: Cell<Option<i32>>,
     modes: RefCell<Vec<String>>,
     mode: RefCell<String>,
-    /// A mode chosen while it rested: the session gets it as it starts.
-    wanted_mode: RefCell<Option<String>>,
     pending: RefCell<Vec<Pending>>,
     /// The workflows it launched (their cards in the conversation).
     workflows: RefCell<Vec<Rc<dyn Workflow>>>,
@@ -465,7 +463,6 @@ impl Agent {
             // Shown while it rests (its own, else Settings'), and asked of its session as it
             // starts (a resumed session starts in Claude Code's default otherwise).
             mode: RefCell::new(mode.clone().or_else(|| Some(crate::settings::get().default_mode).filter(|m| !m.is_empty())).unwrap_or_else(|| "default".to_owned())),
-            wanted_mode: RefCell::new(mode),
             pending: RefCell::default(),
             subs: RefCell::default(),
             asked: Cell::new(0),
@@ -1358,12 +1355,10 @@ impl Agent {
         self.refresh_status();
         // The mode it has of its own (chosen while it rested, or as it last was), else the
         // settings' default.
-        let (wanted, own) = match self.wanted_mode.take() {
-            Some(mode) => (mode, true),
-            None => (crate::settings::get().default_mode, false),
-        };
+        // Every start (new, woken, retried): its own mode, else Settings' default.
+        let wanted = self.chosen.borrow()["mode"].as_str().map(str::to_owned).unwrap_or_else(|| crate::settings::get().default_mode);
         if !wanted.is_empty() && *self.mode.borrow() != wanted && self.modes.borrow().contains(&wanted) {
-            self.set_mode(&wanted, own);
+            self.set_mode(&wanted);
         }
         self.mcp_start_off();
         self.send_next();
@@ -1407,9 +1402,8 @@ impl Agent {
         Ok(())
     }
 
-    /// Switches the session's mode; `own` (the user's pick, not Settings' default applied):
-    /// kept as the agent's own once the session took it.
-    fn set_mode(self: &Rc<Self>, mode: &str, own: bool) {
+    /// Switches the session's mode (the agent's own is kept by `choose_mode`, not here).
+    fn set_mode(self: &Rc<Self>, mode: &str) {
         let (Some(conn), Some(session)) = (self.conn.borrow().clone(), self.session_id.borrow().clone()) else { return };
         let weak = Rc::downgrade(self);
         let next = mode.to_owned();
@@ -1417,9 +1411,12 @@ impl Agent {
             let Some(agent) = weak.upgrade() else { return };
             match result {
                 Ok(_) => {
-                    if own {
-                        agent.keep_mode(&next);
+                    // Its options say so too (session/set_mode answers with none).
+                    let mut config = agent.config.borrow().clone();
+                    for option in config.as_array_mut().into_iter().flatten().filter(|o| o["id"] == "mode") {
+                        option["currentValue"] = json!(next);
                     }
+                    *agent.config.borrow_mut() = config;
                     *agent.mode.borrow_mut() = next.clone();
                     agent.refresh_header();
                     // In `agents` too.
@@ -2258,15 +2255,14 @@ impl Agent {
         chosen["mode"] = json!(mode);
     }
 
-    /// The user's pick of a mode: resting, kept and asked of its session as it starts;
-    /// running, switched now and kept once the session took it.
+    /// The user's pick of a mode: the agent's own from now on (asked of every session it
+    /// starts), and the running session's now.
     pub fn choose_mode(self: &Rc<Self>, mode: &str) -> Result<(), String> {
         if !self.ready.get() || self.conn.borrow().is_none() || self.session_id.borrow().is_none() {
             if !self.modes().1.iter().any(|m| m == mode) {
                 return Err(format!("no mode {mode}"));
             }
             self.keep_mode(mode);
-            *self.wanted_mode.borrow_mut() = Some(mode.to_owned());
             *self.mode.borrow_mut() = mode.to_owned();
             self.refresh_header();
             self.emit(Event::Changed);
@@ -2275,7 +2271,8 @@ impl Agent {
         if !self.modes.borrow().iter().any(|m| m == mode) {
             return Err(format!("no mode {mode} (it takes: {})", self.modes.borrow().join(", ")));
         }
-        self.set_mode(mode, true);
+        self.keep_mode(mode);
+        self.set_mode(mode);
         Ok(())
     }
 
@@ -3190,11 +3187,8 @@ impl Agent {
             "current_mode_update" => {
                 if let Some(mode) = update["currentModeId"].as_str() {
                     // The session moved by itself (out of plan mode once a plan is approved):
-                    // an agent with a mode of its own keeps where it went; one following
-                    // Settings goes on following them.
-                    if self.chosen.borrow()["mode"].is_string() {
-                        self.keep_mode(mode);
-                    }
+                    // for this session only. A restart goes back to the agent's own mode, so a
+                    // move to more (bypass after a plan) never outlives it.
                     *self.mode.borrow_mut() = mode.to_owned();
                     self.refresh_header();
                 }
@@ -3460,7 +3454,8 @@ fn own_mode(chosen: &Value, saved: &str, default: &str) -> Option<String> {
         return Some(mode.to_owned());
     }
     // How much a mode lets the agent do unasked.
-    let reach = |mode: &str| ["plan", "default", "acceptEdits", "auto", "bypassPermissions"].iter().position(|m| *m == mode);
+    // (an unknown mode reaches as far as bypass: never taken for more caution)
+    let reach = |mode: &str| ["plan", "default", "acceptEdits", "auto", "bypassPermissions"].iter().position(|m| *m == if mode.is_empty() { "default" } else { mode }).unwrap_or(4);
     match saved {
         "" => None,
         "default" => (default == "bypassPermissions").then(|| "default".to_owned()),
@@ -3510,6 +3505,7 @@ mod tests {
         assert_eq!(own_mode(&json!({}), "plan", "auto").as_deref(), Some("plan"), "saved before choices were kept: as chosen");
         assert_eq!(own_mode(&json!({}), "auto", "auto"), None, "Settings' own default saved: still theirs");
         assert_eq!(own_mode(&json!({}), "bypassPermissions", "default"), None, "an old bypass follows Settings' lower default");
+        assert_eq!(own_mode(&json!({}), "plan", "").as_deref(), Some("plan"), "no Settings default: Claude Code's, and plan is less");
     }
 
     #[test]
@@ -3520,7 +3516,7 @@ mod tests {
         assert!(agent.modes().1.contains(&"plan".to_owned()));
         assert_eq!(agent.choose_mode("plan"), Ok(()));
         assert_eq!(agent.modes().0, "plan");
-        assert_eq!(agent.wanted_mode.borrow().as_deref(), Some("plan"));
+        assert_eq!(agent.chosen.borrow()["mode"], "plan");
         assert_eq!(agent.saved().mode, "plan", "kept as its own");
         assert!(agent.choose_mode("nonsense").is_err());
     }

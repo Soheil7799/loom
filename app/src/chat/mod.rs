@@ -577,7 +577,7 @@ impl Chat {
                 _ => None,
             })
             .collect();
-        let wanted: std::collections::BTreeSet<String> = messages.iter().flat_map(|m| m.images.iter()).filter(|id| !self.pictures.borrow().contains_key(*id)).cloned().collect();
+        let wanted: std::collections::BTreeSet<String> = messages[same..].iter().flat_map(|m| m.images.iter()).filter(|id| !self.pictures.borrow().contains_key(*id)).cloned().collect();
         drop((messages, index));
         for id in wanted {
             self.fetch_picture(id, cx);
@@ -681,33 +681,19 @@ impl Chat {
     }
 
     /// A sent picture fetched from loomd (`blob`), once; its row drawn again when it comes.
-    /// One not fetched (loomd away a moment) is asked again when the conversation next changes.
     /// shortcut: kept whole for the chat's life (a big screenshot decodes to tens of MB for a
     /// 96 px square); keep a thumbnail instead if many pictures make it heavy.
     fn fetch_picture(&mut self, id: String, cx: &mut Context<Self>) {
         self.pictures.borrow_mut().insert(id.clone(), None);
-        // Its bytes; None: gone from loomd's memory (its empty square stays, not asked again).
-        let (sent, came) = async_channel::bounded::<Option<Vec<u8>>>(1);
-        conn::command_result("loom window", "blob", json!({ "id": id }), move |result| match result {
-            Ok(r) => {
-                let _ = sent.try_send(r["data"].as_str().map(loom_proto::wire::bytes_of));
+        // Its bytes; none (gone from loomd's memory, or loomd away): its empty square stays.
+        let (sent, came) = async_channel::bounded::<Vec<u8>>(1);
+        conn::command_result("loom window", "blob", json!({ "id": id }), move |result| {
+            if let Some(data) = result.ok().and_then(|r| r["data"].as_str().map(loom_proto::wire::bytes_of)) {
+                let _ = sent.try_send(data);
             }
-            Err(loom_core::api::Error::NotFound(_)) => {
-                let _ = sent.try_send(None);
-            }
-            // loomd away a moment: nothing sent, so it is asked again.
-            Err(_) => {}
         });
         cx.spawn(async move |this, cx| {
-            let bytes = match came.recv().await {
-                Ok(Some(bytes)) => bytes,
-                Ok(None) => return,
-                Err(_) => {
-                    // Not fetched: forgotten, so it is asked again.
-                    this.update(cx, |chat, _| chat.pictures.borrow_mut().remove(&id)).ok();
-                    return;
-                }
-            };
+            let Ok(bytes) = came.recv().await else { return };
             let format = gpui::ImageFormat::from_mime_type(image_mime(&bytes)).unwrap_or(gpui::ImageFormat::Png);
             this.update(cx, |chat, cx| {
                 chat.pictures.borrow_mut().insert(id, Some(std::sync::Arc::new(gpui::Image::from_bytes(format, bytes))));
