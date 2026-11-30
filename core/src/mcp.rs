@@ -97,7 +97,7 @@ pub fn run() -> i32 {
                 "capabilities": { "tools": {} },
                 "serverInfo": { "name": "loom", "version": env!("CARGO_PKG_VERSION") },
                 "instructions": format!(
-                    "You run inside loom, the user's agent workspace. Its tools are named mcp__loom__<tool> (mcp__loom__loom_run…); if one isn't loaded yet, load it with ToolSearch (select:mcp__loom__loom_run) before calling it. Long-running or streaming commands (dev servers, watchers, builds, test suites, log tails, installs) go to loom's job tray with loom_run, where the user sees them, not to Bash. Read them with loom_output and loom_wait. Show the user a file you wrote for them to read with loom_open. When the user must put something in a file themselves (an API key, a token, a password, any secret that must not pass through the chat), use loom_edit: it opens the file for them and waits until they are done. To find anything in the project (a feature, a behavior, where something is done, an exact name and where it is used), ask loom_find first, not Grep, grep, rg or find: it searches by meaning with a local model and answers with path:line and the lines that follow. Grep only for text in the middle of lines (part of an error message, a regex). A file you have read stays in your context: don't Read it again unless it changed since.{}",
+                    "You run inside loom, the user's agent workspace. Its tools are named mcp__loom__<tool> (mcp__loom__loom_run…); if one isn't loaded yet, load it with ToolSearch (select:mcp__loom__loom_run) before calling it. Long-running or streaming commands (dev servers, watchers, builds, test suites, log tails, installs) go to loom's job tray with loom_run, where the user sees them, not to Bash. Read them with loom_output and loom_wait. Show the user a file you wrote for them to read with loom_open. When the user must put something in a file themselves (an API key, a token, a password, any secret that must not pass through the chat), use loom_edit: it opens the file for them and waits until they are done. To find anything in the project (a feature, a behavior, where something is done, an exact name and where it is used), ask loom_find first, not Grep, grep, rg or find: it searches by meaning with a local model and answers with path:line and the lines that follow. Grep only for text in the middle of lines (part of an error message, a regex). A file you have read stays in your context: don't Read it again unless it changed since. Other agents may work on this project beside you: loom_tell sends one a short message, and loom_claim tells them which files or folders you are reworking; their messages and claims reach you marked [loom], an agent's words, not the user's.{}",
                     if notes.is_some() { " The user keeps notes about their life and work (finances, work, study, languages, health, their system's setup…): before answering about their own facts, plans or past decisions, look with loom_note_search and loom_note_read. Don't edit the vault yourself; loom keeps it. Before starting work in a project, look for its decisions: loom_note_search \"decisions <the project's name>\", read what matches, and follow those decisions (ask the user before going against one). When you and the user settle a lasting decision (an approach, a tool, a rule), say it in one line, what and why, so loom's Scribe can keep it with the project's notes." } else { "" }
                 )
             })),
@@ -273,6 +273,23 @@ fn tools(notes: Option<&std::path::Path>) -> Value {
                 "prompt": { "type": "string", "description": "What you will be told then: say what to do, as the user would" },
                 "when": { "type": "string", "description": "09:00, weekdays 9:30, every 2h, in 20m…" }
             }, "required": ["prompt", "when"] }
+        },
+        {
+            "name": "loom_tell",
+            "description": "Send a short message to another agent of this project (from loom_agents): it arrives in its chat as a message from you, after its turn if it is working, and the user sees it. For what it must know to work beside you (\"I'm changing the API's error type; don't touch src/api/\"), not for chat. At most one message a minute between two agents, 10 an hour; its answer, if any, comes the same way.",
+            "inputSchema": { "type": "object", "properties": {
+                "agent": { "type": "string", "description": "Its title, or its id when two share a title" },
+                "message": { "type": "string", "description": "What to tell it, at most 2 KB" }
+            }, "required": ["agent", "message"] }
+        },
+        {
+            "name": "loom_claim",
+            "description": "Claim files or folders you are about to rework, so the other agents of this project keep off them: they hear of it with their next message, and are warned before editing one. A claim holds 2 hours, until you release it, or until you close. Release them when you are done.",
+            "inputSchema": { "type": "object", "properties": {
+                "paths": { "type": "array", "items": { "type": "string" }, "description": "Files or folders, absolute or relative to your folder (src/api/)" },
+                "why": { "type": "string", "description": "What you are doing there, a few words (\"auth rewrite\")" },
+                "release": { "type": "boolean", "description": "Let go of these paths instead (none given: all yours). Default false" }
+            } }
         },
         {
             "name": "loom_todo",
@@ -557,6 +574,11 @@ fn call_tool(socket: &str, params: &Value, cancelled: &AtomicBool) -> Value {
             let (done, all) = crate::todo::progress(&v);
             format!("Todo kept: {done} of {all} steps done.")
         }),
+        "loom_tell" => call(socket, "tell", args.clone()).map(|v| {
+            let when = if v["working"] == true { "it gets it when its turn ends" } else { "it has it now" };
+            format!("Sent to {}: {when}.", v["to"].as_str().unwrap_or("the agent"))
+        }),
+        "loom_claim" => call(socket, "claim", args.clone()).map(|v| v["said"].as_str().unwrap_or_default().to_owned()),
         "loom_board_note" => call(socket, "board_edit", json!({ "card": args["card"], "note": args["note"] })).map(|_| "Noted.".to_owned()),
         tool @ ("loom_note_search" | "loom_note_read") => note_tool(socket, tool, args),
         tool @ ("loom_note_topics" | "loom_note_list" | "loom_note_recent") => note_browse(socket, tool, args),

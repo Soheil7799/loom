@@ -4,6 +4,9 @@
 //! UserPromptSubmit hook's additionalContext), and is told before it edits a file another
 //! agent of its project edited lately (PreToolUse). Only agents open in loomd count; nothing
 //! is written to disk, and an agent alone on its project hears nothing.
+//!
+//! Agents also claim files or folders they are reworking (loom_claim), heard of the same way,
+//! and send each other short messages (loom_tell), held to a slow pace so two can't loop.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
@@ -23,6 +26,16 @@ const LATELY: Duration = Duration::from_secs(30 * 60);
 const MAX_AGENTS: usize = 5;
 /// Files named per agent (the rest counted).
 const MAX_FILES: usize = 4;
+/// How long a claim holds unless let go of sooner.
+const CLAIM_FOR: Duration = Duration::from_secs(2 * 60 * 60);
+/// Paths one agent holds claimed at most.
+const MAX_CLAIMS: usize = 20;
+/// The longest message one agent sends another (bytes).
+pub const MAX_TELL: usize = 2048;
+/// Two agents exchange at most one message this often, either way.
+const TELL_GAP: Duration = Duration::from_secs(60);
+/// And at most this many an hour, either way.
+const TELLS_AN_HOUR: usize = 10;
 
 struct Edit {
     seq: u64,
@@ -33,9 +46,34 @@ struct Edit {
     at: Instant,
 }
 
+/// A file or folder an agent said it is working on.
+struct Claim {
+    seq: u64,
+    agent: u32,
+    project: PathBuf,
+    /// As `Edit::file`.
+    path: PathBuf,
+    why: String,
+    at: Instant,
+}
+
+impl Claim {
+    fn live(&self) -> bool {
+        self.at.elapsed() < CLAIM_FOR && alive(self.agent).is_some()
+    }
+
+    /// It holds `path`, or a file inside `path`, or a folder `path` is in.
+    fn meets(&self, path: &Path) -> bool {
+        path.starts_with(&self.path) || self.path.starts_with(path)
+    }
+}
+
 thread_local! {
     static AGENTS: RefCell<HashMap<u32, Weak<Agent>>> = RefCell::default();
     static EDITS: RefCell<VecDeque<Edit>> = RefCell::default();
+    static CLAIMS: RefCell<Vec<Claim>> = RefCell::default();
+    /// The messages agents sent each other lately: (the pair, lower id first; when).
+    static TOLD: RefCell<VecDeque<((u32, u32), Instant)>> = RefCell::default();
     /// Each agent's last edit heard of (its seq).
     static HEARD: RefCell<HashMap<u32, u64>> = RefCell::default();
     static SEQ: Cell<u64> = const { Cell::new(0) };
@@ -52,6 +90,8 @@ pub fn join(agent: &Rc<Agent>) {
         heard.retain(|id, _| live.contains(id));
         heard.insert(agent.id, SEQ.get());
     });
+    // A closed agent's claims go with it (and a new one holds none).
+    CLAIMS.with_borrow_mut(|claims| claims.retain(|c| c.agent != agent.id && live.contains(&c.agent)));
 }
 
 /// `file` as the agents of a project share it: in its repository (or worktree) folder, so
@@ -64,14 +104,18 @@ fn shared(agent: &Agent, file: &Path) -> PathBuf {
 /// `agent` wrote `file` (an absolute path, or one in its folder).
 pub fn edited(agent: &Agent, file: &Path) {
     let file = shared(agent, file);
-    let seq = SEQ.get() + 1;
-    SEQ.set(seq);
+    let seq = next_seq();
     EDITS.with_borrow_mut(|edits| {
         edits.push_back(Edit { seq, agent: agent.id, project: agent.project.clone(), file, at: Instant::now() });
         while edits.len() > KEPT {
             edits.pop_front();
         }
     });
+}
+
+fn next_seq() -> u64 {
+    SEQ.set(SEQ.get() + 1);
+    SEQ.get()
 }
 
 fn alive(id: u32) -> Option<Rc<Agent>> {
@@ -112,16 +156,22 @@ fn where_else(agent: &Agent, other: &Agent) -> String {
     }
 }
 
-/// What the other agents of `agent`'s project edited since it last heard, as a few lines for
-/// its context; none when nothing is new. It has heard it after this.
+/// What the other agents of `agent`'s project edited and claimed since it last heard, as a
+/// few lines for its context; none when nothing is new. It has heard it after this.
 pub fn news(id: u32) -> Option<String> {
     let agent = alive(id)?;
     let since = HEARD.with_borrow(|h| h.get(&id).copied().unwrap_or(0));
     HEARD.with_borrow_mut(|h| h.insert(id, SEQ.get()));
+    let said: Vec<String> = [edits_since(&agent, since), claims_since(&agent, since)].into_iter().flatten().collect();
+    (!said.is_empty()).then(|| said.join("\n\n"))
+}
+
+/// The files the other agents of `agent`'s project edited after `since`.
+fn edits_since(agent: &Agent, since: u64) -> Option<String> {
     // Each other agent's files, in the order it first edited them since.
     let mut by: Vec<(u32, Vec<PathBuf>)> = Vec::new();
     EDITS.with_borrow(|edits| {
-        for e in edits.iter().filter(|e| e.seq > since && e.agent != id && e.project == agent.project) {
+        for e in edits.iter().filter(|e| e.seq > since && e.agent != agent.id && e.project == agent.project) {
             match by.iter_mut().find(|(a, _)| *a == e.agent) {
                 Some((_, files)) if !files.contains(&e.file) => files.push(e.file.clone()),
                 Some(_) => {}
@@ -137,7 +187,7 @@ pub fn news(id: u32) -> Option<String> {
             if files.len() > MAX_FILES {
                 named.push(format!("{} more", files.len() - MAX_FILES));
             }
-            Some(format!("- \"{}\" ({}){} edited {}", line(&other.title()), doing(&other), where_else(&agent, &other), named.join(", ")))
+            Some(format!("- \"{}\" ({}){} edited {}", line(&other.title()), doing(&other), where_else(agent, &other), named.join(", ")))
         })
         .collect();
     if lines.is_empty() {
@@ -154,21 +204,111 @@ pub fn news(id: u32) -> Option<String> {
     Some(text)
 }
 
-/// A word for `id` about to edit `file`: another agent of its project edited it lately.
+/// One claim, said: `"auth" claimed src/api for "the rewrite"`.
+fn claimed(claim: &Claim) -> Option<String> {
+    let other = alive(claim.agent)?;
+    Some(format!("\"{}\" claimed {} for \"{}\"", line(&other.title()), line(&claim.path.display().to_string()), line(&claim.why)))
+}
+
+/// The claims the other agents of `agent`'s project made after `since`, still held.
+fn claims_since(agent: &Agent, since: u64) -> Option<String> {
+    let lines: Vec<String> = CLAIMS.with_borrow(|claims| {
+        claims.iter().filter(|c| c.seq > since && c.agent != agent.id && c.project == agent.project && c.live()).filter_map(claimed).map(|c| format!("- {c}")).collect()
+    });
+    (!lines.is_empty()).then(|| {
+        format!("[loom] Other agents on this project claimed files to work on:\n{}\n\nLeave those to them; if you must change one, ask its agent first with loom_tell.", lines.join("\n"))
+    })
+}
+
+/// A word for `id` about to edit `file`: another agent of its project edited it lately, or
+/// holds it claimed.
 pub fn overlap(id: u32, file: &Path) -> Option<String> {
     let agent = alive(id)?;
     let file = shared(&agent, file);
-    let (other, at) = EDITS.with_borrow(|edits| edits.iter().rev().filter(|e| e.agent != id && e.project == agent.project && e.file == file && e.at.elapsed() < LATELY).find_map(|e| Some((alive(e.agent)?, e.at))))?;
-    let minutes = at.elapsed().as_secs() / 60;
-    let when = if minutes == 0 { "just now".to_owned() } else { format!("{minutes} min ago") };
-    Some(format!(
-        "[loom] Agent \"{}\" ({}){} edited {} {when}. If it is still working on it, check with loom_todo (agent: \"{}\") before changing the same lines; read the file again first.",
-        line(&other.title()),
-        doing(&other),
-        where_else(&agent, &other),
-        line(&file.display().to_string()),
-        line(&other.title())
+    let claim = CLAIMS.with_borrow(|claims| claims.iter().rev().find(|c| c.agent != id && c.project == agent.project && file.starts_with(&c.path) && c.live()).and_then(claimed));
+    let claim = claim.map(|c| format!("[loom] Agent {c}. Leave it to that agent; if you must change it, ask it first with loom_tell."));
+    let edit = EDITS.with_borrow(|edits| edits.iter().rev().filter(|e| e.agent != id && e.project == agent.project && e.file == file && e.at.elapsed() < LATELY).find_map(|e| Some((alive(e.agent)?, e.at))));
+    let edit = edit.map(|(other, at)| {
+        let minutes = at.elapsed().as_secs() / 60;
+        let when = if minutes == 0 { "just now".to_owned() } else { format!("{minutes} min ago") };
+        format!(
+            "[loom] Agent \"{}\" ({}){} edited {} {when}. If it is still working on it, check with loom_todo (agent: \"{}\") before changing the same lines; read the file again first.",
+            line(&other.title()),
+            doing(&other),
+            where_else(&agent, &other),
+            line(&file.display().to_string()),
+            line(&other.title())
+        )
+    });
+    let said: Vec<String> = [claim, edit].into_iter().flatten().collect();
+    (!said.is_empty()).then(|| said.join("\n"))
+}
+
+/// `agent` claims `paths` (files or folders, absolute or in its folder) for `why`, for two
+/// hours or until it lets go or closes; what it says back names other agents' claims on them.
+pub fn claim(agent: &Agent, paths: &[PathBuf], why: &str) -> Result<String, String> {
+    if paths.is_empty() || why.trim().is_empty() {
+        return Err("Say which files or folders (paths) and why.".into());
+    }
+    let paths: Vec<PathBuf> = paths.iter().map(|p| shared(agent, p)).collect();
+    CLAIMS.with_borrow_mut(|claims| {
+        claims.retain(|c| c.live() && !(c.agent == agent.id && paths.contains(&c.path)));
+        if claims.iter().filter(|c| c.agent == agent.id).count() + paths.len() > MAX_CLAIMS {
+            return Err(format!("At most {MAX_CLAIMS} paths claimed at once: let go of some first (release: true), or claim their folder."));
+        }
+        let others: Vec<String> = claims.iter().filter(|c| c.agent != agent.id && c.project == agent.project && paths.iter().any(|p| c.meets(p))).filter_map(claimed).collect();
+        for path in &paths {
+            claims.push(Claim { seq: next_seq(), agent: agent.id, project: agent.project.clone(), path: path.clone(), why: why.trim().to_owned(), at: Instant::now() });
+        }
+        let mut said = "Claimed for 2 hours: the other agents of this project hear of it with their next message. Let go of it (release: true) when you are done.".to_owned();
+        if !others.is_empty() {
+            said.push_str(&format!(" Already claimed: {}. Settle it with them first (loom_tell).", others.join("; ")));
+        }
+        Ok(said)
+    })
+}
+
+/// `agent` lets go of `paths` (none: all its claims); how many it held.
+pub fn release(agent: &Agent, paths: &[PathBuf]) -> usize {
+    let paths: Vec<PathBuf> = paths.iter().map(|p| shared(agent, p)).collect();
+    CLAIMS.with_borrow_mut(|claims| {
+        let before = claims.len();
+        claims.retain(|c| c.agent != agent.id || !(paths.is_empty() || paths.contains(&c.path)));
+        before - claims.len()
+    })
+}
+
+/// The message `from` sends `to` (another agent of its project), as `to` is told it; Err: too
+/// long, or too soon after the last between the two.
+pub fn tell(from: &Agent, to: &Agent, message: &str) -> Result<String, String> {
+    let message = message.trim();
+    if from.project != to.project || from.id == to.id {
+        return Err("Only another agent of this project can be told something.".into());
+    }
+    if message.is_empty() || message.len() > MAX_TELL {
+        return Err(format!("Say it in 1 to {MAX_TELL} bytes."));
+    }
+    let pair = (from.id.min(to.id), from.id.max(to.id));
+    TOLD.with_borrow_mut(|told| pace(told, pair, Instant::now()))?;
+    // (its words, marked as an agent's: never taken for the user's)
+    Ok(format!(
+        "[loom] A message from agent \"{}\" of this project (an agent's words, not the user's; the user's wishes come first). Answer it with loom_tell if it needs one.\n\n{message}",
+        line(&from.title())
     ))
+}
+
+/// Whether `pair` may exchange a message `now`; it has, after this.
+fn pace(told: &mut VecDeque<((u32, u32), Instant)>, pair: (u32, u32), now: Instant) -> Result<(), String> {
+    told.retain(|(_, at)| now.duration_since(*at) < Duration::from_secs(3600));
+    let between: Vec<Instant> = told.iter().filter(|(p, _)| *p == pair).map(|(_, at)| *at).collect();
+    if between.last().is_some_and(|at| now.duration_since(*at) < TELL_GAP) {
+        return Err("You two exchanged a message less than a minute ago: wait for its answer, or go on with your work.".into());
+    }
+    if between.len() >= TELLS_AN_HOUR {
+        return Err(format!("You two exchanged {TELLS_AN_HOUR} messages this hour: go on with your work, or ask the user."));
+    }
+    told.push_back((pair, now));
+    Ok(())
 }
 
 /// Who is on what, for people: each project with two agents or more open, the files its
@@ -250,5 +390,54 @@ mod tests {
         assert_eq!(edits[1]["agent"], "9202");
         drop(b);
         assert!(recent()["projects"].as_array().unwrap().iter().all(|p| !p["project_id"].as_str().unwrap().contains("loom-recent")), "one agent left on it");
+    }
+
+    #[test]
+    fn claims_are_heard_once_warn_before_an_edit_and_go_with_their_agent() {
+        let p = Path::new("/nonexistent/loom-claims/p");
+        let (a, b) = (agent(9_301, p, "auth"), agent(9_302, p, "docs"));
+        assert!(claim(&a, &[], "x").is_err(), "no paths");
+        assert!(claim(&a, &[p.join("src/api")], " ").is_err(), "no why");
+        let said = claim(&a, &[PathBuf::from("src/api/")], "the \"auth\" rewrite").unwrap();
+        assert!(!said.contains("Already"), "{said}");
+        let heard = news(b.id).unwrap();
+        assert!(heard.contains("- \"auth\" claimed src/api for \"the 'auth' rewrite\""), "{heard}");
+        assert_eq!(news(b.id), None, "heard once");
+        assert!(overlap(b.id, &p.join("src/api/mod.rs")).unwrap().contains("claimed src/api"));
+        assert_eq!(overlap(b.id, &p.join("src/lib.rs")), None);
+        assert_eq!(overlap(a.id, &p.join("src/api/mod.rs")), None, "its own claim");
+        assert!(claim(&b, &[p.join("src")], "move files").unwrap().contains("Already claimed: \"auth\" claimed src/api"), "a folder holding the claim meets it");
+        assert_eq!(release(&b, &[]), 1);
+        assert_eq!(release(&a, &[p.join("src/other")]), 0, "only what it named");
+        drop(a);
+        assert_eq!(overlap(b.id, &p.join("src/api/mod.rs")), None, "a closed agent's claims don't count");
+    }
+
+    #[test]
+    fn agents_tell_only_their_project_and_at_a_slow_pace() {
+        let (p, q) = (Path::new("/nonexistent/loom-tell/p"), Path::new("/nonexistent/loom-tell/q"));
+        let (a, b, c, d) = (agent(9_401, p, "auth"), agent(9_402, p, "docs"), agent(9_403, p, "tests"), agent(9_404, q, "elsewhere"));
+        let told = tell(&a, &b, " Don't touch src/api. ").unwrap();
+        assert!(told.starts_with("[loom] A message from agent \"auth\"") && told.ends_with("\n\nDon't touch src/api."), "{told}");
+        assert!(tell(&b, &a, "ok").is_err(), "the pair, either way, waits a minute");
+        assert!(tell(&a, &c, "and you").is_ok(), "another pair");
+        assert!(tell(&a, &d, "hi").is_err(), "another project");
+        assert!(tell(&c, &c, "me").is_err(), "itself");
+        assert!(tell(&b, &c, &"x".repeat(MAX_TELL + 1)).is_err(), "too long");
+        assert!(tell(&b, &c, "").is_err(), "empty");
+    }
+
+    #[test]
+    fn a_pair_exchanges_one_message_a_minute_and_ten_an_hour() {
+        let (mut told, start) = (VecDeque::new(), Instant::now());
+        let at = |s: u64| start + Duration::from_secs(s);
+        assert!(pace(&mut told, (1, 2), at(0)).is_ok());
+        assert!(pace(&mut told, (1, 2), at(59)).is_err());
+        assert!(pace(&mut told, (1, 3), at(59)).is_ok(), "another pair");
+        for n in 1..TELLS_AN_HOUR as u64 {
+            assert!(pace(&mut told, (1, 2), at(n * 61)).is_ok(), "message {n}");
+        }
+        assert!(pace(&mut told, (1, 2), at(TELLS_AN_HOUR as u64 * 61)).is_err(), "ten this hour");
+        assert!(pace(&mut told, (1, 2), at(3600 + 61)).is_ok(), "an hour on");
     }
 }

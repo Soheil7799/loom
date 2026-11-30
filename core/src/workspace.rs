@@ -497,6 +497,33 @@ impl Workspace {
                 let other = self.agents_in_order().into_iter().find(|a| a.project == me.project && a.title() == title).ok_or_else(|| format!("no agent named {title} in this project"))?;
                 Ok(crate::todo::get(other.id))
             })(),
+            // A short message to another agent of its project (aware.rs keeps the pace), sent
+            // as a message would be: after its turn if it is working.
+            "tell" => agent.as_ref().ok_or_else(gone).and_then(|me| {
+                if !settings::get().agent_messages {
+                    return Err("The user turned messages between agents off in loom's Settings.".into());
+                }
+                let to = params["agent"].as_str().map(str::trim).filter(|t| !t.is_empty()).ok_or("which agent? its title or id, from loom_agents")?;
+                let named: Vec<Rc<Agent>> = self.agents_in_order().into_iter().filter(|a| a.id != id && a.project == me.project && (a.title() == to || a.id.to_string() == to)).collect();
+                let other = match named.as_slice() {
+                    [one] => one.clone(),
+                    [] => return Err(format!("no other agent named {to} in this project")),
+                    _ => return Err(format!("{} agents are named {to}: give its id, from loom_agents", named.len())),
+                };
+                let text = crate::aware::tell(me, &other, params["message"].as_str().unwrap_or_default())?;
+                other.view.notice(&format!("A message from agent \"{}\":", me.title()), "dim");
+                other.submit_with(text, Vec::new());
+                Ok(json!({ "to": other.title(), "working": other.is_busy() }))
+            }),
+            // Files or folders it works on, for the others of its project to keep off (aware.rs).
+            "claim" => agent.as_ref().ok_or_else(gone).and_then(|me| {
+                let paths: Vec<PathBuf> = params["paths"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|p| !p.trim().is_empty()).map(|p| state::expand(Path::new(p.trim()))).collect();
+                if params["release"].as_bool() == Some(true) {
+                    let gone = crate::aware::release(me, &paths);
+                    return Ok(json!({ "said": format!("Let go of {gone} claimed path{}.", if gone == 1 { "" } else { "s" }) }));
+                }
+                crate::aware::claim(me, &paths, params["why"].as_str().unwrap_or_default()).map(|said| json!({ "said": said }))
+            }),
             "todo_set" => agent.as_ref().ok_or_else(gone).and_then(|a| crate::todo::set(id, a.session_id().as_deref(), params)),
             "todo_step" => agent.as_ref().ok_or_else(gone).and_then(|a| {
                 let at = params["step"].as_str().map(str::to_owned).or_else(|| params["step"].as_u64().map(|n| n.to_string())).ok_or("which step? its place, such as 2 or 2.1")?;
@@ -551,7 +578,7 @@ impl Workspace {
             "list_agents" => Ok(json!(
                 self.agents_in_order()
                     .iter()
-                    .map(|a| json!({ "title": a.title(), "project": a.project.to_string_lossy(), "status": a.status().css(), "you": a.id == id }))
+                    .map(|a| json!({ "id": a.id.to_string(), "title": a.title(), "project": a.project.to_string_lossy(), "status": a.status().css(), "you": a.id == id }))
                     .collect::<Vec<_>>()
             )),
             _ => return None,

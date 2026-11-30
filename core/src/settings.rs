@@ -113,6 +113,8 @@ pub struct Settings {
     pub rest_compact_tokens: u64,
     /// A turn the plan's usage limit stopped goes on by itself once the limit resets.
     pub continue_after_limit: bool,
+    /// Agents of one project may send each other short messages (loom_tell).
+    pub agent_messages: bool,
     /// Meaning search (embed.rs) for loom_find and for the note search, off by default; the
     /// model and where Ollama answers.
     pub embed_code: bool,
@@ -176,6 +178,7 @@ impl Default for Settings {
             rest_compact: true,
             rest_compact_tokens: 100_000,
             continue_after_limit: true,
+            agent_messages: true,
             embed_code: false,
             embed_notes: false,
             embed_model: "embeddinggemma".to_owned(),
@@ -521,6 +524,7 @@ fn parse(text: &str) -> Settings {
         rest_compact: flag("restCompact", d.rest_compact),
         rest_compact_tokens: v["restCompactTokens"].as_u64().unwrap_or(d.rest_compact_tokens),
         continue_after_limit: flag("continueAfterLimit", d.continue_after_limit),
+        agent_messages: flag("agentMessages", d.agent_messages),
         embed_code: flag("embedCode", d.embed_code),
         embed_notes: flag("embedNotes", d.embed_notes),
         embed_model: string("embedModel", &d.embed_model),
@@ -582,6 +586,7 @@ fn render(s: &Settings) -> String {
         "restCompact": s.rest_compact,
         "restCompactTokens": s.rest_compact_tokens,
         "continueAfterLimit": s.continue_after_limit,
+        "agentMessages": s.agent_messages,
         "embedCode": s.embed_code,
         "embedNotes": s.embed_notes,
         "embedModel": s.embed_model,

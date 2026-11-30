@@ -78,7 +78,7 @@ const GENERAL: &[(&str, &[Switch])] = &[
 ];
 
 const AGENTS: &[(&str, &[Switch])] = &[
-    ("Defaults", &[("mcp_on_demand", "Your tool servers on demand")]),
+    ("Defaults", &[("mcp_on_demand", "Your tool servers on demand"), ("agent_messages", "Agents of a project can message each other")]),
     ("Conversation", &[("show_thinking", "Show thinking"), ("suggest_prompts", "Suggest your next message"), ("compact_alert", "Remind me to compact")]),
     ("Background", &[("rest_compact", "Compact before suspending"), ("continue_after_limit", "Continue when the usage limit resets")]),
 ];
