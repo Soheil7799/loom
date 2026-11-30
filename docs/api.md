@@ -533,7 +533,7 @@ Who: window, cli. Result: `{}`.
 |---|---|---|
 | `agent` | string | the agent's id |
 | `steps` | array | its messages, in order |
-| `verify` | string? | a command run in the agent's folder (a job in the tray) once the run's last turn ends: exit 0 passes |
+| `verify` | string? | loom's window only: a command run in the agent's folder (a job in the tray) once the run's last turn ends: exit 0 passes |
 | `max_turns` | integer? | the run stops after this many turns (1–1000) |
 | `quiet` | boolean? | a run that changed no files and passed its check is not announced |
 
@@ -855,7 +855,7 @@ Who: window, cli. Result: `{}`.
 | `prompt` | string |  |
 | `when` | string | 09:00, weekdays 9:30, every 2h, in 20m… |
 | `same` | boolean? | in its conversation (true), or a new one each time |
-| `verify` | string? | a command run in the agent's folder (a job in the tray) once the run's last turn ends: exit 0 passes |
+| `verify` | string? | loom's window only: a command run in the agent's folder (a job in the tray) once the run's last turn ends: exit 0 passes |
 | `max_turns` | integer? | the run stops after this many turns (1–1000) |
 | `quiet` | boolean? | a run that changed no files and passed its check is not announced |
 

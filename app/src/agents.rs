@@ -1082,7 +1082,7 @@ impl Agents {
                 crate::picker::Item::new(format!("{i}"), label).keywords(steps.first().cloned().unwrap_or_default())
             })
             .collect();
-        items.push(crate::picker::Item::new("edit", "Edit recipes… (a Markdown file each, steps between --- lines; verify:, max-turns:, quiet: lines on top)").keywords("folder new change"));
+        items.push(crate::picker::Item::new("edit", "Edit recipes… (a Markdown file each, steps between --- lines; verify:, max-turns:, quiet: lines as front matter, between a first --- line and the next)").keywords("folder new change"));
         let picker = cx.new(|cx| Picker::new("Run which recipe? Each step goes when the turn before it ends.", items, window, cx));
         cx.subscribe_in(&picker, window, move |a, _, Picked(id): &Picked, window, cx| {
             a.close_overlay(window, cx);

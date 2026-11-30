@@ -1,7 +1,7 @@
 //! Claude Code's own files of its conversations (`<config>/projects/<folder>/<id>.jsonl`):
 //! the list of them, deleting and copying one, and reading one back as session updates.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -370,11 +370,11 @@ mod tests {
     }
 }
 
-/// What was said in conversation files (users' and Claude's words, no tools), lowercased:
-/// kept by file and its time, so only files that changed are read again.
 /// The most text the search keeps between searches (bytes, lowercased messages).
 const CACHE_MOST: usize = 64 << 20;
 
+/// What was said in conversation files (users' and Claude's words, no tools), lowercased:
+/// kept by file and its time, so only files that changed are read again.
 static SAID: std::sync::Mutex<Option<HashMap<PathBuf, (std::time::SystemTime, String)>>> = std::sync::Mutex::new(None);
 
 /// Between two messages in what was said (never in a message itself).
@@ -404,11 +404,11 @@ pub fn search(sessions: &[String], query: &str, limit: usize) -> Vec<(String, St
         .collect();
     let mut held = SAID.lock().unwrap_or_else(|e| e.into_inner());
     let said = held.get_or_insert_with(HashMap::new);
-    // Kept only for files still there, and within a bound: past it, read again next time.
-    said.retain(|path, _| files.values().any(|p| p == path));
-    if said.values().map(|(_, text)| text.len()).sum::<usize>() > CACHE_MOST {
-        said.clear();
-    }
+    // Kept only for files still there, and within a bound (past it, files are read and not
+    // kept).
+    let there: HashSet<&PathBuf> = files.values().collect();
+    said.retain(|path, _| there.contains(path));
+    let mut kept: usize = said.values().map(|(_, text)| text.len()).sum();
     let mut found = Vec::new();
     for session in sessions {
         if found.len() >= limit {
@@ -420,12 +420,23 @@ pub fn search(sessions: &[String], query: &str, limit: usize) -> Vec<(String, St
         if meta.len() > BIGGEST_FILE {
             continue;
         }
-        if said.get(path).is_none_or(|(at, _)| *at != time) {
-            // (a file that can't be read now isn't kept as empty: tried again next time)
-            let Ok(text) = std::fs::read_to_string(path) else { continue };
-            said.insert(path.clone(), (time, words_of(&text)));
-        }
-        let Some((_, text)) = said.get(path) else { continue };
+        let fresh;
+        let text = match said.get(path).filter(|(at, _)| *at == time) {
+            Some((_, text)) => text.as_str(),
+            None => {
+                // (a file that can't be read now isn't kept as empty: tried again next time)
+                let Ok(read) = std::fs::read_to_string(path) else { continue };
+                let read = words_of(&read);
+                if kept + read.len() <= CACHE_MOST {
+                    kept += read.len();
+                    said.insert(path.clone(), (time, read));
+                    said.get(path).map_or("", |(_, t)| t.as_str())
+                } else {
+                    fresh = read;
+                    fresh.as_str()
+                }
+            }
+        };
         if words.is_empty() {
             continue;
         }

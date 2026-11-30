@@ -1982,6 +1982,13 @@ impl Agent {
             // Only the wait this notice told of: a later one has a notice of its own.
             if let Some(agent) = weak.upgrade().filter(|a| a.continue_at.get() == Some(at)) {
                 agent.continue_at.set(None);
+                // What waited for the reset doesn't wait on: a recipe's steps end, messages
+                // queued go back to the input (sent now, they would only fail on the limit).
+                agent.recipe.borrow_mut().clear();
+                let queued: Vec<_> = agent.queue.borrow_mut().drain(..).collect();
+                if !queued.is_empty() {
+                    agent.restore_unsent(queued);
+                }
                 agent.view.notice("It won't continue by itself.", "dim");
             }
         }));

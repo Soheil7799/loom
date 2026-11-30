@@ -1679,7 +1679,7 @@
           },
           "verify": {
             "type": "string",
-            "description": "a command run in the agent's folder (a job in the tray) once the run's last turn ends: exit 0 passes"
+            "description": "loom's window only: a command run in the agent's folder (a job in the tray) once the run's last turn ends: exit 0 passes"
           },
           "max_turns": {
             "type": "integer",
@@ -2438,7 +2438,7 @@
           },
           "verify": {
             "type": "string",
-            "description": "a command run in the agent's folder (a job in the tray) once the run's last turn ends: exit 0 passes"
+            "description": "loom's window only: a command run in the agent's folder (a job in the tray) once the run's last turn ends: exit 0 passes"
           },
           "max_turns": {
             "type": "integer",

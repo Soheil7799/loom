@@ -99,10 +99,19 @@ impl Render for Pill {
             .text_color(theme.fg)
             .child(div().size(px(8.)).flex_shrink_0().rounded_full().bg(theme.wait))
             .child(div().flex_1().min_w_0().truncate().child(SharedString::from(text)));
+        // Just changed: its buttons look off until they take clicks, then it draws again.
+        let settling = self.changed.elapsed() < SETTLE;
+        if settling {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(SETTLE).await;
+                this.update(cx, |_, cx| cx.notify()).ok();
+            })
+            .detach();
+        }
         if let Some((entry, allow, deny)) = &self.ask.permission {
             row = row
-                .child(small("pill-allow", "Allow", &theme, answer(allow.clone(), self.ask.agent, entry.clone())))
-                .child(small("pill-deny", "Deny", &theme, answer(deny.clone(), self.ask.agent, entry.clone())));
+                .child(small("pill-allow", "Allow", &theme, answer(allow.clone(), self.ask.agent, entry.clone())).when(settling, |b| b.opacity(0.5)))
+                .child(small("pill-deny", "Deny", &theme, answer(deny.clone(), self.ask.agent, entry.clone())).when(settling, |b| b.opacity(0.5)));
         }
         row.child(small("pill-open", "Open", &theme, open))
     }
@@ -148,15 +157,16 @@ pub fn follow(main: WindowHandle<Agents>, cx: &mut App) {
 
 fn refresh(watch: &Rc<RefCell<Watch>>, cx: &mut App) {
     let mut w = watch.borrow_mut();
-    // Off (or never possible here): nothing looked at, a pill shown goes.
+    // (drained either way: what isn't taken would pile up)
+    for feed in [&w.overview, &w.agents].into_iter().flatten() {
+        feed.update();
+    }
+    // Off (or never possible here): a pill shown goes.
     if !loom_core::settings::get().needs_you_pill || w.unsupported {
         if let Some(shown) = w.shown.take() {
             shown.update(cx, |_, window, _| window.remove_window()).ok();
         }
         return;
-    }
-    for feed in [&w.overview, &w.agents].into_iter().flatten() {
-        feed.update();
     }
     let ask = match (&w.overview, &w.agents) {
         (Some(o), Some(a)) => first_ask(&o.items(), &a.items()),

@@ -576,9 +576,10 @@ fn commands(daemon: &Rc<Daemon>) {
             Some(other) => return Err(Error::Invalid(format!("new_agent starts in plan or default, not {other}"))),
         }
         let brief = params["brief"].as_str().map(str::trim).filter(|b| !b.is_empty());
-        // A task sent at once from outside the window (an agent passes for the CLI) runs in
-        // plan or default only, never in Settings' default if that is more permissive.
-        if brief.is_some() && *who != Principal::Window && saved.chosen["mode"].is_null() {
+        // Started from outside the window (an agent passes for the CLI): in plan or default
+        // only, never in Settings' default if that is more permissive (a task sent to it at
+        // once, or a moment later, runs in it).
+        if *who != Principal::Window && saved.chosen["mode"].is_null() {
             saved.chosen = json!({ "mode": "default" });
         }
         let agent = daemon.ws.add_agent(saved);
