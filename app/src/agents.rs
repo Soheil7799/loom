@@ -668,7 +668,7 @@ impl Agents {
     }
 
     /// Focuses `agent`, showing its conversation (made the first time, kept after).
-    fn focus(&mut self, agent: u32, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn focus(&mut self, agent: u32, window: &mut Window, cx: &mut Context<Self>) {
         // (made through chat_of: its events — files to open, subagents — reach the shell)
         let chat = self.chat_of(agent, window, cx);
         chat.update(cx, |chat, cx| chat.focus(window, cx));

@@ -22,6 +22,9 @@ pub struct Settings {
     pub away_until: u64,
     pub notify_questions: bool,
     pub notify_done: bool,
+    /// A small pill on top of every window while an agent waits on the user and loom's
+    /// window isn't in front (pill.rs): who asks, and Allow/Deny or Open.
+    pub needs_you_pill: bool,
     /// Ask before quitting while agents work.
     pub confirm_quit: bool,
     /// loomd's agents keep working when loom's window closes (off: closing it stops loomd).
@@ -122,6 +125,7 @@ impl Default for Settings {
             away_until: 0,
             notify_questions: true,
             notify_done: true,
+            needs_you_pill: true,
             confirm_quit: true,
             keep_working: false,
             strict_sandbox: false,
@@ -459,6 +463,7 @@ fn parse(text: &str) -> Settings {
         away_until: v["awayUntil"].as_u64().unwrap_or(d.away_until),
         notify_questions: flag("notifyQuestions", d.notify_questions),
         notify_done: flag("notifyDone", d.notify_done),
+        needs_you_pill: flag("needsYouPill", d.needs_you_pill),
         confirm_quit: flag("confirmQuit", d.confirm_quit),
         keep_working: flag("keepWorking", d.keep_working),
         strict_sandbox: flag("strictSandbox", d.strict_sandbox),
@@ -522,6 +527,7 @@ fn render(s: &Settings) -> String {
         "awayUntil": s.away_until,
         "notifyQuestions": s.notify_questions,
         "notifyDone": s.notify_done,
+        "needsYouPill": s.needs_you_pill,
         "confirmQuit": s.confirm_quit,
         "keepWorking": s.keep_working,
         "strictSandbox": s.strict_sandbox,

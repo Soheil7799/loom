@@ -19,6 +19,7 @@ mod jobs;
 mod notes;
 mod overview;
 mod part;
+mod pill;
 mod picker;
 mod review;
 mod scribe;
@@ -380,6 +381,7 @@ fn main() {
         }) {
             Ok(window) => {
                 devhooks::start(window.into(), cx);
+                pill::follow(window, cx);
                 follow_launches(window, &window_socket, folders, cx);
             }
             Err(err) => {

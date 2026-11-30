@@ -70,7 +70,7 @@ type Choice = (String, String, &'static str);
 type Switch = (&'static str, &'static str);
 
 const GENERAL: &[(&str, &[Switch])] = &[
-    ("Notifications", &[("notify_questions", "When an agent asks for permission"), ("notify_done", "When an agent finishes a turn")]),
+    ("Notifications", &[("notify_questions", "When an agent asks for permission"), ("notify_done", "When an agent finishes a turn"), ("needs_you_pill", "A pill on top of other windows while an agent waits on you")]),
     ("Sidebar", &[("sort_by_urgency", "Waiting agents first"), ("show_running", "Running section open"), ("cycle_running", "Ctrl+Tab skips suspended agents")]),
     ("Starting and closing", &[("start_on_overview", "Start on the overview"), ("keep_working", "Keep agents working when the window closes"), ("confirm_quit", "Ask before quitting while agents work")]),
     ("Editor and terminal", &[("scratch_autohide", "Hide the scratch terminal when it loses focus")]),
