@@ -154,6 +154,8 @@ pub struct Link {
     skip: Cell<u32>,
     cost: Cell<Option<f64>>,
     limit: RefCell<Value>,
+    /// Claude Code said the plan's usage limit refuses requests: when it resets, if it said.
+    rejected: Cell<Option<Option<i64>>>,
     /// The account's limits as Claude Code last told them: {plan, windows}.
     limits: RefCell<Value>,
     /// The message the running turn started from.
@@ -235,6 +237,7 @@ impl Link {
             skip: Cell::new(0),
             cost: Cell::new(None),
             limit: RefCell::new(Value::Null),
+            rejected: Cell::new(None),
             parts: RefCell::new(Value::Null),
             turn_message: RefCell::default(),
             limits: RefCell::new(Value::Null),
@@ -770,6 +773,8 @@ impl Link {
         self.usage();
         self.context();
         self.busy.set(false);
+        // A refusal belongs to this turn only, whoever's turn it was.
+        let rejected = self.rejected.take();
         self.streamed.borrow_mut().clear();
         self.subs.borrow_mut().retain(|s| !s.ended);
         if self.skip.get() > 0 {
@@ -782,7 +787,13 @@ impl Link {
         let Some(reply) = prompt else { return self.send(None, json!({ "sessionUpdate": "self_turn_ended" })) };
         let text = message["result"].as_str().unwrap_or("").to_owned();
         // The message the turn started from: its file changes can be undone to it.
-        let meta = self.turn_meta();
+        let mut meta = self.turn_meta();
+        // The plan's usage limit stopped it: when it resets, for loom to go on then.
+        let errored = message["is_error"].as_bool() == Some(true) || message["subtype"].as_str() != Some("success");
+        let said = format!("{text}\n{}", message["errors"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join("\n"));
+        if let Some(at) = limit_resets(rejected, errored.then_some(said.trim()), &self.limit.borrow()) {
+            meta["loom"]["limitResetsAt"] = at.into();
+        }
         let failed = |text: &str| {
             let mut err = error(text);
             err["_meta"] = meta.clone();
@@ -974,6 +985,10 @@ impl Link {
                 let kind = info["rateLimitType"].as_str().unwrap_or("");
                 let window = &info["unifiedWindows"][kind];
                 let utilization = window["utilization"].as_f64().or_else(|| info["utilization"].as_f64());
+                // A refusal is told before the turn's result, which says only "limit reached".
+                if info["status"].as_str() == Some("rejected") {
+                    self.rejected.set(Some(window["resetsAt"].as_i64().or_else(|| info["resetsAt"].as_i64())));
+                }
                 if let Some(utilization) = utilization {
                     *self.limit.borrow_mut() = json!({ "utilization": utilization, "rateLimitType": kind, "resetsAt": window["resetsAt"].as_i64().or_else(|| info["resetsAt"].as_i64()) });
                 }
@@ -1347,6 +1362,44 @@ impl Link {
                 self.write(&json!({ "type": "control_response", "response": { "subtype": "error", "request_id": request_id, "error": "loom does not handle this request" } }));
             }
         }
+    }
+}
+
+/// When the plan's usage limit that ended a turn resets (Unix seconds), if one did: as the
+/// rejecting `rate_limit_event` said (`rejected`), else as the failed turn's `error` text
+/// says ("Claude AI usage limit reached|1764000000"), else the last limit window's (`limit`).
+fn limit_resets(rejected: Option<Option<i64>>, error: Option<&str>, limit: &Value) -> Option<i64> {
+    // Only an error's text counts: a reply may well talk of limits reached.
+    let text = error.unwrap_or("");
+    let lower = text.to_lowercase();
+    let said = lower.contains("limit") && ["reached", "resets", "hit your"].iter().any(|w| lower.contains(w));
+    if rejected.is_none() && !said {
+        return None;
+    }
+    let at = rejected.flatten().or_else(|| text.rsplit_once('|').and_then(|(_, t)| t.trim().parse().ok())).or_else(|| limit["resetsAt"].as_i64())?;
+    // Sources differ on the unit: no reset is in 33658 AD, so that big is milliseconds.
+    Some(if at > 1_000_000_000_000 { at / 1000 } else { at })
+}
+
+#[cfg(test)]
+mod limit_tests {
+    use serde_json::{Value, json};
+
+    #[test]
+    fn a_turn_the_usage_limit_ended_says_when_it_resets() {
+        let limit = json!({ "rateLimitType": "five_hour", "utilization": 1.0, "resetsAt": 1_800_000_000 });
+        // The rejecting event's time comes first, in seconds or milliseconds.
+        assert_eq!(super::limit_resets(Some(Some(1_800_003_600)), None, &limit), Some(1_800_003_600));
+        assert_eq!(super::limit_resets(Some(Some(1_800_003_600_000)), None, &limit), Some(1_800_003_600));
+        // Only the error's text: the time it carries, else the last window's.
+        assert_eq!(super::limit_resets(None, Some("Claude AI usage limit reached|1800007200"), &limit), Some(1_800_007_200));
+        assert_eq!(super::limit_resets(None, Some("You've hit your limit · resets 3pm"), &limit), Some(1_800_000_000));
+        assert_eq!(super::limit_resets(Some(None), None, &limit), Some(1_800_000_000));
+        // Not a limit, not an error, or no time known: nothing to wait for.
+        assert_eq!(super::limit_resets(None, Some("The build failed: limit the scope"), &limit), None);
+        assert_eq!(super::limit_resets(None, Some("API Error: 500"), &limit), None);
+        assert_eq!(super::limit_resets(None, None, &limit), None);
+        assert_eq!(super::limit_resets(None, Some("Usage limit reached"), &Value::Null), None);
     }
 }
 
