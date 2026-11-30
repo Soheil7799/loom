@@ -305,7 +305,12 @@ impl Agents {
                         return false;
                     }
                     "merge" => self.worktree_git(agent, "worktree_merge", window, cx),
-                    "unworktree" => self.worktree_git(agent, "worktree_remove", window, cx),
+                    "unworktree" => {
+                        // (closed first: the question that follows takes the keys)
+                        self.close_overlay(window, cx);
+                        self.worktree_git(agent, "worktree_remove", window, cx);
+                        return false;
+                    }
                     "suspend" => say("suspend", json!({})),
                     "restart" => say("restart", json!({})),
                     "copy" => cx.write_to_clipboard(gpui::ClipboardItem::new_string(folder)),
@@ -422,7 +427,7 @@ impl Agents {
                             review.update(cx, |r, cx| r.revert_here(window, cx));
                             return false;
                         }
-                        _ => review.update(cx, |_, cx| cx.emit(crate::review::Close)),
+                        _ => review.update(cx, |r, cx| r.close(cx)),
                     }
                 }
             }

@@ -48,6 +48,8 @@ impl EventEmitter<Send> for ReviewPage {}
 struct Comment {
     path: String,
     name: String,
+    /// On the whole hunk (its head), not on a line of it.
+    head: bool,
     line: Option<u32>,
     quote: String,
     text: String,
@@ -55,7 +57,7 @@ struct Comment {
 
 impl Comment {
     fn on(&self, other: &Comment) -> bool {
-        (self.path.as_str(), self.line, self.quote.as_str()) == (other.path.as_str(), other.line, other.quote.as_str())
+        (self.path.as_str(), self.head, self.line, self.quote.as_str()) == (other.path.as_str(), other.head, other.line, other.quote.as_str())
     }
 }
 
@@ -64,6 +66,7 @@ fn message(comments: &[Comment]) -> String {
     let mut text = String::from("My comments on your changes:\n");
     for (i, c) in comments.iter().enumerate() {
         let at = c.line.map_or_else(|| c.name.clone(), |n| format!("{}:{n}", c.name));
+        let at = if c.head { format!("the change at {at}") } else { at };
         let quote = c.quote.trim();
         let on = if quote.is_empty() { String::new() } else { format!(", on `{}`", quote.replace('`', "'")) };
         text.push_str(&format!("\n{}. {at}{on}\n   {}\n", i + 1, c.text.trim().replace('\n', "\n   ")));
@@ -101,6 +104,8 @@ pub struct ReviewPage {
     comments: Vec<Comment>,
     /// The comment being written: where, and its box.
     commenting: Option<(Comment, Entity<crate::field::Input>)>,
+    /// Closing was asked once with comments not sent: told, and the next close goes.
+    warned: bool,
 }
 
 /// A hunk as git shows it, from its @@ line (what loomd's revert checks it against).
@@ -112,7 +117,7 @@ impl ReviewPage {
     pub fn new(agent: u32, window: &mut Window, cx: &mut Context<Self>) -> ReviewPage {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
-        let page = ReviewPage { agent, files: Rc::default(), rows: Rc::default(), scroll: UniformListScrollHandle::new(), at: 0, focus_handle, confirming: None, turn: false, comments: Vec::new(), commenting: None };
+        let page = ReviewPage { agent, files: Rc::default(), rows: Rc::default(), scroll: UniformListScrollHandle::new(), at: 0, focus_handle, confirming: None, turn: false, comments: Vec::new(), commenting: None, warned: false };
         page.read(cx);
         page
     }
@@ -158,6 +163,16 @@ impl ReviewPage {
         .detach();
     }
 
+    /// Esc or Close: with comments not sent, said first (the next close drops them).
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        self.keep_open(cx);
+        if !self.comments.is_empty() && !self.warned {
+            self.warned = true;
+            return cx.notify();
+        }
+        cx.emit(Close);
+    }
+
     /// The row last gone to.
     pub fn at(&self) -> usize {
         self.at
@@ -184,7 +199,7 @@ impl ReviewPage {
             // the hunk: its first changed line, as it reads
             None => hunk.lines.iter().find(|l| l.sign != ' ').or(hunk.lines.first()).map_or((None, String::new()), |l| (l.new.or(l.old), format!("{}{}", l.sign, l.text))),
         };
-        Some(Comment { path: f.path.clone(), name: f.name.clone(), line, quote, text: String::new() })
+        Some(Comment { path: f.path.clone(), name: f.name.clone(), head: li.is_none(), line, quote, text: String::new() })
     }
 
     /// A comment begun on row `row` (one there already: it, to change; emptied, it goes).
@@ -214,6 +229,8 @@ impl ReviewPage {
         if !text.trim().is_empty() {
             self.comments.push(Comment { text, ..place });
         }
+        // (changed since a close was warned of: the next close warns again)
+        self.warned = false;
         self.focus_handle.focus(window, cx);
         cx.notify();
     }
@@ -225,6 +242,7 @@ impl ReviewPage {
         if !text.trim().is_empty() {
             self.comments.retain(|c| !c.on(&place));
             self.comments.push(Comment { text, ..place });
+            self.warned = false;
         }
     }
 
@@ -315,7 +333,7 @@ impl Render for ReviewPage {
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|p, _: &NextHunk, _, cx| p.step(true, cx)))
             .on_action(cx.listener(|p, _: &PreviousHunk, _, cx| p.step(false, cx)))
-            .on_action(cx.listener(|_, _: &CloseReview, _, cx| cx.emit(Close)))
+            .on_action(cx.listener(|p, _: &CloseReview, _, cx| p.close(cx)))
             .on_action(cx.listener(|p, _: &RevertHunk, window, cx| p.revert_here(window, cx)))
             .on_action(cx.listener(|p, _: &CommentHere, window, cx| p.comment_on(p.at, window, cx)))
             .on_action(cx.listener(|p, _: &LatestTurn, _, cx| p.toggle_turn(cx)))
@@ -349,11 +367,15 @@ impl Render for ReviewPage {
                         }).aria_label("Send the comments to the agent (Ctrl+Enter)"))
                     })
                     .child(small("review-close", "Close", &theme, move |_, cx| {
-                        close.update(cx, |_, cx| cx.emit(Close)).ok();
+                        close.update(cx, |p, cx| p.close(cx)).ok();
                     })),
             )
+            .when(self.warned && !self.comments.is_empty(), |d| {
+                let n = self.comments.len();
+                d.child(div().px(px(12.)).py(px(6.)).text_size(px(13.)).text_color(theme.wait).child(format!("{n} comment{} not sent: Ctrl+Enter sends them, Esc again drops them.", if n == 1 { "" } else { "s" })))
+            })
             .when(files.is_empty(), |d| {
-                let empty = if self.turn { "The latest turn changed no files." } else { "No changes: the agent's files are as the last commit has them." };
+                let empty = if self.turn { "No files from the latest turn: it changed none, or loomd restarted since (it keeps them in memory)." } else { "No changes: the agent's files are as the last commit has them." };
                 d.child(div().p(px(16.)).text_color(theme.quiet).child(empty))
             })
             .child(
@@ -366,9 +388,10 @@ impl Render for ReviewPage {
                                 // a commented row: an accent bar on its left
                                 let commented = marked.get(i).copied().unwrap_or(false);
                                 let row = div().id(("review-row", i)).w_full().h(px(22.)).flex().items_center().overflow_hidden().border_l_2().border_color(if commented { theme.accent } else { gpui::transparent_black() });
+                                // (a hunk's head holds Revert: C comments on the hunk)
                                 let row = match rows[i] {
-                                    Row::File(_) => row,
-                                    _ => {
+                                    Row::File(_) | Row::Head(..) => row,
+                                    Row::Line(..) => {
                                         let this = this.clone();
                                         row.cursor_pointer().on_click(move |_, window, cx| {
                                             this.update(cx, |p, cx| p.comment_on(i, window, cx)).ok();
@@ -432,11 +455,13 @@ mod tests {
 
     #[test]
     fn comments_go_as_one_message_each_with_its_place() {
-        let c = |line, quote: &str, text: &str| Comment { path: "/p/a.rs".into(), name: "a.rs".into(), line, quote: quote.into(), text: text.into() };
+        let c = |line, quote: &str, text: &str| Comment { path: "/p/a.rs".into(), name: "a.rs".into(), head: false, line, quote: quote.into(), text: text.into() };
         let text = message(&[c(Some(42), "+let x = `y`;", "rename x"), c(None, "", "two\nlines")]);
         assert!(text.contains("1. a.rs:42, on `+let x = 'y';`\n   rename x"), "{text}");
         assert!(text.contains("2. a.rs\n   two\n   lines"), "{text}");
         assert!(c(Some(1), "+a", "x").on(&c(Some(1), "+a", "other words")));
         assert!(!c(Some(1), "+a", "x").on(&c(Some(2), "+a", "x")));
+        assert!(!Comment { head: true, ..c(Some(1), "+a", "x") }.on(&c(Some(1), "+a", "x")), "the hunk's and its first line's are two");
+        assert!(message(&[Comment { head: true, ..c(Some(3), "+b", "rethink") }]).contains("1. the change at a.rs:3, on `+b`"));
     }
 }

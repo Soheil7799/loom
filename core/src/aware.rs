@@ -78,7 +78,10 @@ fn alive(id: u32) -> Option<Rc<Agent>> {
 
 /// `text` on one line (what other agents wrote goes into an agent's context as loom's words).
 fn line(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    // (its quotes made single: the text is quoted where it goes, and stays inside them)
+    let one = text.split_whitespace().collect::<Vec<_>>().join(" ").replace('"', "'");
+    // (a title or step, not a message: at most 80 characters)
+    if one.chars().count() > 80 { format!("{}…", one.chars().take(79).collect::<String>()) } else { one }
 }
 
 /// What `agent` is at, in a few words: its status, and its todo's step (or goal) if it keeps
@@ -89,8 +92,9 @@ fn doing(agent: &Agent) -> String {
     let (done, all) = crate::todo::progress(&todo);
     let now = todo["now"].as_str().filter(|s| !s.is_empty()).or_else(|| todo["goal"].as_str().filter(|s| !s.is_empty()));
     match now {
-        Some(now) if all > 0 => format!("{status}, step {}/{all}: {}", (done + 1).min(all), line(now)),
-        Some(now) => format!("{status}: {}", line(now)),
+        // (its own words, quoted: an agent's, not loom's)
+        Some(now) if all > 0 => format!("{status}, step {}/{all}: \"{}\"", (done + 1).min(all), line(now)),
+        Some(now) => format!("{status}: \"{}\"", line(now)),
         None => status.to_owned(),
     }
 }
@@ -143,7 +147,8 @@ pub fn news(id: u32) -> Option<String> {
     if more > 0 {
         text.push_str(&format!("\n- and {more} more agents"));
     }
-    text.push_str("\nBefore editing one of those files, read it again; loom_todo with an agent's title shows where it is.");
+    // (a paragraph of its own: a markdown list would take it in)
+    text.push_str("\n\nBefore editing one of those files, read it again; loom_todo with an agent's title shows where it is.");
     Some(text)
 }
 

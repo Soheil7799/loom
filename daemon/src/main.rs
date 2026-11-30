@@ -122,7 +122,7 @@ impl Daemon {
         let found = self.ws.agent(agent).or_else(|| self.notes.agents().into_iter().find(|a| a.id == agent));
         let found = found.ok_or("this agent is no longer open in loom")?;
         let asked = loom_core::asks::tool(&found, name, params).ok_or_else(|| format!("unknown request {name}"))?;
-        if asked.is_ok() && matches!(name, "request_edit" | "notify" | "open_file" | "show_job") && !self.window_active() {
+        if asked.is_ok() && matches!(name, "request_edit" | "notify" | "open_file" | "show_job") && !found.quiet.get() && !self.window_active() {
             let what = match name {
                 "request_edit" => "waits for you to fill in a file",
                 "show_job" => "waits for you to type in a job's terminal",
@@ -317,6 +317,8 @@ async fn run() -> u8 {
     loom_core::plugin::init(&app_id);
     loom_core::journal::init(&app_id);
     loom_core::todo::init(&app_id);
+    // Sessions' settings files (env values) a crash left behind: none of them runs now.
+    loom_core::provider::clean_flag_files();
     if let Some(vault) = loom_core::vault::current()
         && let Err(err) = loom_core::vault::prepare(&vault)
     {

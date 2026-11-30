@@ -988,6 +988,11 @@ impl Agent {
         if self.reading_back.replace(false) {
             self.replaying.set(false);
         }
+        // A project whose own settings would run what loom can't turn off: not started
+        // until the user trusts it (trust.rs).
+        if let Some(crate::trust::Guard::Refuse(why)) = crate::trust::guard(&self.cwd) {
+            return self.fail(&why);
+        }
         self.readings.set(self.readings.get() + 1);
         let weak = Rc::downgrade(self);
         let conn = match Conn::spawn(&self.cwd, Some(self.id), move |incoming| {
@@ -1069,7 +1074,7 @@ impl Agent {
         }
         // A project nobody trusted: what its own settings would run turned off (trust.rs),
         // said once to whoever reads this conversation.
-        if let Some((off, said)) = crate::trust::guard(&self.cwd) {
+        if let Some(crate::trust::Guard::Off(off, said)) = crate::trust::guard(&self.cwd) {
             let options = &mut params["_meta"]["claudeCode"]["options"];
             if !options["settings"].is_object() {
                 options["settings"] = json!({});

@@ -80,6 +80,11 @@ pub fn merge(dir: &Path) -> Result<String, String> {
     match git(&project, &["merge", "--no-ff", "--no-edit", &branch]) {
         Ok(_) => Ok(format!("{branch} merged into {base}")),
         Err(err) => {
+            // git says a conflict on stdout, not in the error: the files in conflict, read
+            // before the merge is undone (the window hands a CONFLICT to the agent)
+            let clashing = git(&project, &["diff", "--name-only", "--diff-filter=U"]).unwrap_or_default();
+            let clashing: Vec<&str> = clashing.lines().filter(|l| !l.is_empty()).collect();
+            let err = if clashing.is_empty() { err } else { format!("CONFLICT in {}", clashing.join(", ")) };
             let _ = git(&project, &["merge", "--abort"]);
             // (the window reads "didn't merge into <base>" to offer the agent the conflict)
             Err(format!("{branch} didn't merge into {base} (nothing changed): {err}"))
@@ -162,7 +167,8 @@ mod tests {
         };
         commit(&other, "theirs\n");
         commit(&project, "ours\n");
-        assert!(merge(&other).unwrap_err().starts_with("clash didn't merge into main (nothing changed)"));
+        let said = merge(&other).unwrap_err();
+        assert!(said.starts_with("clash didn't merge into main (nothing changed): CONFLICT in "), "a conflict says so: {said}");
         assert!(git(&project, &["status", "--porcelain"]).unwrap().trim().is_empty());
         let _ = std::fs::remove_dir_all(project.parent().unwrap());
     }

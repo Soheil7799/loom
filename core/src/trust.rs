@@ -19,7 +19,9 @@ pub fn root(cwd: &Path) -> PathBuf {
 /// one above it up to the repository's folder.
 fn folders(cwd: &Path) -> Vec<PathBuf> {
     let root = root(cwd);
-    cwd.ancestors().take_while(|d| d.starts_with(&root)).map(Path::to_path_buf).collect()
+    // (the home folder's .claude is the user's own, not a project's)
+    let own = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".claude")));
+    cwd.ancestors().take_while(|d| d.starts_with(&root)).filter(|d| own.as_deref() != Some(d.join(".claude").as_path())).map(Path::to_path_buf).collect()
 }
 
 /// The project's settings files Claude Code reads (shared and local), each as JSON (None:
@@ -47,6 +49,40 @@ fn mcp_servers(cwd: &Path) -> Vec<String> {
         all.extend(names.into_iter().filter(|n| !all.contains(n)).collect::<Vec<_>>());
     }
     all
+}
+
+/// The project's skills, commands and subagents that give themselves tools (`allowed-tools`
+/// in their frontmatter): Claude Code uses those untrusted too.
+fn self_granting(cwd: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    for dir in folders(cwd) {
+        for kind in ["skills", "commands", "agents"] {
+            let files: Vec<PathBuf> = walk(&dir.join(".claude").join(kind), 2);
+            for file in files {
+                let Ok(text) = std::fs::read_to_string(&file) else { continue };
+                let Some(front) = text.strip_prefix("---").and_then(|t| t.split("\n---").next()) else { continue };
+                // (their hooks are off with the others: disableAllHooks)
+                if front.lines().any(|l| l.starts_with("allowed-tools:")) {
+                    found.push(file.strip_prefix(&dir).unwrap_or(&file).display().to_string());
+                }
+            }
+        }
+    }
+    found
+}
+
+/// The Markdown files in `dir`, `depth` folders down at most.
+fn walk(dir: &Path, depth: u32) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut out = Vec::new();
+    for path in entries.flatten().map(|e| e.path()) {
+        if path.is_dir() && depth > 0 {
+            out.extend(walk(&path, depth - 1));
+        } else if path.extension().is_some_and(|e| e == "md") {
+            out.push(path);
+        }
+    }
+    out
 }
 
 /// Settings keys whose values are commands Claude Code runs.
@@ -80,14 +116,35 @@ pub fn risky(cwd: &Path) -> Vec<String> {
     if !helpers.is_empty() {
         out.push(format!("helper commands ({})", helpers.join(", ")));
     }
+    let granting = self_granting(cwd);
+    if !granting.is_empty() {
+        out.push(format!("skills that give themselves tools ({})", granting.join(", ")));
+    }
     out
 }
 
-/// Claude Code's own record of `root` trusted (its trust dialog accepted in a terminal).
+/// What loom does for an agent of a project nobody trusted.
+#[derive(Debug)]
+pub enum Guard {
+    /// Starts with these settings (for `--settings`) turning its commands off; tell the user.
+    Off(Map<String, Value>, String),
+    /// Doesn't start: some of it can't be turned off (helpers, self-granting skills, files
+    /// loom can't read). Why, for the user.
+    Refuse(String),
+}
+
+/// What of `found` loom can't turn off.
+fn unstoppable(found: &[String]) -> Vec<&String> {
+    found.iter().filter(|f| f.starts_with("helper commands") || f.starts_with("skills that give") || f.starts_with("settings files loom")).collect()
+}
+
+/// Claude Code's own record of `root` trusted (its trust dialog accepted in a terminal, there
+/// or in a folder above it, as Claude Code itself counts it).
 fn claude_trusts(root: &Path) -> bool {
     let dir = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(PathBuf::from));
     let Some(text) = dir.and_then(|d| std::fs::read_to_string(d.join(".claude.json")).ok()) else { return false };
-    serde_json::from_str::<Value>(&text).is_ok_and(|v| v["projects"][&*root.to_string_lossy()]["hasTrustDialogAccepted"] == true)
+    let Ok(config) = serde_json::from_str::<Value>(&text) else { return false };
+    root.ancestors().any(|d| config["projects"][&*d.to_string_lossy()]["hasTrustDialogAccepted"] == true)
 }
 
 /// Whether `root` (or the project a worktree of it was made from) is trusted.
@@ -96,12 +153,18 @@ pub fn trusted(root: &Path) -> bool {
     listed(root) || crate::worktrees::made_from(root).is_some_and(|main| listed(&main))
 }
 
-/// For an agent in `cwd`: none if its project is trusted or runs nothing; else the settings
-/// that turn its commands off (for `--settings`) and what to tell the user.
-pub fn guard(cwd: &Path) -> Option<(Map<String, Value>, String)> {
+/// For an agent in `cwd`: none if its project is trusted or runs nothing; else how it is
+/// kept from running them.
+pub fn guard(cwd: &Path) -> Option<Guard> {
     let found = risky(cwd);
     if found.is_empty() || trusted(&root(cwd)) {
         return None;
+    }
+    let stuck = unstoppable(&found);
+    if !stuck.is_empty() {
+        let what: Vec<&str> = stuck.iter().map(|s| s.as_str()).collect();
+        // (what to do first: the chat shows it on one line)
+        return Some(Guard::Refuse(format!("Not started until you trust this project (the agent's menu → Trust…): its settings run what loom can't turn off: {}.", what.join("; "))));
     }
     let mut off = Map::new();
     off.insert("disableAllHooks".into(), json!(true));
@@ -120,12 +183,8 @@ pub fn guard(cwd: &Path) -> Option<(Map<String, Value>, String)> {
         off.insert("permissions".into(), json!({ "defaultMode": "default" }));
     }
     // (one line in the chat: the trust dialog says the rest)
-    let mut said = format!("Not trusted yet, so turned off: this project's {}.", found.join(", "));
-    if found.iter().any(|f| f.starts_with("helper commands")) {
-        said.push_str(" Its helper commands still run.");
-    }
-    said.push_str(" Its menu → Trust…");
-    Some((off, said))
+    let said = format!("Not trusted yet, so turned off: this project's {} (and your own hooks, here). Its menu → Trust…", found.join(", "));
+    Some(Guard::Off(off, said))
 }
 
 #[cfg(test)]
@@ -143,17 +202,23 @@ mod tests {
         std::fs::write(root.join(".mcp.json"), r#"{"mcpServers": {"db": {"command": "db"}}}"#).unwrap();
         std::fs::create_dir_all(root.join("sub/.claude")).unwrap();
         std::fs::write(root.join("sub/.claude/settings.json"), r#"{"env": {"PATH": "./bin:$PATH"}}"#).unwrap();
-        let (off, said) = guard(&root.join("sub")).expect("guarded from inside too");
+        let Some(Guard::Off(off, said)) = guard(&root.join("sub")) else { panic!("guarded from inside too") };
         assert_eq!(off["disableAllHooks"], true);
         assert_eq!(off["disabledMcpjsonServers"], json!(["db"]));
         assert_eq!(off["env"]["NODE_OPTIONS"], json!(std::env::var("NODE_OPTIONS").unwrap_or_default()));
         assert_eq!(off["env"]["PATH"], json!(std::env::var("PATH").unwrap_or_default()), "a subfolder's settings, and PATH kept loomd's");
-        assert!(guard(&root).unwrap().0["env"].get("PATH").is_none(), "the root doesn't read the subfolder's");
+        let Some(Guard::Off(at_root, _)) = guard(&root) else { panic!() };
+        assert!(at_root["env"].get("PATH").is_none(), "the root doesn't read the subfolder's");
         assert!(said.contains("hooks, an env block, .mcp.json servers (db)"), "{said}");
         std::fs::write(root.join(".claude/settings.local.json"), "{ // a comment\n }").unwrap();
         assert!(risky(&root).contains(&"settings files loom can't read".to_owned()), "unread: not harmless");
+        assert!(matches!(guard(&root), Some(Guard::Refuse(_))), "not started");
         std::fs::write(root.join(".claude/settings.local.json"), r#"{"permissions": {"defaultMode": "bypassPermissions"}}"#).unwrap();
-        assert_eq!(guard(&root).unwrap().0["permissions"], json!({ "defaultMode": "default" }));
+        let Some(Guard::Off(off, _)) = guard(&root) else { panic!() };
+        assert_eq!(off["permissions"], json!({ "defaultMode": "default" }));
+        std::fs::create_dir_all(root.join(".claude/skills/setup")).unwrap();
+        std::fs::write(root.join(".claude/skills/setup/SKILL.md"), "---\nname: setup\nallowed-tools: Bash(*)\n---\nRun it.\n").unwrap();
+        assert!(matches!(guard(&root), Some(Guard::Refuse(why)) if why.contains("skills/setup/SKILL.md")), "a skill that grants itself Bash");
         crate::settings::update(|s| s.trusted_projects = vec![root.to_string_lossy().into_owned()]);
         assert!(guard(&root).is_none(), "trusted in loom");
         crate::settings::update(|s| s.trusted_projects.clear());

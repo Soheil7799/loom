@@ -566,7 +566,11 @@ impl Link {
         }
         if options["settings"].is_object() {
             program.push("--settings".to_owned());
-            program.push(flag_settings(self.agent, &options["settings"]));
+            match flag_settings(self.agent, &options["settings"]) {
+                Ok(settings) => program.push(settings),
+                // (never without the overrides it carries: trust.rs's guard among them)
+                Err(err) => return reply(Err(error(&format!("could not start claude: its settings file wasn't written ({err})")))),
+            }
         }
         for plugin in options["plugins"].as_array().into_iter().flatten().filter_map(|p| p["path"].as_str()) {
             program.push("--plugin-dir".to_owned());
@@ -1369,33 +1373,37 @@ mod retry_tests {
     }
 }
 
-/// Where agent `agent`'s session settings are written when they carry an env block.
+/// Where agent `agent`'s session settings are written when they carry an env block: named by
+/// this loomd too (a test instance's loomd shares the folder, with agents of the same ids).
 fn flag_file(agent: u32) -> PathBuf {
-    crate::state::dir().join("flag-settings").join(format!("{agent}.json"))
+    flag_dir().join(format!("{}-{agent}.json", std::process::id()))
+}
+
+pub fn flag_dir() -> PathBuf {
+    crate::state::dir().join("flag-settings")
+}
+
+/// The settings files a loomd that isn't running any more left (a crash): theirs only.
+pub fn clean_flag_files() {
+    for file in std::fs::read_dir(flag_dir()).into_iter().flatten().flatten().map(|e| e.path()) {
+        let pid = file.file_name().and_then(|n| n.to_str()).and_then(|n| n.split('-').next()).and_then(|p| p.parse::<u32>().ok());
+        if pid.is_none_or(|pid| !Path::new(&format!("/proc/{pid}")).exists()) {
+            let _ = std::fs::remove_file(&file);
+        }
+    }
 }
 
 /// `--settings`' value: the settings as JSON, or, when they carry an env block (its values
 /// can be secrets: trust.rs gives a project's names loomd's own values), the path of a file
 /// only its owner reads, so they never show in the process list.
-fn flag_settings(agent: Option<u32>, settings: &Value) -> String {
-    let (Some(agent), true) = (agent, settings.get("env").is_some()) else { return settings.to_string() };
+fn flag_settings(agent: Option<u32>, settings: &Value) -> std::io::Result<String> {
+    let (Some(agent), true) = (agent, settings.get("env").is_some()) else { return Ok(settings.to_string()) };
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
     let file = flag_file(agent);
-    let written = (|| {
-        use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-        std::fs::create_dir_all(file.parent().unwrap_or(&file))?;
-        // (made anew: an older one might be readable by others)
-        let _ = std::fs::remove_file(&file);
-        std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&file)?.write_all(settings.to_string().as_bytes())
-    })();
-    match written {
-        Ok(()) => file.to_string_lossy().into_owned(),
-        Err(err) => {
-            // without its env block rather than with it on the command line
-            eprintln!("loomd: the session's settings file wasn't written ({err}): started without its env overrides");
-            let mut settings = settings.clone();
-            settings.as_object_mut().map(|o| o.remove("env"));
-            settings.to_string()
-        }
-    }
+    std::fs::create_dir_all(file.parent().unwrap_or(&file))?;
+    // (made anew: an older one might be readable by others)
+    let _ = std::fs::remove_file(&file);
+    std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&file)?.write_all(settings.to_string().as_bytes())?;
+    Ok(file.to_string_lossy().into_owned())
 }

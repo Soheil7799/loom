@@ -925,8 +925,11 @@ impl Agents {
 
     /// The project at `root` trusted, asked first with what it will run: its own Claude
     /// settings (hooks, env, .mcp.json servers) run for its agents from their next start.
-    fn trust_project(&mut self, root: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
-        let found = loom_core::trust::risky(root);
+    fn trust_project(&mut self, project: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
+        // what its folder runs (a subfolder of its repository reads its own files too)
+        let found = loom_core::trust::risky(project);
+        let root = loom_core::trust::root(project);
+        let root = root.as_path();
         let root = root.to_string_lossy().into_owned();
         let this = cx.entity().downgrade();
         let dialog = cx.new(|cx| {
@@ -962,14 +965,17 @@ impl Agents {
         let picker = cx.new(|cx| Picker::ask(title, "A command each new worktree runs first (npm ci, cargo fetch…); - clears it", window, cx));
         cx.subscribe_in(&picker, window, move |a, _, Picked(command): &Picked, window, cx| {
             let command = command.trim();
+            a.close_overlay(window, cx);
+            if command.is_empty() {
+                return;
+            }
             let mut all = a.settings()["worktree_setup"].as_object().cloned().unwrap_or_default();
             if command == "-" {
                 all.remove(&project);
-            } else if !command.is_empty() {
+            } else {
                 all.insert(project.clone(), json!(command));
             }
             crate::settings::Settings::save("worktree_setup", Value::Object(all));
-            a.close_overlay(window, cx);
             a.show_toast(if command == "-" { "No setup for new worktrees.".to_owned() } else { format!("New worktrees run {command} first, in the tray.") }, cx);
         })
         .detach();
@@ -979,6 +985,22 @@ impl Agents {
     /// `worktree_merge` or `worktree_remove` on agent `id`: what git said, in a toast. A merge
     /// that conflicts (loomd undid it) is handed to the agent: a message drafted in its box.
     pub(super) fn worktree_git(&mut self, id: u32, method: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        // Removing closes the agent and deletes its folder (its ignored files too): asked first.
+        if method == "worktree_remove" {
+            let this = cx.entity().downgrade();
+            let dialog = cx.new(|cx| {
+                loom_ui::dialog::Dialog::new("Remove its worktree?", "The agent closes and its folder is deleted, files git ignores (an installed node_modules, a copied .env) too. Its branch stays unless it was merged.", cx)
+                    .button("Keep it", |_, _| {}, cx)
+                    .button("Remove it", move |window, cx| {
+                        this.update(cx, |a, cx| a.worktree_git_now(id, "worktree_remove", window, cx)).ok();
+                    }, cx)
+            });
+            return self.show_dialog(dialog, window, cx);
+        }
+        self.worktree_git_now(id, method, window, cx);
+    }
+
+    fn worktree_git_now(&mut self, id: u32, method: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         let (done, answer) = async_channel::bounded::<Result<Value, String>>(1);
         conn::command_result("loom window", method, json!({ "agent": id.to_string() }), move |result| {
             let _ = done.try_send(result.map_err(|e| e.to_string()));
@@ -1577,12 +1599,22 @@ impl Agents {
                 conn::command("loom window", method, params);
             }
         };
+        let this_trust = cx.entity().downgrade();
+        let with_path = move |path: PathBuf| {
+            let this = this_trust.clone();
+            move |window: &mut Window, cx: &mut App| {
+                this.update(cx, |a, cx| a.trust_project(&path, window, cx)).ok();
+            }
+        };
         let busy = item["busy"] == true;
         let awake = item["awake"] == true;
         let quiet = item["quiet"] == true;
         let cwd = PathBuf::from(item["cwd"].as_str().or(item["project_id"].as_str()).unwrap_or_default());
         let (project, collapsed) = (item["project_id"].as_str().unwrap_or_default().to_owned(), self.projects().iter().any(|p| p.path.to_string_lossy() == item["project_id"].as_str().unwrap_or_default() && p.collapsed));
         let in_worktree = loom_core::worktrees::made_from(&cwd).is_some();
+        // its folder's own Claude settings run commands nobody trusted (trust.rs)
+        let untrusted = !loom_core::trust::risky(&cwd).is_empty() && !loom_core::trust::trusted(&loom_core::trust::root(&cwd));
+        let trust_at = cwd.clone();
         let (open, copy) = (cwd.clone(), cwd.to_string_lossy().into_owned());
         let menu = cx.new(|cx| {
             let menu = loom_ui::menu::Menu::new(format!("{}'s menu", item["title"].as_str().unwrap_or("The agent")), window, cx)
@@ -1601,6 +1633,7 @@ impl Agents {
                 .item(if collapsed { "Unfold its project" } else { "Fold its project" }, move |_, _| {
                     conn::command("loom window", "set_collapsed", json!({ "project": project, "collapsed": !collapsed }));
                 });
+            let menu = if untrusted { menu.section().item("Trust this project's Claude settings…", with_path(trust_at.clone())) } else { menu };
             let menu = if in_worktree {
                 menu.section()
                     .item("Merge its branch back", with(|a, id, w, cx| a.worktree_git(id, "worktree_merge", w, cx)))
@@ -1633,7 +1666,7 @@ impl Agents {
         let new_here = id.clone();
         let (worktree, setup) = (PathBuf::from(&id), id.clone());
         // its own settings run commands nobody trusted (trust.rs): it can be trusted here
-        let trust_root = loom_core::trust::root(&worktree);
+        let (trust_root, trust_project) = (loom_core::trust::root(&worktree), worktree.clone());
         let untrusted = !loom_core::trust::risky(&worktree).is_empty() && !loom_core::trust::trusted(&trust_root);
         let (up, down) = (id.clone(), id);
         let menu = cx.new(|cx| {
@@ -1643,7 +1676,7 @@ impl Agents {
                 .item("Board and conversations…", loom_ui::menu::on(&this, move |a, w, cx| a.open_board(board.clone(), w, cx)))
                 .section()
                 .item("Worktree setup command…", loom_ui::menu::on(&this, move |a, w, cx| a.worktree_setup(setup.clone(), w, cx)));
-            let menu = if untrusted { menu.item("Trust this project's Claude settings…", loom_ui::menu::on(&this, move |a, w, cx| a.trust_project(&trust_root, w, cx))) } else { menu };
+            let menu = if untrusted { menu.item("Trust this project's Claude settings…", loom_ui::menu::on(&this, move |a, w, cx| a.trust_project(&trust_project, w, cx))) } else { menu };
             menu.section()
                 .item("Open in the file manager", move |_, cx| cx.open_with_system(&open))
                 .item("Copy its path", move |_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy.clone())))
@@ -2580,7 +2613,7 @@ fn inbox_items(agents: &[Value]) -> Vec<crate::picker::Item> {
         let Some(id) = a["id"].as_str() else { continue };
         let row = |label: String, group: &'static str| crate::picker::Item::new(format!("go:{id}"), label).group(group).more();
         let n = a["questions"].as_u64().unwrap_or(0);
-        if n > 0 || matches!(a["status"].as_str(), Some("asking" | "blocked")) {
+        if n > 0 || a["status"] == "blocked" {
             let n = n.max(1);
             asking.push(row(format!("{} · {n} question{}", name(a), if n == 1 { "" } else { "s" }), "Asking you"));
         } else if a["status"] == "failed" {
@@ -2589,7 +2622,7 @@ fn inbox_items(agents: &[Value]) -> Vec<crate::picker::Item> {
             unseen.push(row(name(a), "Finished, not seen"));
         }
     }
-    let any_unseen = !unseen.is_empty() || !failed.is_empty();
+    let any_unseen = !unseen.is_empty();
     let mut items: Vec<crate::picker::Item> = asking.into_iter().chain(failed).chain(unseen).collect();
     if any_unseen {
         items.push(crate::picker::Item::new("all-seen", "Mark every agent seen").group("Finished, not seen"));
@@ -2600,6 +2633,10 @@ fn inbox_items(agents: &[Value]) -> Vec<crate::picker::Item> {
 /// The branch a worktree's merge conflicted with, from what loomd said ("<branch> didn't
 /// merge into <base> (nothing changed): …"; worktrees::merge).
 fn conflict_base(said: &str) -> Option<&str> {
+    // (only a conflict: a dirty checkout, say, is nothing for the agent to resolve)
+    if !said.contains("CONFLICT") {
+        return None;
+    }
     said.split(" didn't merge into ").nth(1).and_then(|rest| rest.split(" (nothing changed)").next())
 }
 
@@ -2610,7 +2647,7 @@ mod width_tests {
         let agents = serde_json::json!([
             { "id": "1", "title": "done", "project": "p", "status": "idle", "unseen": true },
             { "id": "2", "title": "broke", "project": "p", "status": "failed" },
-            { "id": "3", "title": "asks", "project": "p", "status": "asking", "questions": 2 },
+            { "id": "3", "title": "asks", "project": "p", "status": "blocked", "questions": 2 },
             { "id": "4", "title": "busy", "project": "p", "status": "working", "unseen": true },
             { "id": "5", "title": "quiet", "project": "p", "status": "idle" },
         ]);
@@ -2622,7 +2659,8 @@ mod width_tests {
 
     #[test]
     fn a_conflicting_merge_names_its_base() {
-        assert_eq!(super::conflict_base("fix didn't merge into main (nothing changed): CONFLICT"), Some("main"));
+        assert_eq!(super::conflict_base("fix didn't merge into main (nothing changed): CONFLICT (content): Merge conflict in a.rs"), Some("main"));
+        assert_eq!(super::conflict_base("fix didn't merge into main (nothing changed): error: Your local changes would be overwritten"), None);
         assert_eq!(super::conflict_base("fix has changes not committed yet: commit them first"), None);
     }
 
