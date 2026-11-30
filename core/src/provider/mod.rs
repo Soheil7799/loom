@@ -39,10 +39,11 @@ pub fn list_of(sessions: &[String]) -> Vec<Value> {
     claude::list_of(sessions)
 }
 
-/// The conversations of `sessions` whose words hold every word of `query`, each with a line
-/// of it. Reads Claude Code's files: off the UI's thread.
-pub fn search(sessions: &[String], query: &str) -> Vec<(String, String)> {
-    claude::search(sessions, query)
+/// The conversations of `sessions` (in their order, `limit` at most) with a message that
+/// holds every word of `query`, each with a snippet of it. Reads Claude Code's files: off the
+/// UI's thread.
+pub fn search(sessions: &[String], query: &str, limit: usize) -> Vec<(String, String)> {
+    claude::search(sessions, query, limit)
 }
 
 /// What runs an agent, as a command line (for an error that names it).

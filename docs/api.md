@@ -814,6 +814,17 @@ Who: window, cli. Result: `{conversations: [{session, title, folder, updated}]}`
 |---|---|---|
 | `folder` | string? | only those in it (else all) |
 
+### `search_conversations`
+
+Past conversations with a message holding every word, newest first (30 at most), each with a snippet of that message. Files over 256 MB and lines over 256 KB are skipped.
+
+Who: window, cli. Result: `{found: [{session, title, folder, updated, snippet}]}`, once done.
+
+| Param | Type | |
+|---|---|---|
+| `query` | string | words, all in one message (users' or Claude's, not tools'), any case |
+| `folder` | string? | only conversations in it (else those of the sidebar's projects) |
+
 ### `resume`
 
 A past conversation picked up as an agent (the one open, if it is).

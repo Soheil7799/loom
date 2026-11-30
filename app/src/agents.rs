@@ -84,6 +84,8 @@ actions!(
         TextReset,
         ChooseAway,
         FindByMeaning,
+        /// Words asked for, past conversations holding them listed, the one picked resumed.
+        SearchPast,
         SendToBackground,
         ClearConversation,
         ExportConversation,
@@ -250,6 +252,7 @@ const PALETTE: &[(&str, Make)] = &[
     ("Away mode: agents decide their own questions until…", || Box::new(ChooseAway)),
     ("Find a file in the project (Ctrl+P)", || Box::new(FindFile)),
     ("Find code by meaning (as loom_find does for agents)…", || Box::new(FindByMeaning)),
+    ("Search past conversations…", || Box::new(SearchPast)),
     ("The Notes view (Ctrl+Alt+2)", || Box::new(ShowNotes)),
     ("The Notes view, and back (Ctrl+Shift+M)", || Box::new(ToggleNotes)),
     ("Run a command as a job (Ctrl+J)", || Box::new(jobs::RunCommand)),
@@ -1511,6 +1514,60 @@ impl Agents {
         cx.subscribe_in(&picker, window, |a, _, Picked(query): &Picked, window, cx| {
             a.close_overlay(window, cx);
             a.search_code(query.clone(), window, cx);
+        })
+        .detach();
+        self.show_overlay(picker, window, cx);
+    }
+
+    /// Words asked for, then the past conversations of the sidebar's projects with a message
+    /// holding them all (searched by loomd), the one picked resumed as the Board resumes one.
+    fn search_past(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picker = cx.new(|cx| Picker::ask("Search past conversations", "Words said in it (yours or Claude's), then Enter", window, cx));
+        cx.subscribe_in(&picker, window, |a, _, Picked(query): &Picked, window, cx| {
+            a.close_overlay(window, cx);
+            a.show_toast("Searching…".into(), cx);
+            let (done, answer) = async_channel::bounded::<Result<Value, String>>(1);
+            conn::command_result("loom window", "search_conversations", json!({ "query": query }), move |result| {
+                let _ = done.try_send(result.map_err(|e| e.to_string()));
+            });
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(result) = answer.recv().await else { return };
+                this.update_in(cx, |a, window, cx| {
+                    let found = match result {
+                        Ok(answer) => answer["found"].as_array().cloned().unwrap_or_default(),
+                        Err(err) => return a.show_toast(err, cx),
+                    };
+                    if found.is_empty() {
+                        return a.show_toast("No past conversation says all of those words.".into(), cx);
+                    }
+                    let projects = a.projects();
+                    let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+                    let resumes: Vec<Value> = found.iter().map(|f| json!({ "session": f["session"], "folder": f["folder"], "title": f["title"] })).collect();
+                    // Each one's title, project and time as its heading, the words found under it.
+                    let items = found
+                        .iter()
+                        .enumerate()
+                        .map(|(i, f)| {
+                            let folder = text(&f["folder"]);
+                            let project = projects.iter().filter(|p| std::path::Path::new(&folder).starts_with(&p.path)).max_by_key(|p| p.path.as_os_str().len()).map_or_else(String::new, |p| p.name.clone());
+                            let title = f["title"].as_str().unwrap_or("A past conversation");
+                            let heading = format!("{title} · {project} · {}", loom_core::history::ago(&text(&f["updated"])));
+                            crate::picker::Item::new(i.to_string(), text(&f["snippet"])).group(heading)
+                        })
+                        .collect();
+                    let picker = cx.new(|cx| Picker::new("Past conversations, newest first", items, window, cx));
+                    cx.subscribe_in(&picker, window, move |a, _, Picked(i): &Picked, window, cx| {
+                        a.close_overlay(window, cx);
+                        if let Some(params) = i.parse::<usize>().ok().and_then(|i| resumes.get(i)).cloned() {
+                            a.run_then_focus("resume", params, window, cx);
+                        }
+                    })
+                    .detach();
+                    a.show_overlay(picker, window, cx);
+                })
+                .ok();
+            })
+            .detach();
         })
         .detach();
         self.show_overlay(picker, window, cx);
@@ -3304,6 +3361,7 @@ impl Render for Agents {
             .on_action(cx.listener(|_, _: &TextReset, _, _| zoom_text(0.0, 1.0)))
             .on_action(cx.listener(|a, _: &ChooseAway, w, cx| a.choose_away(w, cx)))
             .on_action(cx.listener(|a, _: &FindByMeaning, w, cx| a.find_by_meaning(w, cx)))
+            .on_action(cx.listener(|a, _: &SearchPast, w, cx| a.search_past(w, cx)))
             .on_action(cx.listener(|a, _: &ClearConversation, _, _| {
                 // As typing /clear: loomd starts a fresh conversation in this place.
                 if let Some(agent) = a.focused() {

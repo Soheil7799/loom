@@ -113,6 +113,14 @@ pub const COMMANDS: &[Command] = &[
         about: "Claude Code's past conversations, newest first (200 at most).",
     },
     Command {
+        name: "search_conversations",
+        who: PEOPLE,
+        params: &[("query", "string", true, "words, all in one message (users' or Claude's, not tools'), any case"), ("folder", "string", false, "only conversations in it (else those of the sidebar's projects)")],
+        result: "{found: [{session, title, folder, updated, snippet}]}",
+        later: true,
+        about: "Past conversations with a message holding every word, newest first (30 at most), each with a snippet of that message. Files over 256 MB and lines over 256 KB are skipped.",
+    },
+    Command {
         name: "resume",
         who: PEOPLE,
         params: &[("session", "string", true, "a past conversation"), ("folder", "string", true, "its folder"), ("title", "string", false, "")],

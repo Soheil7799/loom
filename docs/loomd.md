@@ -32,7 +32,7 @@ LOOM_APP_ID=… loomd          # another instance's agents and settings, as with
   - schedules: `schedules`, `schedule_new`, `schedule_act`; an agent's mode: `set_mode`;
     its title: `rename`;
   - conversations: an agent's history is readable while it rests; closed ones (`closed`,
-    `reopen`), Claude Code's past ones (`past_conversations`, `resume`);
+    `reopen`), Claude Code's past ones (`past_conversations`, `search_conversations`, `resume`);
   - the bridges' states (`bridges`), pairing a device (`pairing`, `pair_confirm`: the
     window's rights, so from `loomd --web`'s page).
 - Pictures sent from a bridge: PNG, JPEG, WebP or GIF (made PNG).

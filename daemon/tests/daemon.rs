@@ -576,6 +576,8 @@ fn agents_under_loomd() {
     // Among Claude Code's past ones; resumed: the agent open.
     let past = command(&mut c, "past_conversations", json!({ "folder": project }));
     assert!(past["conversations"].as_array().unwrap().iter().any(|p| p["session"] == session.as_str()), "{past}");
+    let found = command(&mut c, "search_conversations", json!({ "query": "DENTIST", "folder": project }));
+    assert!(found["found"].as_array().unwrap().iter().any(|f| f["session"] == session.as_str() && f["snippet"].as_str().is_some_and(|s| s.contains("dentist"))), "found by its words: {found}");
     let resumed = command(&mut c, "resume", json!({ "session": session, "folder": project }))["agent"].as_str().unwrap().to_owned();
     assert_eq!(resumed, reopened, "the one open already");
     assert!(!c.get("closed").unwrap().iter().any(|c| c["id"] == session.as_str()), "open: not among the closed");

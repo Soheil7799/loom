@@ -616,7 +616,8 @@ impl Workspace {
     }
 
     /// Conversations in the API, for people: `closed` and `reopen {session}` (one closed
-    /// lately), `past_conversations {folder?}` (Claude Code's, newest first) and
+    /// lately), `past_conversations {folder?}` (Claude Code's, newest first),
+    /// `search_conversations {query, folder?}` (those with a message holding its words) and
     /// `resume {session, folder}` (one of those, as an agent); and `schedule_new {agent,
     /// prompt, when, same?}`.
     pub fn serve_conversations(self: &Rc<Self>) {
@@ -660,6 +661,39 @@ impl Workspace {
                             .collect::<Vec<_>>(),
                     })),
                     Err(why) => Err(Error::Failed(why)),
+                });
+            });
+        });
+        hub.handle_later("search_conversations", move |who, params, reply| {
+            if !people(who) {
+                return reply(Err(Error::Forbidden("searching conversations, but for people".into())));
+            }
+            let Some(query) = params["query"].as_str().filter(|q| !q.trim().is_empty()).map(str::to_owned) else {
+                return reply(Err(Error::Invalid("search_conversations needs words to find".into())));
+            };
+            let folders = match params["folder"].as_str() {
+                Some(folder) => vec![state::expand(Path::new(folder))],
+                None => crate::project_files::projects(),
+            };
+            past(move |listed| {
+                let mine: Vec<crate::history::Past> = match listed {
+                    Ok(all) => all.into_iter().filter(|p| folders.iter().any(|f| p.cwd.starts_with(f))).collect(),
+                    Err(why) => return reply(Err(Error::Failed(why))),
+                };
+                crate::rt::spawn_local(async move {
+                    let sessions: Vec<String> = mine.iter().map(|p| p.session_id.clone()).collect();
+                    // Newest first (as listed), 30 at most: enough to pick from, and the search stops there.
+                    let Ok(found) = crate::rt::spawn_blocking(move || crate::provider::search(&sessions, &query, 30)).await else {
+                        return reply(Err(Error::Failed("the search stopped unexpectedly".into())));
+                    };
+                    let found: Vec<Value> = found
+                        .iter()
+                        .filter_map(|(session, snippet)| {
+                            let p = mine.iter().find(|p| p.session_id == *session)?;
+                            Some(json!({ "session": session, "title": p.title, "folder": p.cwd.to_string_lossy(), "updated": p.updated, "snippet": snippet }))
+                        })
+                        .collect();
+                    reply(Ok(json!({ "found": found })));
                 });
             });
         });

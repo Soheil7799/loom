@@ -297,7 +297,7 @@ mod tests {
     use super::*;
 
     /// Tests that point CLAUDE_CONFIG_DIR at a folder of their own, one at a time.
-    static CONFIG: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    pub(super) static CONFIG: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn read_back(lines: &[&str]) -> Vec<Value> {
         let _one = CONFIG.lock().unwrap_or_else(|e| e.into_inner());
@@ -374,38 +374,82 @@ mod tests {
 /// kept by file and its time, so only files that changed are read again.
 static SAID: std::sync::Mutex<Option<HashMap<PathBuf, (std::time::SystemTime, String)>>> = std::sync::Mutex::new(None);
 
-/// The conversations among `sessions` whose words hold every word of `query`, with a line
-/// of each around the first word. Reads files (the first time: all of them): off the UI's
-/// thread. An empty `query` only reads them, ahead of a search.
-pub fn search(sessions: &[String], query: &str) -> Vec<(String, String)> {
+/// Between two messages in what was said (never in a message itself).
+const NEXT: char = '\u{1e}';
+/// Files bigger than this are not searched: reading one would hold that much in memory at once.
+const BIGGEST_FILE: u64 = 256 * 1024 * 1024;
+/// Lines longer than this are skipped: pictures and pasted dumps, not words worth finding.
+const LONGEST_LINE: usize = 256 * 1024;
+
+/// The conversations among `sessions` (in their order) with a message that holds every word of
+/// `query`, each with a snippet of that message around the first word; `limit` at most. Reads
+/// files (the first time: all of them): off the UI's thread. An empty `query` only reads them,
+/// ahead of a search.
+pub fn search(sessions: &[String], query: &str, limit: usize) -> Vec<(String, String)> {
     let words: Vec<String> = query.to_lowercase().split_whitespace().map(str::to_owned).collect();
+    // Every conversation's file, found once (not one look through every project folder each).
+    let files: HashMap<String, PathBuf> = std::fs::read_dir(crate::state::claude_dir().join("projects"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|dir| std::fs::read_dir(dir.path()).ok())
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|e| e == "jsonl"))
+        .filter_map(|path| Some((path.file_stem()?.to_str()?.to_owned(), path)))
+        .collect();
     let mut held = SAID.lock().unwrap_or_else(|e| e.into_inner());
     let said = held.get_or_insert_with(HashMap::new);
     let mut found = Vec::new();
     for session in sessions {
-        let Some(path) = file(session) else { continue };
-        let Some(time) = std::fs::metadata(&path).and_then(|m| m.modified()).ok() else { continue };
-        if said.get(&path).is_none_or(|(at, _)| *at != time) {
-            let text = std::fs::read_to_string(&path).map(|t| words_of(&t)).unwrap_or_default();
+        if found.len() >= limit {
+            break;
+        }
+        let Some(path) = files.get(session) else { continue };
+        let Ok(meta) = std::fs::metadata(path) else { continue };
+        let Ok(time) = meta.modified() else { continue };
+        if meta.len() > BIGGEST_FILE {
+            continue;
+        }
+        if said.get(path).is_none_or(|(at, _)| *at != time) {
+            let text = std::fs::read_to_string(path).map(|t| words_of(&t)).unwrap_or_default();
             said.insert(path.clone(), (time, text));
         }
-        let text = &said[&path].1;
+        let Some((_, text)) = said.get(path) else { continue };
         if words.is_empty() {
             continue;
         }
-        if let Some(at) = words.iter().all(|w| text.contains(w.as_str())).then(|| text.find(words[0].as_str())).flatten() {
-            let start = text[..at].rfind('\n').map_or(0, |n| n + 1).max(text.floor_char_boundary(at.saturating_sub(60)));
-            let end = text[at..].find('\n').map_or(text.len(), |n| at + n).min(text.floor_char_boundary(at + 120));
-            found.push((session.clone(), text[start..end].trim().to_owned()));
+        if let Some(snippet) = text.split(NEXT).find_map(|message| snippet(message, &words)) {
+            found.push((session.clone(), snippet));
         }
     }
     found
 }
 
-/// A conversation file's text as said: each user's and Claude's message, a line apart, lowercased.
+/// A message's words around the first of `words`, on one line, if it holds them all.
+fn snippet(message: &str, words: &[String]) -> Option<String> {
+    if !words.iter().all(|w| message.contains(w.as_str())) {
+        return None;
+    }
+    let at = message.find(words.first()?.as_str())?;
+    let start = message.floor_char_boundary(at.saturating_sub(60));
+    let end = message.ceil_char_boundary(at + 120);
+    let mut out = message[start..end].split_whitespace().collect::<Vec<_>>().join(" ");
+    if start > 0 {
+        out.insert(0, '…');
+    }
+    if end < message.len() {
+        out.push('…');
+    }
+    Some(out)
+}
+
+/// A conversation file's text as said: each user's and Claude's message, lowercased, `NEXT`
+/// between them.
 fn words_of(jsonl: &str) -> String {
     let mut out = String::new();
-    for line in jsonl.lines().filter(|l| l.contains("\"user\"") || l.contains("\"assistant\"")) {
+    for line in jsonl.lines().filter(|l| l.len() <= LONGEST_LINE && (l.contains("\"user\"") || l.contains("\"assistant\""))) {
         let Ok(entry) = serde_json::from_str::<Value>(line) else { continue };
         if entry["type"] != "user" && entry["type"] != "assistant" {
             continue;
@@ -416,8 +460,8 @@ fn words_of(jsonl: &str) -> String {
             None => content.as_array().into_iter().flatten().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect(),
         };
         for text in texts {
-            out.push_str(&text.to_lowercase());
-            out.push('\n');
+            out.push_str(&text.to_lowercase().replace(NEXT, " "));
+            out.push(NEXT);
         }
     }
     out
@@ -425,6 +469,8 @@ fn words_of(jsonl: &str) -> String {
 
 #[cfg(test)]
 mod search_tests {
+    use super::{NEXT, search, words_of};
+
     #[test]
     fn what_was_said_is_found_not_the_tools() {
         let jsonl = [
@@ -433,7 +479,41 @@ mod search_tests {
             r#"{"type":"user","message":{"content":[{"type":"tool_result","content":"fn main() {}"}]}}"#,
         ]
         .join("\n");
-        let said = super::words_of(&jsonl);
-        assert_eq!(said, "why is the board so slow?\nit redraws twice.\n");
+        assert_eq!(words_of(&jsonl), format!("why is the board so slow?{NEXT}it redraws twice.{NEXT}"));
+    }
+
+    #[test]
+    fn every_word_is_found_in_one_message() {
+        let _one = super::tests::CONFIG.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("loom-search-{}", std::process::id()));
+        let long = format!(r#"{{"type":"user","message":{{"content":"board {}"}}}}"#, "x".repeat(super::LONGEST_LINE));
+        let files = [
+            ("p", "a", vec![r#"{"type":"user","message":{"content":"The Board\nis slow"}}"#.to_owned(), r#"{"type":"assistant","message":{"content":[{"type":"text","text":"It redraws twice."}]}}"#.to_owned()]),
+            ("p", "b", vec![r#"{"type":"user","message":{"content":"the board"}}"#.to_owned(), r#"{"type":"user","message":{"content":"is slow"}}"#.to_owned()]),
+            ("q", "c", vec![r#"{"type":"user","message":{"content":"slow board too"}}"#.to_owned()]),
+            ("q", "d", vec![long]),
+        ];
+        for (folder, id, lines) in &files {
+            let projects = dir.join("projects").join(folder);
+            std::fs::create_dir_all(&projects).unwrap();
+            std::fs::write(projects.join(format!("{id}.jsonl")), lines.join("\n")).unwrap();
+        }
+        // SAFETY: the tests that set it hold CONFIG.
+        unsafe { std::env::set_var("CLAUDE_CONFIG_DIR", &dir) };
+        let all: Vec<String> = ["a", "b", "c", "d", "gone"].map(str::to_owned).to_vec();
+        let found = search(&all, "SLOW board", 30);
+        // b has the words in two messages, not one; d's line is too long to read.
+        assert_eq!(found, [("a".to_owned(), "the board is slow".to_owned()), ("c".to_owned(), "slow board too".to_owned())]);
+        assert_eq!(search(&all, "board slow", 1).len(), 1);
+        assert!(search(&all, "redraws nothing", 30).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_snippet_is_cut_around_the_word() {
+        let message = format!("{} needle {}", "a".repeat(200), "é".repeat(200));
+        let cut = super::snippet(&message, &["needle".to_owned()]).unwrap();
+        assert!(cut.starts_with('…') && cut.ends_with('…') && cut.contains("needle"), "{cut}");
+        assert!(cut.chars().count() < 200, "{cut}");
     }
 }
