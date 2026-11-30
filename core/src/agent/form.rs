@@ -35,6 +35,11 @@ pub struct Choice {
 }
 
 impl FormModel {
+    /// Whether field `key` must be answered.
+    pub fn requires(&self, key: &str) -> bool {
+        self.required.iter().any(|k| k == key)
+    }
+
     pub fn from_schema(schema: &Value) -> FormModel {
         let mut fields = Vec::new();
         for (key, field) in schema["properties"].as_object().into_iter().flatten() {

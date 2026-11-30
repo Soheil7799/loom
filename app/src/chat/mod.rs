@@ -570,8 +570,11 @@ impl Chat {
                 if let Some(schema) = &q.form {
                     let model = forms.entry(q.entry.clone()).or_insert_with(|| loom_core::agent::form::FormModel::from_schema(schema));
                     for (f, field) in model.fields.iter().enumerate() {
-                        if matches!(field.kind, loom_core::agent::form::Kind::Text { .. }) && !self.form_boxes.borrow().contains_key(&(q.entry.clone(), f)) {
-                            wanted_boxes.push((q.entry.clone(), f, field.title.clone()));
+                        if let loom_core::agent::form::Kind::Text { text, .. } = &field.kind
+                            && !self.form_boxes.borrow().contains_key(&(q.entry.clone(), f))
+                        {
+                            let optional = !model.requires(&field.key);
+                            wanted_boxes.push((q.entry.clone(), f, field.title.clone(), text.clone(), optional));
                         }
                     }
                 }
@@ -589,14 +592,22 @@ impl Chat {
             .collect();
         let wanted: std::collections::BTreeSet<String> = messages[same..].iter().flat_map(|m| m.images.iter()).filter(|id| !self.pictures.borrow().contains_key(*id)).cloned().collect();
         drop((messages, index));
-        for (entry, field, title) in wanted_boxes {
+        for (entry, field, title, text, optional) in wanted_boxes {
             let other = title == "Other";
-            let placeholder = if other { "Other: your own answer (optional)".to_owned() } else { title.clone() };
+            let placeholder = match (other, optional) {
+                (true, true) => "Other: your own answer (optional)".to_owned(),
+                (true, false) => "Other: your own answer".to_owned(),
+                (false, _) => title.clone(),
+            };
             let input = crate::field::kept(if other { "Your own answer".to_owned() } else { title }, placeholder, cx);
-            let (at, box_of) = (entry.clone(), input.clone());
-            cx.subscribe(&input, move |chat, _, e: &InputEvent, cx| match e {
+            // Its default shown (it is what would be sent).
+            if !text.is_empty() {
+                input.update(cx, |i, cx| i.set_text(&text, cx));
+            }
+            let at = entry.clone();
+            cx.subscribe(&input, move |chat, input, e: &InputEvent, cx| match e {
                 InputEvent::Changed => {
-                    let text = box_of.read(cx).text().to_string();
+                    let text = input.read(cx).text().to_string();
                     if let Some(model) = chat.forms.borrow_mut().get_mut(&at) {
                         model.set_text(field, &text);
                     }
@@ -2013,7 +2024,9 @@ impl Render for Chat {
                 // Digits pick only while the composer is empty, and never from the find box
                 // (a digit searched for must not answer a question); otherwise they are typed.
                 let empty = c.composer.as_ref().is_none_or(|i| i.read(cx).text().is_empty());
-                if c.finding_focused(window, cx) || !(empty && c.pick(*n, cx)) {
+                // (nor from a form's answer box: typed there)
+                let in_box = c.form_boxes.borrow().values().any(|b| b.read(cx).is_focused(window));
+                if in_box || c.finding_focused(window, cx) || !(empty && c.pick(*n, cx)) {
                     cx.propagate();
                 }
             }))

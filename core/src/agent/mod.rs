@@ -161,6 +161,8 @@ pub enum Event {
     Changed,
     /// The session id is known (or changed): worth saving.
     Session,
+    /// Its own choices changed (a mode picked): worth saving, nothing else.
+    Chosen,
     Files,
     /// A permission question came in (its title).
     Asked(String),
@@ -2252,8 +2254,8 @@ impl Agent {
             }
             chosen["mode"] = json!(mode);
         }
-        // Saved now: a crash before the next save would lose the pick.
-        self.emit(Event::Session);
+        // Saved soon (as any event but Changed is): a crash then would lose the pick.
+        self.emit(Event::Chosen);
     }
 
     /// The user's pick of a mode: the agent's own from now on (asked of every session it
@@ -3446,10 +3448,11 @@ fn option_values(option: &Value) -> Vec<String> {
     values
 }
 
-/// The mode an agent has of its own: its choice; else one saved before choices were kept
-/// (taken as chosen, as it was then), except Claude Code's "default", which says nothing (it
-/// was never chosen, or was): it follows Settings, but is never raised to bypassPermissions
-/// without the user's word.
+/// The mode an agent has of its own: its choice; else one saved before choices were kept,
+/// weighed against Settings' default: as much as they give or more follows them (it most
+/// likely came from them), less is kept; Claude Code's "default" says nothing and follows
+/// them, but is never raised to bypassPermissions. With no Settings default, a saved mode is
+/// kept (the session would start in Claude Code's own config's), but never bypass unpicked.
 fn own_mode(chosen: &Value, saved: &str, default: &str) -> Option<String> {
     if let Some(mode) = chosen["mode"].as_str() {
         return Some(mode.to_owned());
@@ -3460,7 +3463,7 @@ fn own_mode(chosen: &Value, saved: &str, default: &str) -> Option<String> {
     // No Settings default: the session would start in whatever Claude Code's own config says
     // (which may be more): a mode saved before is kept.
     if default.is_empty() {
-        return (!saved.is_empty()).then(|| saved.to_owned());
+        return (!saved.is_empty() && saved != "bypassPermissions").then(|| saved.to_owned());
     }
     match saved {
         "" => None,
@@ -3513,6 +3516,7 @@ mod tests {
         assert_eq!(own_mode(&json!({}), "bypassPermissions", "default"), None, "an old bypass follows Settings' lower default");
         assert_eq!(own_mode(&json!({}), "plan", "").as_deref(), Some("plan"), "no Settings default: kept");
         assert_eq!(own_mode(&json!({}), "acceptEdits", "").as_deref(), Some("acceptEdits"), "no Settings default: kept (Claude Code's config may give more)");
+        assert_eq!(own_mode(&json!({}), "bypassPermissions", ""), None, "but never bypass unpicked");
     }
 
     #[test]
