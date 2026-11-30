@@ -16,6 +16,7 @@ pub const SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("Ctrl+1…9", "Agent by its place in the sidebar"),
             ("Ctrl+Shift+T", "Reopen the last closed agent"),
             ("F2", "Rename the agent (or the project, on its page)"),
+            ("Space", "Peek at the agent of the sidebar row: its last reply, and a reply to it"),
             ("Ctrl+W", "Close the agent (the conversation is kept)"),
             ("Alt+Shift+↑ / Alt+Shift+↓", "Move the agent up or down"),
         ],

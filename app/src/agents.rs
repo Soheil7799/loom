@@ -46,6 +46,8 @@ actions!(
         MoveDown,
         SideUp,
         SideDown,
+        /// A peek at the agent of the sidebar row: its last reply, and a reply to it (Space).
+        PeekAgent,
         NextAgent,
         PreviousAgent,
         Agent1,
@@ -148,6 +150,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-shift-up", MoveUp, Some("Agents")),
         KeyBinding::new("up", SideUp, Some("SideList")),
         KeyBinding::new("down", SideDown, Some("SideList")),
+        KeyBinding::new("space", PeekAgent, Some("SideList")),
         KeyBinding::new("alt-shift-down", MoveDown, Some("Agents")),
         KeyBinding::new("ctrl-tab", NextAgent, Some("Agents")),
         KeyBinding::new("alt-down", NextAgent, Some("Agents")),
@@ -358,6 +361,8 @@ pub struct Agents {
     _save_widths: Option<Task<()>>,
     /// A right-click menu open, and where (window pixels).
     menu: loom_ui::menu::Open,
+    /// A peek at an agent open (Space on its sidebar row), and where.
+    peek: Option<(Entity<crate::peek::Peek>, loom_ui::popover::Place)>,
     /// A dialog open over the window.
     dialog: Option<Entity<loom_ui::dialog::Dialog>>,
     /// The window's tooltips (libnevis's layer: tips.rs), drawn over everything.
@@ -489,6 +494,7 @@ impl Agents {
         terminal_shown: false,
         terminal_folder: None,
         menu: None,
+        peek: None,
         dialog: None,
         tooltips: crate::tips::layer(window, cx),
         sidebar_scroll: gpui::ScrollHandle::new(),
@@ -1667,6 +1673,29 @@ impl Agents {
         });
     }
 
+    /// A peek at agent `id` under its sidebar row (near the sidebar's top when it isn't
+    /// drawn); the focus goes back where it was once it closes.
+    fn peek(&mut self, id: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(title) = self.agents().iter().find(|a| a.id == id).map(|a| a.title.clone()) else { return };
+        let back = window.focused(cx);
+        let peek = cx.new(|cx| crate::peek::Peek::new(id, title, window, cx));
+        cx.subscribe_in(&peek, window, move |a, done, _: &gpui::DismissEvent, window, cx| {
+            // (only this peek's closing: Space on another row may have opened the next)
+            if a.peek.as_ref().is_none_or(|(p, _)| p != done) {
+                return;
+            }
+            a.peek = None;
+            if let Some(back) = &back {
+                back.focus(window, cx);
+            }
+            cx.notify();
+        })
+        .detach();
+        let at = self.row_bounds.borrow().get(&id).copied().map_or(loom_ui::popover::Place::At(gpui::point(px(24.), px(96.))), loom_ui::popover::Place::Below);
+        self.peek = Some((peek, at));
+        cx.notify();
+    }
+
     /// An agent's right-click menu, as the GTK sidebar's.
     fn agent_menu(&mut self, id: u32, at: impl Into<loom_ui::popover::Place>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(item) = self.feeds.agents.as_ref().and_then(|f| f.items().iter().find(|a| a["id"].as_str() == Some(&id.to_string())).cloned()) else { return };
@@ -1705,6 +1734,8 @@ impl Agents {
             let menu = loom_ui::menu::Menu::new(format!("{}'s menu", item["title"].as_str().unwrap_or("The agent")), window, cx)
                 .item("Open", with(|a, id, w, cx| a.focus(id, w, cx)))
                 .enabled(self.focused != Some(id))
+                .item("Peek and reply", with(|a, id, w, cx| a.peek(id, w, cx)))
+                .hint("Space")
                 .item(if awake { "Allow suspending when idle" } else { "Keep awake" }, say("set_awake", json!({ "awake": !awake })))
                 .item(if quiet { "Show its desktop notices" } else { "Mute its desktop notices" }, say("set_quiet", json!({ "quiet": !quiet })))
                 .section()
@@ -3111,6 +3142,11 @@ impl Agents {
             .key_context("SideList")
             .on_action(cx.listener(|a, _: &SideUp, window, cx| a.side_step(-1, window, cx)))
             .on_action(cx.listener(|a, _: &SideDown, window, cx| a.side_step(1, window, cx)))
+            // Not on an agent's row (a project's, or the rename box): the key is its.
+            .on_action(cx.listener(|a, _: &PeekAgent, window, cx| match a.side_agent(window, cx) {
+                Some(id) => a.peek(id, window, cx),
+                None => cx.propagate(),
+            }))
             .flex()
             .flex_col();
         if agents.is_empty() && !synced {
@@ -3572,7 +3608,8 @@ impl Render for Agents {
             .children(self.dialog.clone())
             .children(self.toast.clone())
             .child(self.tooltips.clone())
-            .children(self.menu.as_ref().map(|(menu, at)| loom_ui::popover::place(*at, menu.clone())));
+            .children(self.menu.as_ref().map(|(menu, at)| loom_ui::popover::place(*at, menu.clone())))
+            .children(self.peek.as_ref().map(|(peek, at)| loom_ui::popover::place(*at, peek.clone())));
         crate::frame::wrap(root, window, cx)
     }
 }

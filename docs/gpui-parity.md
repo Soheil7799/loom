@@ -153,7 +153,7 @@ All land in ticket 22 unless noted; checked by hand, and by `control` for what a
 | A client of loomd; starts it when needed; reconnects | done (the footer shows its state; a click restarts an older or newer one, or starts a gone one) | 07 | test |
 | Agents with a status (working, needs you, done, idle); suspended agents wake on open | wip (dots live; waking on open is loomd's) | 17 | by hand |
 | Sidebar of projects with a Running list; drag to reorder; the cup keeps one awake | wip (Running list, projects fold, ☕ shown, agents reordered by keys or by dragging within a project; projects dragged and the cup's menu not yet) | 17 | control (`key:`), by hand |
-| Overview of every agent, with scheduled prompts | done (cards sorted by what needs you, questions answerable on them, Schedule… on each, the scheduled prompts beside them) | 18 | control (`overview`) |
+| Overview of every agent, with scheduled prompts | done (a home in a fixed order: waiting on you with questions answerable there, since you were away, running agents and jobs, today's todos and scheduled prompts, the plan's usage, who's on what; Schedule… from the palette) | 18 | control (`overview`) |
 | Chat: markdown, code blocks, tables, Persian and right-to-left | done | 11 | control (`fixture:` with the bench's Persian chat), by hand |
 | Streaming replies | done | 12 | control (`fakestream`): p50 16.67 ms, 0.48 % over 25 ms on the full fixture; a real turn |
 | Tool cards and subagents | wip (tool rows, groups, detail, diffs done; the running subagents above the composer, each to open or stop; not seen live: no subagent in the tests) | 13 | control (`fixture:` with tool items, `key:`) |

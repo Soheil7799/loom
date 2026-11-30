@@ -55,6 +55,11 @@ impl Schedule {
     }
 }
 
+/// Whether it runs next on `now`'s day (a paused one doesn't run).
+pub fn due_today(s: &Schedule, now: &Zoned) -> bool {
+    !s.paused && s.next.and_then(|t| jiff::Timestamp::from_second(t).ok()).is_some_and(|t| t.to_zoned(now.time_zone().clone()).date() == now.date())
+}
+
 pub fn local(t: i64, format: &str) -> String {
     jiff::Timestamp::from_second(t).map(|t| t.to_zoned(TimeZone::system()).strftime(format).to_string()).unwrap_or_default()
 }
@@ -151,6 +156,20 @@ mod tests {
         fn to_unix(&self) -> i64 {
             self.timestamp().as_second()
         }
+    }
+
+    #[test]
+    fn due_today_is_the_next_run_on_todays_date() {
+        let now = at(2026, 10, 25, 10, 0);
+        let mut s = Schedule { id: 1, cwd: PathBuf::new(), session_id: None, title: String::new(), prompt: String::new(), when: "18:00".into(), next: Some(at(2026, 10, 25, 18, 0).to_unix()), paused: false, last_run: None };
+        assert!(due_today(&s, &now));
+        s.paused = true;
+        assert!(!due_today(&s, &now), "paused");
+        s.paused = false;
+        s.next = Some(at(2026, 10, 26, 9, 0).to_unix());
+        assert!(!due_today(&s, &now), "tomorrow");
+        s.next = None;
+        assert!(!due_today(&s, &now), "done");
     }
 
     #[test]
