@@ -7,6 +7,8 @@ use std::path::PathBuf;
 use jiff::{ToSpan, Zoned, tz::TimeZone};
 use serde_json::{Value, json};
 
+use crate::unattended::Bounds;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Schedule {
     pub id: u64,
@@ -22,6 +24,8 @@ pub struct Schedule {
     pub next: Option<i64>,
     pub paused: bool,
     pub last_run: Option<i64>,
+    /// How each run is checked and stopped, and whether one with nothing to report is quiet.
+    pub bounds: Bounds,
 }
 
 impl Schedule {
@@ -38,10 +42,11 @@ impl Schedule {
             next: time(&s["next"]),
             paused: s["paused"].as_bool() == Some(true),
             last_run: time(&s["last_run"]),
+            bounds: Bounds::from_params(s).unwrap_or_default(),
         })
     }
 
-    /// "every day 09:00 · next Tue 09:00".
+    /// "every day 09:00 · next Tue 09:00 · checks `cargo test`".
     pub fn describe(&self) -> String {
         let next = match (self.paused, self.next) {
             (true, _) => "paused".to_owned(),
@@ -51,7 +56,10 @@ impl Schedule {
                 None => "done".to_owned(),
             },
         };
-        format!("{} · {next}", self.when)
+        match self.bounds.describe() {
+            bounds if bounds.is_empty() => format!("{} · {next}", self.when),
+            bounds => format!("{} · {next} · {bounds}", self.when),
+        }
     }
 }
 
@@ -119,6 +127,7 @@ pub fn to_json(s: &Schedule) -> Value {
     json!({
         "id": s.id, "cwd": s.cwd.to_string_lossy(), "sessionId": s.session_id, "title": s.title,
         "prompt": s.prompt, "when": s.when, "next": s.next, "paused": s.paused, "lastRun": s.last_run,
+        "bounds": s.bounds.to_params(),
     })
 }
 
@@ -133,6 +142,7 @@ pub fn from_json(v: &Value) -> Option<Schedule> {
         next: v["next"].as_i64(),
         paused: v["paused"].as_bool().unwrap_or(false),
         last_run: v["lastRun"].as_i64(),
+        bounds: Bounds::from_params(&v["bounds"]).unwrap_or_default(),
     })
 }
 
@@ -184,7 +194,11 @@ mod tests {
         let s = Schedule {
             id: 3, cwd: "/p".into(), session_id: Some("s".into()), title: "ERP".into(), prompt: "status?".into(),
             when: "09:00".into(), next: Some(5), paused: true, last_run: None,
+            bounds: Bounds { verify: Some("cargo test".into()), max_turns: Some(3), quiet: true },
         };
-        assert_eq!(from_json(&to_json(&s)), Some(s));
+        assert_eq!(from_json(&to_json(&s)), Some(s.clone()));
+        let older = json!({ "id": 1, "cwd": "/p", "prompt": "hi", "when": "09:00" });
+        assert_eq!(from_json(&older).map(|s| s.bounds), Some(Bounds::default()), "saved before bounds: none");
+        assert!(s.describe().ends_with("· paused · checks `cargo test` · at most 3 turns · quiet if nothing to report"));
     }
 }

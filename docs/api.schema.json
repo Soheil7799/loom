@@ -1435,6 +1435,18 @@
           "session": {
             "type": "string",
             "description": "the conversation it goes on (none: a new one each time)"
+          },
+          "verify": {
+            "type": "string",
+            "description": "its runs' check (`schedule_new`)"
+          },
+          "max_turns": {
+            "type": "integer",
+            "description": "its runs' turn cap"
+          },
+          "quiet": {
+            "type": "boolean",
+            "description": "a run with nothing to report is not announced"
           }
         },
         "required": [
@@ -1443,7 +1455,8 @@
           "prompt",
           "when",
           "paused",
-          "folder"
+          "folder",
+          "quiet"
         ]
       }
     },
@@ -1647,7 +1660,7 @@
       "result": "{}"
     },
     "run_recipe": {
-      "description": "Runs a recipe: its first step is sent as a message, each next one when the turn before it ends; `stop` ends it.",
+      "description": "Runs a recipe: its first step is sent as a message, each next one when the turn before it ends; `stop` ends it. Its outcome (checked, stopped at the cap, files changed) is a notice in the chat and a line on its board card.",
       "who": [
         "window",
         "cli"
@@ -1663,6 +1676,18 @@
           "steps": {
             "type": "array",
             "description": "its messages, in order"
+          },
+          "verify": {
+            "type": "string",
+            "description": "a command run in the agent's folder (a job in the tray) once the run's last turn ends: exit 0 passes"
+          },
+          "max_turns": {
+            "type": "integer",
+            "description": "the run stops after this many turns (1–1000)"
+          },
+          "quiet": {
+            "type": "boolean",
+            "description": "a run that changed no files and passed its check is not announced"
           }
         },
         "required": [
@@ -2357,7 +2382,7 @@
       "result": "{agent}"
     },
     "schedule_new": {
-      "description": "Schedules a prompt for an agent.",
+      "description": "Schedules a prompt for an agent; each run within the bounds given, as `run_recipe`'s.",
       "who": [
         "window",
         "cli"
@@ -2381,6 +2406,18 @@
           "same": {
             "type": "boolean",
             "description": "in its conversation (true), or a new one each time"
+          },
+          "verify": {
+            "type": "string",
+            "description": "a command run in the agent's folder (a job in the tray) once the run's last turn ends: exit 0 passes"
+          },
+          "max_turns": {
+            "type": "integer",
+            "description": "the run stops after this many turns (1–1000)"
+          },
+          "quiet": {
+            "type": "boolean",
+            "description": "a run that changed no files and passed its check is not announced"
           }
         },
         "required": [

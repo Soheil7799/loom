@@ -52,6 +52,7 @@ pub mod state;
 pub mod stt;
 pub mod todo;
 pub mod trust;
+pub mod unattended;
 pub mod topics;
 pub mod vault;
 pub mod window;

@@ -28,7 +28,8 @@ pub struct Overview {
 }
 
 /// A schedule being made: for which agent (its id, title, whether it has a conversation to go
-/// on), the prompt and when, and whether it goes on that conversation.
+/// on), the prompt and when, and whether it goes on that conversation; and its runs' bounds
+/// (unattended.rs): the check, the turn cap, and quiet when there is nothing to report.
 struct Asking {
     agent: u32,
     title: String,
@@ -36,6 +37,9 @@ struct Asking {
     prompt: Entity<Input>,
     when: Entity<Input>,
     same: bool,
+    verify: Entity<Input>,
+    turns: Entity<Input>,
+    quiet: bool,
 }
 
 /// The first paragraph, Markdown marks dropped, on one line.
@@ -93,8 +97,18 @@ impl Overview {
             }
         })
         .detach();
+        let verify = crate::field::kept("Check with", "Optional: a command run in its folder after each run, e.g. cargo test (exit 0 passes)", cx);
+        let turns = crate::field::kept("Turn cap", "Optional: at most this many turns a run", cx);
+        for field in [&verify, &turns] {
+            cx.subscribe(field, |o, _, e: &InputEvent, cx| {
+                if let InputEvent::Submit(_) = e {
+                    o.schedule(None, cx);
+                }
+            })
+            .detach();
+        }
         prompt.read(cx).focus_handle(cx).focus(window, cx);
-        self.asking = Some(Asking { agent, title, has_conversation, prompt, when, same: has_conversation });
+        self.asking = Some(Asking { agent, title, has_conversation, prompt, when, same: has_conversation, verify, turns, quiet: false });
         cx.notify();
     }
 
@@ -108,9 +122,19 @@ impl Overview {
             conn::tell("A schedule needs a prompt and when to send it.");
             return;
         }
+        let verify = a.verify.read(cx).text().trim().to_owned();
+        let turns = a.turns.read(cx).text().trim().to_owned();
+        let max_turns = match turns.parse::<u32>() {
+            _ if turns.is_empty() => None,
+            Ok(n) if n > 0 => Some(n),
+            _ => {
+                conn::tell("The turn cap is a number of turns, such as 6 (or leave it empty).");
+                return;
+            }
+        };
         // Closed once loomd took it; refused ("when" unreadable), the form stays with what was typed.
         let (done, answer) = async_channel::bounded::<Result<(), String>>(1);
-        conn::command_result("loom window", "schedule_new", json!({ "agent": a.agent.to_string(), "prompt": prompt, "when": when, "same": a.same && a.has_conversation }), move |result| {
+        conn::command_result("loom window", "schedule_new", json!({ "agent": a.agent.to_string(), "prompt": prompt, "when": when, "same": a.same && a.has_conversation, "verify": Some(verify).filter(|v| !v.is_empty()), "max_turns": max_turns, "quiet": a.quiet }), move |result| {
             let _ = done.try_send(result.map(|_| ()).map_err(|e| e.to_string()));
         });
         cx.spawn(async move |this, cx| {
@@ -188,7 +212,7 @@ impl Render for Overview {
         cards.sort_by_key(|(a, more)| urgency(a, more["questions"].as_array().map_or(0, Vec::len)));
         let asking = self.asking.as_ref().map(|a| {
             let this = cx.entity().downgrade();
-            let (cancel, switch) = (this.clone(), this.clone());
+            let (cancel, switch, hush) = (this.clone(), this.clone(), this.clone());
             div()
                 .id("schedule-ask")
                 .role(Role::Group)
@@ -204,6 +228,17 @@ impl Render for Overview {
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(format!("Schedule a prompt for {}", a.title)))
                 .child(a.prompt.clone())
                 .child(a.when.clone())
+                .child(a.verify.clone())
+                .child(a.turns.clone())
+                .child(small("schedule-quiet", if a.quiet { "Quiet when nothing changed and the check passed ✓" } else { "Tell me after every run" }, &theme, move |_, cx| {
+                    hush.update(cx, |o, cx| {
+                        if let Some(a) = &mut o.asking {
+                            a.quiet = !a.quiet;
+                        }
+                        cx.notify();
+                    })
+                    .ok();
+                }))
                 .when(a.has_conversation, |d| {
                     d.child(small("schedule-same", if a.same { "In its conversation ✓" } else { "In a new conversation each time" }, &theme, move |_, cx| {
                         switch

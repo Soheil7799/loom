@@ -71,7 +71,7 @@ pub const COMMANDS: &[Command] = &[
         about: "An agent's permission mode, kept as its own. `bypassPermissions` from loom's window only; from a bridge or the CLI only `default` or `plan`.",
     },
     Command { name: "suspend", who: PEOPLE, params: &[("agent", "string", true, "the agent's id")], result: "{}", later: false, about: "Suspends an agent (frees its memory; opening it or a message resumes it). A conflict while it works." },
-    Command { name: "run_recipe", who: PEOPLE, params: &[("agent", "string", true, "the agent's id"), ("steps", "array", true, "its messages, in order")], result: "{}", later: false, about: "Runs a recipe: its first step is sent as a message, each next one when the turn before it ends; `stop` ends it." },
+    Command { name: "run_recipe", who: PEOPLE, params: &[("agent", "string", true, "the agent's id"), ("steps", "array", true, "its messages, in order"), ("verify", "string", false, "a command run in the agent's folder (a job in the tray) once the run's last turn ends: exit 0 passes"), ("max_turns", "integer", false, "the run stops after this many turns (1–1000)"), ("quiet", "boolean", false, "a run that changed no files and passed its check is not announced")], result: "{}", later: false, about: "Runs a recipe: its first step is sent as a message, each next one when the turn before it ends; `stop` ends it. Its outcome (checked, stopped at the cap, files changed) is a notice in the chat and a line on its board card." },
     Command { name: "set_quiet", who: PEOPLE, params: &[("agent", "string", true, "the agent's id"), ("quiet", "boolean", true, "its desktop notices muted (true), or shown")], result: "{}", later: false, about: "Mutes an agent's desktop notices (its questions and replies still show in loom), or shows them again." },
     Command { name: "set_awake", who: PEOPLE, params: &[("agent", "string", true, "the agent's id"), ("awake", "boolean", true, "never suspended for being idle (true), or allowed")], result: "{}", later: false, about: "Keeps an agent awake, or lets it be suspended when idle." },
     Command { name: "changes", who: PEOPLE, params: &[("agent", "string", true, "the agent's id"), ("scope", "string", false, "\"turn\": only the files its latest turn (or the one under way) touched; none: all")], result: "{files: [{path, mark: created|changed, repo, status: git's two letters, diff: against the last commit}]}", later: true, about: "The files an agent created or changed, with their diffs." },
@@ -116,10 +116,10 @@ pub const COMMANDS: &[Command] = &[
     Command {
         name: "schedule_new",
         who: PEOPLE,
-        params: &[("agent", "string", true, "whose prompt"), ("prompt", "string", true, ""), ("when", "string", true, "09:00, weekdays 9:30, every 2h, in 20m…"), ("same", "boolean", false, "in its conversation (true), or a new one each time")],
+        params: &[("agent", "string", true, "whose prompt"), ("prompt", "string", true, ""), ("when", "string", true, "09:00, weekdays 9:30, every 2h, in 20m…"), ("same", "boolean", false, "in its conversation (true), or a new one each time"), ("verify", "string", false, "a command run in the agent's folder (a job in the tray) once the run's last turn ends: exit 0 passes"), ("max_turns", "integer", false, "the run stops after this many turns (1–1000)"), ("quiet", "boolean", false, "a run that changed no files and passed its check is not announced")],
         result: "{}",
         later: false,
-        about: "Schedules a prompt for an agent.",
+        about: "Schedules a prompt for an agent; each run within the bounds given, as `run_recipe`'s.",
     },
     Command { name: "pairing", who: WINDOW, params: &[("open", "boolean", false, "open (true) or close pairing")], result: "{}", later: false, about: "The remote bridge's pairing: its ticket is in `bridges`." },
     Command { name: "pair_confirm", who: WINDOW, params: &[("id", "string", true, "the device shown to the user (`bridges`' candidate)")], result: "{}", later: false, about: "Lets in the device asking to pair, and closes pairing." },
@@ -435,7 +435,7 @@ pub const RESOURCES: &[Resource] = &[
     Resource {
         name: "schedules",
         who: ALL_BUT_AGENTS,
-        item: &[("id", "string", true, ""), ("title", "string", true, "the agent's, when it was made"), ("prompt", "string", true, ""), ("when", "string", true, "as typed: 09:00, weekdays 9:30, every 2h…"), ("next", "string", false, "the next run"), ("paused", "boolean", true, ""), ("last_run", "string", false, ""), ("folder", "string", true, ""), ("session", "string", false, "the conversation it goes on (none: a new one each time)")],
+        item: &[("id", "string", true, ""), ("title", "string", true, "the agent's, when it was made"), ("prompt", "string", true, ""), ("when", "string", true, "as typed: 09:00, weekdays 9:30, every 2h…"), ("next", "string", false, "the next run"), ("paused", "boolean", true, ""), ("last_run", "string", false, ""), ("folder", "string", true, ""), ("session", "string", false, "the conversation it goes on (none: a new one each time)"), ("verify", "string", false, "its runs' check (`schedule_new`)"), ("max_turns", "integer", false, "its runs' turn cap"), ("quiet", "boolean", true, "a run with nothing to report is not announced")],
         about: "Scheduled prompts (made by agents' tools or in the window).",
     },
     Resource {
