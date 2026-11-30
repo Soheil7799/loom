@@ -730,6 +730,10 @@ pub fn question_form(input: &Value) -> Option<(String, Value)> {
                 if let Some(description) = o["description"].as_str() {
                     choice["description"] = description.into();
                 }
+                // What it would look like (a mockup, some code): shown under it.
+                if let Some(preview) = o["preview"].as_str().filter(|p| !p.is_empty()) {
+                    choice["_meta"] = json!({ "_claude/askUserQuestionOption": { "preview": preview } });
+                }
                 choice
             })
             .collect();
@@ -860,6 +864,16 @@ mod tests {
         assert_eq!(answered["answers"]["Colour?"], "Blue");
         assert_eq!(answered["annotations"]["Colour?"]["notes"], "dark");
         assert!(question_answers(&input, &json!({ "action": "cancel" })).is_none());
+    }
+
+    #[test]
+    fn an_options_preview_goes_into_the_form() {
+        let input = json!({ "questions": [{ "question": "Layout?", "header": "Layout", "options": [{ "label": "Grid", "description": "Cards in rows", "preview": "[a][b]\n[c][d]" }, { "label": "List" }] }] });
+        let (_, schema) = question_form(&input).unwrap();
+        let grid = &schema["properties"]["question_0"]["oneOf"][0];
+        assert_eq!(grid["description"], "Cards in rows");
+        assert_eq!(grid["_meta"]["_claude/askUserQuestionOption"]["preview"], "[a][b]\n[c][d]");
+        assert!(schema["properties"]["question_0"]["oneOf"][1]["_meta"].is_null(), "none: no preview");
     }
 
     #[test]

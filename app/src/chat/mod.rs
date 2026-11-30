@@ -591,7 +591,7 @@ impl Chat {
                             let optional = !model.requires(&field.key);
                             // Claude Code's per-question "Other" (question_N_custom): named by its question.
                             let other = field.key.strip_suffix("_custom").map(|question| model.fields.iter().find(|q| q.key == question).map_or_else(String::new, |q| q.title.clone()));
-                            wanted_boxes.push((q.entry.clone(), f, field.title.clone(), text.clone(), optional, other));
+                            wanted_boxes.push((q.entry.clone(), f, field.title.clone(), text.clone(), optional, other, field.description.clone()));
                         }
                     }
                 }
@@ -609,8 +609,11 @@ impl Chat {
             .collect();
         let wanted: std::collections::BTreeSet<String> = messages[same..].iter().flat_map(|m| m.images.iter()).filter(|id| !self.pictures.borrow().contains_key(*id)).cloned().collect();
         drop((messages, index));
-        for (entry, field, title, text, optional, other) in wanted_boxes {
+        for (entry, field, title, text, optional, other, hint) in wanted_boxes {
+            // Claude Code's own hint ("Type your own answer, or add a note to the option you
+            // chose above"), else ours.
             let placeholder = match (&other, optional) {
+                (Some(_), _) if !hint.is_empty() => format!("Other: {hint}"),
                 (Some(_), true) => "Other: your own answer (optional)".to_owned(),
                 (Some(_), false) => "Other: your own answer".to_owned(),
                 (None, _) => title.clone(),
