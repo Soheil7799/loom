@@ -617,8 +617,8 @@ impl Workspace {
 
     /// Conversations in the API, for people: `closed` and `reopen {session}` (one closed
     /// lately), `past_conversations {folder?}` (Claude Code's, newest first) and
-    /// `resume {session, folder}` (one of those, as an agent); and `schedule_new {agent,
-    /// prompt, when, same?}`.
+    /// `resume {session, folder}` (one of those, as an agent); `schedule_new {agent,
+    /// prompt, when, same?}`; and `recent_edits` (who is on what).
     pub fn serve_conversations(self: &Rc<Self>) {
         use crate::api::{Error, Principal};
         let people = |who: &Principal| matches!(who, Principal::Window | Principal::Cli);
@@ -699,6 +699,8 @@ impl Workspace {
             ws.schedule(&agent, prompt.to_owned(), when.to_owned(), params["same"].as_bool().unwrap_or(true)).map_err(Error::Invalid)?;
             Ok(json!({}))
         });
+        // The files each agent edited lately: the agents' words about their work, so people's.
+        hub.handle("recent_edits", move |who, _| if people(who) { Ok(crate::aware::recent()) } else { Err(Error::Forbidden("recent edits, but for people".into())) });
     }
 
     /// A schedule's button pressed.

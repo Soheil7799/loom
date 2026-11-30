@@ -869,6 +869,12 @@ Who: window, cli. Result: `{}`.
 | `id` | string | a `schedules` item |
 | `act` | string | run_now, pause (pauses or goes on), remove |
 
+### `recent_edits`
+
+Who is on what: for each project with two agents or more open, the files its agents edited in the last 30 minutes (newest first, a file once per agent, at most 4 per agent; `file` in its repository's folder, `minutes` ago). Kept in loomd's memory only.
+
+Who: window, cli. Result: `{projects: [{project_id, edits: [{agent, title, file, minutes}]}]}`.
+
 ### `stop`
 
 Stops the agent's turn.

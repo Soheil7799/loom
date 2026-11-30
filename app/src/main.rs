@@ -19,6 +19,7 @@ mod jobs;
 mod notes;
 mod overview;
 mod part;
+mod peek;
 mod picker;
 mod review;
 mod scribe;
@@ -313,6 +314,7 @@ fn main() {
         files::bind_keys(cx);
         review::bind_keys(cx);
         terminal::bind_keys(cx);
+        peek::bind_keys(cx);
         cx.bind_keys([KeyBinding::new("ctrl-q", Quit, None)]);
         // Ctrl+Q asks first as closing the window does (agents working would stop).
         // (deferred: an action runs while its window is out of reach)

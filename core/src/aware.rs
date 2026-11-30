@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
+use serde_json::{Value, json};
+
 use crate::agent::Agent;
 
 /// The edits kept, all projects together (the oldest go first).
@@ -169,6 +171,37 @@ pub fn overlap(id: u32, file: &Path) -> Option<String> {
     ))
 }
 
+/// Who is on what, for people: each project with two agents or more open, the files its
+/// agents edited lately (newest first, a file once per agent, a few per agent), as
+/// `{projects: [{project_id, edits: [{agent, title, file, minutes}]}]}`.
+pub fn recent() -> Value {
+    let live: Vec<Rc<Agent>> = AGENTS.with_borrow(|all| all.values().filter_map(Weak::upgrade).collect());
+    let mut projects: Vec<(PathBuf, Vec<Value>)> = Vec::new();
+    EDITS.with_borrow(|edits| {
+        for e in edits.iter().rev().filter(|e| e.at.elapsed() < LATELY) {
+            let Some(agent) = live.iter().find(|a| a.id == e.agent) else { continue };
+            if live.iter().filter(|a| a.project == e.project).count() < 2 {
+                continue;
+            }
+            let at = match projects.iter().position(|(p, _)| *p == e.project) {
+                Some(at) => at,
+                None => {
+                    projects.push((e.project.clone(), Vec::new()));
+                    projects.len() - 1
+                }
+            };
+            let list = &mut projects[at].1;
+            let (id, file) = (json!(e.agent.to_string()), json!(e.file.display().to_string()));
+            let mine = list.iter().filter(|v| v["agent"] == id).count();
+            if mine >= MAX_FILES || list.iter().any(|v| v["agent"] == id && v["file"] == file) {
+                continue;
+            }
+            list.push(json!({ "agent": id, "title": agent.title(), "file": file, "minutes": e.at.elapsed().as_secs() / 60 }));
+        }
+    });
+    json!({ "projects": projects.into_iter().map(|(p, edits)| json!({ "project_id": p.to_string_lossy(), "edits": edits })).collect::<Vec<_>>() })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -197,5 +230,25 @@ mod tests {
         assert_eq!(overlap(b.id, &p.join("src/api.rs")), None, "its own edit");
         drop(b);
         assert_eq!(overlap(a.id, &p.join("src/api.rs")), None, "a closed agent's edits don't count");
+    }
+
+    #[test]
+    fn people_see_who_edits_what_on_projects_with_two_agents() {
+        let (p, q) = (Path::new("/nonexistent/loom-recent/p"), Path::new("/nonexistent/loom-recent/q"));
+        let (a, b, alone) = (agent(9_201, p, "auth"), agent(9_202, p, "docs"), agent(9_203, q, "alone"));
+        edited(&a, &p.join("src/api.rs"));
+        edited(&b, &p.join("README.md"));
+        edited(&a, &p.join("src/api.rs"));
+        edited(&alone, &q.join("src/lib.rs"));
+        let said = recent();
+        let projects = said["projects"].as_array().unwrap();
+        let mine: Vec<&Value> = projects.iter().filter(|p| p["project_id"].as_str().is_some_and(|id| id.contains("loom-recent"))).collect();
+        assert_eq!(mine.len(), 1, "the project with one agent stays out: {said}");
+        let edits = mine[0]["edits"].as_array().unwrap();
+        assert_eq!(edits.len(), 2, "a file once per agent: {said}");
+        assert_eq!((edits[0]["title"].as_str(), edits[0]["file"].as_str(), edits[0]["minutes"].as_u64()), (Some("auth"), Some("src/api.rs"), Some(0)));
+        assert_eq!(edits[1]["agent"], "9202");
+        drop(b);
+        assert!(recent()["projects"].as_array().unwrap().iter().all(|p| !p["project_id"].as_str().unwrap().contains("loom-recent")), "one agent left on it");
     }
 }

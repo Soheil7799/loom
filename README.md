@@ -22,7 +22,7 @@ Agents are grouped by project, and a project may hold several git repos.
   Idle agents are suspended to save memory and wake when you open them.
 - **A sidebar of projects**, with a Running list above them. Agents can be dragged into any
   order, and a cup keeps one awake. Ctrl+Tab can cycle through the running agents only.
-- **An overview** of every agent, sorted by what needs you, with the scheduled prompts beside it.
+- **A calm home** in a fixed order: what waits on you, what finished while you were away, what runs, today's todos and scheduled prompts, the plan's usage, and who is editing what. Space on a sidebar row peeks at an agent's last reply and answers it in place.
 - **A real chat.** Markdown and code blocks, tool cards, subagents, and pasted images.
   Queue messages while Claude works, or steer the running turn with Ctrl+Enter.
   Claude's questions and permission requests are answered from the keyboard.

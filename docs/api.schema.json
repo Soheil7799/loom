@@ -2455,6 +2455,20 @@
       },
       "result": "{}"
     },
+    "recent_edits": {
+      "description": "Who is on what: for each project with two agents or more open, the files its agents edited in the last 30 minutes (newest first, a file once per agent, at most 4 per agent; `file` in its repository's folder, `minutes` ago). Kept in loomd's memory only.",
+      "who": [
+        "window",
+        "cli"
+      ],
+      "later": false,
+      "params": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "result": "{projects: [{project_id, edits: [{agent, title, file, minutes}]}]}"
+    },
     "stop": {
       "description": "Stops the agent's turn.",
       "who": [
