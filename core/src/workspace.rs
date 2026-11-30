@@ -737,6 +737,11 @@ impl Workspace {
             let prompt = params["prompt"].as_str().filter(|p| !p.trim().is_empty()).ok_or_else(|| Error::Invalid("schedule_new needs a prompt".into()))?;
             let when = params["when"].as_str().ok_or_else(|| Error::Invalid("when? (09:00, weekdays 9:30, every 2h, in 20m…)".into()))?;
             let bounds = Bounds::from_params(params).map_err(Error::Invalid)?;
+            // A check runs a command unattended, later: set in loom's window only (an agent's
+            // own process passes for the CLI).
+            if bounds.verify.is_some() && *who != Principal::Window {
+                return Err(Error::Forbidden("a check command, but from loom's window".into()));
+            }
             // Published by the host (`schedules_changed`).
             ws.schedule(&agent, prompt.to_owned(), when.to_owned(), params["same"].as_bool().unwrap_or(true), bounds).map_err(Error::Invalid)?;
             Ok(json!({}))

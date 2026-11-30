@@ -39,8 +39,10 @@ pub fn first_ask(overview: &[Value], agents: &[Value]) -> Option<Ask> {
     let q = &first["questions"][0];
     let title = agents.iter().find(|a| a["id"].as_str() == Some(id)).and_then(|a| a["title"].as_str()).unwrap_or("An agent").to_owned();
     let options = q["options"].as_array().map(Vec::as_slice).unwrap_or_default();
-    let of = |kind: &str| options.iter().find(|o| o["kind"].as_str().is_some_and(|k| k.starts_with(kind))).and_then(|o| o["id"].as_str().map(str::to_owned));
-    let permission = match (q["form"] == true, q["entry"].as_str(), of("allow"), of("reject")) {
+    // Once only: a standing allow (a plan's "and bypass permissions", "always") is the chat's,
+    // where it is read in full, never a click on a bar over another app.
+    let of = |kind: &str| options.iter().find(|o| o["kind"] == kind).and_then(|o| o["id"].as_str().map(str::to_owned));
+    let permission = match (q["form"] == true, q["entry"].as_str(), of("allow_once"), of("reject_once")) {
         (false, Some(entry), Some(allow), Some(deny)) => Some((entry.to_owned(), allow, deny)),
         _ => None,
     };
@@ -51,7 +53,13 @@ pub fn first_ask(overview: &[Value], agents: &[Value]) -> Option<Ask> {
 struct Pill {
     ask: Ask,
     main: WindowHandle<Agents>,
+    /// When it last changed: a click within a moment of that is taken for the question
+    /// before, so it does nothing (never Allow on a question not yet read).
+    changed: std::time::Instant,
 }
+
+/// How long after the pill changes its buttons wait.
+const SETTLE: std::time::Duration = std::time::Duration::from_millis(600);
 
 impl Render for Pill {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -62,6 +70,7 @@ impl Render for Pill {
         if ask.more > 0 {
             text.push_str(&format!(" (+{} waiting)", ask.more));
         }
+        let changed = self.changed;
         let open = move |_: &mut Window, cx: &mut App| {
             main.update(cx, |agents, window, cx| {
                 window.activate_window();
@@ -70,7 +79,11 @@ impl Render for Pill {
             .ok();
         };
         let answer = |option: String, agent: u32, entry: String| {
-            move |_: &mut Window, _: &mut App| conn::command("loom pill", "answer", json!({ "agent": agent.to_string(), "entry": entry, "option": option }))
+            move |_: &mut Window, _: &mut App| {
+                if changed.elapsed() >= SETTLE {
+                    conn::command("loom pill", "answer", json!({ "agent": agent.to_string(), "entry": entry, "option": option }));
+                }
+            }
         };
         let mut row = div()
             .size_full()
@@ -135,6 +148,13 @@ pub fn follow(main: WindowHandle<Agents>, cx: &mut App) {
 
 fn refresh(watch: &Rc<RefCell<Watch>>, cx: &mut App) {
     let mut w = watch.borrow_mut();
+    // Off (or never possible here): nothing looked at, a pill shown goes.
+    if !loom_core::settings::get().needs_you_pill || w.unsupported {
+        if let Some(shown) = w.shown.take() {
+            shown.update(cx, |_, window, _| window.remove_window()).ok();
+        }
+        return;
+    }
     for feed in [&w.overview, &w.agents].into_iter().flatten() {
         feed.update();
     }
@@ -154,6 +174,7 @@ fn refresh(watch: &Rc<RefCell<Watch>>, cx: &mut App) {
                 .update(cx, |pill, _, cx| {
                     if pill.ask != ask {
                         pill.ask = ask.clone();
+                        pill.changed = std::time::Instant::now();
                         cx.notify();
                     }
                 })
@@ -180,7 +201,7 @@ fn refresh(watch: &Rc<RefCell<Watch>>, cx: &mut App) {
                 show: true,
                 ..Default::default()
             };
-            match cx.open_window(options, |_, cx| cx.new(|_| Pill { ask, main })) {
+            match cx.open_window(options, |_, cx| cx.new(|_| Pill { ask, main, changed: std::time::Instant::now() })) {
                 Ok(shown) => w.shown = Some(shown),
                 Err(err) => {
                     eprintln!("loom: no needs-you pill on this desktop: {err}");
@@ -207,6 +228,8 @@ mod tests {
         let ask = first_ask(overview.as_array().unwrap(), agents.as_array().unwrap()).unwrap();
         assert_eq!((ask.agent, ask.title.as_str(), ask.question.as_str(), ask.more), (3, "fix auth", "Run cargo test", 1));
         assert_eq!(ask.permission, Some(("e9".into(), "o1".into(), "o2".into())));
+        let plan = json!([{ "id": "3", "questions": [{ "entry": "e5", "title": "Ready to code?", "form": false, "options": [{ "id": "bypass", "kind": "allow_always" }, { "id": "edits", "kind": "allow_always" }, { "id": "keep", "kind": "reject_once" }] }] }]);
+        assert_eq!(first_ask(plan.as_array().unwrap(), agents.as_array().unwrap()).unwrap().permission, None, "a plan's standing allows are answered in the chat");
         let form = json!([{ "id": "4", "questions": [{ "entry": "e2", "title": "Which one?", "form": true, "options": [{ "id": "a", "kind": "allow_once" }, { "id": "b", "kind": "reject_once" }] }] }]);
         assert_eq!(first_ask(form.as_array().unwrap(), agents.as_array().unwrap()).unwrap().permission, None, "a form is answered in the chat");
         assert_eq!(first_ask(&[], agents.as_array().unwrap()), None);

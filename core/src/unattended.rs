@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use serde_json::{Value, json};
 
 /// Turns a cap may allow at most (more is a typo, not a plan).
-const MOST_TURNS: u64 = 1000;
+pub const MOST_TURNS: u64 = 1000;
 
 /// What a run settles up front. All unset: an ordinary run, told as ever.
 #[derive(Clone, Debug, Default, PartialEq)]

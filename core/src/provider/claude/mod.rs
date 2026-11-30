@@ -533,6 +533,8 @@ impl Link {
     /// loom's settings; `reply` gets the session's modes and options.
     fn start(&self, id: String, resume: bool, params: &Value, reply: Reply) {
         self.stop();
+        // Where its usage totals stood (usage history counts each turn's part of them).
+        *self.totals.borrow_mut() = if resume { TOTALS.with_borrow(|t| t.get(&id).cloned()).unwrap_or(UNKNOWN_TOTALS) } else { Value::Null };
         let mut program: Vec<String> = [program().to_string_lossy().as_ref(), "--output-format", "stream-json", "--verbose", "--input-format", "stream-json", "--permission-prompt-tool", "stdio", "--include-partial-messages"]
             .iter()
             .map(|s| s.to_string())
@@ -778,7 +780,10 @@ impl Link {
         }
         if message["modelUsage"].is_object() {
             let before = self.totals.replace(message["modelUsage"].clone());
-            *self.turn.borrow_mut() = crate::usage_history::turn(&before, &message["modelUsage"]);
+            TOTALS.with_borrow_mut(|t| t.insert(self.session_id(), message["modelUsage"].clone()));
+            // A resumed conversation's totals carry its earlier turns (Claude Code restores
+            // them): with none seen before this process, this turn only sets where it starts.
+            *self.turn.borrow_mut() = if before == UNKNOWN_TOTALS { Default::default() } else { crate::usage_history::turn(&before, &message["modelUsage"]) };
         }
         self.usage();
         self.context();
@@ -801,7 +806,8 @@ impl Link {
         // The plan's usage limit stopped it: when it resets, for loom to go on then.
         let errored = message["is_error"].as_bool() == Some(true) || message["subtype"].as_str() != Some("success");
         let said = format!("{text}\n{}", message["errors"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join("\n"));
-        if let Some(at) = limit_resets(rejected, errored.then_some(said.trim()), &self.limit.borrow()) {
+        // (only a turn that failed: one the limit let through, extra usage say, ended well)
+        if let Some(at) = limit_resets(rejected.filter(|_| errored), errored.then_some(said.trim()), &self.limit.borrow()) {
             meta["loom"]["limitResetsAt"] = at.into();
         }
         let failed = |text: &str| {
@@ -1379,6 +1385,14 @@ impl Link {
     }
 }
 
+thread_local! {
+    /// Each conversation's usage totals as its last turn left them, across its processes.
+    static TOTALS: RefCell<HashMap<String, Value>> = RefCell::default();
+}
+
+/// Totals not known (a conversation resumed that loomd hasn't seen a turn of).
+const UNKNOWN_TOTALS: Value = Value::Bool(false);
+
 /// When the plan's usage limit that ended a turn resets (Unix seconds), if one did: as the
 /// rejecting `rate_limit_event` said (`rejected`), else as the failed turn's `error` text
 /// says ("Claude AI usage limit reached|1764000000"), else the last limit window's (`limit`).
@@ -1386,7 +1400,9 @@ fn limit_resets(rejected: Option<Option<i64>>, error: Option<&str>, limit: &Valu
     // Only an error's text counts: a reply may well talk of limits reached.
     let text = error.unwrap_or("");
     let lower = text.to_lowercase();
-    let said = lower.contains("limit") && ["reached", "resets", "hit your"].iter().any(|w| lower.contains(w));
+    // (the plan's limit: "usage limit reached", "You've hit your … limit · resets"; not a
+    // rate limit's 429, nor a context limit)
+    let said = lower.contains("usage limit") || (lower.contains("hit your") && lower.contains("limit"));
     if rejected.is_none() && !said {
         return None;
     }

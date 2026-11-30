@@ -163,6 +163,11 @@ fn handle() {
             return Err(Error::Invalid("a recipe needs a step".into()));
         }
         let bounds = crate::unattended::Bounds::from_params(params).map_err(Error::Invalid)?;
+        // A check runs a command unattended, later: set in loom's window only (an agent's own
+        // process passes for the CLI).
+        if bounds.verify.is_some() && *who != Principal::Window {
+            return Err(Error::Forbidden("a check command, but from loom's window".into()));
+        }
         agent.run_recipe(steps, bounds);
         Ok(json!({}))
     });
@@ -415,11 +420,11 @@ pub(crate) fn target(who: &Principal, params: &Value, what: &str) -> Result<Rc<A
     agent.ok_or_else(|| Error::NotFound(format!("agent {id}")))
 }
 
-/// Who may put an agent in `mode`: bypassing permissions only loom's window (as "Always
-/// allow"); a bridge or the CLI only asking or planning (no standing approval).
 /// What a copy started from a summary (`fork` with `summary`) keeps when it compacts.
 const SUMMARY_COMPACT: &str = "/compact This copy goes on with the work in a fresh context. Keep what that needs: the goal, decisions made and why, the files and code involved, what is done, what is open and the next step.";
 
+/// Who may put an agent in `mode`: bypassing permissions only loom's window (as "Always
+/// allow"); a bridge or the CLI only asking or planning (no standing approval).
 fn mode_allowed(who: &Principal, mode: &str) -> Result<(), Error> {
     if mode == "bypassPermissions" && *who != Principal::Window {
         return Err(Error::Forbidden("bypassing permissions, but from loom's window".into()));

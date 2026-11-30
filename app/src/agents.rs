@@ -396,6 +396,9 @@ pub struct Agents {
     overlay: Option<gpui::AnyView>,
     /// A notice at the bottom (a refusal from loomd).
     toast: Option<Entity<loom_ui::toast::Toast>>,
+    /// The window has drawn a frame: its key bindings can be looked up (the hint bar's);
+    /// before, GPUI's dispatch tree is empty and a lookup would panic.
+    drawn: bool,
     /// The agent being renamed, and the box its new name is typed in.
     renaming: Option<(u32, Entity<Input>)>,
     /// Applies what loomd sends while the view lives.
@@ -517,6 +520,7 @@ impl Agents {
         page: None,
         overlay: None,
         toast: None,
+        drawn: false,
         _window_subs: [unfocused_tab(window, cx), cx.observe_window_appearance(window, |a, window, cx| {
             cx.set_global(crate::themes::SystemDark(appearance_dark(window)));
             a.apply_settings(cx);
@@ -2921,7 +2925,7 @@ impl Agents {
     /// A slim bar under the tray: the keys that matter where the focus is, as bound now; none
     /// when Settings hide it or nothing there has a key.
     fn hint_bar(&self, window: &Window, cx: &App) -> Option<gpui::Stateful<gpui::Div>> {
-        if self.settings()["hint_bar"] == false {
+        if self.settings()["hint_bar"] == false || !self.drawn {
             return None;
         }
         let theme = Theme::of(cx);
@@ -3225,6 +3229,12 @@ impl Agents {
 impl Render for Agents {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx);
+        if !self.drawn {
+            cx.on_next_frame(window, |a, _, cx| {
+                a.drawn = true;
+                cx.notify();
+            });
+        }
         // Only chats on screen pace their replies in (the shown one, the one beside it).
         let on_screen = [self.shown.as_ref().map(|c| c.entity_id()), self.beside.and_then(|b| self.chats.get(&b)).map(|c| c.entity_id())];
         for chat in self.chats.values() {

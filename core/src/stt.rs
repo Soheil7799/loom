@@ -3,7 +3,6 @@
 //! whisper.cpp's server) answer. Loom bundles no model: the user's choice of service, or their
 //! own server. Used by the composer's microphone and for Telegram voice messages.
 
-use std::io::Read;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -64,16 +63,9 @@ fn vocabulary(project: &Path, folder: &Path, files: &[PathBuf]) -> String {
     }).collect();
     top.sort();
     words.extend(top);
-    for file in files {
-        // The start of each is enough (and a big or binary file costs nothing).
-        let mut head = Vec::new();
-        if std::fs::File::open(file).and_then(|f| f.take(16 << 10).read_to_end(&mut head)).is_err() || head.contains(&0) {
-            continue;
-        }
-        let text = String::from_utf8_lossy(&head);
-        let named = |w: &&str| w.len() >= 4 && !w.starts_with(|c: char| c.is_ascii_digit()) && (w.trim_matches('_').contains('_') || w.as_bytes().windows(2).any(|p| p[0].is_ascii_lowercase() && p[1].is_ascii_uppercase()));
-        words.extend(text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').filter(named).map(str::to_owned));
-    }
+    // Their names only, never what is in them: the hint goes to the speech service, and a
+    // file's text can hold a key or a token (an .env, a config).
+    words.extend(files.iter().filter(|f| !f.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'))).filter_map(|f| Some(f.file_stem()?.to_string_lossy().into_owned())));
     let mut hint = String::new();
     let mut seen = std::collections::HashSet::new();
     for word in words.into_iter().filter(|w| !w.is_empty()) {
@@ -260,14 +252,16 @@ mod tests {
         std::fs::create_dir_all(project.join("src")).unwrap();
         std::fs::create_dir_all(project.join(".git")).unwrap();
         std::fs::write(project.join("Cargo.toml"), "").unwrap();
-        std::fs::write(project.join("src/lib.rs"), "fn wake_here() {}\nlet newWorktreeAgent = 2; let _x = 1; let plain = 3;\nfn wake_here() {}\n").unwrap();
-        let hint = super::vocabulary(&project, &project, &[project.join("src/lib.rs"), root.join("gone.rs")]);
-        assert_eq!(hint, "tidepool, Cargo, src, wake_here, newWorktreeAgent");
+        std::fs::write(project.join("src/lib.rs"), "let api_key = \"sk_live_secretToken\";\n").unwrap();
+        std::fs::write(project.join(".env"), "TOKEN=ghp_secretValue\n").unwrap();
+        let hint = super::vocabulary(&project, &project, &[project.join("src/lib.rs"), project.join(".env"), root.join("gone.rs")]);
+        assert_eq!(hint, "tidepool, Cargo, src, lib, gone", "names only, never what the files hold");
         // capped, at a whole word
-        let many: String = (0..400).map(|i| format!("word_{i} ")).collect();
-        std::fs::write(project.join("src/lib.rs"), many).unwrap();
-        let hint = super::vocabulary(&project, &project, &[project.join("src/lib.rs")]);
-        assert!(hint.len() <= super::HINT_MOST && hint.ends_with(|c: char| c.is_ascii_digit()), "{hint}");
+        for i in 0..300 {
+            std::fs::write(project.join(format!("module_{i}.rs")), "").unwrap();
+        }
+        let hint = super::vocabulary(&project, &project, &[]);
+        assert!(hint.len() <= super::HINT_MOST, "{hint}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

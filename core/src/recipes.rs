@@ -1,7 +1,8 @@
 //! Recipes: prompts in steps, saved as Markdown files in ~/.config/loom/recipes (one file
 //! each, named as the recipe, its steps between lines of `---`), run on an agent one step per
 //! turn (`run_recipe`: the next goes when the turn before it ends; Esc ends the recipe).
-//! Lines at the top, before the first `---`, may settle how it runs unattended (unattended.rs).
+//! Lines at the top, between a first line of `---` and the next (front matter), may settle how
+//! it runs unattended (unattended.rs).
 
 use std::path::PathBuf;
 
@@ -10,7 +11,8 @@ use crate::unattended::Bounds;
 /// Made the first time, as an example: a review, fixed, then reviewed again. Its first lines
 /// show the optional header, the commands left commented out (nothing runs unless the user
 /// asks for it; a recipe without a header runs as before).
-const EXAMPLE: &str = "# Optional lines before the first ---, for running it unattended (take the # off to use one):
+const EXAMPLE: &str = "---
+# Optional lines between the first two ---, for running it unattended (take the # off to use one):
 # verify: cargo test   (run in the agent's folder after the last step; exit 0 passes)
 # max-turns: 6         (stop after 6 turns: the steps still to go are dropped)
 # quiet: yes           (no notice when no file changed and verify passed)
@@ -70,7 +72,10 @@ pub fn steps(text: &str) -> Vec<String> {
 /// `quiet:` and nothing but those and `#` comments) and its steps.
 pub fn read(text: &str) -> (Bounds, Vec<String>) {
     let mut steps = steps(text);
-    match steps.first().and_then(|first| header(first)) {
+    // Front matter only (the file opens with a `---` line): a first step that happens to
+    // read "verify: the tests pass" stays a step, never a command.
+    let fenced = text.lines().find(|l| !l.trim().is_empty()).is_some_and(|l| l.trim() == "---");
+    match steps.first().filter(|_| fenced).and_then(|first| header(first)) {
         Some(bounds) => {
             steps.remove(0);
             (bounds, steps)
@@ -90,7 +95,7 @@ fn header(section: &str) -> Option<Bounds> {
         let value = value.trim();
         match key.trim() {
             "verify" if !value.is_empty() => bounds.verify = Some(value.to_owned()),
-            "max-turns" => bounds.max_turns = Some(value.parse().ok().filter(|n| *n > 0)?),
+            "max-turns" => bounds.max_turns = Some(value.parse().ok().filter(|n| (1..=crate::unattended::MOST_TURNS as u32).contains(n))?),
             "quiet" => bounds.quiet = matches!(value, "yes" | "true" | "on"),
             _ => return None,
         }
@@ -113,13 +118,15 @@ mod tests {
 
     #[test]
     fn a_header_settles_the_run_and_prose_stays_a_step() {
-        let (bounds, steps) = read("verify: cargo test\nmax-turns: 6\nquiet: yes\n---\nFix it\n");
+        let (bounds, steps) = read("---\nverify: cargo test\nmax-turns: 6\nquiet: yes\n---\nFix it\n");
         assert_eq!(bounds, Bounds { verify: Some("cargo test".into()), max_turns: Some(6), quiet: true });
         assert_eq!(steps, vec!["Fix it".to_owned()]);
         assert_eq!(read("---\nmax-turns: 2\n---\nGo\n").0.max_turns, Some(2), "front-matter style");
-        let prose = "verify: the tests pass\nthen commit\n---\nNext\n";
+        assert_eq!(read("verify: the tests pass and nothing else broke\n---\nCommit it\n").0, Bounds::default(), "no front matter: a step");
+        assert_eq!(read("---\nmax-turns: 5000\n---\nGo").0, Bounds::default(), "a cap loomd refuses: a step");
+        let prose = "---\nverify: the tests pass\nthen commit\n---\nNext\n";
         assert_eq!(read(prose), (Bounds::default(), vec!["verify: the tests pass\nthen commit".to_owned(), "Next".to_owned()]));
-        assert_eq!(read("max-turns: lots\n---\nGo").0, Bounds::default(), "an unreadable cap: a step, nothing settled");
+        assert_eq!(read("---\nmax-turns: lots\n---\nGo").0, Bounds::default(), "an unreadable cap: a step, nothing settled");
         assert_eq!(read("Fix it\n").1, vec!["Fix it".to_owned()]);
         assert_eq!(read("# Review\n---\nGo").1.len(), 2, "a heading alone is a step");
     }

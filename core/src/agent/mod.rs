@@ -244,6 +244,9 @@ struct Pending {
     url: Option<String>,
 }
 
+/// How long an unattended run's check may take before it is stopped (unattended.rs).
+const VERIFY_LONGEST: Duration = Duration::from_secs(30 * 60);
+
 pub struct Agent {
     pub id: u32,
     pub cwd: PathBuf,
@@ -1876,9 +1879,12 @@ impl Agent {
         let Some(verify) = self.run.borrow().as_ref().map(|r| r.bounds.verify.clone()) else { return };
         let job = verify.map(|command| {
             self.view.notice(&format!("Checking the run: `{command}`, in the tray."), "dim");
-            self.jobs.run_named(&format!("verify: {}", self.title()), &command, false, Some(self.cwd.clone()), None)
+            self.jobs.run_named(&format!("verify: {} ({})", self.title(), self.id), &command, true, Some(self.cwd.clone()), None)
         });
         let (weak, jobs) = (Rc::downgrade(self), self.jobs.clone());
+        // A check that never ends (a test runner left watching) is stopped and said, not
+        // waited on for ever.
+        let deadline = Instant::now() + VERIFY_LONGEST;
         // Watched as the login is (the tray's events have their reader). The first look comes
         // a second on even with no check, so the files a shell command wrote (git, read in the
         // background) are counted before "nothing changed" is decided.
@@ -1888,7 +1894,11 @@ impl Agent {
                 None => None,
                 Some(Err(why)) => Some(Err(why.clone())),
                 Some(Ok(id)) => match jobs.info(*id) {
-                    Some(info) if info.running => return true,
+                    Some(info) if info.running && Instant::now() < deadline => return true,
+                    Some(info) if info.running => {
+                        jobs.stop(*id);
+                        Some(Err(format!("the check still ran after {} minutes: stopped", VERIFY_LONGEST.as_secs() / 60)))
+                    }
                     info => Some(crate::unattended::checked(info.and_then(|i| i.exit_code))),
                 },
             };
@@ -2409,7 +2419,11 @@ impl Agent {
                 agent.emit(Event::TurnEnded);
                 // a queued message goes first: "done" is for the end of all of it
                 agent.done_owed.set(true);
-                agent.send_next();
+                // Waiting for the limit to reset: what is queued (a recipe's next step, a
+                // message) waits too, rather than failing on the limit one after another.
+                if agent.continue_at.get().is_none() {
+                    agent.send_next();
+                }
                 agent.settle_done(true);
             },
         );

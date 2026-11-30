@@ -372,6 +372,9 @@ mod tests {
 
 /// What was said in conversation files (users' and Claude's words, no tools), lowercased:
 /// kept by file and its time, so only files that changed are read again.
+/// The most text the search keeps between searches (bytes, lowercased messages).
+const CACHE_MOST: usize = 64 << 20;
+
 static SAID: std::sync::Mutex<Option<HashMap<PathBuf, (std::time::SystemTime, String)>>> = std::sync::Mutex::new(None);
 
 /// Between two messages in what was said (never in a message itself).
@@ -401,6 +404,11 @@ pub fn search(sessions: &[String], query: &str, limit: usize) -> Vec<(String, St
         .collect();
     let mut held = SAID.lock().unwrap_or_else(|e| e.into_inner());
     let said = held.get_or_insert_with(HashMap::new);
+    // Kept only for files still there, and within a bound: past it, read again next time.
+    said.retain(|path, _| files.values().any(|p| p == path));
+    if said.values().map(|(_, text)| text.len()).sum::<usize>() > CACHE_MOST {
+        said.clear();
+    }
     let mut found = Vec::new();
     for session in sessions {
         if found.len() >= limit {
@@ -413,8 +421,9 @@ pub fn search(sessions: &[String], query: &str, limit: usize) -> Vec<(String, St
             continue;
         }
         if said.get(path).is_none_or(|(at, _)| *at != time) {
-            let text = std::fs::read_to_string(path).map(|t| words_of(&t)).unwrap_or_default();
-            said.insert(path.clone(), (time, text));
+            // (a file that can't be read now isn't kept as empty: tried again next time)
+            let Ok(text) = std::fs::read_to_string(path) else { continue };
+            said.insert(path.clone(), (time, words_of(&text)));
         }
         let Some((_, text)) = said.get(path) else { continue };
         if words.is_empty() {
