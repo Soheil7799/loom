@@ -1040,6 +1040,12 @@ impl Agent {
                 params["_meta"]["claudeCode"]["options"][key] = value.clone();
             }
         }
+        // The session starts in its mode (--permission-mode), not in Claude Code's own config's
+        // to be switched a moment later (a message sent meanwhile would run in that one).
+        let mode = self.start_mode();
+        if !mode.is_empty() {
+            params["_meta"]["claudeCode"]["options"]["permissionMode"] = json!(mode);
+        }
         let dirs = self.dirs.borrow();
         if !dirs.is_empty() {
             params["additionalDirectories"] = dirs.iter().map(|d| d.to_string_lossy().into_owned()).collect::<Vec<_>>().into();
@@ -1355,8 +1361,9 @@ impl Agent {
         self.ready.set(true);
         self.refresh_header();
         self.refresh_status();
-        // Every start (new, woken, retried): its own mode, else Settings' default.
-        let wanted = self.chosen.borrow()["mode"].as_str().map(str::to_owned).unwrap_or_else(|| crate::settings::get().default_mode);
+        // Every start (new, woken, retried): its own mode, else Settings' default (given at
+        // launch too; asked again here should the session not have taken it).
+        let wanted = self.start_mode();
         if !wanted.is_empty() && *self.mode.borrow() != wanted && self.modes.borrow().contains(&wanted) {
             self.set_mode(&wanted);
         }
@@ -2242,6 +2249,11 @@ impl Agent {
         // Resting, it hasn't said its modes yet: Claude Code's usual ones.
         let modes = if modes.is_empty() { RESTING_MODES.iter().map(|m| (*m).to_owned()).collect() } else { modes.clone() };
         (self.mode.borrow().clone(), modes)
+    }
+
+    /// The mode a session of it starts in: its own, else Settings' default ("": Claude Code's).
+    fn start_mode(&self) -> String {
+        self.chosen.borrow()["mode"].as_str().map(str::to_owned).unwrap_or_else(|| crate::settings::get().default_mode)
     }
 
     /// `mode` kept as the agent's own, with its other choices (Settings' default no longer
@@ -3463,7 +3475,9 @@ fn own_mode(chosen: &Value, saved: &str, default: &str) -> Option<String> {
     // No Settings default: the session would start in whatever Claude Code's own config says
     // (which may be more): a mode saved before is kept.
     if default.is_empty() {
-        return (!saved.is_empty() && saved != "bypassPermissions").then(|| saved.to_owned());
+        // Only the careful ones: more may be a drift a session made (a plan approved with
+        // edits accepted) that 0.8.0 saved.
+        return matches!(saved, "plan" | "default").then(|| saved.to_owned());
     }
     match saved {
         "" => None,
@@ -3515,7 +3529,7 @@ mod tests {
         assert_eq!(own_mode(&json!({}), "auto", "auto"), None, "Settings' own default saved: still theirs");
         assert_eq!(own_mode(&json!({}), "bypassPermissions", "default"), None, "an old bypass follows Settings' lower default");
         assert_eq!(own_mode(&json!({}), "plan", "").as_deref(), Some("plan"), "no Settings default: kept");
-        assert_eq!(own_mode(&json!({}), "acceptEdits", "").as_deref(), Some("acceptEdits"), "no Settings default: kept (Claude Code's config may give more)");
+        assert_eq!(own_mode(&json!({}), "acceptEdits", ""), None, "no Settings default: more is not kept (a session's drift)");
         assert_eq!(own_mode(&json!({}), "bypassPermissions", ""), None, "but never bypass unpicked");
     }
 

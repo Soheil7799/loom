@@ -778,8 +778,9 @@ fn question_row(q: &Question, act: &Do, forms: &Forms, boxes: &FormBoxes) -> Any
             let boxes = boxes.borrow();
             for (f, field) in model.fields.iter().enumerate() {
                 use loom_core::agent::form::Kind;
-                // Claude Code's per-question "Other" box sits under its options, no heading.
-                let other = matches!(field.kind, Kind::Text { .. }) && field.title == "Other";
+                // Claude Code's per-question "Other" box (question_N_custom) sits under its
+                // options, no heading.
+                let other = matches!(field.kind, Kind::Text { .. }) && field.key.ends_with("_custom");
                 if !other && !matches!(field.kind, Kind::Flag { .. }) {
                     let heading = if field.description.is_empty() { field.title.clone() } else if field.title == field.key { field.description.clone() } else { format!("{} · {}", field.title, field.description) };
                     card = card.child(div().pt(px(4.0)).font_weight(FontWeight::MEDIUM).child(heading));
@@ -841,6 +842,7 @@ fn option_row(id: SharedString, name: String, about: &str, preview: &str, on: bo
         .id(id)
         .role(if multi { A11yRole::CheckBox } else { A11yRole::RadioButton })
         .aria_label(name.clone())
+        .when(!about.is_empty(), |d| d.aria_description(about.to_owned()))
         .aria_toggled(if on { gpui::Toggled::True } else { gpui::Toggled::False })
         .tab_index(0)
         .flex()

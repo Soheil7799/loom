@@ -400,13 +400,14 @@ pub(crate) fn target(who: &Principal, params: &Value, what: &str) -> Result<Rc<A
 }
 
 /// Who may put an agent in `mode`: bypassing permissions only loom's window (as "Always
-/// allow"); a bridge only asking or planning (no standing approval).
+/// allow"); a bridge or the CLI only asking or planning (no standing approval).
 fn mode_allowed(who: &Principal, mode: &str) -> Result<(), Error> {
     if mode == "bypassPermissions" && *who != Principal::Window {
         return Err(Error::Forbidden("bypassing permissions, but from loom's window".into()));
     }
-    if matches!(who, Principal::Bridge(_)) && !matches!(mode, "default" | "plan") {
-        return Err(Error::Forbidden(format!("mode {mode} from a bridge")));
+    // (the CLI too: an agent's own process can pass for it)
+    if matches!(who, Principal::Bridge(_) | Principal::Cli) && !matches!(mode, "default" | "plan") {
+        return Err(Error::Forbidden(format!("mode {mode} from outside loom's window")));
     }
     Ok(())
 }

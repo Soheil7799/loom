@@ -565,6 +565,12 @@ impl Chat {
         let mut wanted_boxes = Vec::new();
         {
             let mut forms = self.forms.borrow_mut();
+            // The conversation read again from its start (loomd restarted: its entry ids begin
+            // again): no form of before stays, to be mistaken for a new one of the same id.
+            if same == 0 {
+                forms.clear();
+                self.form_boxes.borrow_mut().clear();
+            }
             forms.retain(|entry, _| messages.iter().any(|m| m.question.as_ref().is_some_and(|q| q.waiting && q.entry == *entry)));
             for q in messages[same..].iter().filter_map(|m| m.question.as_ref()).filter(|q| q.waiting) {
                 if let Some(schema) = &q.form {
@@ -574,7 +580,9 @@ impl Chat {
                             && !self.form_boxes.borrow().contains_key(&(q.entry.clone(), f))
                         {
                             let optional = !model.requires(&field.key);
-                            wanted_boxes.push((q.entry.clone(), f, field.title.clone(), text.clone(), optional));
+                            // Claude Code's per-question "Other" (question_N_custom): named by its question.
+                            let other = field.key.ends_with("_custom").then(|| model.fields.get(f.wrapping_sub(1)).map_or_else(String::new, |q| q.title.clone()));
+                            wanted_boxes.push((q.entry.clone(), f, field.title.clone(), text.clone(), optional, other));
                         }
                     }
                 }
@@ -592,14 +600,18 @@ impl Chat {
             .collect();
         let wanted: std::collections::BTreeSet<String> = messages[same..].iter().flat_map(|m| m.images.iter()).filter(|id| !self.pictures.borrow().contains_key(*id)).cloned().collect();
         drop((messages, index));
-        for (entry, field, title, text, optional) in wanted_boxes {
-            let other = title == "Other";
-            let placeholder = match (other, optional) {
-                (true, true) => "Other: your own answer (optional)".to_owned(),
-                (true, false) => "Other: your own answer".to_owned(),
-                (false, _) => title.clone(),
+        for (entry, field, title, text, optional, other) in wanted_boxes {
+            let placeholder = match (&other, optional) {
+                (Some(_), true) => "Other: your own answer (optional)".to_owned(),
+                (Some(_), false) => "Other: your own answer".to_owned(),
+                (None, _) => title.clone(),
             };
-            let input = crate::field::kept(if other { "Your own answer".to_owned() } else { title }, placeholder, cx);
+            let label = match other {
+                Some(question) if !question.is_empty() => format!("Your own answer to {question}"),
+                Some(_) => "Your own answer".to_owned(),
+                None => title,
+            };
+            let input = crate::field::kept(label, placeholder, cx);
             // Its default shown (it is what would be sent).
             if !text.is_empty() {
                 input.update(cx, |i, cx| i.set_text(&text, cx));
@@ -612,8 +624,8 @@ impl Chat {
                         model.set_text(field, &text);
                     }
                 }
-                // Enter in an answer box sends the form, as Alt+Enter does.
-                InputEvent::Submit(_) => chat.send_form(&at, false),
+                // (Enter keeps the text: the form goes with Alt+Enter, once every question has
+                // its answer)
                 _ => {}
             })
             .detach();
@@ -1066,7 +1078,11 @@ impl Chat {
     }
 
     /// Shift+Tab: the agent's next permission mode.
-    fn next_mode(&mut self, _: &NextMode, _: &mut Window, cx: &mut Context<Self>) {
+    fn next_mode(&mut self, _: &NextMode, window: &mut Window, cx: &mut Context<Self>) {
+        // Only from the message box: elsewhere Shift+Tab goes back a field (a question's options).
+        if !self.composer_focused(window, cx) {
+            return cx.propagate();
+        }
         let (Some(agent), Some(me)) = (self.agent, self.mine(&self.agents)) else { return cx.propagate() };
         // Bypass is never one key press away (its own pick in the mode menu).
         let modes: Vec<&str> = me["modes"].as_array().into_iter().flatten().filter_map(|m| m.as_str().or(m["id"].as_str())).filter(|m| *m != "bypassPermissions").collect();

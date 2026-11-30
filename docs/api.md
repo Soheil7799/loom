@@ -501,7 +501,7 @@ Who: window, bridge. Result: `{}`.
 
 ### `set_mode`
 
-An agent's permission mode. `bypassPermissions` from loom's window only.
+An agent's permission mode, kept as its own. `bypassPermissions` from loom's window only; from a bridge or the CLI only `default` or `plan`.
 
 Who: window, cli, bridge. Result: `{}`.
 

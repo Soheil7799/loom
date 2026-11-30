@@ -1599,7 +1599,7 @@
       "result": "{}"
     },
     "set_mode": {
-      "description": "An agent's permission mode. `bypassPermissions` from loom's window only.",
+      "description": "An agent's permission mode, kept as its own. `bypassPermissions` from loom's window only; from a bridge or the CLI only `default` or `plan`.",
       "who": [
         "window",
         "cli",

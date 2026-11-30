@@ -68,7 +68,7 @@ pub const COMMANDS: &[Command] = &[
         params: &[("agent", "string", true, "the agent's id"), ("mode", "string", true, "one of the agent's `modes`")],
         result: "{}",
         later: false,
-        about: "An agent's permission mode. `bypassPermissions` from loom's window only.",
+        about: "An agent's permission mode, kept as its own. `bypassPermissions` from loom's window only; from a bridge or the CLI only `default` or `plan`.",
     },
     Command { name: "suspend", who: PEOPLE, params: &[("agent", "string", true, "the agent's id")], result: "{}", later: false, about: "Suspends an agent (frees its memory; opening it or a message resumes it). A conflict while it works." },
     Command { name: "run_recipe", who: PEOPLE, params: &[("agent", "string", true, "the agent's id"), ("steps", "array", true, "its messages, in order")], result: "{}", later: false, about: "Runs a recipe: its first step is sent as a message, each next one when the turn before it ends; `stop` ends it." },
