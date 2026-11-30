@@ -72,6 +72,10 @@ impl Process {
         if let Some(socket) = crate::control::current() {
             command.env("LOOM_SOCKET", socket);
         }
+        // In a worktree of its own: the ports its dev servers take, none another worktree's.
+        if let Some(port) = crate::worktrees::port(cwd) {
+            command.env("LOOM_PORT", port.to_string());
+        }
         // SAFETY: prctl only, between fork and exec.
         unsafe {
             command.pre_exec(|| {

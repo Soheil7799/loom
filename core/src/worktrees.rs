@@ -24,6 +24,37 @@ pub fn made_from(dir: &Path) -> Option<PathBuf> {
     (group == format!("{}.worktrees", main.file_name()?.to_string_lossy())).then_some(main)
 }
 
+/// Port bases a worktree may get: 20000 to 29990, ten ports each.
+const PORT_SLOTS: u64 = 1000;
+
+/// The port base (`LOOM_PORT`) of the loom-made worktree `dir` is in: the same for it each
+/// time, from its branch, and no other worktree of its project's has it. None outside one.
+pub fn port(dir: &Path) -> Option<u16> {
+    let root = dir.ancestors().find(|d| made_from(d).is_some())?;
+    let mut open: Vec<String> = std::fs::read_dir(root.parent()?).ok()?.flatten().filter(|e| e.path().join(".git").is_file()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    open.sort();
+    let name = root.file_name()?.to_string_lossy();
+    let me = open.iter().position(|n| *n == name)?;
+    ports(&open).get(me).copied()
+}
+
+/// Each worktree's port base, in the order given: from its name's hash, the next free one
+/// on a clash.
+// shortcut: a new worktree whose hash clashes with an older one's (1 in 1000) may move a later
+// name's port; keep the bases in a file if that ever bites.
+fn ports(names: &[String]) -> Vec<u16> {
+    let mut taken: Vec<u64> = Vec::with_capacity(names.len());
+    // (past PORT_SLOTS worktrees, none is free: the rest get none)
+    for name in names.iter().take(PORT_SLOTS as usize) {
+        let mut slot = crate::embed::hash(name) % PORT_SLOTS;
+        while taken.contains(&slot) {
+            slot = (slot + 1) % PORT_SLOTS;
+        }
+        taken.push(slot);
+    }
+    taken.into_iter().map(|slot| 20_000 + slot as u16 * 10).collect()
+}
+
 /// The branch checked out in `dir`.
 pub fn branch_of(dir: &Path) -> Option<String> {
     git(dir, &["branch", "--show-current"]).ok().map(|b| b.trim().to_owned()).filter(|b| !b.is_empty())
@@ -121,6 +152,18 @@ mod tests {
     }
 
     #[test]
+    fn port_bases_never_clash() {
+        let names: Vec<String> = (0..1200).map(|i| format!("branch-{i}")).collect();
+        let ports = ports(&names);
+        assert_eq!(ports.len(), 1000, "past the slots, none");
+        let mut unique = ports.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), ports.len());
+        assert_eq!(ports[..3], super::ports(&names[..3])[..], "an earlier name's port stays as later ones come");
+    }
+
+    #[test]
     fn a_worktree_is_its_projects_merged_back_then_removed() {
         let project = repo();
         let dir = add(&project, "fix/tooltip").unwrap();
@@ -133,6 +176,11 @@ mod tests {
         git(&project, &["worktree", "add", "-q", "-b", "hand", &other.to_string_lossy()]).unwrap();
         assert_eq!((main_of(&other).as_deref(), crate::repos::project_of(&other)), (Some(project.as_path()), other.clone()));
         assert!(add(&project, "--force").is_err());
+        // Each worktree its own port base, the same each time; none outside them.
+        let base = port(&dir.join("src")).unwrap();
+        assert!((20_000..=29_990).contains(&base) && base.is_multiple_of(10));
+        assert_eq!(port(&dir), Some(base));
+        assert_eq!((port(&project), port(&other)), (None, None));
         // What .worktreeinclude names, git-ignored, comes along (and nothing else ignored).
         std::fs::write(project.join(".gitignore"), ".env\nconfig/local.toml\nbuild/\n").unwrap();
         std::fs::write(project.join(".worktreeinclude"), ".env\nconfig/local.toml\n").unwrap();

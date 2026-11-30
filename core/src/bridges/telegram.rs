@@ -827,11 +827,13 @@ impl Bot {
         let caption = message["caption"].as_str().unwrap_or("").trim().to_owned();
         // The agent is found again when it is heard (a reply to a question may fill it in).
         let message = message.clone();
+        let agent = self.target_of(&message).map(|a| a.id.to_string());
         self.fetch(&message.clone(), &file, move |bot, audio| {
             let (weak, loom) = (Rc::downgrade(bot), bot.loom.shared());
             let audio = data_encoding::BASE64.encode(&audio);
             crate::rt::spawn_local(async move {
-                let asked = json!({ "audio": audio, "name": name, "mime": mime });
+                // (the agent picked now, for its project's words: who gets the text is found again)
+                let asked = json!({ "audio": audio, "name": name, "mime": mime, "agent": agent });
                 let result = crate::rt::spawn_blocking(move || loom.call("transcribe", asked).map(|heard| heard["text"].clone())).await.unwrap_or_else(|_| Err("the request stopped".into()));
                 let Some(bot) = weak.upgrade() else { return };
                 match result.and_then(|text| text.as_str().map(str::to_owned).ok_or_else(|| "no text came back".to_owned())) {

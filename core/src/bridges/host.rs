@@ -596,7 +596,8 @@ impl Host {
                 }
                 let Some(audio) = decode(p["audio"].as_str().unwrap_or("")) else { return answer(Err("That recording could not be read.".into())) };
                 let reply = reply.clone();
-                crate::stt::transcribe(audio, p["name"].as_str().unwrap_or("voice.ogg"), p["mime"].as_str().unwrap_or("audio/ogg"), move |result| {
+                let agent = agent().ok();
+                crate::stt::transcribe(audio, p["name"].as_str().unwrap_or("voice.ogg"), p["mime"].as_str().unwrap_or("audio/ogg"), agent.as_deref(), move |result| {
                     let _ = reply.try_send(match result {
                         Ok(text) => json!({ "ok": text }),
                         Err(error) => json!({ "error": error }),

@@ -61,7 +61,7 @@ snapshot is always empty.
 | `note_read` | `path` | the remote bridge only: `{path, title, text, size, modified, truncated, tags, links: [{target, path}], backlinks: [{path, title}]}`; another file `{path, text, size, modified, truncated}`, or `{path, size, modified, binary}` |
 | `notes_search` | `query`, `limit` (30, at most 100) | the remote bridge only: `{results: [{path, title, folder, snippet, modified}]}`, notes with every word, names first, then the newest |
 | `usage` | `agent` (optional) | `{account, agent}`: the account's limits `{plan, windows: [{kind, utilization, resetsAt, seenAt}]}` (shared by every agent; `utilization` 0.33 is 33%, `resetsAt` and `seenAt` Unix seconds; Claude Code reports one window at a time, the one closest to its limit, so each kind is as last reported, `seenAt`, until it resets), and that agent's `{used, size, cost}`; null until known |
-| `transcribe` | `audio` (base64), `name`, `mime` | the text, with loom's speech-to-text settings |
+| `transcribe` | `audio` (base64), `name`, `mime`, `agent` (optional) | the text, with loom's speech-to-text settings (the agent's project's words as a hint) |
 | `state` | the bridge's own status | shown in Settings |
 
 An agent is `{id, seq, title, project, status, unseen, busy, questions, notes}` (`notes`: a

@@ -37,6 +37,10 @@ Two of a kind at once get a short qualifier (`dev-api`, `dev-web`), never `dev-2
 name again reruns that job; pass `restart: true` to replace one that is still running (a stale
 dev server). Short, one-shot commands (`git status`, `ls`, a quick grep) stay in Bash.
 
+In a worktree of your own, `LOOM_PORT` is set, in Bash and in jobs alike: that port and the nine
+above it are this worktree's alone. Start dev servers on them (`--port $LOOM_PORT`), so
+worktrees running at once don't clash.
+
 ## Finding your way in the code
 
 - **Search with `loom_find` first, not Grep, `grep`, `rg` or `find`.** It searches the whole

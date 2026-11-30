@@ -962,7 +962,7 @@ impl Agents {
             Some(now) => format!("Worktree setup (now: {now})"),
             None => "Worktree setup".to_owned(),
         };
-        let picker = cx.new(|cx| Picker::ask(title, "A command each new worktree runs first (npm ci, cargo fetch…); - clears it", window, cx));
+        let picker = cx.new(|cx| Picker::ask(title, "A command each new worktree runs first (npm ci, cargo fetch…; $LOOM_PORT is its own port); - clears it", window, cx));
         cx.subscribe_in(&picker, window, move |a, _, Picked(command): &Picked, window, cx| {
             let command = command.trim();
             a.close_overlay(window, cx);

@@ -215,9 +215,10 @@ impl Desktop {
         self.request("history", json!({ "agent": agent, "epoch": epoch, "after": after })).await
     }
 
-    /// A recording as text, with loom's speech-to-text settings.
-    pub async fn transcribe(&self, audio: &[u8], name: &str, mime: &str) -> Result<String, String> {
-        let text = self.request("transcribe", json!({ "audio": BASE64.encode(audio), "name": name, "mime": mime })).await?;
+    /// A recording as text, with loom's speech-to-text settings; said to `agent`, its
+    /// project's words help.
+    pub async fn transcribe(&self, audio: &[u8], name: &str, mime: &str, agent: Option<u64>) -> Result<String, String> {
+        let text = self.request("transcribe", json!({ "audio": BASE64.encode(audio), "name": name, "mime": mime, "agent": agent })).await?;
         Ok(text.as_str().unwrap_or("").to_owned())
     }
 
