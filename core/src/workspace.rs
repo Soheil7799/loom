@@ -721,7 +721,7 @@ impl Workspace {
         }
     }
 
-    /// Sends the prompts that are due.
+    /// Sends the prompts that are due, and continues turns the usage limit stopped once it resets.
     pub fn send_due(&self) {
         let clock = schedule::now();
         let now = clock.timestamp().as_second();
@@ -732,6 +732,11 @@ impl Workspace {
         let due: Vec<u64> = self.schedules.borrow().iter().filter(|s| !s.paused && s.next.is_some_and(|t| t <= now)).map(|s| s.id).collect();
         for id in due {
             self.run_schedule(id, false);
+        }
+        // Turns the usage limit stopped, whose limit has reset (a closed agent is not here).
+        let agents = self.agents.borrow().clone();
+        for agent in agents {
+            agent.continue_due(now);
         }
     }
 

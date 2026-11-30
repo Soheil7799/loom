@@ -108,6 +108,9 @@ fn when_said(iso: &str) -> String {
 /// What compacting before resting keeps: what the next session needs to carry on.
 pub const REST_COMPACT: &str = "/compact Keep what is still open: unfinished tasks, decisions made and why, the files involved, and anything asked for that is not done yet.";
 
+/// What a turn the usage limit stopped is sent once the limit resets.
+const CONTINUE: &str = "The usage limit has reset: please continue where you left off.";
+
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Status {
@@ -319,6 +322,9 @@ pub struct Agent {
     /// "done" is owed, said once all of it has ended and Claude hasn't gone on by itself.
     done_owed: Cell<bool>,
     owed_timer: RefCell<Option<Timer>>,
+    /// The plan's usage limit stopped its last turn: when it goes on by itself (Unix seconds;
+    /// the workspace's clock sends it, `continue_due`).
+    continue_at: Cell<Option<i64>>,
     /// Waiting for a login in the tray to end.
     login_watch: RefCell<Option<Timer>>,
     /// The `!command` running, if one is (its process group).
@@ -464,6 +470,7 @@ impl Agent {
             quiet_timer: RefCell::default(),
             done_owed: Cell::new(false),
             owed_timer: RefCell::default(),
+            continue_at: Cell::new(None),
             login_watch: RefCell::default(),
             modes: RefCell::default(),
             // Shown while it rests (its own, else Settings'), and asked of its session as it
@@ -1805,6 +1812,8 @@ impl Agent {
 
     /// A message, with images attached (PNG).
     pub fn submit_with(self: &Rc<Self>, text: String, images: Vec<Png>) {
+        // Told something after the usage limit stopped it: that goes on instead.
+        self.continue_at.set(None);
         self.last_active.set(Instant::now());
         self.mark_used();
         // /clear: a fresh conversation in this place (the old one stays in the history).
@@ -1838,6 +1847,35 @@ impl Agent {
         }
         self.queue.borrow_mut().push_back((text, images));
         self.send_next();
+    }
+
+    /// The plan's usage limit stopped its turn: it goes on by itself a minute after the limit
+    /// resets at `resets` (Unix seconds), unless Settings say not to; the notice can call it off.
+    fn continue_after(self: &Rc<Self>, resets: i64) {
+        // A reset already past (a stale time) would only meet the limit again, over and over.
+        if !crate::settings::get().continue_after_limit || resets <= crate::state::now() as i64 {
+            return;
+        }
+        let at = resets + 60;
+        self.continue_at.set(Some(at));
+        let weak = Rc::downgrade(self);
+        let text = format!("Usage limit reached: this agent continues at {}, once it resets.", crate::schedule::local(at, "%a %H:%M"));
+        self.view.notice_choice(&text, "Don't continue", Rc::new(move || {
+            // Only the wait this notice told of: a later one has a notice of its own.
+            if let Some(agent) = weak.upgrade().filter(|a| a.continue_at.get() == Some(at)) {
+                agent.continue_at.set(None);
+                agent.view.notice("It won't continue by itself.", "dim");
+            }
+        }));
+    }
+
+    /// Sends the message that continues a turn the usage limit stopped, once `now` (Unix
+    /// seconds) is past its time; it wakes a suspended agent.
+    pub fn continue_due(self: &Rc<Self>, now: i64) {
+        if self.continue_at.get().is_some_and(|at| at <= now) {
+            crate::log::debug!(format!("agent {}", self.id), "continues after the usage limit");
+            self.submit_with(CONTINUE.to_owned(), Vec::new());
+        }
     }
 
     /// `!command`: runs it here, shows what it printed, and hands both to Claude with the
@@ -2210,6 +2248,9 @@ impl Agent {
                     Ok(r) | Err(r) => r["_meta"]["loom"]["userMessageId"].as_str().map(str::to_owned),
                 }
                 .filter(|_| agent.wrote.get());
+                let limit_resets = match &result {
+                    Ok(r) | Err(r) => r["_meta"]["loom"]["limitResetsAt"].as_i64(),
+                };
                 match result {
                     Ok(result) => {
                         agent.last_cancelled.set(result["stopReason"].as_str() == Some("cancelled"));
@@ -2225,6 +2266,11 @@ impl Agent {
                         *agent.last_error.borrow_mut() = Some(message(&err));
                         agent.view.notice(&format!("Error: {}", message(&err)), "error");
                     }
+                }
+                // Stopped by the usage limit: it goes on once that resets (not a turn of
+                // loom's own, nor one the user stopped).
+                if let Some(resets) = limit_resets.filter(|_| !quiet && !agent.last_cancelled.get()) {
+                    agent.continue_after(resets);
                 }
                 // Compacted (or not: it rests all the same, with the whole conversation),
                 // unless it was opened or kept awake meanwhile.
@@ -3599,5 +3645,26 @@ mod tests {
         assert_eq!(agent.chosen.borrow()["mode"], "plan");
         assert_eq!(agent.saved().mode, "plan", "kept as its own");
         assert!(agent.choose_mode("nonsense").is_err());
+    }
+
+    #[test]
+    fn a_turn_the_usage_limit_stopped_waits_for_the_reset_and_can_be_called_off() {
+        let dir = std::env::temp_dir();
+        let saved = Saved { cwd: dir.clone(), session_id: None, title: String::new(), named: false, draft: String::new(), dirs: Vec::new(), used: 1, awake: false, quiet: false, options: Value::Null, chosen: json!({}), mode: String::new() };
+        let agent = Agent::new(9_002, saved, dir.clone(), crate::jobs::Jobs::new(dir).0);
+        let now = crate::state::now() as i64;
+        agent.continue_after(now - 5);
+        assert_eq!(agent.continue_at.get(), None, "a reset already past is not waited for");
+        agent.continue_after(now + 3600);
+        assert_eq!(agent.continue_at.get(), Some(now + 3660), "a minute after the reset");
+        // Not yet due: nothing is sent.
+        agent.continue_due(now);
+        assert_eq!(agent.continue_at.get(), Some(now + 3660));
+        let shown = agent.recorded.transcript.borrow().since("", 0);
+        let entries = shown["entries"].as_array().cloned().unwrap_or_default();
+        assert_eq!(entries.last().map(|e| e["button"].clone()), Some(json!("Don't continue")));
+        // Entries are numbered from e1, and none was cleared.
+        assert!(agent.recorded.press(&format!("e{}", entries.len())));
+        assert_eq!(agent.continue_at.get(), None, "called off");
     }
 }

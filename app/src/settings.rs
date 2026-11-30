@@ -79,7 +79,7 @@ const GENERAL: &[(&str, &[Switch])] = &[
 const AGENTS: &[(&str, &[Switch])] = &[
     ("Defaults", &[("mcp_on_demand", "Your tool servers on demand")]),
     ("Conversation", &[("show_thinking", "Show thinking"), ("suggest_prompts", "Suggest your next message"), ("compact_alert", "Remind me to compact")]),
-    ("Background", &[("rest_compact", "Compact before suspending")]),
+    ("Background", &[("rest_compact", "Compact before suspending"), ("continue_after_limit", "Continue when the usage limit resets")]),
 ];
 
 /// Each add-on off until switched on here (setting them up: their own pages).
