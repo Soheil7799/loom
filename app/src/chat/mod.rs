@@ -565,15 +565,17 @@ impl Chat {
         let mut wanted_boxes = Vec::new();
         {
             let mut forms = self.forms.borrow_mut();
-            // The conversation read again from its start (loomd restarted: its entry ids begin
-            // again): no form of before stays, to be mistaken for a new one of the same id.
-            if same == 0 {
-                forms.clear();
-                self.form_boxes.borrow_mut().clear();
-            }
             forms.retain(|entry, _| messages.iter().any(|m| m.question.as_ref().is_some_and(|q| q.waiting && q.entry == *entry)));
             for q in messages[same..].iter().filter_map(|m| m.question.as_ref()).filter(|q| q.waiting) {
                 if let Some(schema) = &q.form {
+                    // A form kept for this entry id but of another question (loomd restarted:
+                    // its ids begin again) gives way, with its boxes; the same one keeps what
+                    // was filled in.
+                    let keys: Vec<&String> = schema["properties"].as_object().map(|p| p.keys().collect()).unwrap_or_default();
+                    if forms.get(&q.entry).is_some_and(|m| m.fields.iter().map(|f| &f.key).ne(keys.iter().copied())) {
+                        forms.remove(&q.entry);
+                        self.form_boxes.borrow_mut().retain(|(entry, _), _| *entry != q.entry);
+                    }
                     let model = forms.entry(q.entry.clone()).or_insert_with(|| loom_core::agent::form::FormModel::from_schema(schema));
                     for (f, field) in model.fields.iter().enumerate() {
                         if let loom_core::agent::form::Kind::Text { text, .. } = &field.kind
@@ -581,7 +583,7 @@ impl Chat {
                         {
                             let optional = !model.requires(&field.key);
                             // Claude Code's per-question "Other" (question_N_custom): named by its question.
-                            let other = field.key.ends_with("_custom").then(|| model.fields.get(f.wrapping_sub(1)).map_or_else(String::new, |q| q.title.clone()));
+                            let other = field.key.strip_suffix("_custom").map(|question| model.fields.iter().find(|q| q.key == question).map_or_else(String::new, |q| q.title.clone()));
                             wanted_boxes.push((q.entry.clone(), f, field.title.clone(), text.clone(), optional, other));
                         }
                     }
