@@ -1,6 +1,6 @@
 [package]
 name = "loom-core"
-version = "0.8.1-rc.2"
+version = "0.8.1-rc.3"
 edition = "2024"
 description = "What loom does, without a UI: jobs, agents, notes (the window and loomd draw and host it)"
 license = "MIT"
