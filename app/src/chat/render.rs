@@ -17,10 +17,10 @@ use super::model::{Detail, Message, Question, Role, Tool, question_line, tool_li
 use super::rows::{self, Part};
 use super::select::{Links, SelText, SharedSel};
 
-/// The chat's sizes (loom's style.css): 11 pt text, line height 1.4, the column at most 800 px
+/// The chat's sizes: 11 pt text, line height 1.55 (more air: 2026-11-30), the column at most 800 px
 /// wide, padding 20 top, 28 sides and bottom, messages 16 px apart.
 pub const FONT_PX: f32 = 14.67;
-pub const LINE_HEIGHT: f32 = 1.4;
+pub const LINE_HEIGHT: f32 = 1.55;
 const CODE_LINE_HEIGHT: f32 = 1.35;
 pub const CHAT_PADDING: [f32; 4] = [20.0, 28.0, 28.0, 28.0];
 pub const MESSAGE_GAP: f32 = 16.0;
@@ -863,7 +863,7 @@ pub fn row_body(m: &Message, part: &Part, first: bool, last: bool, segs: &mut Se
             let col = col.when(m.role == Role::User && last && !m.images.is_empty(), |col| {
                 let shown = ctx.pictures.borrow();
                 col.child(div().flex().flex_wrap().gap(px(8.0)).pt(px(8.0)).children(m.images.iter().enumerate().map(|(i, id)| match shown.get(id).cloned().flatten() {
-                    Some(image) => picture_square(gpui::img(image).id(SharedString::from(format!("sent-{}-{i}", m.id))).aria_label(format!("Picture {} sent", i + 1)), 96.0, fg(0.18)),
+                    Some(image) => picture_square(gpui::img(image).id(SharedString::from(format!("sent-{i}-{id}"))).aria_label(format!("Picture {} sent", i + 1)), 96.0, fg(0.18)),
                     None => div().size(px(96.0)).rounded(px(8.0)).bg(fg(0.06)).into_any_element(),
                 })))
             });

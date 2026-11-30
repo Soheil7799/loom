@@ -296,7 +296,7 @@ impl Settings {
             ("Appearance", "theme_mode", "Dark or light"),
             ("Appearance", "text_scale", "Conversation text size"),
             ("Appearance", "terminal_font", "Terminal font"),
-            ("Agents", "default_mode", "Permission mode for new agents"),
+            ("Agents", "default_mode", "Permission mode for agents with none of their own"),
             ("Notes", "scribe_model", "Scribe's model"),
             ("Notes", "scribe_effort", "Scribe's effort"),
             ("Speech to text", "stt_url", "Speech to text: address"),
@@ -552,7 +552,7 @@ impl Render for Settings {
                 let modes: Vec<Choice> = MODES.iter().map(|(v, l, d)| ((*v).to_owned(), (*l).to_owned(), *d)).collect();
                 let mode = values["default_mode"].as_str().unwrap_or("").to_owned();
                 // The mode joins the first group (Defaults) rather than a heading of its own.
-                body = body.section(AGENTS[0].0).child(control_row("Permission mode", "What new agents may do before asking you.", self.dropdown("default_mode", "Permission mode", modes, &mode, None, &theme, cx), &theme));
+                body = body.section(AGENTS[0].0).child(control_row("Permission mode", "What agents may do before asking you, unless you picked a mode for one.", self.dropdown("default_mode", "Permission mode", modes, &mode, None, &theme, cx), &theme));
                 for (name, label) in AGENTS[0].1 {
                     body = body.child(switch_row(name, label, on(name), &theme));
                 }

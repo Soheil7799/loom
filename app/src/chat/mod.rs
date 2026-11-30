@@ -30,7 +30,7 @@ use model::{Message, Source};
 
 /// What the empty composer says when Claude suggests nothing.
 const COMPOSER_HINT: &str = "Ask Claude";
-const ASLEEP_HINT: &str = "Ask Claude · asleep, sending wakes it";
+const ASLEEP_HINT: &str = "Ask Claude. It wakes when you send.";
 
 /// See `Chat::pace`.
 struct Pace {
@@ -577,7 +577,7 @@ impl Chat {
                 _ => None,
             })
             .collect();
-        let wanted: Vec<String> = messages[same..].iter().flat_map(|m| m.images.iter()).filter(|id| !self.pictures.borrow().contains_key(*id)).cloned().collect();
+        let wanted: std::collections::BTreeSet<String> = messages[same..].iter().flat_map(|m| m.images.iter()).filter(|id| !self.pictures.borrow().contains_key(*id)).cloned().collect();
         drop((messages, index));
         for id in wanted {
             self.fetch_picture(id, cx);
@@ -681,6 +681,9 @@ impl Chat {
     }
 
     /// A sent picture fetched from loomd (`blob`), once; its row drawn again when it comes.
+    /// One not fetched (loomd away a moment) is asked again when the conversation next changes.
+    /// shortcut: kept whole for the chat's life (a big screenshot decodes to tens of MB for a
+    /// 96 px square); keep a thumbnail instead if many pictures make it heavy.
     fn fetch_picture(&mut self, id: String, cx: &mut Context<Self>) {
         self.pictures.borrow_mut().insert(id.clone(), None);
         let (sent, came) = async_channel::bounded::<Vec<u8>>(1);
@@ -691,7 +694,11 @@ impl Chat {
             }
         });
         cx.spawn(async move |this, cx| {
-            let Ok(bytes) = came.recv().await else { return };
+            let Ok(bytes) = came.recv().await else {
+                // Not fetched: forgotten, so it is asked again.
+                this.update(cx, |chat, _| chat.pictures.borrow_mut().remove(&id)).ok();
+                return;
+            };
             let format = gpui::ImageFormat::from_mime_type(image_mime(&bytes)).unwrap_or(gpui::ImageFormat::Png);
             this.update(cx, |chat, cx| {
                 chat.pictures.borrow_mut().insert(id, Some(std::sync::Arc::new(gpui::Image::from_bytes(format, bytes))));
@@ -2079,6 +2086,7 @@ impl Render for Chat {
                         6.,
                     )
                 });
+                let place = self.mine(&self.agents).map(|me| (me["project"].as_str().unwrap_or_default().to_owned(), me["place"].as_str().unwrap_or_default().to_owned())).filter(|(p, _)| !p.is_empty());
                 div().relative().flex_1().min_h_0().flex().flex_col().child(rows).child(libnevis::scrollbar::vertical("chat-bar", &self.list).color(theme.fg)).children(jump).when(empty, |d| {
                     d.child(
                         div().absolute().inset_0().flex().items_center().justify_center().child(
@@ -2091,6 +2099,17 @@ impl Render for Chat {
                                     .flex_col()
                                     .gap(px(6.))
                                     .text_size(px(13.))
+                                    // Where you are, said first: the project and where in it.
+                                    .children(place.clone().map(|(project, place)| {
+                                        div()
+                                            .mb(px(14.))
+                                            .flex()
+                                            .flex_col()
+                                            .items_center()
+                                            .gap(px(2.))
+                                            .child(div().text_size(px(18.)).font_weight(gpui::FontWeight::MEDIUM).text_color(theme.fg).child(project))
+                                            .children((!place.is_empty()).then(|| div().text_color(theme.quiet).child(place)))
+                                    }))
                                     .child(hint("@ file", "mention a file"))
                                     .child(hint("/ command", "Claude's commands"))
                                     .child(hint("! line", "run it in the tray"))
@@ -2210,7 +2229,8 @@ fn rail(ix: usize, msg: usize, mark: Option<Mark>, first: bool, working: Option<
     }
     if let Some(mark) = mark {
         let shape = match mark {
-            Mark::Turn => div().size(px(12.)).flex().items_center().justify_center().rounded_full().bg(theme.pane).child(div().size(px(8.)).rounded_full().bg(theme.accent)).into_any_element(),
+            // Gold means you: your turns on the rail (as Claude's questions to you are gold).
+            Mark::Turn => div().size(px(12.)).flex().items_center().justify_center().rounded_full().bg(theme.pane).child(div().size(px(8.)).rounded_full().bg(theme.wait)).into_any_element(),
             Mark::Wait => div().size(px(12.)).flex().items_center().justify_center().rounded(px(2.)).bg(theme.pane).child(gpui::svg().path(crate::icons::MARK_SQUARE).size(px(8.)).text_color(theme.wait).with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::FRAC_PI_4)))).into_any_element(),
             Mark::Failed => div().size(px(11.)).flex().items_center().justify_center().bg(theme.pane).child(div().size(px(7.)).rounded(px(1.)).bg(theme.err)).into_any_element(),
         };

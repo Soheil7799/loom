@@ -181,7 +181,7 @@ impl Render for EditorPage {
                     .py(px(6.))
                     .border_b_1()
                     .border_color(theme.line)
-                    .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::BOLD).child(format!("{}{name}", if dirty { "● " } else { "" })))
+                    .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(format!("{}{name}", if dirty { "● " } else { "" })))
                     .child(div().text_size(px(12.)).text_color(theme.quiet).child("Ctrl+S saves · Ctrl+F finds"))
                     .child(small("editor-save", "Save", &theme, move |window, cx| {
                         save_this.update(cx, |p, cx| p.save(window, cx)).ok();

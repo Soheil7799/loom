@@ -317,12 +317,12 @@ impl Files {
         }
     }
 
-    /// The tree shows `project` from now on (closed again).
     /// The project shown (None: no agent's).
     pub fn project_dir(&self) -> Option<&PathBuf> {
         self.project.as_ref()
     }
 
+    /// The tree shows `project` from now on (closed again).
     pub fn set_project(&mut self, project: Option<PathBuf>, cx: &mut Context<Self>) {
         if self.project != project {
             self.project = project.clone();
@@ -405,7 +405,12 @@ impl Files {
                 // Only what changes a listing: made, removed, renamed (not reads or writes).
                 if matches!(event.kind, notify::EventKind::Create(_) | notify::EventKind::Remove(_) | notify::EventKind::Modify(notify::event::ModifyKind::Name(_))) {
                     for path in event.paths {
-                        let _ = sent.try_send(path.parent().map(PathBuf::from).unwrap_or(path));
+                        // The folder it is in, and itself (a watched folder removed: watched
+                        // again if it comes back).
+                        if let Some(parent) = path.parent() {
+                            let _ = sent.try_send(parent.to_path_buf());
+                        }
+                        let _ = sent.try_send(path);
                     }
                 }
             });
@@ -413,17 +418,30 @@ impl Files {
             self.watch = Some((watcher, Default::default()));
             cx.spawn(async move |this, cx| {
                 while let Ok(first) = changed.recv().await {
-                    // A burst (a build, a checkout) settles first: each folder listed once.
-                    cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
+                    // A burst (a build, a checkout) settles first: listed once it has been quiet
+                    // 300 ms (at most 2 s after it began), each folder once.
                     let mut dirs = std::collections::HashSet::from([first]);
-                    while let Ok(more) = changed.try_recv() {
-                        dirs.insert(more);
+                    let began = std::time::Instant::now();
+                    loop {
+                        cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
+                        let before = dirs.len();
+                        while let Ok(more) = changed.try_recv() {
+                            dirs.insert(more);
+                        }
+                        if dirs.len() == before || began.elapsed() >= std::time::Duration::from_secs(2) {
+                            break;
+                        }
                     }
                     let alive = this.update(cx, |f, cx| {
-                        let open: Vec<PathBuf> = dirs.into_iter().filter(|d| f.open.contains_key(d)).collect();
+                        // Watched again below (a folder removed and made again lost its watch).
+                        if let Some((_, watched)) = f.watch.as_mut() {
+                            watched.retain(|w| !dirs.contains(w));
+                        }
+                        let open: Vec<PathBuf> = dirs.iter().filter(|d| f.open.contains_key(*d)).cloned().collect();
                         for dir in open {
                             f.list_dir(dir, cx);
                         }
+                        f.sync_watch(cx);
                     });
                     if alive.is_err() {
                         break;
@@ -1239,11 +1257,10 @@ impl Files {
         cx.notify();
     }
 
-    /// The file opened (text or a picture), read-only, with Edit and Close: the pane the
-    /// window shows beside the chat.
-    /// The selection in the file read, copied (its lines joined by newlines).
+    /// The selection in the file read, copied (its lines joined by newlines); with none, the
+    /// key goes on (the chat's selection, say).
     fn copy_read(&mut self, cx: &mut Context<Self>) {
-        let (Some(shown), Some(selection)) = (self.shown.as_ref(), self.read_sel.borrow().selection()) else { return };
+        let (Some(shown), Some(selection)) = (self.shown.as_ref(), self.read_sel.borrow().selection().filter(|s| !s.is_empty())) else { return cx.propagate() };
         let lines = shown.lines.iter().enumerate().map(|(i, runs)| (i, runs.iter().map(|r| r.text.as_str()).collect::<String>()));
         let text = libnevis::select::selected_text(&selection, lines, |_, _| "\n");
         if !text.is_empty() {
@@ -1251,6 +1268,8 @@ impl Files {
         }
     }
 
+    /// The file opened (text or a picture), read-only, with Edit and Close: the pane the
+    /// window shows beside the chat.
     pub fn file_reader(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let shown = self.shown.as_ref()?;
         let name = self.project.as_ref().and_then(|root| shown.path.strip_prefix(root).ok()).unwrap_or(&shown.path).display().to_string();

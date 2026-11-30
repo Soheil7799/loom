@@ -398,7 +398,16 @@ impl Agent {
     /// Agent `id` from `saved`, in `project` (see repos::project_of).
     pub fn new(id: u32, saved: Saved, project: PathBuf, jobs: Jobs) -> Rc<Agent> {
         let draft = saved.draft.clone();
-        let mode = saved.mode.clone();
+        // Its own mode (a choice kept with its others, or one saved before choices were kept),
+        // else none: it follows Settings' default.
+        let mut saved = saved;
+        let mode = own_mode(&saved.chosen, &saved.mode, &crate::settings::get().default_mode);
+        if let Some(mode) = &mode {
+            if !saved.chosen.is_object() {
+                saved.chosen = json!({});
+            }
+            saved.chosen["mode"] = json!(mode);
+        }
         // Saved before loom kept it: when its conversation was last written.
         let used = if saved.used > 0 { saved.used } else { saved.session_id.as_deref().and_then(crate::state::session_written).unwrap_or(0) };
         // A conversation to come: its view will hold it whole.
@@ -453,15 +462,10 @@ impl Agent {
             owed_timer: RefCell::default(),
             login_watch: RefCell::default(),
             modes: RefCell::default(),
-            // As it last was: shown while it rests, and asked of its session as it starts
-            // (a resumed session starts in Claude Code's default otherwise). Claude Code's own
-            // default is no choice of the agent's: it follows Settings' default mode, as its
-            // model and effort follow theirs.
-            mode: RefCell::new(match mode.as_str() {
-                "" | "default" => Some(crate::settings::get().default_mode).filter(|m| !m.is_empty()).unwrap_or_else(|| "default".to_owned()),
-                _ => mode.clone(),
-            }),
-            wanted_mode: RefCell::new((!mode.is_empty() && mode != "default").then_some(mode)),
+            // Shown while it rests (its own, else Settings'), and asked of its session as it
+            // starts (a resumed session starts in Claude Code's default otherwise).
+            mode: RefCell::new(mode.clone().or_else(|| Some(crate::settings::get().default_mode).filter(|m| !m.is_empty())).unwrap_or_else(|| "default".to_owned())),
+            wanted_mode: RefCell::new(mode),
             pending: RefCell::default(),
             subs: RefCell::default(),
             asked: Cell::new(0),
@@ -647,7 +651,8 @@ impl Agent {
             awake: self.awake.get(),
             options: self.config.borrow().clone(),
             chosen: self.chosen.borrow().clone(),
-            mode: self.mode.borrow().clone(),
+            // Its own choice only: a mode that came from Settings follows them again next time.
+            mode: self.chosen.borrow()["mode"].as_str().unwrap_or_default().to_owned(),
         }
     }
 
@@ -2235,6 +2240,17 @@ impl Agent {
 
     /// Mode `mode` asked for (one it can take): now if it runs, else when it starts.
     pub fn choose_mode(self: &Rc<Self>, mode: &str) -> Result<(), String> {
+        self.choose_mode_now(mode)?;
+        // The user's choice, kept with its others (Settings' default no longer applies to it).
+        let mut chosen = self.chosen.borrow_mut();
+        if !chosen.is_object() {
+            *chosen = json!({});
+        }
+        chosen["mode"] = json!(mode);
+        Ok(())
+    }
+
+    fn choose_mode_now(self: &Rc<Self>, mode: &str) -> Result<(), String> {
         if !self.ready.get() || self.conn.borrow().is_none() || self.session_id.borrow().is_none() {
             if !self.modes().1.iter().any(|m| m == mode) {
                 return Err(format!("no mode {mode}"));
@@ -3431,6 +3447,21 @@ fn option_values(option: &Value) -> Vec<String> {
     values
 }
 
+/// The mode an agent has of its own: its choice; else one saved before choices were kept
+/// (taken as chosen, as it was then), except Claude Code's "default", which says nothing (it
+/// was never chosen, or was): it follows Settings, but is never raised to bypassPermissions
+/// without the user's word.
+fn own_mode(chosen: &Value, saved: &str, default: &str) -> Option<String> {
+    if let Some(mode) = chosen["mode"].as_str() {
+        return Some(mode.to_owned());
+    }
+    match saved {
+        "" => None,
+        "default" => (default == "bypassPermissions").then(|| "default".to_owned()),
+        other => Some(other.to_owned()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -3463,6 +3494,15 @@ mod tests {
     }
 
     #[test]
+    fn an_agents_own_mode_wins_and_none_follows_settings_but_never_up_to_bypass() {
+        assert_eq!(own_mode(&json!({ "mode": "default" }), "", "bypassPermissions").as_deref(), Some("default"), "chosen: kept");
+        assert_eq!(own_mode(&json!({}), "", "auto"), None, "new: Settings'");
+        assert_eq!(own_mode(&json!({}), "default", "auto"), None, "Claude Code's default: Settings'");
+        assert_eq!(own_mode(&json!({}), "default", "bypassPermissions").as_deref(), Some("default"), "never raised to bypass unasked");
+        assert_eq!(own_mode(&json!({}), "plan", "auto").as_deref(), Some("plan"), "saved before choices were kept: as chosen");
+    }
+
+    #[test]
     fn a_resting_agent_takes_a_mode_for_when_it_starts() {
         let dir = std::env::temp_dir();
         let saved = Saved { cwd: dir.clone(), session_id: None, title: String::new(), named: false, draft: String::new(), dirs: Vec::new(), used: 1, awake: false, options: Value::Null, chosen: json!({}), mode: String::new() };
@@ -3471,6 +3511,7 @@ mod tests {
         assert_eq!(agent.choose_mode("plan"), Ok(()));
         assert_eq!(agent.modes().0, "plan");
         assert_eq!(agent.wanted_mode.borrow().as_deref(), Some("plan"));
+        assert_eq!(agent.saved().mode, "plan", "kept as its own");
         assert!(agent.choose_mode("nonsense").is_err());
     }
 }

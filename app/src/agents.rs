@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use gpui::{AnimationExt as _, 
+use gpui::{
     App, Context, Entity, FocusHandle, FontWeight, KeyBinding, Pixels, Role, SharedString, Task,
     Window, actions, div, prelude::*, px,
 };
@@ -367,8 +367,9 @@ pub struct Agents {
     side_order: Vec<SharedString>,
     side_cursor: Option<SharedString>,
     revealed: Option<u32>,
-    /// Frames tried to reveal the focused row (it may not be drawn yet); 3, then left.
-    reveal_tries: u8,
+    /// The agent whose row is being revealed, and the frames tried (it may not be drawn yet):
+    /// 3, then left.
+    reveal_tries: (Option<u32>, u8),
     /// After a rewind: the agents there were then; the first new one is opened when it shows.
     open_next_new: Option<Vec<u32>>,
     /// Ctrl+B z: the sidebar and the files panel hidden; Ctrl+B b: the sidebar alone.
@@ -490,7 +491,7 @@ impl Agents {
         side_order: Vec::new(),
         side_cursor: None,
         revealed: None,
-        reveal_tries: 0,
+        reveal_tries: (None, 0),
         project_icons: HashMap::new(),
         icons_asked: false,
         running_folded: false,
@@ -570,12 +571,8 @@ impl Agents {
             && let Some(agent) = self.focused.and_then(|id| agents.iter().find(|a| a.id == id))
             && self.files.read(cx).project_dir() != Some(&agent.project)
         {
-            let (id, project) = (agent.id, agent.project.clone());
-            self.files.update(cx, |f, cx| {
-                f.set_agent(Some(id), cx);
-                f.set_project(Some(project.clone()), cx);
-            });
-            self.todos.update(cx, |t, cx| t.set_project(Some(project), Some(id), cx));
+            let id = agent.id;
+            self.follow_project(id, cx);
         }
         if let Some(edited) = self.focused.and_then(|id| agents.iter().find(|a| a.id == id)).map(|a| a.edited)
             && edited != self.edited
@@ -687,20 +684,26 @@ impl Agents {
             self.beside = self.previous;
         }
         self.lay_out_split(window, cx);
-        let project = self.agents().iter().find(|a| a.id == agent).cloned().map(|a| (a.project, a.project_name));
-        let project_dir = self.agents().iter().find(|a| a.id == agent).cloned().map(|a| a.project);
+        self.follow_project(agent, cx);
+        conn::command("loom window", "mark_seen", json!({ "agent": agent.to_string() }));
+        cx.notify();
+    }
+
+    /// The panels (files, todo, jobs) on agent `agent`'s project: none while loomd hasn't
+    /// listed it yet (just made), then again once it has.
+    fn follow_project(&mut self, agent: u32, cx: &mut Context<Self>) {
+        let listed = self.agents().iter().find(|a| a.id == agent).cloned();
+        let project_dir = listed.as_ref().map(|a| a.project.clone());
         self.files.update(cx, |f, cx| {
             f.set_agent(Some(agent), cx);
             f.set_project(project_dir.clone(), cx);
         });
         self.todos.update(cx, |t, cx| t.set_project(project_dir, Some(agent), cx));
-        self.edited = self.agents().iter().find(|a| a.id == agent).cloned().map_or(0, |a| a.edited);
-        self.tray.update(cx, |tray, cx| match project {
-            Some((path, name)) => tray.set_project(Some(path), name, cx),
+        self.edited = listed.as_ref().map_or(0, |a| a.edited);
+        self.tray.update(cx, |tray, cx| match listed {
+            Some(a) => tray.set_project(Some(a.project), a.project_name, cx),
             None => tray.set_project(None, String::new(), cx),
         });
-        conn::command("loom window", "mark_seen", json!({ "agent": agent.to_string() }));
-        cx.notify();
     }
 
     /// `loom <folder>`: that folder's first agent, or a new one there.
@@ -1963,7 +1966,7 @@ impl Agents {
             .px(px(6.))
             .py(px(4.))
             .rounded(px(8.))
-            .when(focused, |d| d.bg(theme.selected()))
+            .when(focused, |d| d.bg(theme.fg.opacity(0.09)))
             .when(!focused, |d| d.hover(|d| d.bg(theme.fg.opacity(0.05))))
             .cursor_pointer()
             .on_click(cx.listener(move |agents, _, window, cx| agents.focus(id, window, cx)))
@@ -2138,7 +2141,9 @@ impl Agents {
                 // A waiting agent keeps its colour when focused: the wait is the news.
                 (Status::Blocked, true) => row.bg(theme.wait.opacity(0.36)),
                 (Status::Blocked, false) => row.bg(theme.wait.opacity(0.26)),
-                (_, true) => row.bg(theme.selected()),
+                // A quiet tint: the accent bar on its edge says which (a blue slab was the
+                // biggest colour on screen).
+                (_, true) => row.bg(theme.fg.opacity(0.09)),
                 (Status::Failed, false) => row.bg(theme.err.opacity(0.16)),
                 _ => row,
             })
@@ -2227,7 +2232,8 @@ fn side_row(id: &'static str, label: &'static str, keys: &'static str, on: bool,
         .py(px(5.))
         .rounded(px(6.))
         .cursor_pointer()
-        .when(on, |d| d.bg(theme.selected()))
+        .relative()
+        .when(on, |d| d.bg(theme.fg.opacity(0.09)).child(div().absolute().left(px(2.)).top(px(7.)).bottom(px(7.)).w(px(3.)).rounded_full().bg(theme.accent)))
         .when(!on, |d| d.hover(|d| d.bg(theme.fg.opacity(0.05))))
         .active(|d| d.bg(theme.fg.opacity(0.1)))
         .child(div().flex_1().child(label))
@@ -2249,7 +2255,7 @@ fn strip_button(id: SharedString, icon: &'static str, label: String, keys: &'sta
         .justify_center()
         .rounded(px(8.))
         .cursor_pointer()
-        .when(on, |d| d.bg(theme.selected()))
+        .when(on, |d| d.bg(theme.fg.opacity(0.09)))
         .when(!on, |d| d.hover(|d| d.bg(theme.fg.opacity(0.06))))
         .active(|d| d.bg(theme.fg.opacity(0.12)))
         .map(|d| crate::tips::tip_focus_label(d, &crate::tips::handle(id, cx), label.clone(), Some(keys)))
@@ -2297,8 +2303,9 @@ impl Agents {
                     .gap(px(4.))
                     .child(view_button(cx, "view-workshop", crate::icons::WORKSHOP, "Workshop", "Ctrl+Alt+1", View::Workshop, || Box::new(ShowWorkshop)))
                     .child({
-                        // Scribe waiting on an answer: its count on the Notes button, gold and
-                        // breathing (opacity only; still with less motion) until it is answered.
+                        // Scribe waiting on an answer: its count on the Notes button, in gold until
+                        // it is answered (still: an animation here would draw the whole window
+                        // every frame for as long as a question waits).
                         let asks = self.feeds.scribe.as_ref().map_or(0, |f| f.items().iter().filter(|i| i["list"] == "question").count());
                         let label = if asks == 0 { "Notes".to_owned() } else { format!("Notes, Scribe asks {asks}") };
                         strip_button("view-notes".into(), crate::icons::NOTES, label, "Ctrl+Alt+2", self.view == View::Notes, true, None, theme, cx)
@@ -2320,8 +2327,7 @@ impl Agents {
                                         .text_size(px(10.))
                                         .font_weight(FontWeight::BOLD)
                                         .text_color(theme.window)
-                                        .child(asks.min(99).to_string())
-                                        .with_animation("scribe-asks", gpui::Animation::new(std::time::Duration::from_millis(1600)).repeat().with_easing(gpui::pulsating_between(0.55, 1.0)), |d, t| d.opacity(t)),
+                                        .child(if asks > 99 { "99+".to_owned() } else { asks.to_string() }),
                                 )
                             })
                     }),
@@ -2560,12 +2566,19 @@ impl Agents {
             self.revealed = None;
             return;
         };
+        // Not listed yet (just made): its row comes once loomd lists it.
+        if !self.agents().iter().any(|a| a.id == id) {
+            return;
+        }
+        // Another agent focused before the last one showed: its own tries.
+        if self.reveal_tries.0 != Some(id) {
+            self.reveal_tries = (Some(id), 0);
+        }
         // Once, just after it became focused: a row not drawn by then (its project folded)
         // is left, or unfolding a project later would yank the list to it.
-        self.reveal_tries += 1;
-        if self.reveal_row(id) || self.reveal_tries >= 3 {
+        self.reveal_tries.1 += 1;
+        if self.reveal_row(id) || self.reveal_tries.1 >= 3 {
             self.revealed = focused;
-            self.reveal_tries = 0;
         }
     }
 
@@ -2753,6 +2766,7 @@ impl Render for Agents {
             "blocked" => theme.wait,
             _ => theme.quiet,
         };
+        let working = self.agents().iter().any(|a| matches!(a.status, Status::Working | Status::Starting));
         let logo = loom_ui::focus::ring(div(), &theme)
             .id("loomd")
             .role(Role::Button)
@@ -2771,6 +2785,9 @@ impl Render for Agents {
             .hover(|d| d.bg(theme.fg.opacity(0.06)))
             .on_click(cx.listener(|a, _, window, cx| a.about(window, cx)))
             .child(gpui::img(mark(dark)).size(px(24.)).object_fit(gpui::ObjectFit::Contain))
+            // Agents at work: a gold dot breathing on its corner (GPU-faded, still with less
+            // motion); loomd's own trouble takes the corner instead.
+            .when(state == "done" && working, |d| d.child(div().absolute().right(px(3.)).bottom(px(3.)).child(loom_ui::motion::breathing(crate::icons::MARK_DOT, theme.wait, 9., cx.reduce_motion()))))
             // (all well: no dot, the tooltip says so)
             .when(state != "done", |d| d.child(div().absolute().right(px(3.)).bottom(px(3.)).size(px(9.)).rounded_full().border_2().border_color(theme.sidebar).bg(sign)));
         let trouble = (!calm).then(|| {

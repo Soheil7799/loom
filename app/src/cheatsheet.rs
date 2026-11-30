@@ -58,7 +58,7 @@ impl Render for Cheatsheet {
                     .flex()
                     .flex_col()
                     .gap(px(3.))
-                    .child(div().pb(px(4.)).font_weight(gpui::FontWeight::BOLD).child(*title))
+                    .child(div().pb(px(4.)).font_weight(gpui::FontWeight::SEMIBOLD).child(*title))
                     .children(shortcuts.iter().map(|(keys, what)| {
                         div()
                             .flex()

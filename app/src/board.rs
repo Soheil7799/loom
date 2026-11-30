@@ -162,7 +162,7 @@ impl Render for Board {
             .flex_col()
             .p(px(16.))
             .gap(px(12.))
-            .child(div().font_weight(FontWeight::BOLD).child(format!("{} · board", self.name)))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(format!("{} · board", self.name)))
             .child(
                 div().id("lanes").flex().gap(px(12.)).flex_1().min_h_0().overflow_x_scroll().children(lanes.iter().enumerate().map(|(l, lane)| {
                     let title = lane["title"].as_str().unwrap_or_default().to_owned();

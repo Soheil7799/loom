@@ -131,7 +131,7 @@ impl Overview {
 
     fn schedules_column(&self, theme: &Theme) -> impl IntoElement {
         let schedules: Vec<Value> = self.schedules.as_ref().map(|f| f.items().clone()).unwrap_or_default();
-        let mut column = div().id("schedules").role(Role::List).aria_label("Scheduled prompts").w(px(300.)).flex_shrink_0().flex().flex_col().gap(px(8.)).child(div().font_weight(FontWeight::BOLD).child("Scheduled"));
+        let mut column = div().id("schedules").role(Role::List).aria_label("Scheduled prompts").w(px(300.)).flex_shrink_0().flex().flex_col().gap(px(8.)).child(div().font_weight(FontWeight::SEMIBOLD).child("Scheduled"));
         if schedules.is_empty() {
             column = column.child(div().text_size(px(13.)).text_color(theme.quiet).child("None yet. On a card, Schedule… sends that agent a prompt at a time you pick: every day at 9, every 2h, in 20m."));
         }
@@ -201,7 +201,7 @@ impl Render for Overview {
                 .bg(theme.pane)
                 .border_1()
                 .border_color(theme.accent)
-                .child(div().font_weight(FontWeight::BOLD).child(format!("Schedule a prompt for {}", a.title)))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(format!("Schedule a prompt for {}", a.title)))
                 .child(a.prompt.clone())
                 .child(a.when.clone())
                 .when(a.has_conversation, |d| {
@@ -244,7 +244,7 @@ impl Render for Overview {
             .flex()
             .gap(px(16.))
             .child(div().flex_1().min_w_0().flex().flex_col().gap(px(10.))
-            .child(div().font_weight(FontWeight::BOLD).child(format!("Overview · {} agents", cards.len())))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(format!("Overview · {} agents", cards.len())))
             .children(asking)
             .child(div().flex().flex_wrap().gap(px(10.)).children(cards.into_iter().map(|(agent, more)| {
                 let id = agent.id;
@@ -282,7 +282,7 @@ impl Render for Overview {
                                 Status::Idle => theme.ok,
                                 Status::Suspended => theme.quiet,
                             }))
-                            .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::BOLD).child(agent.title.clone()))
+                            .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(agent.title.clone()))
                             .child(div().min_w_0().max_w(px(140.)).truncate().text_size(px(12.)).text_color(theme.quiet).child(agent.project_name.clone())),
                     )
                     .children(questions.into_iter().map(|q| {
