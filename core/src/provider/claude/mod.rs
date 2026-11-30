@@ -160,6 +160,10 @@ pub struct Link {
     turn_message: RefCell<Option<String>>,
     /// What fills the context, as Claude Code last counted it.
     parts: RefCell<Value>,
+    /// Claude Code's running totals per model (`modelUsage`) at the last turn's end.
+    totals: RefCell<Value>,
+    /// What the turn that just ended used (usage_history::turn), told once with the usage.
+    turn: RefCell<Vec<Value>>,
     /// A new conversation, not named yet: its first prompt names it.
     untitled: Cell<bool>,
     /// Background tasks running: the tool call that started each.
@@ -236,6 +240,8 @@ impl Link {
             cost: Cell::new(None),
             limit: RefCell::new(Value::Null),
             parts: RefCell::new(Value::Null),
+            totals: RefCell::new(Value::Null),
+            turn: RefCell::default(),
             turn_message: RefCell::default(),
             limits: RefCell::new(Value::Null),
             untitled: Cell::new(false),
@@ -767,6 +773,10 @@ impl Link {
         if let Some(size) = message["modelUsage"].as_object().and_then(|m| m.values().filter_map(|u| u["contextWindow"].as_u64()).max()) {
             self.size.set(size);
         }
+        if message["modelUsage"].is_object() {
+            let before = self.totals.replace(message["modelUsage"].clone());
+            *self.turn.borrow_mut() = crate::usage_history::turn(&before, &message["modelUsage"]);
+        }
         self.usage();
         self.context();
         self.busy.set(false);
@@ -854,6 +864,10 @@ impl Link {
         }
         if !self.limits.borrow().is_null() {
             update["_meta"]["loom/limits"] = self.limits.borrow().clone();
+        }
+        let turn = self.turn.take();
+        if !turn.is_empty() {
+            update["_meta"]["loom/turn"] = json!(turn);
         }
         self.send(None, update);
     }

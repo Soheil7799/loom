@@ -3340,6 +3340,12 @@ impl Agent {
                 let context = &update["_meta"]["loom/context"];
                 let parts = context["parts"].as_array().into_iter().flatten().filter_map(|p| Some((p["name"].as_str()?.to_owned(), p["tokens"].as_u64()?))).collect();
                 self.view.set_context_parts(parts, context["autoCompactAt"].as_u64());
+                // A turn's end says what it used: kept for the usage history.
+                if let Some(turn) = update["_meta"]["loom/turn"].as_array()
+                    && !self.replaying.get()
+                {
+                    crate::usage_history::record(&self.project, &self.title(), turn);
+                }
             }
             _ => {}
         }

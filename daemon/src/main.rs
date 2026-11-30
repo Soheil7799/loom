@@ -317,6 +317,7 @@ async fn run() -> u8 {
     loom_core::plugin::init(&app_id);
     loom_core::journal::init(&app_id);
     loom_core::todo::init(&app_id);
+    loom_core::usage_history::init(&app_id);
     // Sessions' settings files (env values) a crash left behind: none of them runs now.
     loom_core::provider::clean_flag_files();
     if let Some(vault) = loom_core::vault::current()
@@ -328,6 +329,7 @@ async fn run() -> u8 {
     loom_core::library::serve();
     loom_core::project_files::serve();
     loom_core::board::serve();
+    loom_core::usage_history::serve();
     if loom_core::paths::loom_program().is_none() {
         eprintln!("loomd: no `loom` program beside loomd: agents will have no loom tools, and the bridges won't start");
     }

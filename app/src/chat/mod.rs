@@ -1408,7 +1408,8 @@ impl Chat {
         };
         let mut tip = vec![format!("Context: {} of {} tokens ({pct} %)", k(used), k(size))];
         for part in me["parts"].as_array().into_iter().flatten() {
-            tip.push(format!("  {}: {}", part["name"].as_str().unwrap_or_default(), k(part["tokens"].as_u64().unwrap_or(0))));
+            let tokens = part["tokens"].as_u64().unwrap_or(0);
+            tip.push(format!("  {}: {} ({} %)", part["name"].as_str().unwrap_or_default(), k(tokens), tokens * 100 / used.max(1)));
         }
         if let Some(at) = me["compacts_at"].as_u64() {
             tip.push(format!("Compacts at {}", k(at)));
