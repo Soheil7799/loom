@@ -225,7 +225,12 @@ fn handle() {
     // The window's actions on an agent: a person's.
     hub.handle("fork", |who, params| {
         let agent = person(who, params, "copy conversations")?;
-        agent.fork(None, String::new(), None, Vec::new());
+        if params["summary"].as_bool() == Some(true) {
+            // The copy compacts itself: its context is then Claude Code's summary alone.
+            agent.fork(None, String::new(), Some(format!("{} (from summary)", agent.title())), vec![SUMMARY_COMPACT.to_owned()]);
+        } else {
+            agent.fork(None, String::new(), None, Vec::new());
+        }
         Ok(json!({}))
     });
     hub.handle("clear", |who, params| {
@@ -411,6 +416,9 @@ pub(crate) fn target(who: &Principal, params: &Value, what: &str) -> Result<Rc<A
 
 /// Who may put an agent in `mode`: bypassing permissions only loom's window (as "Always
 /// allow"); a bridge or the CLI only asking or planning (no standing approval).
+/// What a copy started from a summary (`fork` with `summary`) keeps when it compacts.
+const SUMMARY_COMPACT: &str = "/compact This copy goes on with the work in a fresh context. Keep what that needs: the goal, decisions made and why, the files and code involved, what is done, what is open and the next step.";
+
 fn mode_allowed(who: &Principal, mode: &str) -> Result<(), Error> {
     if mode == "bypassPermissions" && *who != Principal::Window {
         return Err(Error::Forbidden("bypassing permissions, but from loom's window".into()));

@@ -586,6 +586,7 @@ Who: window, cli. Result: `{}`.
 | Param | Type | |
 |---|---|---|
 | `agent` | string | the agent's id |
+| `summary` | boolean? | the copy compacts itself first: a fresh start from Claude Code's summary of the conversation |
 
 ### `clear`
 
@@ -905,6 +906,9 @@ Who: window, cli. Result: `{agent}`.
 | Param | Type | |
 |---|---|---|
 | `folder` | string | an absolute folder: its project |
+| `title` | string? | its title (none: it names itself) |
+| `mode` | string? | plan or default: the mode its session starts in (none: Settings' default) |
+| `brief` | string? | its first message, sent once it is open |
 
 ### `new_worktree_agent`
 

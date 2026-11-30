@@ -1024,6 +1024,26 @@ impl Agents {
         .detach();
     }
 
+    /// A new agent in agent `id`'s folder, started in plan mode (it can't edit), asked to
+    /// review `id`'s uncommitted changes; focused once loomd has made it.
+    pub(super) fn review_agent(&mut self, id: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(item) = self.feeds.agents.as_ref().and_then(|f| f.items().iter().find(|a| a["id"].as_str() == Some(&id.to_string())).cloned()) else { return };
+        let title = item["title"].as_str().unwrap_or("the agent").to_owned();
+        let folder = item["cwd"].as_str().or(item["project_id"].as_str()).unwrap_or_default().to_owned();
+        // The files it changed (loomd keeps them), named in the brief beside what git says.
+        let (done, answer) = async_channel::bounded::<Vec<String>>(1);
+        conn::command_then("loom window", "changes", json!({ "agent": id.to_string() }), move |result| {
+            let files = result.and_then(|r| r["files"].as_array().cloned()).unwrap_or_default().iter().filter_map(|f| f["path"].as_str().map(str::to_owned)).collect();
+            let _ = done.try_send(files);
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let files = answer.recv().await.unwrap_or_default();
+            let params = json!({ "folder": folder, "title": format!("Review of {title}"), "mode": "plan", "brief": review_brief(&title, &files) });
+            this.update_in(cx, |a, window, cx| a.run_then_focus("new_agent", params, window, cx)).ok();
+        })
+        .detach();
+    }
+
     /// A recipe run on the agent in view: its steps sent one per turn (loomd's `run_recipe`).
     pub(super) fn choose_recipe(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(agent) = self.focused() else {
@@ -1644,6 +1664,8 @@ impl Agents {
                 menu
             };
             menu.section()
+                .item("Review with a fresh read-only agent", with(|a, id, w, cx| a.review_agent(id, w, cx)))
+                .section()
                 .item("Suspend (free its memory)", say("suspend", json!({})))
                 .enabled(item["status"] != "suspended" && !busy)
                 // shortcut: no "stop the turn first?" question as GTK asks; Restart waits until it is idle.
@@ -2640,8 +2662,24 @@ fn conflict_base(said: &str) -> Option<&str> {
     said.split(" didn't merge into ").nth(1).and_then(|rest| rest.split(" (nothing changed)").next())
 }
 
+/// The first message of a review of agent `title`'s uncommitted changes (`files`: the ones it
+/// created or changed, as loomd kept them).
+fn review_brief(title: &str, files: &[String]) -> String {
+    let listed = if files.is_empty() { "It listed no files of its own: go by git.".to_owned() } else { format!("The files it created or changed: {}.", files.join(", ")) };
+    format!(
+        "Review the uncommitted changes another agent, \"{title}\", made in this folder. You only read: don't edit, write, revert or commit anything. Start with git status, git diff and git diff --staged. {listed} Look for bugs and risks: wrong logic, missed edge cases, errors swallowed, data that could be lost, security holes, missing tests. Skip style and naming. For each finding give the evidence: file:line, and the command you ran with its output. End with the findings ranked, the worst first; if you find nothing, say so plainly."
+    )
+}
+
 #[cfg(test)]
 mod width_tests {
+    #[test]
+    fn a_review_brief_names_the_agent_and_its_files() {
+        let brief = super::review_brief("Fix login", &["/p/a.rs".to_owned(), "/p/b.rs".to_owned()]);
+        assert!(brief.contains("\"Fix login\"") && brief.contains("/p/a.rs, /p/b.rs") && brief.contains("git diff"));
+        assert!(super::review_brief("x", &[]).contains("go by git"));
+    }
+
     #[test]
     fn the_inbox_lists_who_needs_you_asking_first() {
         let agents = serde_json::json!([

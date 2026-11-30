@@ -562,7 +562,21 @@ fn commands(daemon: &Rc<Daemon>) {
         if !folder.is_absolute() || !folder.is_dir() {
             return Err(Error::Invalid(format!("{} is not a folder", folder.display())));
         }
-        let agent = daemon.ws.add_agent(Saved::new(folder));
+        let mut saved = Saved::new(folder);
+        if let Some(title) = params["title"].as_str().map(str::trim).filter(|t| !t.is_empty()) {
+            (saved.title, saved.named) = (title.to_owned(), true);
+        }
+        // Chosen before it starts, so its session opens in it: a mode set a moment later could
+        // miss the first message (a review that must not edit).
+        match params["mode"].as_str() {
+            None => {}
+            Some(mode @ ("plan" | "default")) => saved.chosen = json!({ "mode": mode }),
+            Some(other) => return Err(Error::Invalid(format!("new_agent starts in plan or default, not {other}"))),
+        }
+        let agent = daemon.ws.add_agent(saved);
+        if let Some(brief) = params["brief"].as_str().map(str::trim).filter(|b| !b.is_empty()) {
+            agent.submit_with(brief.to_owned(), Vec::new());
+        }
         daemon.ws.publish_agents();
         Ok(json!({ "agent": agent.id.to_string() }))
     });
