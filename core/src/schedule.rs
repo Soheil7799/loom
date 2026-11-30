@@ -171,7 +171,7 @@ mod tests {
     #[test]
     fn due_today_is_the_next_run_on_todays_date() {
         let now = at(2026, 10, 25, 10, 0);
-        let mut s = Schedule { id: 1, cwd: PathBuf::new(), session_id: None, title: String::new(), prompt: String::new(), when: "18:00".into(), next: Some(at(2026, 10, 25, 18, 0).to_unix()), paused: false, last_run: None };
+        let mut s = Schedule { id: 1, cwd: PathBuf::new(), session_id: None, title: String::new(), prompt: String::new(), when: "18:00".into(), next: Some(at(2026, 10, 25, 18, 0).to_unix()), paused: false, last_run: None, bounds: Default::default() };
         assert!(due_today(&s, &now));
         s.paused = true;
         assert!(!due_today(&s, &now), "paused");
