@@ -518,6 +518,9 @@ pub enum Diagram {
 /// The chat's diagrams, by `diagram_key`.
 pub type Diagrams = Rc<std::cell::RefCell<std::collections::HashMap<u64, Diagram>>>;
 
+/// The pictures messages were sent with, by blob id: None while fetched (or gone from loomd).
+pub type Pictures = Rc<std::cell::RefCell<std::collections::HashMap<String, Option<std::sync::Arc<gpui::Image>>>>>;
+
 /// A diagram's key: its language and code.
 pub fn diagram_key(lang: &str, code: &str) -> u64 {
     use std::hash::{Hash, Hasher};
@@ -798,6 +801,7 @@ pub struct Ctx<'a> {
     pub act: &'a Do,
     pub forms: &'a Forms,
     pub diagrams: &'a Diagrams,
+    pub pictures: &'a Pictures,
     /// Groups, calls and diagrams the user flipped.
     pub toggled: &'a std::collections::HashSet<String>,
 }
@@ -854,6 +858,15 @@ pub fn row_body(m: &Message, part: &Part, first: bool, last: bool, segs: &mut Se
             // loom's bubble shadow (0 1 3 black 32 %) left out: GPUI's box shadow on 8,176
             // rows is extra work the other apps don't all do. The bubble's rows touch, so its
             // background runs on unbroken; rounding and padding go on its first and last row.
+            // The pictures it was sent with, under its text (as squares; one not fetched yet
+            // keeps its place).
+            let col = col.when(m.role == Role::User && last && !m.images.is_empty(), |col| {
+                let shown = ctx.pictures.borrow();
+                col.child(div().flex().flex_wrap().gap(px(8.0)).pt(px(8.0)).children(m.images.iter().enumerate().map(|(i, id)| match shown.get(id).cloned().flatten() {
+                    Some(image) => picture_square(gpui::img(image).id(SharedString::from(format!("sent-{}-{i}", m.id))).aria_label(format!("Picture {} sent", i + 1)), 96.0, fg(0.18)),
+                    None => div().size(px(96.0)).rounded(px(8.0)).bg(fg(0.06)).into_any_element(),
+                })))
+            });
             col.when(m.role == Role::User, |col| {
                 col.bg(theme().bubble)
                     .px(px(16.0))
@@ -863,6 +876,20 @@ pub fn row_body(m: &Message, part: &Part, first: bool, last: bool, segs: &mut Se
             .into_any_element()
         }
     }
+}
+
+/// A picture as a `side`-px square, cropped to fill it. Cover scales it past the square and
+/// GPUI paints all of it, so the square clips it (else a tall one runs over what is around).
+pub fn picture_square(img: gpui::Stateful<gpui::Img>, side: f32, edge: Hsla) -> AnyElement {
+    div()
+        .size(px(side))
+        .flex_shrink_0()
+        .overflow_hidden()
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(edge)
+        .child(img.role(A11yRole::Image).size_full().object_fit(gpui::ObjectFit::Cover))
+        .into_any_element()
 }
 
 /// A code colour from the highlighter (opaque sRGB).

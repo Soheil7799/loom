@@ -253,7 +253,7 @@ impl Agents {
                 let name = self.projects().iter().find(|p| p.path.to_string_lossy() == rest).map_or_else(|| rest.to_owned(), |p| p.name.clone());
                 return push(name, self.project_items(rest), cx);
             }
-            "new" => conn::command("loom window", "new_agent", json!({ "folder": rest })),
+            "new" => self.run_then_focus("new_agent", json!({ "folder": rest }), window, cx),
             "board" => self.open_board(PathBuf::from(rest), window, cx),
             "term" => self.show_terminal(PathBuf::from(rest), window, cx),
             "a" => {

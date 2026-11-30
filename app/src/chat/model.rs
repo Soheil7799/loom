@@ -51,11 +51,13 @@ pub struct Message {
     pub streaming: bool,
     /// A notice's button ("Undo its changes to files"): pressed by its entry, `id`.
     pub button: Option<String>,
+    /// The pictures a message of the user's was sent with (their blob ids in loomd).
+    pub images: Vec<String>,
 }
 
 impl Message {
     pub fn new(role: Role, blocks: Vec<Block>) -> Message {
-        Message { role, blocks, tools: Vec::new(), folded: false, id: String::new(), question: None, streaming: false, button: None }
+        Message { role, blocks, tools: Vec::new(), folded: false, id: String::new(), question: None, streaming: false, button: None, images: Vec::new() }
     }
 }
 
@@ -103,6 +105,8 @@ pub struct Source {
     pub streaming: bool,
     /// A notice's button, until it is pressed.
     pub button: Option<String>,
+    /// The pictures sent with it (blob ids).
+    pub images: Vec<String>,
 }
 
 /// Whether the chat draws `item`: not turn marks, and thinking only with "Show thinking" on.
@@ -129,7 +133,7 @@ impl Source {
     /// A drawn item's source (see `drawn`).
     pub fn of(item: &Value) -> Source {
         let (id, kind, text) = parts(item);
-        Source { id: id.to_owned(), kind: kind.to_owned(), text: text.to_owned(), streaming: item["status"] == "streaming", button: item["button"].as_str().map(str::to_owned) }
+        Source { id: id.to_owned(), kind: kind.to_owned(), text: text.to_owned(), streaming: item["status"] == "streaming", button: item["button"].as_str().map(str::to_owned), images: item["images"].as_array().into_iter().flatten().filter_map(|i| i.as_str().map(str::to_owned)).collect() }
     }
 
     /// Its message: the user's text keeps its lines, the agent's is markdown, a group its tool
@@ -147,7 +151,7 @@ impl Source {
         }
         let button = self.button.clone();
         let id = if button.is_some() { self.id.clone() } else { String::new() };
-        Message { streaming: self.streaming, button, id, ..message(&self.kind, &self.text, fg) }
+        Message { streaming: self.streaming, button, id, images: self.images.clone(), ..message(&self.kind, &self.text, fg) }
     }
 }
 
@@ -226,7 +230,7 @@ pub fn sources_from(items: &[Value], start: usize) -> Vec<(Range<usize>, Source)
         // Its own id (its first call's, marked): opening the group must not open that call.
         let id = format!("group-{}", group[0]["id"].as_str().unwrap_or_default());
         let text = serde_json::to_string(&*group).unwrap_or_default();
-        out.push((from..to, Source { id, kind: "tools".into(), text, streaming: false, button: None }));
+        out.push((from..to, Source { id, kind: "tools".into(), text, streaming: false, button: None, images: Vec::new() }));
         group.clear();
     };
     for (ix, item) in items.iter().enumerate().skip(start) {
@@ -262,7 +266,7 @@ fn question_source(item: &Value) -> Source {
         "title": item["title"], "text": item["text"], "detail": item["detail"], "options": item["options"],
         "form": item["form"], "status": item["status"], "answer": item["answer"],
     });
-    Source { id: item["id"].as_str().unwrap_or_default().to_owned(), kind: "question".into(), text: keep.to_string(), streaming: false, button: None }
+    Source { id: item["id"].as_str().unwrap_or_default().to_owned(), kind: "question".into(), text: keep.to_string(), streaming: false, button: None, images: Vec::new() }
 }
 
 /// A question's message from its source text.
@@ -287,7 +291,7 @@ fn question(entry: &str, text: &str) -> Message {
         waiting: q["status"] == "awaiting_user",
         answer: q["answer"].as_str().unwrap_or_default().to_owned(),
     };
-    Message { role: Role::Question, blocks: Vec::new(), tools: Vec::new(), folded: false, id: entry.to_owned(), question: Some(question), streaming: false, button: None }
+    Message { role: Role::Question, blocks: Vec::new(), tools: Vec::new(), folded: false, id: entry.to_owned(), question: Some(question), streaming: false, button: None, images: Vec::new() }
 }
 
 /// A question's one line: what it asks, and its answer once given.
@@ -388,14 +392,14 @@ fn group(id: &str, text: &str, toggled: &HashSet<String>, fg: [u8; 3]) -> Messag
     // Three or more calls, none editing or failed: one line (running or done), not a stack of
     // them; one rule while they run and after, so a toggle keeps its meaning.
     let quiet = calls >= 3 && !edits && !tools.iter().any(|t| matches!(t.status.as_str(), "failed" | "cancelled" | "awaiting_user"));
-    Message { role: Role::Tool, blocks: Vec::new(), folded: quiet != toggled.contains(id), id: id.to_owned(), tools, question: None, streaming: false, button: None }
+    Message { role: Role::Tool, blocks: Vec::new(), folded: quiet != toggled.contains(id), id: id.to_owned(), tools, question: None, streaming: false, button: None, images: Vec::new() }
 }
 
 /// Thinking as a call-like row: "Thinking…" open while it streams, "Thought" folded after
 /// (a click opens or closes it, as a call's).
 fn thought(id: &str, text: &str, streaming: bool, toggled: &HashSet<String>) -> Message {
     let tool = thought_row(id, text, streaming, toggled);
-    Message { role: Role::Tool, blocks: Vec::new(), folded: false, id: format!("thought-{id}"), tools: vec![tool], question: None, streaming, button: None }
+    Message { role: Role::Tool, blocks: Vec::new(), folded: false, id: format!("thought-{id}"), tools: vec![tool], question: None, streaming, button: None, images: Vec::new() }
 }
 
 /// Thinking's row, on its own or among calls.
@@ -679,7 +683,7 @@ mod stream_tests {
         let mut cache = StreamCache::default();
         // Every prefix that ends a line, as the pacer reveals it: the same blocks as whole.
         for (at, _) in text.match_indices('\n') {
-            let s = Source { id: "r".into(), kind: "agent".into(), text: text[..=at].to_owned(), streaming: true, button: None };
+            let s = Source { id: "r".into(), kind: "agent".into(), text: text[..=at].to_owned(), streaming: true, button: None, images: Vec::new() };
             let cached = s.message_cached(fg, &HashSet::new(), &mut cache);
             let whole = Message { streaming: true, ..message("agent", &s.text, fg) };
             assert_eq!(cached, whole, "at byte {at}");

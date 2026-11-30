@@ -11,7 +11,7 @@ use gpui::{
 use crate::field::{Input, InputEvent};
 use gpui::Focusable as _;
 
-actions!(file_tree, [TreeUp, TreeDown, TreeIn, TreeOut, TreeOpen, TreeRename, TreeTrash, TreeCancel, CloseFile]);
+actions!(file_tree, [TreeUp, TreeDown, TreeIn, TreeOut, TreeOpen, TreeRename, TreeTrash, TreeCancel, CloseFile, CopyRead]);
 
 /// The tree's keys, once it has focus (a row clicked, or Tab to it). The panel's tools are
 /// picked from the window's right strip (Alt+1 to 4).
@@ -21,6 +21,7 @@ pub fn bind_keys(cx: &mut App) {
         // The file read beside the chat closes on Esc from it or from the panel (not the tree's
         // naming box, which takes its own Esc).
         KeyBinding::new("escape", CloseFile, Some("FilePane")),
+        KeyBinding::new("ctrl-c", CopyRead, Some("FilePane")),
         KeyBinding::new("escape", CloseFile, Some("Files")),
         KeyBinding::new("up", TreeUp, c),
         KeyBinding::new("down", TreeDown, c),
@@ -235,6 +236,11 @@ pub struct Files {
     project: Option<PathBuf>,
     /// The folders of the tree opened, and their entries as loomd listed them (name, path, dir).
     open: std::collections::HashMap<PathBuf, Vec<(String, PathBuf, bool)>>,
+    /// The open folders watched (each alone, not what is under it): one that changes is
+    /// listed again, so the tree follows files made, removed or renamed outside loom.
+    watch: Option<(notify::RecommendedWatcher, std::collections::HashSet<PathBuf>)>,
+    /// The selection in the file read (its lines are the segments, keyed by number).
+    read_sel: libnevis::select::SharedSelection<usize>,
     /// The tree's rows and its open folders, made from `open` when first drawn after it
     /// changed (None: to be made), not per render.
     tree_cache: std::cell::RefCell<Option<Tree>>,
@@ -298,7 +304,7 @@ pub struct Files {
 impl Files {
     pub fn new(cx: &mut Context<Self>) -> Files {
         PANEL.with(|p| *p.borrow_mut() = Some(cx.weak_entity()));
-        Files { width: PANEL_WIDTH, menu: None, tree_focus: cx.focus_handle(), pane_focus: cx.focus_handle(), scope_focus: cx.focus_handle(), tree_sel: None, status: Default::default(), naming: None, agent: None, project: None, open: std::collections::HashMap::new(), tree_cache: Default::default(), tab: Tab::Changes, repo_scope: false, focus: cx.focus_handle(), graph: None, diff_hunks: None, commit: None, changes: std::rc::Rc::default(), repo_changes: std::rc::Rc::default(), repo_more: 0, _status: None, _changes: None, diff_of: None, shown: None, file_list: gpui::ListState::new(0, gpui::ListAlignment::Top, px(400.)), go_to: None, reading: None, confirming: None, tree_scroll: gpui::UniformListScrollHandle::new(), listing: Default::default(), listed: 0, revealing: None }
+        Files { width: PANEL_WIDTH, menu: None, tree_focus: cx.focus_handle(), pane_focus: cx.focus_handle(), scope_focus: cx.focus_handle(), tree_sel: None, status: Default::default(), naming: None, agent: None, project: None, open: std::collections::HashMap::new(), tree_cache: Default::default(), tab: Tab::Changes, repo_scope: false, focus: cx.focus_handle(), graph: None, diff_hunks: None, commit: None, changes: std::rc::Rc::default(), repo_changes: std::rc::Rc::default(), repo_more: 0, _status: None, _changes: None, diff_of: None, shown: None, file_list: gpui::ListState::new(0, gpui::ListAlignment::Top, px(400.)), go_to: None, reading: None, confirming: None, tree_scroll: gpui::UniformListScrollHandle::new(), listing: Default::default(), listed: 0, revealing: None, watch: None, read_sel: Default::default() }
     }
 
     /// The panel follows `agent` from now on (its changes asked for again).
@@ -312,12 +318,18 @@ impl Files {
     }
 
     /// The tree shows `project` from now on (closed again).
+    /// The project shown (None: no agent's).
+    pub fn project_dir(&self) -> Option<&PathBuf> {
+        self.project.as_ref()
+    }
+
     pub fn set_project(&mut self, project: Option<PathBuf>, cx: &mut Context<Self>) {
         if self.project != project {
             self.project = project.clone();
             // A file read beside the chat was the old project's.
             self.shown = None;
             self.open.clear();
+            self.sync_watch(cx);
             self.listing.clear();
             self.revealing = None;
             self.tree_cache.take();
@@ -382,12 +394,64 @@ impl Files {
         .detach();
     }
 
+    /// Watches exactly the open folders (the watcher made the first time, its changes listed
+    /// again a moment after they settle).
+    fn sync_watch(&mut self, cx: &mut Context<Self>) {
+        use notify::Watcher;
+        if self.watch.is_none() {
+            let (sent, changed) = async_channel::unbounded::<PathBuf>();
+            let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+                let Ok(event) = event else { return };
+                // Only what changes a listing: made, removed, renamed (not reads or writes).
+                if matches!(event.kind, notify::EventKind::Create(_) | notify::EventKind::Remove(_) | notify::EventKind::Modify(notify::event::ModifyKind::Name(_))) {
+                    for path in event.paths {
+                        let _ = sent.try_send(path.parent().map(PathBuf::from).unwrap_or(path));
+                    }
+                }
+            });
+            let Ok(watcher) = watcher else { return };
+            self.watch = Some((watcher, Default::default()));
+            cx.spawn(async move |this, cx| {
+                while let Ok(first) = changed.recv().await {
+                    // A burst (a build, a checkout) settles first: each folder listed once.
+                    cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
+                    let mut dirs = std::collections::HashSet::from([first]);
+                    while let Ok(more) = changed.try_recv() {
+                        dirs.insert(more);
+                    }
+                    let alive = this.update(cx, |f, cx| {
+                        let open: Vec<PathBuf> = dirs.into_iter().filter(|d| f.open.contains_key(d)).collect();
+                        for dir in open {
+                            f.list_dir(dir, cx);
+                        }
+                    });
+                    if alive.is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+        let Some((watcher, watched)) = self.watch.as_mut() else { return };
+        let open: std::collections::HashSet<PathBuf> = self.open.keys().cloned().collect();
+        for gone in watched.difference(&open).cloned().collect::<Vec<_>>() {
+            let _ = watcher.unwatch(&gone);
+            watched.remove(&gone);
+        }
+        for new in open.difference(watched).cloned().collect::<Vec<_>>() {
+            if watcher.watch(&new, notify::RecursiveMode::NonRecursive).is_ok() {
+                watched.insert(new);
+            }
+        }
+    }
+
     /// Opens folder `dir` in the tree (its entries asked of loomd), or closes it.
     fn toggle_dir(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
         // Both: a folder open and being listed again (a refresh) is closed for good.
         let (was_open, was_listing) = (self.open.remove(&dir).is_some(), self.listing.remove(&dir).is_some());
         if was_open || was_listing {
             self.tree_cache.take();
+            self.sync_watch(cx);
             return cx.notify();
         }
         self.list_dir(dir, cx);
@@ -423,6 +487,7 @@ impl Files {
                     if let Some(entries) = entries {
                         f.open.insert(dir, entries);
                         f.tree_cache.take();
+                        f.sync_watch(cx);
                     }
                     f.scroll_to_revealed();
                     cx.notify();
@@ -827,6 +892,8 @@ impl Files {
                         if let Some(line) = f.go_to.take() {
                             f.file_list.scroll_to_reveal_item(line.saturating_sub(1));
                         }
+                        // Another file (or this one again, changed): what was selected goes.
+                        f.read_sel.borrow_mut().set_selection(None);
                         f.shown = Some(Shown { path, lines: lines.into(), cut, picture });
                     }
                     Err(err) => conn::tell(&format!("{}: {err}", path.display())),
@@ -1174,6 +1241,16 @@ impl Files {
 
     /// The file opened (text or a picture), read-only, with Edit and Close: the pane the
     /// window shows beside the chat.
+    /// The selection in the file read, copied (its lines joined by newlines).
+    fn copy_read(&mut self, cx: &mut Context<Self>) {
+        let (Some(shown), Some(selection)) = (self.shown.as_ref(), self.read_sel.borrow().selection()) else { return };
+        let lines = shown.lines.iter().enumerate().map(|(i, runs)| (i, runs.iter().map(|r| r.text.as_str()).collect::<String>()));
+        let text = libnevis::select::selected_text(&selection, lines, |_, _| "\n");
+        if !text.is_empty() {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+        }
+    }
+
     pub fn file_reader(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let shown = self.shown.as_ref()?;
         let name = self.project.as_ref().and_then(|root| shown.path.strip_prefix(root).ok()).unwrap_or(&shown.path).display().to_string();
@@ -1217,15 +1294,18 @@ impl Files {
             let number = theme.quiet;
             let mono = fonts::font(fonts::MONO, FontWeight::NORMAL);
             // Long lines wrap (rows of any height; only those in view are drawn): each line one
-            // text, its runs' colours on it.
+            // selectable text (libnevis select: drag, double and triple clicks; Ctrl+C copies),
+            // its runs' colours on it.
+            self.read_sel.borrow_mut().begin_frame();
+            let (sel, highlight) = (self.read_sel.clone(), theme.accent.opacity(0.3));
+            let bold = fonts::font(fonts::MONO, FontWeight::BOLD);
             gpui::list(self.file_list.clone(), move |i, _, _| {
-                let runs = &lines[i];
                 let mut text = String::new();
-                let mut colours = Vec::new();
-                for r in runs {
-                    let start = text.len();
+                let mut text_runs = Vec::new();
+                for r in &lines[i] {
                     text.push_str(&r.text);
-                    colours.push((start..text.len(), gpui::HighlightStyle { color: Some(rgb(r.rgb)), font_weight: r.bold.then_some(FontWeight::BOLD), ..Default::default() }));
+                    let font = if r.bold { bold.clone() } else { mono.clone() };
+                    text_runs.push(gpui::TextRun { len: r.text.len(), font, color: rgb(r.rgb), background_color: None, underline: None, strikethrough: None });
                 }
                 // The row's own width and font: a list hands its rows neither.
                 div()
@@ -1235,7 +1315,7 @@ impl Files {
                     .font(mono.clone())
                     .text_size(px(12.))
                     .child(div().w(px(44.)).flex_shrink_0().text_color(number).child(format!("{}", i + 1)))
-                    .child(div().flex_1().min_w_0().whitespace_normal().child(gpui::StyledText::new(text).with_highlights(colours)))
+                    .child(div().flex_1().min_w_0().whitespace_normal().child(libnevis::select::SelectableText::new(text.into(), text_runs, Vec::new(), i, sel.clone(), highlight)))
                     .into_any_element()
             })
             .w_full()
@@ -1253,7 +1333,26 @@ impl Files {
                 .aria_label(format!("{name}, read-only"))
                 .key_context("FilePane")
                 .track_focus(&self.pane_focus)
-                .on_mouse_down(gpui::MouseButton::Left, cx.listener(|f, _, window, cx| f.pane_focus.focus(window, cx)))
+                // A press selects from there (its count: a word, the line); a drag extends it.
+                .on_mouse_down(gpui::MouseButton::Left, cx.listener(|f, e: &gpui::MouseDownEvent, window, cx| {
+                    f.pane_focus.focus(window, cx);
+                    f.read_sel.borrow_mut().press_at(e.position, e.click_count, e.modifiers.shift);
+                    cx.notify();
+                }))
+                .on_mouse_move(cx.listener(|f, e: &gpui::MouseMoveEvent, _, cx| {
+                    let mut sel = f.read_sel.borrow_mut();
+                    if e.pressed_button != Some(gpui::MouseButton::Left) {
+                        sel.end_drag();
+                    } else if sel.drag_at(e.position) {
+                        drop(sel);
+                        cx.notify();
+                    }
+                }))
+                .on_mouse_up(gpui::MouseButton::Left, cx.listener(|f, e: &gpui::MouseUpEvent, _, cx| {
+                    f.read_sel.borrow_mut().release(e.position, e.click_count);
+                    cx.notify();
+                }))
+                .on_action(cx.listener(|f, _: &CopyRead, _, cx| f.copy_read(cx)))
                 .on_action(cx.listener(|f, _: &CloseFile, window, cx| f.close_file(window, cx)))
                 .size_full()
                 .flex()

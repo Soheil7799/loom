@@ -258,8 +258,6 @@ pub struct Agent {
     config: RefCell<Value>,
     /// Its own choices of those settings (option id → value): applied whenever it starts.
     chosen: RefCell<Value>,
-    /// The session was opened new (not resumed): the default mode applies.
-    fresh: Cell<bool>,
     status: Cell<Status>,
     conn: RefCell<Option<Rc<Conn>>>,
     ready: Cell<bool>,
@@ -421,7 +419,6 @@ impl Agent {
             // as last known: shown (and changed) while it rests
             config: RefCell::new(saved.options),
             chosen: RefCell::new(saved.chosen),
-            fresh: Cell::new(false),
             status: Cell::new(Status::Suspended),
             conn: RefCell::default(),
             ready: Cell::new(false),
@@ -457,9 +454,14 @@ impl Agent {
             login_watch: RefCell::default(),
             modes: RefCell::default(),
             // As it last was: shown while it rests, and asked of its session as it starts
-            // (a resumed session starts in Claude Code's default otherwise).
-            mode: RefCell::new(if mode.is_empty() { "default".to_owned() } else { mode.clone() }),
-            wanted_mode: RefCell::new((!mode.is_empty()).then_some(mode)),
+            // (a resumed session starts in Claude Code's default otherwise). Claude Code's own
+            // default is no choice of the agent's: it follows Settings' default mode, as its
+            // model and effort follow theirs.
+            mode: RefCell::new(match mode.as_str() {
+                "" | "default" => Some(crate::settings::get().default_mode).filter(|m| !m.is_empty()).unwrap_or_else(|| "default".to_owned()),
+                _ => mode.clone(),
+            }),
+            wanted_mode: RefCell::new((!mode.is_empty() && mode != "default").then_some(mode)),
             pending: RefCell::default(),
             subs: RefCell::default(),
             asked: Cell::new(0),
@@ -1087,7 +1089,6 @@ impl Agent {
             let Some(agent) = weak.upgrade() else { return };
             match result {
                 Ok(result) => {
-                    agent.fresh.set(true);
                     agent.whole.set(true);
                     *agent.session_id.borrow_mut() = result["sessionId"].as_str().map(str::to_owned);
                     agent.emit(Event::Session);
@@ -1349,9 +1350,9 @@ impl Agent {
         self.ready.set(true);
         self.refresh_header();
         self.refresh_status();
-        // The mode chosen while it rested, else a new conversation's from the settings.
-        let fresh = self.fresh.replace(false);
-        let wanted = self.wanted_mode.take().unwrap_or_else(|| if fresh { crate::settings::get().default_mode } else { String::new() });
+        // The mode it has of its own (chosen while it rested, or as it last was), else the
+        // settings' default.
+        let wanted = self.wanted_mode.take().unwrap_or_else(|| crate::settings::get().default_mode);
         if !wanted.is_empty() && *self.mode.borrow() != wanted && self.modes.borrow().contains(&wanted) {
             self.set_mode(&wanted);
         }

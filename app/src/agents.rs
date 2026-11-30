@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use gpui::{
+use gpui::{AnimationExt as _, 
     App, Context, Entity, FocusHandle, FontWeight, KeyBinding, Pixels, Role, SharedString, Task,
     Window, actions, div, prelude::*, px,
 };
@@ -367,6 +367,8 @@ pub struct Agents {
     side_order: Vec<SharedString>,
     side_cursor: Option<SharedString>,
     revealed: Option<u32>,
+    /// Frames tried to reveal the focused row (it may not be drawn yet); 3, then left.
+    reveal_tries: u8,
     /// After a rewind: the agents there were then; the first new one is opened when it shows.
     open_next_new: Option<Vec<u32>>,
     /// Ctrl+B z: the sidebar and the files panel hidden; Ctrl+B b: the sidebar alone.
@@ -488,6 +490,7 @@ impl Agents {
         side_order: Vec::new(),
         side_cursor: None,
         revealed: None,
+        reveal_tries: 0,
         project_icons: HashMap::new(),
         icons_asked: false,
         running_folded: false,
@@ -562,6 +565,18 @@ impl Agents {
         }
         self.handle_asks(cx);
         let agents = self.agents();
+        // An agent opened before loomd listed it (just made): its project's panels once it is.
+        if agents_changed
+            && let Some(agent) = self.focused.and_then(|id| agents.iter().find(|a| a.id == id))
+            && self.files.read(cx).project_dir() != Some(&agent.project)
+        {
+            let (id, project) = (agent.id, agent.project.clone());
+            self.files.update(cx, |f, cx| {
+                f.set_agent(Some(id), cx);
+                f.set_project(Some(project.clone()), cx);
+            });
+            self.todos.update(cx, |t, cx| t.set_project(Some(project), Some(id), cx));
+        }
         if let Some(edited) = self.focused.and_then(|id| agents.iter().find(|a| a.id == id)).map(|a| a.edited)
             && edited != self.edited
         {
@@ -699,7 +714,7 @@ impl Agents {
         }
         match self.agents().iter().find(|&a| folder.starts_with(&a.project)).cloned() {
             Some(agent) => self.focus(agent.id, window, cx),
-            None => conn::command("loom window", "new_agent", json!({ "folder": folder })),
+            None => self.run_then_focus("new_agent", json!({ "folder": folder }), window, cx),
         }
     }
 
@@ -1461,7 +1476,7 @@ impl Agents {
         let (up, down) = (id.clone(), id);
         let menu = cx.new(|cx| {
             loom_ui::menu::Menu::new(format!("{}'s menu", p.name), window, cx)
-                .item("New agent here", move |_, _| conn::command("loom window", "new_agent", json!({ "folder": new_here })))
+                .item("New agent here", loom_ui::menu::on(&this, move |a, w, cx| a.run_then_focus("new_agent", json!({ "folder": new_here }), w, cx)))
                 .item("Board and conversations…", loom_ui::menu::on(&this, move |a, w, cx| a.open_board(board.clone(), w, cx)))
                 .section()
                 .item("Open in the file manager", move |_, cx| cx.open_with_system(&open))
@@ -2050,10 +2065,10 @@ impl Agents {
                     .rounded(px(6.))
                     .hover(|d| d.bg(theme.fg.opacity(0.08)))
                     .map(|d| crate::tips::tip(d, "New agent here", None))
-                    .on_click(move |_, _, cx| {
+                    .on_click(cx.listener(move |a, _, window, cx| {
                         cx.stop_propagation();
-                        conn::command("loom window", "new_agent", json!({ "folder": new_in }));
-                    })
+                        a.run_then_focus("new_agent", json!({ "folder": new_in }), window, cx);
+                    }))
                     .child(crate::icons::icon(crate::icons::PLUS, theme.quiet, 14.)),
             );
         div()
@@ -2281,7 +2296,35 @@ impl Agents {
                     .flex_col()
                     .gap(px(4.))
                     .child(view_button(cx, "view-workshop", crate::icons::WORKSHOP, "Workshop", "Ctrl+Alt+1", View::Workshop, || Box::new(ShowWorkshop)))
-                    .child(view_button(cx, "view-notes", crate::icons::NOTES, "Notes", "Ctrl+Alt+2", View::Notes, || Box::new(ShowNotes))),
+                    .child({
+                        // Scribe waiting on an answer: its count on the Notes button, gold and
+                        // breathing (opacity only; still with less motion) until it is answered.
+                        let asks = self.feeds.scribe.as_ref().map_or(0, |f| f.items().iter().filter(|i| i["list"] == "question").count());
+                        let label = if asks == 0 { "Notes".to_owned() } else { format!("Notes, Scribe asks {asks}") };
+                        strip_button("view-notes".into(), crate::icons::NOTES, label, "Ctrl+Alt+2", self.view == View::Notes, true, None, theme, cx)
+                            .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowNotes), cx))
+                            .when(asks > 0, |d| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .right(px(1.))
+                                        .top(px(1.))
+                                        .min_w(px(15.))
+                                        .h(px(15.))
+                                        .px(px(3.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded_full()
+                                        .bg(theme.wait)
+                                        .text_size(px(10.))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(theme.window)
+                                        .child(asks.min(99).to_string())
+                                        .with_animation("scribe-asks", gpui::Animation::new(std::time::Duration::from_millis(1600)).repeat().with_easing(gpui::pulsating_between(0.55, 1.0)), |d, t| d.opacity(t)),
+                                )
+                            })
+                    }),
             )
             .child(div().flex_1())
             .child(foot(cx, "strip-settings", crate::icons::GEAR, "Settings", "Ctrl+,", || Box::new(OpenSettings)))
@@ -2517,8 +2560,12 @@ impl Agents {
             self.revealed = None;
             return;
         };
-        if self.reveal_row(id) {
+        // Once, just after it became focused: a row not drawn by then (its project folded)
+        // is left, or unfolding a project later would yank the list to it.
+        self.reveal_tries += 1;
+        if self.reveal_row(id) || self.reveal_tries >= 3 {
             self.revealed = focused;
+            self.reveal_tries = 0;
         }
     }
 

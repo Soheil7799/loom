@@ -156,6 +156,8 @@ pub struct Chat {
     forms: render::Forms,
     /// The diagrams drawn (or being drawn), by their code.
     diagrams: render::Diagrams,
+    /// The pictures sent messages carry, fetched from loomd once each.
+    pictures: render::Pictures,
     /// The agent's plan (its to-do list), as it last said it.
     plan: Option<Feed>,
     /// The agent's subagents (tasks it runs) while its turn goes on (`crew/<agent>`).
@@ -426,7 +428,7 @@ impl Chat {
                 .ok();
             });
         });
-        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, scale: 1.0, sel: SharedSel::default(), drag: Rc::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, hint_shown: gpui::SharedString::default(), agent: None, forms: Rc::default(), diagrams: Rc::default(), plan: None, crew: None, usage: None, draft_seen: String::new(), inputs: None, agents: None, history_at: None, history_draft: String::new(), completion: None, completing: None, completed_at: (String::new(), 0), send_focus: cx.focus_handle().tab_stop(true), jump_focus: cx.focus_handle().tab_stop(true), option_menu: None, images: Vec::new(), finding: None, found: Vec::new(), found_at: 0, found_query: String::new(), _follow: None, pace: None, stream_cache: Default::default(), visible: false, _pacer: None, fresh: Rc::default(), _copied: None, pressed: Default::default() }
+        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, scale: 1.0, sel: SharedSel::default(), drag: Rc::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, hint_shown: gpui::SharedString::default(), agent: None, forms: Rc::default(), diagrams: Rc::default(), pictures: Rc::default(), plan: None, crew: None, usage: None, draft_seen: String::new(), inputs: None, agents: None, history_at: None, history_draft: String::new(), completion: None, completing: None, completed_at: (String::new(), 0), send_focus: cx.focus_handle().tab_stop(true), jump_focus: cx.focus_handle().tab_stop(true), option_menu: None, images: Vec::new(), finding: None, found: Vec::new(), found_at: 0, found_query: String::new(), _follow: None, pace: None, stream_cache: Default::default(), visible: false, _pacer: None, fresh: Rc::default(), _copied: None, pressed: Default::default() }
     }
 
     /// Applies what loomd sent: compared from the first message it changed.
@@ -575,7 +577,11 @@ impl Chat {
                 _ => None,
             })
             .collect();
+        let wanted: Vec<String> = messages[same..].iter().flat_map(|m| m.images.iter()).filter(|id| !self.pictures.borrow().contains_key(*id)).cloned().collect();
         drop((messages, index));
+        for id in wanted {
+            self.fetch_picture(id, cx);
+        }
         // A search open: its matches follow the conversation (one may be gone).
         if self.finding.is_some() && !self.found_query.is_empty() {
             self.search(false, cx);
@@ -672,6 +678,29 @@ impl Chat {
         *index = RowIndex::new(&messages);
         self.list.splice(old, index.rows_of(at).len());
         cx.notify();
+    }
+
+    /// A sent picture fetched from loomd (`blob`), once; its row drawn again when it comes.
+    fn fetch_picture(&mut self, id: String, cx: &mut Context<Self>) {
+        self.pictures.borrow_mut().insert(id.clone(), None);
+        let (sent, came) = async_channel::bounded::<Vec<u8>>(1);
+        // (one gone from loomd's memory keeps its empty square: no error to tell)
+        conn::command_result("loom window", "blob", json!({ "id": id }), move |result| {
+            if let Some(data) = result.ok().and_then(|r| r["data"].as_str().map(loom_proto::wire::bytes_of)) {
+                let _ = sent.try_send(data);
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(bytes) = came.recv().await else { return };
+            let format = gpui::ImageFormat::from_mime_type(image_mime(&bytes)).unwrap_or(gpui::ImageFormat::Png);
+            this.update(cx, |chat, cx| {
+                chat.pictures.borrow_mut().insert(id, Some(std::sync::Arc::new(gpui::Image::from_bytes(format, bytes))));
+                chat.list.remeasure();
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Draws a diagram off the UI thread (Mermaid runs a headless browser), once.
@@ -1574,17 +1603,7 @@ impl Chat {
                     .relative()
                     .size(px(SIDE))
                     .flex_shrink_0()
-                    .child(
-                        gpui::img(image.clone())
-                            .id(("picture", i))
-                            .role(A11yRole::Image)
-                            .aria_label(format!("Picture {} to send", i + 1))
-                            .size(px(SIDE))
-                            .rounded(px(8.))
-                            .border_1()
-                            .border_color(theme.fg.opacity(0.18))
-                            .object_fit(gpui::ObjectFit::Cover),
-                    )
+                    .child(render::picture_square(gpui::img(image.clone()).id(("picture", i)).aria_label(format!("Picture {} to send", i + 1)), SIDE, theme.fg.opacity(0.18)))
                     .child(
                         div()
                             .id(("drop-picture", i))
@@ -1858,6 +1877,7 @@ impl Render for Chat {
         });
         let forms = self.forms.clone();
         let diagrams = self.diagrams.clone();
+        let pictures = self.pictures.clone();
         let toggled = self.toggled.clone();
         let editable = self.agent.is_some();
         let fresh = self.fresh.clone();
@@ -1920,7 +1940,7 @@ impl Render for Chat {
                         .children(rail)
                         .w_full()
                         .max_w(px(COLUMN_MAX))
-                        .child(render::row_body(&messages[*msg], part, ix == mine.start, message_end, &mut segs, &render::Ctx { act: &act, forms: &forms, diagrams: &diagrams, toggled: &toggled }))
+                        .child(render::row_body(&messages[*msg], part, ix == mine.start, message_end, &mut segs, &render::Ctx { act: &act, forms: &forms, diagrams: &diagrams, pictures: &pictures, toggled: &toggled }))
                         // A finished reply: its text copied whole (as markdown).
                         .when(message_end && messages[*msg].role == model::Role::Agent && !messages[*msg].streaming, |d| d.child(render::copy_button(*msg, &act)))
                         // One of the user's messages, of an agent (not a read-only one): edit from there.
@@ -2321,3 +2341,12 @@ mod link_tests {
     }
 }
 
+/// A picture's type by its first bytes (what loomd kept: PNG mostly, JPEG, GIF or WebP).
+fn image_mime(bytes: &[u8]) -> &'static str {
+    match bytes {
+        [0xff, 0xd8, ..] => "image/jpeg",
+        [b'G', b'I', b'F', ..] => "image/gif",
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => "image/webp",
+        _ => "image/png",
+    }
+}

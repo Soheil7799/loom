@@ -14,10 +14,10 @@ resolver = "3"
 # libnevis and the patched GPUI it builds on (its vendor/PATCHES.md), from one tag: a bump
 # changes it here and in the cosmic-text patch below (two tags of one repo would be two GPUIs).
 [workspace.dependencies]
-gpui = { git = "https://github.com/Soheil7799/libnevis", tag = "v0.1.0", default-features = false, features = ["font-kit", "wayland", "x11"] }
-gpui_platform = { git = "https://github.com/Soheil7799/libnevis", tag = "v0.1.0", default-features = false, features = ["font-kit", "wayland", "x11"] }
-gpui_wgpu = { git = "https://github.com/Soheil7799/libnevis", tag = "v0.1.0" }
-libnevis = { git = "https://github.com/Soheil7799/libnevis", tag = "v0.1.0" }
+gpui = { git = "https://github.com/Soheil7799/libnevis", tag = "v0.1.1", default-features = false, features = ["font-kit", "wayland", "x11"] }
+gpui_platform = { git = "https://github.com/Soheil7799/libnevis", tag = "v0.1.1", default-features = false, features = ["font-kit", "wayland", "x11"] }
+gpui_wgpu = { git = "https://github.com/Soheil7799/libnevis", tag = "v0.1.1" }
+libnevis = { git = "https://github.com/Soheil7799/libnevis", tag = "v0.1.1" }
 
 # Zed's own [patch]es, which cargo ignores in a git dependency, so repeated here.
 [patch.crates-io]
@@ -25,4 +25,4 @@ calloop = { git = "https://github.com/zed-industries/calloop", rev = "3759371fee
 async-task = { git = "https://github.com/smol-rs/async-task", rev = "41fd3359c75e221bd8b187a8ee361aa309c1714c" }
 khronos-egl = { git = "https://github.com/zed-industries/khronos-egl", rev = "42214b36347b108fd9630ca6254b96dde59e04fe" }
 # cosmic-text with libnevis's right-to-left fixes, as libnevis builds it (its vendor/).
-cosmic-text = { git = "https://github.com/Soheil7799/libnevis", tag = "v0.1.0" }
+cosmic-text = { git = "https://github.com/Soheil7799/libnevis", tag = "v0.1.1" }
