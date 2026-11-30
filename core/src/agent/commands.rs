@@ -137,13 +137,7 @@ fn handle() {
     // A permission mode: "bypassPermissions" from loom's window only (as "Always allow").
     hub.handle("set_mode", |who, params| {
         let mode = params["mode"].as_str().ok_or_else(|| Error::Invalid("which mode?".into()))?;
-        if mode == "bypassPermissions" && *who != Principal::Window {
-            return Err(Error::Forbidden("bypassing permissions, but from loom's window".into()));
-        }
-        // A bridge gets no standing approval ("Always allow" is refused it too): asking, or planning.
-        if matches!(who, Principal::Bridge(_)) && !matches!(mode, "default" | "plan") {
-            return Err(Error::Forbidden(format!("mode {mode} from a bridge")));
-        }
+        mode_allowed(who, mode)?;
         let agent = target(who, params, "change modes")?;
         agent.choose_mode(mode).map_err(Error::Invalid)?;
         Ok(json!({}))
@@ -331,8 +325,15 @@ fn handle() {
     });
     // A session setting (model, effort…): one of the agent's `options`, to one of its values.
     hub.handle("set_option", |who, params| {
-        let agent = target(who, params, "change agents' settings")?;
         let (Some(id), Some(value)) = (params["option"].as_str(), params["value"].as_str()) else { return Err(Error::Invalid("set_option needs an option and a value".into())) };
+        // The mode is an option too: set_mode's rules, not a way round them.
+        if id == "mode" {
+            mode_allowed(who, value)?;
+            let agent = target(who, params, "change modes")?;
+            agent.choose_mode(value).map_err(Error::Invalid)?;
+            return Ok(json!({}));
+        }
+        let agent = target(who, params, "change agents' settings")?;
         let options = agent.options();
         let option = options.as_array().into_iter().flatten().find(|o| o["id"] == id).ok_or_else(|| Error::Invalid(format!("no option {id} (it isn't running, or has none such)")))?;
         if !values(&option["options"]).iter().any(|v| v == value) {
@@ -398,6 +399,18 @@ pub(crate) fn target(who: &Principal, params: &Value, what: &str) -> Result<Rc<A
     agent.ok_or_else(|| Error::NotFound(format!("agent {id}")))
 }
 
+/// Who may put an agent in `mode`: bypassing permissions only loom's window (as "Always
+/// allow"); a bridge only asking or planning (no standing approval).
+fn mode_allowed(who: &Principal, mode: &str) -> Result<(), Error> {
+    if mode == "bypassPermissions" && *who != Principal::Window {
+        return Err(Error::Forbidden("bypassing permissions, but from loom's window".into()));
+    }
+    if matches!(who, Principal::Bridge(_)) && !matches!(mode, "default" | "plan") {
+        return Err(Error::Forbidden(format!("mode {mode} from a bridge")));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -412,6 +425,11 @@ mod tests {
         // asking and planning pass (then: no agent 99)
         let plan = bot.command("plan", "set_mode", json!({ "agent": "99", "mode": "plan" }));
         assert!(matches!(plan, Err(Error::NotFound(_))), "{plan:?}");
+        // nor round it, as the session's "mode" option
+        for mode in ["acceptEdits", "auto", "bypassPermissions"] {
+            let set = bot.command(mode, "set_option", json!({ "agent": "99", "option": "mode", "value": mode }));
+            assert!(matches!(set, Err(Error::Forbidden(_))), "{mode} as an option: {set:?}");
+        }
     }
 
     #[test]

@@ -1966,7 +1966,8 @@ impl Agents {
             .px(px(6.))
             .py(px(4.))
             .rounded(px(8.))
-            .when(focused, |d| d.bg(theme.fg.opacity(0.09)))
+            .relative()
+            .when(focused, |d| d.bg(theme.fg.opacity(0.09)).child(div().absolute().left(px(2.)).top(px(8.)).bottom(px(8.)).w(px(3.)).rounded_full().bg(theme.accent)))
             .when(!focused, |d| d.hover(|d| d.bg(theme.fg.opacity(0.05))))
             .cursor_pointer()
             .on_click(cx.listener(move |agents, _, window, cx| agents.focus(id, window, cx)))
@@ -2579,6 +2580,7 @@ impl Agents {
         self.reveal_tries.1 += 1;
         if self.reveal_row(id) || self.reveal_tries.1 >= 3 {
             self.revealed = focused;
+            self.reveal_tries = (None, 0);
         }
     }
 

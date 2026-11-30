@@ -9,7 +9,7 @@ pub const THEMES: &[(&str, &str, Palette, Palette)] = &[
     // Nocturne: navy with its blue taken down and warm-white text (dark), linen and ink
     // (light); the glacier accent and the gold stay (2026-11-30, warmer: design review).
     ("nocturne", "Nocturne", ["#111a27", "#0d141f", "#162130", "#1f2e44", "#2c3746", "#ece8e1", "#a7aeb8", "#75c8fc", "#00111e", "#fec84b", "#60db89", "#fd7277"],
-        ["#f3f0ea", "#ebe7df", "#fbfaf7", "#e9e3d6", "#dcd6cb", "#1c2129", "#5c6169", "#0067ab", "#fafcfe", "#826000", "#008341", "#92002c"]),
+        ["#f3f0ea", "#ebe7df", "#fbfaf7", "#e9e3d6", "#dcd6cb", "#1c2129", "#52575f", "#0067ab", "#fafcfe", "#826000", "#00733a", "#92002c"]),
     ("klein", "Klein", ["#111315", "#0c0d10", "#18191d", "#162a67", "#2d2f32", "#e8e9eb", "#a9abaf", "#7099ff", "#060e25", "#febf32", "#56d57b", "#f9667c"],
         ["#f2f3f6", "#eceef1", "#fafbfd", "#dbe6ff", "#d7d9dc", "#1d1f23", "#62656b", "#1b3ce3", "#fafcff", "#875d00", "#00843b", "#9b0038"]),
     ("kingfisher", "Kingfisher", ["#0f1315", "#0a0e10", "#151a1d", "#00354b", "#2b3032", "#e7eaeb", "#a6acaf", "#43c0f3", "#00121b", "#fea92f", "#5edb81", "#fa618c"],

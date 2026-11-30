@@ -38,7 +38,7 @@ pub fn bind_keys(cx: &mut App) {
 /// The pages: loom's options, then the add-ons' own.
 const PAGES: &[&str] = &["General", "Appearance", "Agents", "Claude", "Advanced", "Add-ons", "Notes", "Telegram", "Remote", "Speech to text"];
 /// Each page's icon, in `PAGES`' order.
-const PAGE_ICONS: &[&str] = &[crate::icons::GEAR, crate::icons::PALETTE, crate::icons::WORKSHOP, crate::icons::SPARKLES, crate::icons::SLIDERS, crate::icons::PUZZLE, crate::icons::NOTES, crate::icons::SEND, crate::icons::PHONE, crate::icons::MIC];
+const PAGE_ICONS: &[&str] = &[crate::icons::GEAR, crate::icons::PALETTE, crate::icons::WORKSHOP, crate::icons::TAIL, crate::icons::SLIDERS, crate::icons::PUZZLE, crate::icons::NOTES, crate::icons::SEND, crate::icons::PHONE, crate::icons::MIC];
 /// Where the add-ons' own pages start in `PAGES` (under a heading of their own, as
 /// Obsidian's plugins).
 const ADDON_PAGES: usize = 6;

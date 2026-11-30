@@ -577,7 +577,7 @@ impl Chat {
                 _ => None,
             })
             .collect();
-        let wanted: std::collections::BTreeSet<String> = messages[same..].iter().flat_map(|m| m.images.iter()).filter(|id| !self.pictures.borrow().contains_key(*id)).cloned().collect();
+        let wanted: std::collections::BTreeSet<String> = messages.iter().flat_map(|m| m.images.iter()).filter(|id| !self.pictures.borrow().contains_key(*id)).cloned().collect();
         drop((messages, index));
         for id in wanted {
             self.fetch_picture(id, cx);
@@ -686,18 +686,27 @@ impl Chat {
     /// 96 px square); keep a thumbnail instead if many pictures make it heavy.
     fn fetch_picture(&mut self, id: String, cx: &mut Context<Self>) {
         self.pictures.borrow_mut().insert(id.clone(), None);
-        let (sent, came) = async_channel::bounded::<Vec<u8>>(1);
-        // (one gone from loomd's memory keeps its empty square: no error to tell)
-        conn::command_result("loom window", "blob", json!({ "id": id }), move |result| {
-            if let Some(data) = result.ok().and_then(|r| r["data"].as_str().map(loom_proto::wire::bytes_of)) {
-                let _ = sent.try_send(data);
+        // Its bytes; None: gone from loomd's memory (its empty square stays, not asked again).
+        let (sent, came) = async_channel::bounded::<Option<Vec<u8>>>(1);
+        conn::command_result("loom window", "blob", json!({ "id": id }), move |result| match result {
+            Ok(r) => {
+                let _ = sent.try_send(r["data"].as_str().map(loom_proto::wire::bytes_of));
             }
+            Err(loom_core::api::Error::NotFound(_)) => {
+                let _ = sent.try_send(None);
+            }
+            // loomd away a moment: nothing sent, so it is asked again.
+            Err(_) => {}
         });
         cx.spawn(async move |this, cx| {
-            let Ok(bytes) = came.recv().await else {
-                // Not fetched: forgotten, so it is asked again.
-                this.update(cx, |chat, _| chat.pictures.borrow_mut().remove(&id)).ok();
-                return;
+            let bytes = match came.recv().await {
+                Ok(Some(bytes)) => bytes,
+                Ok(None) => return,
+                Err(_) => {
+                    // Not fetched: forgotten, so it is asked again.
+                    this.update(cx, |chat, _| chat.pictures.borrow_mut().remove(&id)).ok();
+                    return;
+                }
             };
             let format = gpui::ImageFormat::from_mime_type(image_mime(&bytes)).unwrap_or(gpui::ImageFormat::Png);
             this.update(cx, |chat, cx| {
@@ -1026,7 +1035,8 @@ impl Chat {
     /// Shift+Tab: the agent's next permission mode.
     fn next_mode(&mut self, _: &NextMode, _: &mut Window, cx: &mut Context<Self>) {
         let (Some(agent), Some(me)) = (self.agent, self.mine(&self.agents)) else { return cx.propagate() };
-        let modes: Vec<&str> = me["modes"].as_array().into_iter().flatten().filter_map(|m| m.as_str().or(m["id"].as_str())).collect();
+        // Bypass is never one key press away (its own pick in the mode menu).
+        let modes: Vec<&str> = me["modes"].as_array().into_iter().flatten().filter_map(|m| m.as_str().or(m["id"].as_str())).filter(|m| *m != "bypassPermissions").collect();
         let now = me["mode"].as_str().unwrap_or_default();
         let at = modes.iter().position(|m| *m == now).map_or(0, |i| i + 1);
         if let Some(next) = modes.get(at % modes.len().max(1)) {
@@ -1947,7 +1957,7 @@ impl Render for Chat {
                         .children(rail)
                         .w_full()
                         .max_w(px(COLUMN_MAX))
-                        .child(render::row_body(&messages[*msg], part, ix == mine.start, message_end, &mut segs, &render::Ctx { act: &act, forms: &forms, diagrams: &diagrams, pictures: &pictures, toggled: &toggled }))
+                        .child(render::row_body(&messages[*msg], part, ix == mine.start, message_end, &mut segs, &render::Ctx { act: &act, forms: &forms, diagrams: &diagrams, pictures: &pictures, msg: *msg, toggled: &toggled }))
                         // A finished reply: its text copied whole (as markdown).
                         .when(message_end && messages[*msg].role == model::Role::Agent && !messages[*msg].streaming, |d| d.child(render::copy_button(*msg, &act)))
                         // One of the user's messages, of an agent (not a read-only one): edit from there.

@@ -424,11 +424,12 @@ impl Files {
                     let began = std::time::Instant::now();
                     loop {
                         cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
-                        let before = dirs.len();
+                        let mut came = false;
                         while let Ok(more) = changed.try_recv() {
                             dirs.insert(more);
+                            came = true;
                         }
-                        if dirs.len() == before || began.elapsed() >= std::time::Duration::from_secs(2) {
+                        if !came || began.elapsed() >= std::time::Duration::from_secs(2) {
                             break;
                         }
                     }

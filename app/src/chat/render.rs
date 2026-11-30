@@ -802,6 +802,8 @@ pub struct Ctx<'a> {
     pub forms: &'a Forms,
     pub diagrams: &'a Diagrams,
     pub pictures: &'a Pictures,
+    /// The message's place in the conversation (its pictures' element ids).
+    pub msg: usize,
     /// Groups, calls and diagrams the user flipped.
     pub toggled: &'a std::collections::HashSet<String>,
 }
@@ -863,7 +865,7 @@ pub fn row_body(m: &Message, part: &Part, first: bool, last: bool, segs: &mut Se
             let col = col.when(m.role == Role::User && last && !m.images.is_empty(), |col| {
                 let shown = ctx.pictures.borrow();
                 col.child(div().flex().flex_wrap().gap(px(8.0)).pt(px(8.0)).children(m.images.iter().enumerate().map(|(i, id)| match shown.get(id).cloned().flatten() {
-                    Some(image) => picture_square(gpui::img(image).id(SharedString::from(format!("sent-{i}-{id}"))).aria_label(format!("Picture {} sent", i + 1)), 96.0, fg(0.18)),
+                    Some(image) => picture_square(gpui::img(image).id(SharedString::from(format!("sent-{}-{i}-{id}", ctx.msg))).aria_label(format!("Picture {} sent", i + 1)), 96.0, fg(0.18)),
                     None => div().size(px(96.0)).rounded(px(8.0)).bg(fg(0.06)).into_any_element(),
                 })))
             });

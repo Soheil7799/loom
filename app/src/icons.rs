@@ -1,5 +1,6 @@
-//! loom's icons: Lucide's (ISC licence, assets/icons/LICENSE-lucide), built into the binary
-//! and drawn as vectors (`svg()`), tinted by the colour they're given, sharp at any size.
+//! loom's icons: Lucide's (ISC licence, assets/icons/LICENSE-lucide), and a few drawn for
+//! loom in Lucide's style (MIT, loom's own: fox, tail, the mark-* marks), built into the
+//! binary and drawn as vectors (`svg()`), tinted by the colour they're given, sharp at any size.
 
 use gpui::{AssetSource, Hsla, SharedString, Svg, prelude::*, px, svg};
 
@@ -38,7 +39,7 @@ icons! {
     SHIELD = "shield",
     JOBS = "layers",
     PALETTE = "palette",
-    SPARKLES = "tail",
+    TAIL = "tail",
     SLIDERS = "sliders-horizontal",
     PUZZLE = "puzzle",
     SEND = "send",
