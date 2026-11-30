@@ -1,0 +1,190 @@
+//! Unattended runs: a schedule's prompt or a recipe's steps, with what was settled up front
+//! for an agent left alone: how its work is checked (a command whose exit code says pass or
+//! fail), what stops it (a turn cap), and whether a run with nothing to report stays quiet.
+//! A recipe says so in lines at its top (recipes.rs); the schedule dialog has fields for it.
+//!
+//! No cap in dollars: on a subscription plan Claude Code reports no cost per turn, so such a
+//! cap would stop nothing there.
+
+use std::path::PathBuf;
+
+use serde_json::{Value, json};
+
+/// Turns a cap may allow at most (more is a typo, not a plan).
+const MOST_TURNS: u64 = 1000;
+
+/// What a run settles up front. All unset: an ordinary run, told as ever.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Bounds {
+    /// Run in the agent's folder as a job in the tray once the run's last turn ends: exit 0 passes.
+    pub verify: Option<String>,
+    /// The run stops after this many turns: no more steps sent, no turn Claude starts by itself.
+    pub max_turns: Option<u32>,
+    /// A run that changed no files and passed its check is not announced (seen, no notice).
+    pub quiet: bool,
+}
+
+impl Bounds {
+    /// Anything settled at all.
+    pub fn is_set(&self) -> bool {
+        *self != Bounds::default()
+    }
+
+    /// From the API's `{verify?, max_turns?, quiet?}`; Err says what is wrong.
+    pub fn from_params(v: &Value) -> Result<Bounds, String> {
+        let verify = match &v["verify"] {
+            Value::Null => None,
+            Value::String(s) => Some(s.trim().to_owned()).filter(|s| !s.is_empty()),
+            _ => return Err("verify: a command, as text".into()),
+        };
+        let max_turns = match &v["max_turns"] {
+            Value::Null => None,
+            n => Some(n.as_u64().filter(|n| (1..=MOST_TURNS).contains(n)).ok_or(format!("max_turns: a number of turns, 1 to {MOST_TURNS}"))? as u32),
+        };
+        Ok(Bounds { verify, max_turns, quiet: v["quiet"].as_bool() == Some(true) })
+    }
+
+    /// As `from_params` reads it.
+    pub fn to_params(&self) -> Value {
+        json!({ "verify": self.verify, "max_turns": self.max_turns, "quiet": self.quiet })
+    }
+
+    /// "checks `cargo test` · at most 6 turns · quiet if nothing to report", or nothing.
+    pub fn describe(&self) -> String {
+        let mut parts = Vec::new();
+        if let Some(command) = &self.verify {
+            parts.push(format!("checks `{command}`"));
+        }
+        if let Some(n) = self.max_turns {
+            parts.push(format!("at most {n} turns"));
+        }
+        if self.quiet {
+            parts.push("quiet if nothing to report".to_owned());
+        }
+        parts.join(" · ")
+    }
+}
+
+/// A run under way on an agent: its bounds and what it has done so far.
+pub struct Run {
+    pub bounds: Bounds,
+    pub turns: u32,
+    /// Its cap was reached: what would have come next was dropped.
+    pub capped: bool,
+    /// Every file its turns created or changed, each once.
+    pub files: Vec<PathBuf>,
+    /// Its check is running (the run is over, its outcome waits for the check).
+    pub checking: Option<crate::rt::Timer>,
+}
+
+impl Run {
+    pub fn new(bounds: Bounds) -> Run {
+        Run { bounds, turns: 0, capped: false, files: Vec::new(), checking: None }
+    }
+
+    /// Files a turn changed, added to the run's (each once).
+    pub fn saw(&mut self, files: &[PathBuf]) {
+        for file in files {
+            if !self.files.contains(file) {
+                self.files.push(file.clone());
+            }
+        }
+    }
+
+    /// A turn ended: counted. True if that reached the cap just now.
+    pub fn turn_ended(&mut self) -> bool {
+        self.turns += 1;
+        let reached = !self.capped && self.bounds.max_turns.is_some_and(|cap| self.turns >= cap);
+        self.capped |= reached;
+        reached
+    }
+
+    /// How it ended, said once in the chat and on its board card; `checked`: its check's
+    /// result (None: it has none). And whether the user's attention is due (else: quiet).
+    pub fn outcome(&self, checked: Option<&Result<(), String>>) -> Outcome {
+        let failed = matches!(checked, Some(Err(_)));
+        let mut parts = Vec::new();
+        match (checked, &self.bounds.verify) {
+            (Some(Ok(())), Some(command)) => parts.push(format!("`{command}` passed")),
+            (Some(Err(why)), Some(command)) => parts.push(format!("`{command}` failed ({why})")),
+            _ => {}
+        }
+        parts.push(match (self.capped, self.turns) {
+            (true, n) => format!("stopped at its turn cap ({n})"),
+            (false, 1) => "1 turn".to_owned(),
+            (false, n) => format!("{n} turns"),
+        });
+        parts.push(match self.files.len() {
+            0 => "no files changed".to_owned(),
+            1 => "1 file changed".to_owned(),
+            n => format!("{n} files changed"),
+        });
+        let head = if failed { "Unattended run failed" } else { "Unattended run done" };
+        Outcome { text: format!("{head}: {}", parts.join(" · ")), failed, quiet: self.bounds.quiet && !failed && !self.capped && self.files.is_empty() }
+    }
+}
+
+/// How a run ended: what to say, whether its check failed, and whether it stays quiet.
+#[derive(Debug, PartialEq)]
+pub struct Outcome {
+    pub text: String,
+    pub failed: bool,
+    pub quiet: bool,
+}
+
+/// A check's job ended with `code` (None: killed, or the job is gone): passed or why not.
+pub fn checked(code: Option<i64>) -> Result<(), String> {
+    match code {
+        Some(0) => Ok(()),
+        Some(code) => Err(format!("exit {code}")),
+        None => Err("stopped before it ended".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounds_read_back_and_refuse_nonsense() {
+        let b = Bounds { verify: Some("cargo test".into()), max_turns: Some(6), quiet: true };
+        assert_eq!(Bounds::from_params(&b.to_params()), Ok(b.clone()));
+        assert_eq!(Bounds::from_params(&json!({})), Ok(Bounds::default()));
+        assert_eq!(Bounds::from_params(&json!({ "verify": "  " })), Ok(Bounds::default()), "an empty command is none");
+        assert!(Bounds::from_params(&json!({ "max_turns": 0 })).is_err());
+        assert!(Bounds::from_params(&json!({ "max_turns": "six" })).is_err());
+        assert!(Bounds::from_params(&json!({ "verify": 3 })).is_err());
+        assert!(!Bounds::default().is_set() && b.is_set());
+        assert_eq!(b.describe(), "checks `cargo test` · at most 6 turns · quiet if nothing to report");
+    }
+
+    #[test]
+    fn the_cap_is_reached_once() {
+        let mut run = Run::new(Bounds { max_turns: Some(2), ..Bounds::default() });
+        assert!(!run.turn_ended());
+        assert!(run.turn_ended(), "the second turn reaches it");
+        assert!(!run.turn_ended() && run.capped, "said once, stays capped");
+        let mut free = Run::new(Bounds::default());
+        assert!(!free.turn_ended() && !free.capped);
+    }
+
+    #[test]
+    fn only_runs_with_nothing_to_report_stay_quiet() {
+        let mut run = Run::new(Bounds { verify: Some("make check".into()), quiet: true, ..Bounds::default() });
+        run.turn_ended();
+        let passed = run.outcome(Some(&Ok(())));
+        assert_eq!(passed, Outcome { text: "Unattended run done: `make check` passed · 1 turn · no files changed".into(), failed: false, quiet: true });
+        assert!(!run.outcome(Some(&checked(Some(2)))).quiet, "a failed check is told");
+        assert!(run.outcome(Some(&checked(None))).text.contains("failed (stopped before it ended)"));
+        run.saw(&["a.rs".into(), "a.rs".into()]);
+        let changed = run.outcome(Some(&Ok(())));
+        assert!(!changed.quiet && changed.text.ends_with("1 file changed"), "changes are told: {}", changed.text);
+        let mut capped = Run::new(Bounds { max_turns: Some(1), quiet: true, ..Bounds::default() });
+        capped.turn_ended();
+        let stopped = capped.outcome(None);
+        assert!(!stopped.quiet && stopped.text.contains("stopped at its turn cap (1)"));
+        let mut loud = Run::new(Bounds { verify: Some("true".into()), ..Bounds::default() });
+        loud.turn_ended();
+        assert!(!loud.outcome(Some(&Ok(()))).quiet, "quiet only when asked for");
+    }
+}

@@ -1070,19 +1070,28 @@ impl Agents {
         let mut items: Vec<crate::picker::Item> = recipes
             .iter()
             .enumerate()
-            .map(|(i, (name, steps))| crate::picker::Item::new(format!("{i}"), format!("{name} · {} steps", steps.len())).keywords(steps.first().cloned().unwrap_or_default()))
+            .map(|(i, (name, bounds, steps))| {
+                let label = match bounds.describe() {
+                    settled if settled.is_empty() => format!("{name} · {} steps", steps.len()),
+                    settled => format!("{name} · {} steps · {settled}", steps.len()),
+                };
+                crate::picker::Item::new(format!("{i}"), label).keywords(steps.first().cloned().unwrap_or_default())
+            })
             .collect();
-        items.push(crate::picker::Item::new("edit", "Edit recipes… (a Markdown file each, steps between --- lines)").keywords("folder new change"));
+        items.push(crate::picker::Item::new("edit", "Edit recipes… (a Markdown file each, steps between --- lines; verify:, max-turns:, quiet: lines on top)").keywords("folder new change"));
         let picker = cx.new(|cx| Picker::new("Run which recipe? Each step goes when the turn before it ends.", items, window, cx));
         cx.subscribe_in(&picker, window, move |a, _, Picked(id): &Picked, window, cx| {
             a.close_overlay(window, cx);
             if id == "edit" {
                 return cx.open_with_system(&loom_core::recipes::folder());
             }
-            let Some((_, steps)) = id.parse::<usize>().ok().and_then(|i| recipes.get(i)) else { return };
+            let Some((_, bounds, steps)) = id.parse::<usize>().ok().and_then(|i| recipes.get(i)) else { return };
             let count = steps.len();
             let (done, answer) = async_channel::bounded::<Result<(), String>>(1);
-            conn::command_result("loom window", "run_recipe", json!({ "agent": agent.to_string(), "steps": steps }), move |result| {
+            let mut params = bounds.to_params();
+            params["agent"] = json!(agent.to_string());
+            params["steps"] = json!(steps);
+            conn::command_result("loom window", "run_recipe", params, move |result| {
                 let _ = done.try_send(result.map(|_| ()).map_err(|e| e.to_string()));
             });
             cx.spawn_in(window, async move |this, cx| {

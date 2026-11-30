@@ -162,7 +162,8 @@ fn handle() {
         if steps.iter().all(|s| s.trim().is_empty()) {
             return Err(Error::Invalid("a recipe needs a step".into()));
         }
-        agent.run_recipe(steps);
+        let bounds = crate::unattended::Bounds::from_params(params).map_err(Error::Invalid)?;
+        agent.run_recipe(steps, bounds);
         Ok(json!({}))
     });
     hub.handle("set_quiet", |who, params| {

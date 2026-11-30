@@ -441,6 +441,9 @@ Who: window, cli, bridge.
 | `last_run` | string? |  |
 | `folder` | string |  |
 | `session` | string? | the conversation it goes on (none: a new one each time) |
+| `verify` | string? | its runs' check (`schedule_new`) |
+| `max_turns` | integer? | its runs' turn cap |
+| `quiet` | boolean | a run with nothing to report is not announced |
 
 ### `asks`
 
@@ -522,7 +525,7 @@ Who: window, cli. Result: `{}`.
 
 ### `run_recipe`
 
-Runs a recipe: its first step is sent as a message, each next one when the turn before it ends; `stop` ends it.
+Runs a recipe: its first step is sent as a message, each next one when the turn before it ends; `stop` ends it. Its outcome (checked, stopped at the cap, files changed) is a notice in the chat and a line on its board card.
 
 Who: window, cli. Result: `{}`.
 
@@ -530,6 +533,9 @@ Who: window, cli. Result: `{}`.
 |---|---|---|
 | `agent` | string | the agent's id |
 | `steps` | array | its messages, in order |
+| `verify` | string? | a command run in the agent's folder (a job in the tray) once the run's last turn ends: exit 0 passes |
+| `max_turns` | integer? | the run stops after this many turns (1–1000) |
+| `quiet` | boolean? | a run that changed no files and passed its check is not announced |
 
 ### `set_quiet`
 
@@ -839,7 +845,7 @@ Who: window, cli. Result: `{agent}`.
 
 ### `schedule_new`
 
-Schedules a prompt for an agent.
+Schedules a prompt for an agent; each run within the bounds given, as `run_recipe`'s.
 
 Who: window, cli. Result: `{}`.
 
@@ -849,6 +855,9 @@ Who: window, cli. Result: `{}`.
 | `prompt` | string |  |
 | `when` | string | 09:00, weekdays 9:30, every 2h, in 20m… |
 | `same` | boolean? | in its conversation (true), or a new one each time |
+| `verify` | string? | a command run in the agent's folder (a job in the tray) once the run's last turn ends: exit 0 passes |
+| `max_turns` | integer? | the run stops after this many turns (1–1000) |
+| `quiet` | boolean? | a run that changed no files and passed its check is not announced |
 
 ### `pairing`
 

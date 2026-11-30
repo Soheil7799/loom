@@ -18,6 +18,7 @@ use crate::jobs::Jobs;
 use crate::provider::{self, Conn, Incoming};
 use crate::rt::Timer;
 use crate::state::Saved;
+use crate::unattended::{Bounds, Run};
 
 pub mod commands;
 pub mod form;
@@ -287,6 +288,8 @@ pub struct Agent {
     mcp_on: RefCell<std::collections::BTreeSet<String>>,
     /// A recipe's steps still to go: the next is sent when a turn ends (Esc ends the recipe).
     recipe: RefCell<VecDeque<String>>,
+    /// The unattended run under way (a schedule's or a recipe's, with bounds settled).
+    run: RefCell<Option<Run>>,
     /// `!command` runs and their output, for Claude with the next message (as Claude Code's
     /// own `!` does).
     context: RefCell<Vec<String>>,
@@ -452,6 +455,7 @@ impl Agent {
             queue: RefCell::default(),
             mcp_on: RefCell::default(),
             recipe: RefCell::default(),
+            run: RefCell::default(),
             context: RefCell::default(),
             waiting: RefCell::default(),
             shells: Cell::new(0),
@@ -907,6 +911,9 @@ impl Agent {
             }
             drop(files);
             if added {
+                if let Some(run) = agent.run.borrow_mut().as_mut() {
+                    run.saw(&agent.turn_files.borrow());
+                }
                 agent.view.turn_files(&agent.turn_files_shown());
                 agent.log_on_board();
                 agent.emit(Event::Files);
@@ -1534,6 +1541,10 @@ impl Agent {
 
     fn fail(self: &Rc<Self>, text: &str) {
         crate::log::debug!(format!("agent {}", self.id), "failed: {text}");
+        // An unattended run ends with the agent (the failure is told as ever).
+        if let Some(checking) = self.run.take().and_then(|r| r.checking) {
+            checking.remove();
+        }
         self.drop_partial_replay();
         self.end_autonomous(false);
         self.offer_retry(text);
@@ -1571,6 +1582,13 @@ impl Agent {
             return;
         }
         if self.autonomous.get().is_none() {
+            // Past an unattended run's cap, a turn Claude starts by itself is stopped.
+            if self.run.borrow().as_ref().is_some_and(|r| r.capped && r.checking.is_none())
+                && let (Some(conn), Some(session)) = (self.conn.borrow().clone(), self.session_id())
+            {
+                conn.notify("session/cancel", json!({ "sessionId": session }));
+                self.view.notice("Stopped a turn Claude began by itself: the run is at its turn cap.", "warning");
+            }
             let now = Instant::now();
             self.autonomous.set(Some(now));
             self.view.set_working(Some(now));
@@ -1605,6 +1623,7 @@ impl Agent {
             self.last_turn.set(Instant::now());
             self.note_shell_files();
             self.log_on_board();
+            self.run_turn_ended();
             self.emit(Event::TurnEnded);
             self.done_owed.set(true);
             self.settle_done(true);
@@ -1631,11 +1650,11 @@ impl Agent {
         }
         let say = |agent: &Rc<Agent>| {
             agent.done_owed.set(false);
-            if !agent.focused.get() {
-                agent.unseen.set(true);
+            // An unattended run's "done" waits for its check, and may stay quiet.
+            if agent.run.borrow().as_ref().is_some_and(|r| r.checking.is_none()) {
+                return agent.check_run();
             }
-            agent.refresh_status();
-            agent.emit(Event::Done);
+            agent.say_done(false);
         };
         if now {
             return say(self);
@@ -1649,6 +1668,17 @@ impl Agent {
             }
         });
         *self.owed_timer.borrow_mut() = Some(timer);
+    }
+
+    /// "Done": marked unseen (unless in view) and announced; `quiet`: marked seen, only shown.
+    fn say_done(self: &Rc<Self>, quiet: bool) {
+        if quiet {
+            self.unseen.set(false);
+        } else if !self.focused.get() {
+            self.unseen.set(true);
+        }
+        self.refresh_status();
+        self.emit(if quiet { Event::Changed } else { Event::Done });
     }
 
     /// A copy of this conversation (at `at`, the agent message to end on; None: all of it),
@@ -1802,12 +1832,90 @@ impl Agent {
     }
 
     /// A recipe: its first step sent as a message (now, or when this turn ends), each next
-    /// one when the turn before it ends.
-    pub fn run_recipe(self: &Rc<Self>, steps: Vec<String>) {
+    /// one when the turn before it ends; run within `bounds`.
+    pub fn run_recipe(self: &Rc<Self>, steps: Vec<String>, bounds: Bounds) {
         let mut steps: VecDeque<String> = steps.into_iter().filter(|s| !s.trim().is_empty()).collect();
         let Some(first) = steps.pop_front() else { return };
         *self.recipe.borrow_mut() = steps;
+        self.start_run(bounds);
         self.submit_with(first, Vec::new());
+    }
+
+    /// What comes next is an unattended run within `bounds` (none set: an ordinary one). It
+    /// takes the place of one under way, as a new recipe takes the old one's steps.
+    pub fn start_run(&self, bounds: Bounds) {
+        let new = bounds.is_set().then(|| Run::new(bounds));
+        if let Some(checking) = self.run.replace(new).and_then(|old| old.checking) {
+            checking.remove();
+        }
+    }
+
+    /// An unattended run's turn ended: counted, with the files it changed; at its cap, the
+    /// recipe's steps still to go are dropped.
+    fn run_turn_ended(&self) {
+        let dropped = {
+            let mut run = self.run.borrow_mut();
+            let Some(run) = run.as_mut().filter(|r| r.checking.is_none()) else { return };
+            run.saw(&self.turn_files.borrow());
+            if !run.turn_ended() {
+                return;
+            }
+            self.recipe.borrow_mut().drain(..).count()
+        };
+        let left = match dropped {
+            0 => String::new(),
+            1 => ": 1 step left out".to_owned(),
+            n => format!(": {n} steps left out"),
+        };
+        self.view.notice(&format!("The run reached its turn cap{left}."), "warning");
+    }
+
+    /// An unattended run's last turn is over: its check runs in the tray (if it has one), then
+    /// its outcome is told.
+    fn check_run(self: &Rc<Self>) {
+        let Some(verify) = self.run.borrow().as_ref().map(|r| r.bounds.verify.clone()) else { return };
+        let job = verify.map(|command| {
+            self.view.notice(&format!("Checking the run: `{command}`, in the tray."), "dim");
+            self.jobs.run_named(&format!("verify: {}", self.title()), &command, false, Some(self.cwd.clone()), None)
+        });
+        let (weak, jobs) = (Rc::downgrade(self), self.jobs.clone());
+        // Watched as the login is (the tray's events have their reader). The first look comes
+        // a second on even with no check, so the files a shell command wrote (git, read in the
+        // background) are counted before "nothing changed" is decided.
+        let watch = crate::rt::every(Duration::from_secs(1), move || {
+            let Some(agent) = weak.upgrade() else { return false };
+            let checked = match &job {
+                None => None,
+                Some(Err(why)) => Some(Err(why.clone())),
+                Some(Ok(id)) => match jobs.info(*id) {
+                    Some(info) if info.running => return true,
+                    info => Some(crate::unattended::checked(info.and_then(|i| i.exit_code))),
+                },
+            };
+            agent.end_run(checked);
+            false
+        });
+        if let Some(run) = self.run.borrow_mut().as_mut() {
+            run.checking = Some(watch);
+        }
+    }
+
+    /// An unattended run's outcome (`checked`: its check's): said in the chat and on its board
+    /// card, then "done" told, or kept quiet when there is nothing to report.
+    fn end_run(self: &Rc<Self>, checked: Option<Result<(), String>>) {
+        let Some(mut run) = self.run.take() else { return };
+        run.saw(&self.turn_files.borrow());
+        let outcome = run.outcome(checked.as_ref());
+        self.view.notice(&outcome.text, if outcome.failed { "error" } else { "dim" });
+        if let Some(session) = self.session_id()
+            && let Err(err) = crate::board::note_run(&self.project, &session, self.card.get(), &outcome.text)
+        {
+            crate::log::debug!(format!("agent {}", self.id), "board: {err}");
+        }
+        // The user wrote meanwhile: that turn's own end says "done".
+        if !self.turn.get() && self.autonomous.get().is_none() {
+            self.say_done(outcome.quiet);
+        }
     }
 
     /// A message, with images attached (PNG).
@@ -2297,6 +2405,7 @@ impl Agent {
                 agent.mark_used();
                 agent.note_shell_files();
                 agent.log_on_board();
+                agent.run_turn_ended();
                 agent.emit(Event::TurnEnded);
                 // a queued message goes first: "done" is for the end of all of it
                 agent.done_owed.set(true);
@@ -2312,6 +2421,12 @@ impl Agent {
         // recipe's steps still to go.
         self.stop_shell();
         self.recipe.borrow_mut().clear();
+        if let Some(run) = self.run.take() {
+            if let Some(checking) = run.checking {
+                checking.remove();
+            }
+            self.view.notice("The unattended run was stopped: not checked.", "dim");
+        }
         if !self.turn.get() && self.autonomous.get().is_none() {
             // Still starting with a message to send: it is not sent (back in the input).
             let unsent: Vec<_> = self.queue.borrow_mut().drain(..).filter(|(t, i)| !t.is_empty() || !i.is_empty()).collect();

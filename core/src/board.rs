@@ -334,6 +334,24 @@ pub fn log_turn(project: &Path, session: &str, card: Option<u32>, title: &str, f
     board.save(project)
 }
 
+/// How an unattended run ended, as the last line of the card that logs its conversation's work
+/// (card `card`, else the one with `session`), in place of the run before's; no card, nothing.
+pub fn note_run(project: &Path, session: &str, card: Option<u32>, outcome: &str) -> std::io::Result<()> {
+    if !path(project).exists() {
+        return Ok(());
+    }
+    let mut board = Board::load(project);
+    let id = card.filter(|id| board.cards().any(|c| c.id == *id)).or_else(|| board.cards().find(|c| !session.is_empty() && c.session == session).map(|c| c.id));
+    let Some(card) = board.lanes.iter_mut().flat_map(|l| l.cards.iter_mut()).find(|c| Some(c.id) == id) else { return Ok(()) };
+    let mut lines: Vec<String> = card.body.lines().filter(|l| !l.starts_with(LAST_RUN)).map(str::to_owned).collect();
+    lines.push(format!("{LAST_RUN}{}", one_line(outcome)));
+    card.body = lines.join("\n");
+    board.save(project)
+}
+
+/// The start of a card's line about its last unattended run.
+const LAST_RUN: &str = "Last run: ";
+
 /// A board command on `project`'s board (`by`: who it is filed as): `board` reads it,
 /// `board_add`, `board_move`, `board_edit` (`note` adds to a description) and
 /// `board_remove` change it. None: not a board command.
@@ -453,6 +471,23 @@ mod tests {
         assert_eq!(cards.len(), 1, "no second card");
         assert_eq!((cards[0].title.as_str(), cards[0].session.as_str(), cards[0].body.as_str()), ("Archive Done", "s2", "Files: a.rs, b.rs"));
         assert_eq!(board.lanes[2].cards.len(), 1, "still in Doing: the agent or you move it on");
+        let _ = std::fs::remove_dir_all(&project);
+    }
+
+    #[test]
+    fn a_runs_outcome_replaces_the_last_on_its_card_only() {
+        let project = std::env::temp_dir().join(format!("loom-board-run-{}", std::process::id()));
+        std::fs::create_dir_all(&project).unwrap();
+        note_run(&project, "s3", None, "done").unwrap();
+        assert!(!path(&project).exists(), "no board, none made");
+        Board::default().save(&project).unwrap();
+        note_run(&project, "s3", None, "done").unwrap();
+        assert_eq!(Board::load(&project).cards().count(), 0, "no card of its own made");
+        log_turn(&project, "s3", None, "Nightly", &["a.rs".into()], "2026-11-10 10:00").unwrap();
+        note_run(&project, "s3", None, "Unattended run failed: `make` failed (exit 2)").unwrap();
+        note_run(&project, "s3", None, "Unattended run done: 1 turn").unwrap();
+        let board = Board::load(&project);
+        assert_eq!(board.cards().next().map(|c| c.body.as_str()), Some("Files: a.rs\nLast run: Unattended run done: 1 turn"));
         let _ = std::fs::remove_dir_all(&project);
     }
 

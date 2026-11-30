@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use crate::agent::{Agent, Event, Status};
 use crate::jobs::Jobs;
 use crate::schedule::{self, Schedule};
+use crate::unattended::Bounds;
 use crate::settings;
 use crate::state::{self, Layout, Project, Saved};
 
@@ -336,7 +337,7 @@ impl Workspace {
     }
 
     /// The API's `schedules`: `{id, title, prompt, when, next, paused, last_run, folder,
-    /// session}` (times RFC 3339).
+    /// session, verify, max_turns, quiet}` (times RFC 3339).
     pub fn publish_schedules(&self) {
         let items = self
             .schedules
@@ -353,6 +354,9 @@ impl Workspace {
                     "last_run": s.last_run.map(crate::api::time),
                     "folder": s.cwd.to_string_lossy(),
                     "session": s.session_id,
+                    "verify": s.bounds.verify,
+                    "max_turns": s.bounds.max_turns,
+                    "quiet": s.bounds.quiet,
                 })
             })
             .collect();
@@ -524,7 +528,8 @@ impl Workspace {
             "schedule" => agent.as_ref().ok_or_else(gone).and_then(|a| {
                 let prompt = params["prompt"].as_str().map(str::trim).filter(|p| !p.is_empty()).ok_or("what should it say then?")?;
                 let when = params["when"].as_str().map(str::trim).filter(|w| !w.is_empty()).ok_or("when? 09:00, weekdays 9:30, every 2h, in 20m…")?;
-                self.schedule(a, prompt.to_owned(), when.to_owned(), true).map(|()| json!({}))
+                // (a check command is the user's to set, never an agent's)
+                self.schedule(a, prompt.to_owned(), when.to_owned(), true, Bounds::default()).map(|()| json!({}))
             }),
             // Its project's browser (browser.rs), started if it isn't running.
             "browser" => agent.as_ref().ok_or_else(gone).and_then(|agent| crate::browser::open(&agent.project, params["show"].as_bool() == Some(true))),
@@ -556,8 +561,8 @@ impl Workspace {
     // ---- scheduled prompts --------------------------------------------------------------
 
     /// A new schedule: `prompt` sent `when` to `agent`'s conversation (`same`) or a new one in
-    /// its folder. Err: `when` makes no sense.
-    pub fn schedule(&self, agent: &Agent, prompt: String, when: String, same: bool) -> Result<(), String> {
+    /// its folder, each run within `bounds`. Err: `when` makes no sense.
+    pub fn schedule(&self, agent: &Agent, prompt: String, when: String, same: bool, bounds: Bounds) -> Result<(), String> {
         let (next, _) = schedule::next_run(&when, &schedule::now())?;
         let id = self.schedules.borrow().iter().map(|s| s.id).max().unwrap_or(0) + 1;
         self.schedules.borrow_mut().push(Schedule {
@@ -570,6 +575,7 @@ impl Workspace {
             next: Some(next),
             paused: false,
             last_run: None,
+            bounds,
         });
         if let Some(host) = self.host() {
             host.schedules_changed();
@@ -620,7 +626,7 @@ impl Workspace {
     /// lately), `past_conversations {folder?}` (Claude Code's, newest first),
     /// `search_conversations {query, folder?}` (those with a message holding its words) and
     /// `resume {session, folder}` (one of those, as an agent); `schedule_new {agent,
-    /// prompt, when, same?}`; and `recent_edits` (who is on what).
+    /// prompt, when, same?, verify?, max_turns?, quiet?}`; and `recent_edits` (who is on what).
     pub fn serve_conversations(self: &Rc<Self>) {
         use crate::api::{Error, Principal};
         let people = |who: &Principal| matches!(who, Principal::Window | Principal::Cli);
@@ -730,8 +736,9 @@ impl Workspace {
             let agent = ws.agent(id).ok_or_else(|| Error::NotFound(format!("agent {id}")))?;
             let prompt = params["prompt"].as_str().filter(|p| !p.trim().is_empty()).ok_or_else(|| Error::Invalid("schedule_new needs a prompt".into()))?;
             let when = params["when"].as_str().ok_or_else(|| Error::Invalid("when? (09:00, weekdays 9:30, every 2h, in 20m…)".into()))?;
+            let bounds = Bounds::from_params(params).map_err(Error::Invalid)?;
             // Published by the host (`schedules_changed`).
-            ws.schedule(&agent, prompt.to_owned(), when.to_owned(), params["same"].as_bool().unwrap_or(true)).map_err(Error::Invalid)?;
+            ws.schedule(&agent, prompt.to_owned(), when.to_owned(), params["same"].as_bool().unwrap_or(true), bounds).map_err(Error::Invalid)?;
             Ok(json!({}))
         });
         // The files each agent edited lately: the agents' words about their work, so people's.
@@ -801,6 +808,10 @@ impl Workspace {
             }),
             None => self.add_agent(Saved::new(cwd)),
         };
+        // (one without bounds leaves a run under way in its conversation be)
+        if schedule.bounds.is_set() {
+            agent.start_run(schedule.bounds.clone());
+        }
         agent.submit_with(schedule.prompt.clone(), Vec::new());
         let now = schedule::now();
         if let Some(s) = self.schedules.borrow_mut().iter_mut().find(|s| s.id == id) {
@@ -813,7 +824,8 @@ impl Workspace {
             }
         }
         if let Some(host) = &host {
-            if !by_hand && settings::get().notify_done && !agent.quiet.get() {
+            // A quiet one speaks up only if its run has something to report.
+            if !by_hand && settings::get().notify_done && !agent.quiet.get() && !schedule.bounds.quiet {
                 host.notify(Some(&agent), &agent.title(), "Scheduled prompt sent");
             }
             host.schedules_changed();
