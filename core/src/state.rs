@@ -21,6 +21,8 @@ pub struct Saved {
     pub used: u64,
     /// Kept awake: never suspended for being idle.
     pub awake: bool,
+    /// Its desktop notices muted (the user's per-agent choice; Settings' switches go for all).
+    pub quiet: bool,
     /// Its session's settings as last known (configOptions: model, effort…), shown
     /// while it rests.
     pub options: serde_json::Value,
@@ -34,7 +36,7 @@ pub struct Saved {
 
 impl Saved {
     pub fn new(cwd: PathBuf) -> Saved {
-        Saved { cwd, session_id: None, title: String::new(), named: false, draft: String::new(), dirs: Vec::new(), used: now(), awake: false, options: serde_json::Value::Null, chosen: serde_json::json!({}), mode: String::new() }
+        Saved { cwd, session_id: None, title: String::new(), named: false, draft: String::new(), dirs: Vec::new(), used: now(), awake: false, quiet: false, options: serde_json::Value::Null, chosen: serde_json::json!({}), mode: String::new() }
     }
 }
 
@@ -114,6 +116,7 @@ fn saved(a: &Value) -> Option<Saved> {
         dirs: a["dirs"].as_array().into_iter().flatten().filter_map(|d| d.as_str().map(PathBuf::from)).collect(),
         used: a["used"].as_u64().unwrap_or(0),
         awake: a["awake"].as_bool().unwrap_or(false),
+        quiet: a["quiet"].as_bool().unwrap_or(false),
         options: a["options"].clone(),
         chosen: if a["chosen"].is_object() { a["chosen"].clone() } else { json!({}) },
         mode: a["mode"].as_str().unwrap_or_default().to_owned(),
@@ -144,7 +147,7 @@ pub fn claude_file(session: &str) -> Option<PathBuf> {
 }
 
 fn saved_json(a: &Saved) -> Value {
-    json!({ "cwd": a.cwd.to_string_lossy(), "sessionId": a.session_id, "title": a.title, "named": a.named, "draft": a.draft, "dirs": a.dirs.iter().map(|d| d.to_string_lossy()).collect::<Vec<_>>(), "used": a.used, "awake": a.awake, "options": a.options, "chosen": a.chosen, "mode": a.mode })
+    json!({ "cwd": a.cwd.to_string_lossy(), "sessionId": a.session_id, "title": a.title, "named": a.named, "draft": a.draft, "dirs": a.dirs.iter().map(|d| d.to_string_lossy()).collect::<Vec<_>>(), "used": a.used, "awake": a.awake, "quiet": a.quiet, "options": a.options, "chosen": a.chosen, "mode": a.mode })
 }
 
 fn parse(text: &str) -> Layout {
@@ -211,7 +214,7 @@ mod tests {
     #[test]
     fn saved_layouts_read_back() {
         let agents = vec![
-            Saved { cwd: "/home/x/p".into(), session_id: Some("abc".into()), title: "Fix it".into(), named: true, draft: "and then".into(), dirs: vec!["/home/x/q".into()], used: 1_700_000_000, awake: true, options: json!([{ "id": "model", "currentValue": "opus" }]), chosen: json!({ "model": "opus" }), mode: "plan".into() },
+            Saved { cwd: "/home/x/p".into(), session_id: Some("abc".into()), title: "Fix it".into(), named: true, draft: "and then".into(), dirs: vec!["/home/x/q".into()], used: 1_700_000_000, awake: true, quiet: true, options: json!([{ "id": "model", "currentValue": "opus" }]), chosen: json!({ "model": "opus" }), mode: "plan".into() },
             Saved::new("/tmp".into()),
         ];
         let layout = Layout {

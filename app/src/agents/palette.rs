@@ -86,7 +86,7 @@ impl Agents {
             items.push(Item::new("sel:trash", format!("Move to the trash: {name}")).group(group).danger());
         }
         if self.page.as_ref().is_some_and(|p| p.clone().downcast::<crate::review::ReviewPage>().is_ok()) {
-            for (id, label, key) in [("next", "Next change", "J"), ("previous", "Previous change", "K"), ("revert", "Revert this change", "R"), ("close", "Close the review", "Esc")] {
+            for (id, label, key) in [("next", "Next change", "J"), ("previous", "Previous change", "K"), ("comment", "Comment on this change", "C"), ("turn", "Every change or the latest turn's", "T"), ("send", "Send the comments to the agent", "Ctrl+Enter"), ("revert", "Revert this change", "R"), ("close", "Close the review", "Esc")] {
                 let item = Item::new(format!("review:{id}"), label).group("Review").key(Some(key.into()));
                 items.push(if id == "revert" { item.danger() } else { item });
             }
@@ -139,6 +139,7 @@ impl Agents {
             let path = p.path.to_string_lossy();
             items.push(Item::new(format!("project:{path}"), format!("{}…", p.name)).group("Projects").keywords("project folder").more());
             items.push(Item::new(format!("new:{path}"), format!("New agent in {}", p.name)).group("Projects"));
+            items.push(Item::new(format!("wt:{path}"), format!("New agent in a worktree of {}…", p.name)).group("Projects").keywords("branch git"));
             items.push(Item::new(format!("board:{path}"), format!("{}: board and past conversations", p.name)).group("Projects").keywords("kanban cards resume history"));
         }
         for a in self.agents().iter() {
@@ -195,12 +196,22 @@ impl Agents {
             out.push(Item::new(format!("a:open:{id}"), "Go to it").group(group));
         }
         out.push(Item::new(format!("a:awake:{id}"), "Keep awake").group(group).keywords("suspend idle").checked(awake));
+        out.push(Item::new(format!("a:quiet:{id}"), "Mute its desktop notices").group(group).keywords("notifications silence quiet").checked(item["quiet"] == true));
         out.push(Item::new(format!("a:rename:{id}"), "Rename…").group(group).key(Some("F2".into())));
         if item["status"] != "suspended" && !busy {
             out.push(Item::new(format!("a:suspend:{id}"), "Suspend (free its memory)").group(group).keywords("sleep rest"));
         }
         if !busy {
             out.push(Item::new(format!("a:restart:{id}"), "Restart").group(group).keywords("reload"));
+        }
+        if here {
+            out.push(Item::new(format!("a:recipe:{id}"), "Run a recipe…").group(group).keywords("steps prompts chain review fix"));
+        }
+        if loom_core::worktrees::made_from(std::path::Path::new(item["cwd"].as_str().unwrap_or_default())).is_some() {
+            out.push(Item::new(format!("a:merge:{id}"), "Merge its branch back").group(group).keywords("worktree git"));
+            if !busy {
+                out.push(Item::new(format!("a:unworktree:{id}"), "Remove its worktree (closes it)").group(group).keywords("worktree git delete").danger());
+            }
         }
         out.push(Item::new(format!("a:copy:{id}"), "Copy its folder's path").group(group));
         out.push(Item::new(format!("a:files:{id}"), "Open its folder in the file manager").group(group));
@@ -213,6 +224,8 @@ impl Agents {
         let collapsed = self.projects().iter().any(|p| p.path.to_string_lossy() == path && p.collapsed);
         vec![
             Item::new(format!("new:{path}"), "New agent here"),
+            Item::new(format!("wt:{path}"), "New agent in a worktree of its own…").keywords("branch git"),
+            Item::new(format!("wt-setup:{path}"), "Worktree setup command…").keywords("install npm cargo branch git"),
             Item::new(format!("board:{path}"), "Board and past conversations"),
             Item::new(format!("term:{path}"), "Scratch terminal here"),
             Item::new(format!("p:files:{path}"), "Open in the file manager"),
@@ -254,6 +267,16 @@ impl Agents {
                 return push(name, self.project_items(rest), cx);
             }
             "new" => self.run_then_focus("new_agent", json!({ "folder": rest }), window, cx),
+            "wt-setup" => {
+                self.close_overlay(window, cx);
+                self.worktree_setup(rest.to_owned(), window, cx);
+                return false;
+            }
+            "wt" => {
+                self.close_overlay(window, cx);
+                self.new_worktree_agent(PathBuf::from(rest), window, cx);
+                return false;
+            }
             "board" => self.open_board(PathBuf::from(rest), window, cx),
             "term" => self.show_terminal(PathBuf::from(rest), window, cx),
             "a" => {
@@ -269,12 +292,20 @@ impl Agents {
                 match verb {
                     "open" => self.focus(agent, window, cx),
                     "awake" => say("set_awake", json!({ "awake": item["awake"] != true })),
+                    "quiet" => say("set_quiet", json!({ "quiet": item["quiet"] != true })),
                     "rename" => {
                         self.close_overlay(window, cx);
                         self.focus(agent, window, cx);
                         self.rename_agent(agent, window, cx);
                         return false;
                     }
+                    "recipe" => {
+                        self.close_overlay(window, cx);
+                        self.choose_recipe(window, cx);
+                        return false;
+                    }
+                    "merge" => self.worktree_git(agent, "worktree_merge", window, cx),
+                    "unworktree" => self.worktree_git(agent, "worktree_remove", window, cx),
                     "suspend" => say("suspend", json!({})),
                     "restart" => say("restart", json!({})),
                     "copy" => cx.write_to_clipboard(gpui::ClipboardItem::new_string(folder)),
@@ -379,6 +410,13 @@ impl Agents {
                     match rest {
                         "next" => review.update(cx, |r, cx| r.step(true, cx)),
                         "previous" => review.update(cx, |r, cx| r.step(false, cx)),
+                        "turn" => review.update(cx, |r, cx| r.toggle_turn(cx)),
+                        "send" => review.update(cx, |r, cx| r.send_comments(cx)),
+                        "comment" => {
+                            self.close_overlay(window, cx);
+                            review.update(cx, |r, cx| r.comment_on(r.at(), window, cx));
+                            return false;
+                        }
                         "revert" => {
                             self.close_overlay(window, cx);
                             review.update(cx, |r, cx| r.revert_here(window, cx));

@@ -181,11 +181,12 @@ impl Host for Daemon {
         // shows itself while in use.
         if let Event::Asked(title) = &event
             && loom_core::settings::get().notify_questions
+            && !agent.quiet.get()
             && !self.window_active()
         {
             desktop(&agent.title(), &format!("Wants to: {title}"), Some(agent));
         }
-        if matches!(event, Event::Done) && loom_core::settings::get().notify_done && !looking {
+        if matches!(event, Event::Done) && loom_core::settings::get().notify_done && !agent.quiet.get() && !looking {
             let said = agent.last_reply(140).filter(|r| !r.is_empty());
             desktop(&agent.title(), said.as_deref().unwrap_or("Finished"), Some(agent));
         }
@@ -574,13 +575,24 @@ fn commands(daemon: &Rc<Daemon>) {
             _ => return reply(Err(Error::Forbidden("only a project of the sidebar's".into()))),
         };
         let branch = params["branch"].as_str().unwrap_or_default().trim().to_owned();
+        // (kept under the project's folder as the window names it, as sent)
+        let setup = params["project"].as_str().and_then(|p| loom_core::settings::get().worktree_setup.get(p).cloned());
         let weak = weak.clone();
         loom_core::rt::spawn_local(async move {
             let made = loom_core::rt::spawn_blocking(move || loom_core::worktrees::add(&project, &branch)).await.unwrap_or_else(|_| Err("git stopped".into()));
             let Some(daemon) = weak.upgrade() else { return reply(Err(Error::NotFound("loom".into()))) };
             reply(made.map_err(Error::Invalid).map(|dir| {
-                let agent = daemon.ws.add_agent(Saved::new(dir));
+                let agent = daemon.ws.add_agent(Saved::new(dir.clone()));
                 daemon.ws.publish_agents();
+                // the project's setup (Settings' worktree_setup), as the new agent's job: in
+                // its tray, and its for loom_output and loom_wait
+                if let Some(command) = setup {
+                    // (the project's agents share its jobs: one job per worktree)
+                    let name = format!("setup {}", dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+                    if let Err(why) = agent.jobs.run_named(&name, &command, true, Some(dir), Some(agent.id)) {
+                        eprintln!("loomd: the worktree's setup didn't start: {why}");
+                    }
+                }
                 json!({ "agent": agent.id.to_string() })
             }));
         });

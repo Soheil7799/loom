@@ -1,9 +1,12 @@
 //! Every change the agent made, in one scrolling view in place of the chat: each changed
 //! file's hunks under its name (+/− counts), each hunk with Revert (asked first); j and k go
-//! to the next and previous hunk.
+//! to the next and previous hunk, T narrows it to the latest turn's files. A line clicked (or
+//! C on a hunk) takes a comment; the comments go to the agent as one message, drafted in its
+//! box to send.
 
 use std::rc::Rc;
 
+use gpui::Focusable as _;
 use gpui::{App, Context, Entity, EventEmitter, FocusHandle, FontWeight, KeyBinding, Role, SharedString, UniformListScrollHandle, Window, actions, div, prelude::*, px, uniform_list};
 use loom_core::window::conn;
 use loom_proto::diff::Hunk;
@@ -11,7 +14,7 @@ use loom_ui::button::small;
 use loom_ui::theme::Theme;
 use serde_json::{Value, json};
 
-actions!(review, [NextHunk, PreviousHunk, CloseReview, RevertHunk]);
+actions!(review, [NextHunk, PreviousHunk, CloseReview, RevertHunk, CommentHere, CancelComment, LatestTurn, SendComments]);
 
 pub fn bind_keys(cx: &mut App) {
     let c = Some("Review");
@@ -20,6 +23,12 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("k", PreviousHunk, c),
         KeyBinding::new("escape", CloseReview, c),
         KeyBinding::new("r", RevertHunk, c),
+        KeyBinding::new("c", CommentHere, c),
+        KeyBinding::new("t", LatestTurn, c),
+        KeyBinding::new("ctrl-enter", SendComments, c),
+        // (the comment box is outside "Review": its letters are typed, not keys)
+        KeyBinding::new("escape", CancelComment, Some("ReviewComment > Input")),
+        KeyBinding::new("ctrl-enter", SendComments, Some("ReviewComment > Input")),
     ]);
 }
 
@@ -27,6 +36,41 @@ pub fn bind_keys(cx: &mut App) {
 pub struct Close;
 
 impl EventEmitter<Close> for ReviewPage {}
+
+/// The comments, as one message for the agent (drafted in its box, to send).
+pub struct Send(pub String);
+
+impl EventEmitter<Send> for ReviewPage {}
+
+/// A comment on a line (or a hunk: its head), kept by the file's path and the line's number
+/// and text, so it survives the changes being read again.
+#[derive(Clone, PartialEq)]
+struct Comment {
+    path: String,
+    name: String,
+    line: Option<u32>,
+    quote: String,
+    text: String,
+}
+
+impl Comment {
+    fn on(&self, other: &Comment) -> bool {
+        (self.path.as_str(), self.line, self.quote.as_str()) == (other.path.as_str(), other.line, other.quote.as_str())
+    }
+}
+
+/// The comments as one message, each with where it is and the line it is on.
+fn message(comments: &[Comment]) -> String {
+    let mut text = String::from("My comments on your changes:\n");
+    for (i, c) in comments.iter().enumerate() {
+        let at = c.line.map_or_else(|| c.name.clone(), |n| format!("{}:{n}", c.name));
+        let quote = c.quote.trim();
+        let on = if quote.is_empty() { String::new() } else { format!(", on `{}`", quote.replace('`', "'")) };
+        text.push_str(&format!("\n{}. {at}{on}\n   {}\n", i + 1, c.text.trim().replace('\n', "\n   ")));
+    }
+    text.push_str("\nAddress each one, then tell me what you changed.");
+    text
+}
 
 /// One changed file: its path, shown name, and hunks (coloured once).
 struct File {
@@ -52,6 +96,11 @@ pub struct ReviewPage {
     at: usize,
     focus_handle: FocusHandle,
     confirming: Option<Entity<loom_ui::dialog::Dialog>>,
+    /// Only the files of the agent's latest turn (else every change).
+    turn: bool,
+    comments: Vec<Comment>,
+    /// The comment being written: where, and its box.
+    commenting: Option<(Comment, Entity<crate::field::Input>)>,
 }
 
 /// A hunk as git shows it, from its @@ line (what loomd's revert checks it against).
@@ -63,7 +112,7 @@ impl ReviewPage {
     pub fn new(agent: u32, window: &mut Window, cx: &mut Context<Self>) -> ReviewPage {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
-        let page = ReviewPage { agent, files: Rc::default(), rows: Rc::default(), scroll: UniformListScrollHandle::new(), at: 0, focus_handle, confirming: None };
+        let page = ReviewPage { agent, files: Rc::default(), rows: Rc::default(), scroll: UniformListScrollHandle::new(), at: 0, focus_handle, confirming: None, turn: false, comments: Vec::new(), commenting: None };
         page.read(cx);
         page
     }
@@ -73,7 +122,8 @@ impl ReviewPage {
         let fg = Theme::of(cx).fg.to_rgb();
         let fg = [fg.r, fg.g, fg.b].map(|c| (c * 255.0).round() as u8);
         let (done, answer) = async_channel::bounded::<Vec<Value>>(1);
-        conn::command_then("loom window", "changes", json!({ "agent": self.agent.to_string() }), move |result| {
+        let scope = if self.turn { "turn" } else { "all" };
+        conn::command_then("loom window", "changes", json!({ "agent": self.agent.to_string(), "scope": scope }), move |result| {
             let _ = done.try_send(result.and_then(|r| r["files"].as_array().cloned()).unwrap_or_default());
         });
         cx.spawn(async move |this, cx| {
@@ -106,6 +156,90 @@ impl ReviewPage {
             .ok();
         })
         .detach();
+    }
+
+    /// The row last gone to.
+    pub fn at(&self) -> usize {
+        self.at
+    }
+
+    /// Every change, or only the latest turn's files (T).
+    pub fn toggle_turn(&mut self, cx: &mut Context<Self>) {
+        self.turn = !self.turn;
+        self.at = 0;
+        self.read(cx);
+        cx.notify();
+    }
+
+    /// Where row `row` is, as a comment's place (a line, or a hunk's head: the hunk).
+    fn place(&self, row: usize) -> Option<Comment> {
+        let (fi, hi, li) = match *self.rows.get(row)? {
+            Row::File(_) => return None,
+            Row::Head(fi, hi) => (fi, hi, None),
+            Row::Line(fi, hi, li) => (fi, hi, Some(li)),
+        };
+        let (f, hunk) = (self.files.get(fi)?, self.files.get(fi)?.hunks.get(hi)?);
+        let (line, quote) = match li.and_then(|li| hunk.lines.get(li)) {
+            Some(l) => (l.new.or(l.old), format!("{}{}", l.sign, l.text)),
+            // the hunk: its first changed line, as it reads
+            None => hunk.lines.iter().find(|l| l.sign != ' ').or(hunk.lines.first()).map_or((None, String::new()), |l| (l.new.or(l.old), format!("{}{}", l.sign, l.text))),
+        };
+        Some(Comment { path: f.path.clone(), name: f.name.clone(), line, quote, text: String::new() })
+    }
+
+    /// A comment begun on row `row` (one there already: it, to change; emptied, it goes).
+    pub fn comment_on(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(place) = self.place(row) else { return };
+        // one being written elsewhere is kept, not dropped
+        self.keep_open(cx);
+        self.at = row;
+        let before = self.comments.iter().find(|c| c.on(&place)).map(|c| c.text.clone()).unwrap_or_default();
+        let input = crate::field::kept("Your comment", "Your comment on this line: Enter keeps it, Esc drops it", cx);
+        input.update(cx, |i, cx| i.set_text(&before, cx));
+        cx.subscribe_in(&input, window, |p, _, e: &crate::field::InputEvent, window, cx| {
+            if let crate::field::InputEvent::Submit(text) = e {
+                p.keep_comment(text.clone(), window, cx);
+            }
+        })
+        .detach();
+        input.read(cx).focus_handle(cx).focus(window, cx);
+        self.commenting = Some((place, input));
+        cx.notify();
+    }
+
+    /// The comment being written kept (an empty one: the one there taken away).
+    fn keep_comment(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((place, _)) = self.commenting.take() else { return };
+        self.comments.retain(|c| !c.on(&place));
+        if !text.trim().is_empty() {
+            self.comments.push(Comment { text, ..place });
+        }
+        self.focus_handle.focus(window, cx);
+        cx.notify();
+    }
+
+    /// The comment being written kept as it is (typed text is never thrown away unasked).
+    fn keep_open(&mut self, cx: &mut Context<Self>) {
+        let Some((place, input)) = self.commenting.take() else { return };
+        let text = input.read(cx).text().to_owned();
+        if !text.trim().is_empty() {
+            self.comments.retain(|c| !c.on(&place));
+            self.comments.push(Comment { text, ..place });
+        }
+    }
+
+    fn cancel_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commenting = None;
+        self.focus_handle.focus(window, cx);
+        cx.notify();
+    }
+
+    /// The comments sent (drafted in the agent's box): Ctrl+Enter, or its button.
+    pub fn send_comments(&mut self, cx: &mut Context<Self>) {
+        self.keep_open(cx);
+        if !self.comments.is_empty() {
+            cx.emit(Send(message(&self.comments)));
+        }
     }
 
     /// The hunk last gone to reverted (asked first): R, or the palette.
@@ -168,19 +302,27 @@ impl Render for ReviewPage {
         let (files, rows) = (self.files.clone(), self.rows.clone());
         let (added, removed) = files.iter().map(|f| loom_proto::diff::counts(&f.hunks)).fold((0, 0), |(a, r), (x, y)| (a + x, r + y));
         let this = cx.entity().downgrade();
-        let close = this.clone();
-        div()
+        let (close, scope, send) = (this.clone(), this.clone(), this.clone());
+        let comments = self.comments.clone();
+        // which rows have a comment (looked at only while there are some)
+        let marked: Rc<Vec<bool>> = Rc::new(if comments.is_empty() { Vec::new() } else { (0..rows.len()).map(|i| self.place(i).is_some_and(|at| comments.iter().any(|c| c.on(&at)))).collect() });
+        let what = if self.turn { "The latest turn's changes" } else { "Every change" };
+        let page = div()
             .id("review")
             .role(Role::Region)
-            .aria_label(format!("Every change: {} files, {added} lines added, {removed} removed", files.len()))
+            .aria_label(format!("{what}: {} files, {added} lines added, {removed} removed", files.len()))
             .key_context("Review")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|p, _: &NextHunk, _, cx| p.step(true, cx)))
             .on_action(cx.listener(|p, _: &PreviousHunk, _, cx| p.step(false, cx)))
             .on_action(cx.listener(|_, _: &CloseReview, _, cx| cx.emit(Close)))
             .on_action(cx.listener(|p, _: &RevertHunk, window, cx| p.revert_here(window, cx)))
-            .size_full()
-            .relative()
+            .on_action(cx.listener(|p, _: &CommentHere, window, cx| p.comment_on(p.at, window, cx)))
+            .on_action(cx.listener(|p, _: &LatestTurn, _, cx| p.toggle_turn(cx)))
+            .on_action(cx.listener(|p, _: &SendComments, _, cx| p.send_comments(cx)))
+            .flex_1()
+            .min_h_0()
+            .w_full()
             .flex()
             .flex_col()
             .child(
@@ -192,23 +334,48 @@ impl Render for ReviewPage {
                     .py(px(6.))
                     .border_b_1()
                     .border_color(theme.line)
-                    .child(div().font_weight(FontWeight::BOLD).child(format!("Every change · {} files", files.len())))
+                    .child(div().font_weight(FontWeight::BOLD).child(format!("{what} · {} files", files.len())))
                     .child(div().text_color(theme.ok).child(format!("+{added}")))
                     .child(div().text_color(theme.err).child(format!("−{removed}")))
-                    .child(div().flex_1())
-                    .child(div().text_size(px(12.)).text_color(theme.quiet).child("j / k: next / previous change · R reverts it · Esc closes"))
+                    // (gives way first when the buttons need the room)
+                    .child(div().flex_1().min_w_0().truncate().text_right().text_size(px(12.)).text_color(theme.quiet).child("j / k: next / previous · C comments · R reverts · Esc closes"))
+                    .child(small("review-scope", if self.turn { "Every change" } else { "Latest turn" }, &theme, move |_, cx| {
+                        scope.update(cx, |p, cx| p.toggle_turn(cx)).ok();
+                    }).aria_label(if self.turn { "Show every change (T)" } else { "Show only the latest turn's files (T)" }))
+                    .when(!comments.is_empty(), |d| {
+                        let n = comments.len();
+                        d.child(small("review-send", format!("Send {n} comment{}", if n == 1 { "" } else { "s" }), &theme, move |_, cx| {
+                            send.update(cx, |p, cx| p.send_comments(cx)).ok();
+                        }).aria_label("Send the comments to the agent (Ctrl+Enter)"))
+                    })
                     .child(small("review-close", "Close", &theme, move |_, cx| {
                         close.update(cx, |_, cx| cx.emit(Close)).ok();
                     })),
             )
-            .when(files.is_empty(), |d| d.child(div().p(px(16.)).text_color(theme.quiet).child("No changes: the agent's files are as the last commit has them.")))
+            .when(files.is_empty(), |d| {
+                let empty = if self.turn { "The latest turn changed no files." } else { "No changes: the agent's files are as the last commit has them." };
+                d.child(div().p(px(16.)).text_color(theme.quiet).child(empty))
+            })
             .child(
                 div().flex_1().min_h_0().px(px(12.)).child(
                     uniform_list("review-rows", rows.len(), move |range, _, cx| {
                         let theme = Theme::of(cx);
                         // (a uniform list: every row as high as the others)
                         range
-                            .map(|i| div().w_full().h(px(22.)).flex().items_center().overflow_hidden().child(match rows[i] {
+                            .map(|i| {
+                                // a commented row: an accent bar on its left
+                                let commented = marked.get(i).copied().unwrap_or(false);
+                                let row = div().id(("review-row", i)).w_full().h(px(22.)).flex().items_center().overflow_hidden().border_l_2().border_color(if commented { theme.accent } else { gpui::transparent_black() });
+                                let row = match rows[i] {
+                                    Row::File(_) => row,
+                                    _ => {
+                                        let this = this.clone();
+                                        row.cursor_pointer().on_click(move |_, window, cx| {
+                                            this.update(cx, |p, cx| p.comment_on(i, window, cx)).ok();
+                                        })
+                                    }
+                                };
+                                row.child(match rows[i] {
                                 Row::File(fi) => {
                                     let f = &files[fi];
                                     let (a, r) = loom_proto::diff::counts(&f.hunks);
@@ -227,13 +394,49 @@ impl Render for ReviewPage {
                                         .into_any_element()
                                 }
                                 Row::Line(fi, hi, li) => crate::diffview::row(&files[fi].hunks[hi], Some(li), &theme, 12.),
-                            }))
+                            })
+                            })
                             .collect()
                     })
                     .track_scroll(&self.scroll)
                     .size_full(),
                 ),
-            )
-            .children(self.confirming.clone())
+            );
+        let commenting = self.commenting.as_ref().map(|(at, input)| {
+            let at = at.line.map_or_else(|| at.name.clone(), |n| format!("{}:{n}", at.name));
+            let cancel = cx.entity().downgrade();
+            div()
+                .key_context("ReviewComment")
+                .on_action(cx.listener(|p, _: &CancelComment, window, cx| p.cancel_comment(window, cx)))
+                .on_action(cx.listener(|p, _: &SendComments, _, cx| p.send_comments(cx)))
+                .flex()
+                .items_start()
+                .gap(px(8.))
+                .px(px(12.))
+                .py(px(8.))
+                .border_t_1()
+                .border_color(theme.line)
+                .child(div().pt(px(4.)).text_size(px(12.)).text_color(theme.quiet).flex_shrink_0().child(format!("Comment on {at}")))
+                .child(div().flex_1().min_w_0().child(input.clone()))
+                .child(small("review-comment-cancel", "Cancel", &theme, move |window, cx| {
+                    cancel.update(cx, |p, cx| p.cancel_comment(window, cx)).ok();
+                }))
+        });
+        div().size_full().relative().flex().flex_col().child(page).children(commenting).children(self.confirming.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn comments_go_as_one_message_each_with_its_place() {
+        let c = |line, quote: &str, text: &str| Comment { path: "/p/a.rs".into(), name: "a.rs".into(), line, quote: quote.into(), text: text.into() };
+        let text = message(&[c(Some(42), "+let x = `y`;", "rename x"), c(None, "", "two\nlines")]);
+        assert!(text.contains("1. a.rs:42, on `+let x = 'y';`\n   rename x"), "{text}");
+        assert!(text.contains("2. a.rs\n   two\n   lines"), "{text}");
+        assert!(c(Some(1), "+a", "x").on(&c(Some(1), "+a", "other words")));
+        assert!(!c(Some(1), "+a", "x").on(&c(Some(2), "+a", "x")));
     }
 }

@@ -531,6 +531,17 @@ Who: window, cli. Result: `{}`.
 | `agent` | string | the agent's id |
 | `steps` | array | its messages, in order |
 
+### `set_quiet`
+
+Mutes an agent's desktop notices (its questions and replies still show in loom), or shows them again.
+
+Who: window, cli. Result: `{}`.
+
+| Param | Type | |
+|---|---|---|
+| `agent` | string | the agent's id |
+| `quiet` | boolean | its desktop notices muted (true), or shown |
+
 ### `set_awake`
 
 Keeps an agent awake, or lets it be suspended when idle.
@@ -551,6 +562,7 @@ Who: window, cli. Result: `{files: [{path, mark: created|changed, repo, status: 
 | Param | Type | |
 |---|---|---|
 | `agent` | string | the agent's id |
+| `scope` | string? | "turn": only the files its latest turn (or the one under way) touched; none: all |
 
 ### `revert`
 

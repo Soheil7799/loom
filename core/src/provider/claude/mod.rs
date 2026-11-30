@@ -252,6 +252,10 @@ impl Link {
         let process = self.process.borrow_mut().take();
         if let Some(process) = process {
             process.stop();
+            // its settings file (env values) goes with it
+            if let Some(agent) = self.agent {
+                let _ = std::fs::remove_file(flag_file(agent));
+            }
         }
         // Told on the next pass of the main loop: loom may be stopping it from inside its own
         // state (answered now, a reply would reach back into it).
@@ -562,7 +566,7 @@ impl Link {
         }
         if options["settings"].is_object() {
             program.push("--settings".to_owned());
-            program.push(options["settings"].to_string());
+            program.push(flag_settings(self.agent, &options["settings"]));
         }
         for plugin in options["plugins"].as_array().into_iter().flatten().filter_map(|p| p["path"].as_str()) {
             program.push("--plugin-dir".to_owned());
@@ -594,7 +598,10 @@ impl Link {
         if tray {
             pre.push(json!({ "matcher": "Bash", "hookCallbackIds": ["loom-tray"] }));
         }
-        let hooks = json!({ "PreToolUse": pre });
+        // What the project's other agents do (aware.rs): before an edit of a file one of them
+        // edited lately, and with each message, what they changed since the last.
+        pre.push(json!({ "matcher": "Edit|Write|MultiEdit|NotebookEdit", "hookCallbackIds": ["loom-overlap"] }));
+        let hooks = json!({ "PreToolUse": pre, "UserPromptSubmit": [{ "hookCallbackIds": ["loom-aware"] }] });
         self.control(json!({ "subtype": "initialize", "hooks": hooks, "promptSuggestions": suggestions, "perTaskStopAffordance": true, "agentProgressSummaries": true }), move |result| {
             let Some(link) = me.upgrade() else { return };
             match result {
@@ -1015,10 +1022,7 @@ impl Link {
                 drop(calls);
                 self.send(None, json!({ "sessionUpdate": "background_tasks", "tasks": tasks }));
             }
-            "api_retry" => {
-                let attempt = message["attempt"].as_u64().map(|a| format!(" (attempt {a})")).unwrap_or_default();
-                self.send(None, json!({ "sessionUpdate": "notice", "title": format!("Retrying the request{attempt}"), "description": message["error"].as_str(), "severity": "info" }));
-            }
+            "api_retry" => self.send(None, json!({ "sessionUpdate": "notice", "title": retry_title(message), "description": message["error"].as_str(), "severity": "info" })),
             "task_started" => {
                 let (task, tool) = (message["task_id"].as_str(), message["tool_use_id"].as_str());
                 if let Some(task) = task {
@@ -1301,13 +1305,31 @@ impl Link {
                 let response = json!({ "hookSpecificOutput": { "hookEventName": "PreToolUse", "permissionDecision": "ask", "permissionDecisionReason": "An agent wants to start another agent." } });
                 self.answer_control(&request_id, response);
             }
-            Some("hook_callback") => {
+            Some("hook_callback") if request["callback_id"] == "loom-aware" => {
+                let response = match self.agent.and_then(crate::aware::news) {
+                    Some(text) => json!({ "hookSpecificOutput": { "hookEventName": "UserPromptSubmit", "additionalContext": text } }),
+                    None => json!({}),
+                };
+                self.answer_control(&request_id, response);
+            }
+            Some("hook_callback") if request["callback_id"] == "loom-overlap" => {
+                let input = &request["input"]["tool_input"];
+                let file = input["file_path"].as_str().or(input["notebook_path"].as_str()).map(|f| if Path::new(f).is_absolute() { PathBuf::from(f) } else { self.cwd.join(f) });
+                let response = match self.agent.zip(file).and_then(|(agent, file)| crate::aware::overlap(agent, &file)) {
+                    Some(text) => json!({ "hookSpecificOutput": { "hookEventName": "PreToolUse", "additionalContext": text } }),
+                    None => json!({}),
+                };
+                self.answer_control(&request_id, response);
+            }
+            Some("hook_callback") if request["callback_id"] == "loom-tray" => {
                 let response = match tools::to_tray(&request["input"]["tool_input"]) {
                     Some(reason) => json!({ "hookSpecificOutput": { "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason } }),
                     None => json!({}),
                 };
                 self.answer_control(&request_id, response);
             }
+            // (a hook loom didn't register: no decision)
+            Some("hook_callback") => self.answer_control(&request_id, json!({})),
             Some("elicitation") => {
                 let mut params = json!({ "mode": request["mode"].as_str().unwrap_or("form"), "sessionId": self.session_id(), "message": request["message"] });
                 if let Some(url) = request["url"].as_str() {
@@ -1320,6 +1342,60 @@ impl Link {
             _ => {
                 self.write(&json!({ "type": "control_response", "response": { "subtype": "error", "request_id": request_id, "error": "loom does not handle this request" } }));
             }
+        }
+    }
+}
+
+/// What an `api_retry` says: when the request goes again, which try of how many, and why
+/// ("Retrying the request in 8 s (attempt 3 of 10): HTTP 529").
+fn retry_title(message: &Value) -> String {
+    let delay = message["retry_delay_ms"].as_u64().map(|ms| format!(" in {} s", ms.div_ceil(1000))).unwrap_or_default();
+    let attempt = match (message["attempt"].as_u64(), message["max_retries"].as_u64()) {
+        (Some(a), Some(max)) => format!(" (attempt {a} of {max})"),
+        (Some(a), None) => format!(" (attempt {a})"),
+        _ => String::new(),
+    };
+    let why = message["error_status"].as_u64().map(|s| format!(": HTTP {s}")).unwrap_or_default();
+    format!("Retrying the request{delay}{attempt}{why}")
+}
+
+#[cfg(test)]
+mod retry_tests {
+    #[test]
+    fn a_retry_says_when_and_which_try() {
+        let m = serde_json::json!({ "attempt": 3, "max_retries": 10, "retry_delay_ms": 7_200, "error_status": 529, "error": "overloaded" });
+        assert_eq!(super::retry_title(&m), "Retrying the request in 8 s (attempt 3 of 10): HTTP 529");
+        assert_eq!(super::retry_title(&serde_json::json!({ "attempt": 1 })), "Retrying the request (attempt 1)");
+    }
+}
+
+/// Where agent `agent`'s session settings are written when they carry an env block.
+fn flag_file(agent: u32) -> PathBuf {
+    crate::state::dir().join("flag-settings").join(format!("{agent}.json"))
+}
+
+/// `--settings`' value: the settings as JSON, or, when they carry an env block (its values
+/// can be secrets: trust.rs gives a project's names loomd's own values), the path of a file
+/// only its owner reads, so they never show in the process list.
+fn flag_settings(agent: Option<u32>, settings: &Value) -> String {
+    let (Some(agent), true) = (agent, settings.get("env").is_some()) else { return settings.to_string() };
+    let file = flag_file(agent);
+    let written = (|| {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::create_dir_all(file.parent().unwrap_or(&file))?;
+        // (made anew: an older one might be readable by others)
+        let _ = std::fs::remove_file(&file);
+        std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&file)?.write_all(settings.to_string().as_bytes())
+    })();
+    match written {
+        Ok(()) => file.to_string_lossy().into_owned(),
+        Err(err) => {
+            // without its env block rather than with it on the command line
+            eprintln!("loomd: the session's settings file wasn't written ({err}): started without its env overrides");
+            let mut settings = settings.clone();
+            settings.as_object_mut().map(|o| o.remove("env"));
+            settings.to_string()
         }
     }
 }

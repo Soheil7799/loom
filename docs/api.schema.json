@@ -1672,6 +1672,32 @@
       },
       "result": "{}"
     },
+    "set_quiet": {
+      "description": "Mutes an agent's desktop notices (its questions and replies still show in loom), or shows them again.",
+      "who": [
+        "window",
+        "cli"
+      ],
+      "later": false,
+      "params": {
+        "type": "object",
+        "properties": {
+          "agent": {
+            "type": "string",
+            "description": "the agent's id"
+          },
+          "quiet": {
+            "type": "boolean",
+            "description": "its desktop notices muted (true), or shown"
+          }
+        },
+        "required": [
+          "agent",
+          "quiet"
+        ]
+      },
+      "result": "{}"
+    },
     "set_awake": {
       "description": "Keeps an agent awake, or lets it be suspended when idle.",
       "who": [
@@ -1711,6 +1737,10 @@
           "agent": {
             "type": "string",
             "description": "the agent's id"
+          },
+          "scope": {
+            "type": "string",
+            "description": "\"turn\": only the files its latest turn (or the one under way) touched; none: all"
           }
         },
         "required": [

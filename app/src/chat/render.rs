@@ -629,10 +629,14 @@ fn tool_row(m: &Message, part: &Part, segs: &mut Segs, act: &Do) -> AnyElement {
             .child("Open ↗")
     });
     let tool = call.filter(|t| t.open);
+    // A call under way a while: how long so far (beside its line, not in its text: selections
+    // and the reader keep the line as it is; the chat redraws it each second, mod.rs).
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    let so_far = super::model::running_for(m, part.block, now).map(|ms| div().flex_shrink_0().text_size(px(font_px() * 0.8)).text_color(quiet()).child(super::model::running_label(ms)));
     div()
         .flex()
         .flex_col()
-        .child(div().flex().items_center().gap(px(4.0)).child(button.flex_1().min_w_0()).children(open_file))
+        .child(div().flex().items_center().gap(px(4.0)).child(button.flex_1().min_w_0()).children(so_far).children(open_file))
         .children(tool.map(detail_view))
         .into_any_element()
 }

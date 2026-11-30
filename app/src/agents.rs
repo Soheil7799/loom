@@ -906,6 +906,140 @@ impl Agents {
         .detach();
     }
 
+    /// A branch's name asked for, then an agent in a worktree of its own on it (a new branch
+    /// from what `project` has checked out, in a folder beside it), focused.
+    pub(super) fn new_worktree_agent(&mut self, project: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let picker = cx.new(|cx| Picker::ask("New agent in a worktree of its own", "The new branch's name, then Enter", window, cx));
+        cx.subscribe_in(&picker, window, move |a, _, Picked(branch): &Picked, window, cx| {
+            let branch = branch.trim();
+            if branch.is_empty() {
+                return;
+            }
+            a.close_overlay(window, cx);
+            a.show_toast(format!("Making the worktree for {branch}…"), cx);
+            a.run_then_focus("new_worktree_agent", json!({ "project": project, "branch": branch }), window, cx);
+        })
+        .detach();
+        self.show_overlay(picker, window, cx);
+    }
+
+    /// The project at `root` trusted, asked first with what it will run: its own Claude
+    /// settings (hooks, env, .mcp.json servers) run for its agents from their next start.
+    fn trust_project(&mut self, root: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
+        let found = loom_core::trust::risky(root);
+        let root = root.to_string_lossy().into_owned();
+        let this = cx.entity().downgrade();
+        let dialog = cx.new(|cx| {
+            loom_ui::dialog::Dialog::new(
+                "Trust this project's Claude settings?",
+                format!("Its agents will run what its files set up: {}. These run as you, on this machine. Trust only a project whose .claude folder and .mcp.json you know.", found.join(", ")),
+                cx,
+            )
+            .button("Not now", |_, _| {}, cx)
+            .button("Trust it", move |_, cx| {
+                this.update(cx, |a, cx| {
+                    // (read now: another change made while this was open stays)
+                    let mut all: Vec<Value> = a.settings()["trusted_projects"].as_array().cloned().unwrap_or_default();
+                    if !all.iter().any(|p| p.as_str() == Some(&root)) {
+                        all.push(json!(root));
+                    }
+                    crate::settings::Settings::save("trusted_projects", Value::Array(all));
+                    a.show_toast("Trusted: its hooks, env and servers load when its agents start again (Restart).".into(), cx);
+                })
+                .ok();
+            }, cx)
+        });
+        self.show_dialog(dialog, window, cx);
+    }
+
+    /// The shell command each new worktree of `project` runs first (a job of its agent's),
+    /// asked for; `-` clears it.
+    pub(super) fn worktree_setup(&mut self, project: String, window: &mut Window, cx: &mut Context<Self>) {
+        let title = match self.settings()["worktree_setup"][&project].as_str() {
+            Some(now) => format!("Worktree setup (now: {now})"),
+            None => "Worktree setup".to_owned(),
+        };
+        let picker = cx.new(|cx| Picker::ask(title, "A command each new worktree runs first (npm ci, cargo fetch…); - clears it", window, cx));
+        cx.subscribe_in(&picker, window, move |a, _, Picked(command): &Picked, window, cx| {
+            let command = command.trim();
+            let mut all = a.settings()["worktree_setup"].as_object().cloned().unwrap_or_default();
+            if command == "-" {
+                all.remove(&project);
+            } else if !command.is_empty() {
+                all.insert(project.clone(), json!(command));
+            }
+            crate::settings::Settings::save("worktree_setup", Value::Object(all));
+            a.close_overlay(window, cx);
+            a.show_toast(if command == "-" { "No setup for new worktrees.".to_owned() } else { format!("New worktrees run {command} first, in the tray.") }, cx);
+        })
+        .detach();
+        self.show_overlay(picker, window, cx);
+    }
+
+    /// `worktree_merge` or `worktree_remove` on agent `id`: what git said, in a toast. A merge
+    /// that conflicts (loomd undid it) is handed to the agent: a message drafted in its box.
+    pub(super) fn worktree_git(&mut self, id: u32, method: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let (done, answer) = async_channel::bounded::<Result<Value, String>>(1);
+        conn::command_result("loom window", method, json!({ "agent": id.to_string() }), move |result| {
+            let _ = done.try_send(result.map_err(|e| e.to_string()));
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(result) = answer.recv().await else { return };
+            this.update_in(cx, |a, window, cx| match result {
+                Ok(answer) => a.show_toast(answer["said"].as_str().unwrap_or("Done.").to_owned(), cx),
+                Err(said) => {
+                    a.show_toast(said.clone(), cx);
+                    let Some(base) = conflict_base(&said) else { return };
+                    a.focus(id, window, cx);
+                    if let Some(chat) = a.shown.clone() {
+                        let text = format!("Merging your branch back into {base} conflicts (loom undid the merge). Here in your worktree, merge {base} into your branch, resolve the conflicts, check it builds and its tests pass, and commit. Then tell me it is ready to merge back.");
+                        chat.update(cx, |c, cx| c.add_to_composer(&text, window, cx));
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// A recipe run on the agent in view: its steps sent one per turn (loomd's `run_recipe`).
+    pub(super) fn choose_recipe(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(agent) = self.focused() else {
+            return self.show_toast("Open an agent first: a recipe runs on the agent in view".into(), cx);
+        };
+        let recipes = loom_core::recipes::list();
+        let mut items: Vec<crate::picker::Item> = recipes
+            .iter()
+            .enumerate()
+            .map(|(i, (name, steps))| crate::picker::Item::new(format!("{i}"), format!("{name} · {} steps", steps.len())).keywords(steps.first().cloned().unwrap_or_default()))
+            .collect();
+        items.push(crate::picker::Item::new("edit", "Edit recipes… (a Markdown file each, steps between --- lines)").keywords("folder new change"));
+        let picker = cx.new(|cx| Picker::new("Run which recipe? Each step goes when the turn before it ends.", items, window, cx));
+        cx.subscribe_in(&picker, window, move |a, _, Picked(id): &Picked, window, cx| {
+            a.close_overlay(window, cx);
+            if id == "edit" {
+                return cx.open_with_system(&loom_core::recipes::folder());
+            }
+            let Some((_, steps)) = id.parse::<usize>().ok().and_then(|i| recipes.get(i)) else { return };
+            let count = steps.len();
+            let (done, answer) = async_channel::bounded::<Result<(), String>>(1);
+            conn::command_result("loom window", "run_recipe", json!({ "agent": agent.to_string(), "steps": steps }), move |result| {
+                let _ = done.try_send(result.map(|_| ()).map_err(|e| e.to_string()));
+            });
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(result) = answer.recv().await else { return };
+                let text = match result {
+                    Ok(()) => format!("Recipe started: {count} steps, one per turn. Esc ends it."),
+                    Err(err) => err,
+                };
+                this.update(cx, |a, cx| a.show_toast(text, cx)).ok();
+            })
+            .detach();
+        })
+        .detach();
+        self.show_overlay(picker, window, cx);
+    }
+
     /// A project's page (its board, its past conversations) in place of the chat.
     pub fn open_board(&mut self, project: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.projects().iter().find(|&p| p.path == project).cloned().map_or_else(|| project.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), |p| p.name);
@@ -1053,26 +1187,35 @@ impl Agents {
         cx.notify();
     }
 
-    /// Ctrl+I: the agents with questions waiting, to go to one.
+    /// Ctrl+I: every agent that needs the user, to go to one: its questions first, then
+    /// failed, then finished with something not seen yet. Ctrl+K on one: go, or mark it seen.
     fn inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let raw: Vec<Value> = self.feeds.agents.as_ref().map(|f| f.items().clone()).unwrap_or_default();
-        let items: Vec<(String, String)> = raw
-            .iter()
-            .filter(|a| a["questions"].as_u64().unwrap_or(0) > 0)
-            .filter_map(|a| {
-                let n = a["questions"].as_u64().unwrap_or(0);
-                Some((a["id"].as_str()?.to_owned(), format!("{} · {} · {n} question{}", a["title"].as_str().unwrap_or_default(), a["project"].as_str().unwrap_or_default(), if n == 1 { "" } else { "s" })))
-            })
-            .collect();
+        let items = inbox_items(&raw);
         if items.is_empty() {
-            return self.show_toast("No agent is asking anything".into(), cx);
+            return self.show_toast("Nothing needs you: no questions, failures or unseen replies".into(), cx);
         }
-        let picker = cx.new(|cx| Picker::new("Questions from every agent", items, window, cx));
+        let picker = cx.new(|cx| Picker::new("What needs you", items, window, cx));
         cx.subscribe_in(&picker, window, |a, _, Picked(id): &Picked, window, cx| {
-            a.close_overlay(window, cx);
-            if let Ok(id) = id.parse() {
-                a.focus(id, window, cx);
+            let (verb, agent) = id.split_once(':').unwrap_or((id, ""));
+            match verb {
+                "seen" => conn::command("loom window", "mark_seen", json!({ "agent": agent })),
+                "all-seen" => conn::command("loom window", "mark_seen", json!({ "all": true })),
+                _ => {
+                    if let Ok(id) = agent.parse() {
+                        a.close_overlay(window, cx);
+                        a.focus(id, window, cx);
+                    }
+                    return;
+                }
             }
+            a.close_overlay(window, cx);
+        })
+        .detach();
+        cx.subscribe_in(&picker, window, |_, picker, crate::picker::MoreOf(id): &crate::picker::MoreOf, _, cx| {
+            let Some(agent) = id.strip_prefix("go:") else { return };
+            let items = vec![crate::picker::Item::new(format!("go:{agent}"), "Go to it"), crate::picker::Item::new(format!("seen:{agent}"), "Mark it seen")];
+            picker.update(cx, |p, cx| p.push("The agent", items, cx));
         })
         .detach();
         self.show_overlay(picker, window, cx);
@@ -1436,14 +1579,17 @@ impl Agents {
         };
         let busy = item["busy"] == true;
         let awake = item["awake"] == true;
+        let quiet = item["quiet"] == true;
         let cwd = PathBuf::from(item["cwd"].as_str().or(item["project_id"].as_str()).unwrap_or_default());
         let (project, collapsed) = (item["project_id"].as_str().unwrap_or_default().to_owned(), self.projects().iter().any(|p| p.path.to_string_lossy() == item["project_id"].as_str().unwrap_or_default() && p.collapsed));
+        let in_worktree = loom_core::worktrees::made_from(&cwd).is_some();
         let (open, copy) = (cwd.clone(), cwd.to_string_lossy().into_owned());
         let menu = cx.new(|cx| {
-            loom_ui::menu::Menu::new(format!("{}'s menu", item["title"].as_str().unwrap_or("The agent")), window, cx)
+            let menu = loom_ui::menu::Menu::new(format!("{}'s menu", item["title"].as_str().unwrap_or("The agent")), window, cx)
                 .item("Open", with(|a, id, w, cx| a.focus(id, w, cx)))
                 .enabled(self.focused != Some(id))
                 .item(if awake { "Allow suspending when idle" } else { "Keep awake" }, say("set_awake", json!({ "awake": !awake })))
+                .item(if quiet { "Show its desktop notices" } else { "Mute its desktop notices" }, say("set_quiet", json!({ "quiet": !quiet })))
                 .section()
                 .item("Rename…", with(|a, id, w, cx| {
                     a.focus(id, w, cx);
@@ -1454,8 +1600,17 @@ impl Agents {
                 .item("Copy its folder's path", move |_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy.clone())))
                 .item(if collapsed { "Unfold its project" } else { "Fold its project" }, move |_, _| {
                     conn::command("loom window", "set_collapsed", json!({ "project": project, "collapsed": !collapsed }));
-                })
-                .section()
+                });
+            let menu = if in_worktree {
+                menu.section()
+                    .item("Merge its branch back", with(|a, id, w, cx| a.worktree_git(id, "worktree_merge", w, cx)))
+                    .item("Remove its worktree (closes it)", with(|a, id, w, cx| a.worktree_git(id, "worktree_remove", w, cx)))
+                    .enabled(!busy)
+                    .danger()
+            } else {
+                menu
+            };
+            menu.section()
                 .item("Suspend (free its memory)", say("suspend", json!({})))
                 .enabled(item["status"] != "suspended" && !busy)
                 // shortcut: no "stop the turn first?" question as GTK asks; Restart waits until it is idle.
@@ -1476,12 +1631,20 @@ impl Agents {
         let (board, term, open, copy, fold, remove) = (path.clone(), path.clone(), path, id.clone(), id.clone(), id.clone());
         let collapsed = p.collapsed;
         let new_here = id.clone();
+        let (worktree, setup) = (PathBuf::from(&id), id.clone());
+        // its own settings run commands nobody trusted (trust.rs): it can be trusted here
+        let trust_root = loom_core::trust::root(&worktree);
+        let untrusted = !loom_core::trust::risky(&worktree).is_empty() && !loom_core::trust::trusted(&trust_root);
         let (up, down) = (id.clone(), id);
         let menu = cx.new(|cx| {
-            loom_ui::menu::Menu::new(format!("{}'s menu", p.name), window, cx)
+            let menu = loom_ui::menu::Menu::new(format!("{}'s menu", p.name), window, cx)
                 .item("New agent here", loom_ui::menu::on(&this, move |a, w, cx| a.run_then_focus("new_agent", json!({ "folder": new_here }), w, cx)))
+                .item("New agent in a worktree of its own…", loom_ui::menu::on(&this, move |a, w, cx| a.new_worktree_agent(worktree.clone(), w, cx)))
                 .item("Board and conversations…", loom_ui::menu::on(&this, move |a, w, cx| a.open_board(board.clone(), w, cx)))
                 .section()
+                .item("Worktree setup command…", loom_ui::menu::on(&this, move |a, w, cx| a.worktree_setup(setup.clone(), w, cx)));
+            let menu = if untrusted { menu.item("Trust this project's Claude settings…", loom_ui::menu::on(&this, move |a, w, cx| a.trust_project(&trust_root, w, cx))) } else { menu };
+            menu.section()
                 .item("Open in the file manager", move |_, cx| cx.open_with_system(&open))
                 .item("Copy its path", move |_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy.clone())))
                 .item("Scratch terminal here", loom_ui::menu::on(&this, move |a, w, cx| a.show_terminal(term.clone(), w, cx)))
@@ -1582,6 +1745,15 @@ impl Agents {
         cx.subscribe_in(&page, window, |a, _, _: &crate::review::Close, window, cx| {
             a.page = None;
             a.close_overlay(window, cx);
+        })
+        .detach();
+        // the comments drafted in its box, the review closed: read over, then sent
+        cx.subscribe_in(&page, window, |a, _, crate::review::Send(text): &crate::review::Send, window, cx| {
+            a.page = None;
+            a.close_overlay(window, cx);
+            if let Some(chat) = a.shown.clone() {
+                chat.update(cx, |c, cx| c.add_to_composer(text, window, cx));
+            }
         })
         .detach();
         self.page = Some(page.into());
@@ -2397,8 +2569,63 @@ fn saved_widths(saved: &Value) -> (f32, f32, f32) {
     (get("sidebar", SIDEBAR_WIDTH, (220., 480.)), get("workshop_panel", crate::files::PANEL_WIDTH, (300., 1200.)), get("notes_panel", crate::files::PANEL_WIDTH, (300., 1200.)))
 }
 
+/// The inbox's rows (`agents` items): agents asking, then failed, then finished with
+/// something unseen; each goes to its agent (`go:<id>`), and a last row marks all seen.
+fn inbox_items(agents: &[Value]) -> Vec<crate::picker::Item> {
+    let name = |a: &Value| format!("{} · {}", a["title"].as_str().unwrap_or_default(), a["project"].as_str().unwrap_or_default());
+    let mut asking = Vec::new();
+    let mut failed = Vec::new();
+    let mut unseen = Vec::new();
+    for a in agents {
+        let Some(id) = a["id"].as_str() else { continue };
+        let row = |label: String, group: &'static str| crate::picker::Item::new(format!("go:{id}"), label).group(group).more();
+        let n = a["questions"].as_u64().unwrap_or(0);
+        if n > 0 || matches!(a["status"].as_str(), Some("asking" | "blocked")) {
+            let n = n.max(1);
+            asking.push(row(format!("{} · {n} question{}", name(a), if n == 1 { "" } else { "s" }), "Asking you"));
+        } else if a["status"] == "failed" {
+            failed.push(row(name(a), "Failed"));
+        } else if a["unseen"] == true && !matches!(a["status"].as_str(), Some("working" | "starting")) {
+            unseen.push(row(name(a), "Finished, not seen"));
+        }
+    }
+    let any_unseen = !unseen.is_empty() || !failed.is_empty();
+    let mut items: Vec<crate::picker::Item> = asking.into_iter().chain(failed).chain(unseen).collect();
+    if any_unseen {
+        items.push(crate::picker::Item::new("all-seen", "Mark every agent seen").group("Finished, not seen"));
+    }
+    items
+}
+
+/// The branch a worktree's merge conflicted with, from what loomd said ("<branch> didn't
+/// merge into <base> (nothing changed): …"; worktrees::merge).
+fn conflict_base(said: &str) -> Option<&str> {
+    said.split(" didn't merge into ").nth(1).and_then(|rest| rest.split(" (nothing changed)").next())
+}
+
 #[cfg(test)]
 mod width_tests {
+    #[test]
+    fn the_inbox_lists_who_needs_you_asking_first() {
+        let agents = serde_json::json!([
+            { "id": "1", "title": "done", "project": "p", "status": "idle", "unseen": true },
+            { "id": "2", "title": "broke", "project": "p", "status": "failed" },
+            { "id": "3", "title": "asks", "project": "p", "status": "asking", "questions": 2 },
+            { "id": "4", "title": "busy", "project": "p", "status": "working", "unseen": true },
+            { "id": "5", "title": "quiet", "project": "p", "status": "idle" },
+        ]);
+        let items = super::inbox_items(agents.as_array().unwrap());
+        let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, ["go:3", "go:2", "go:1", "all-seen"]);
+        assert!(super::inbox_items(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_conflicting_merge_names_its_base() {
+        assert_eq!(super::conflict_base("fix didn't merge into main (nothing changed): CONFLICT"), Some("main"));
+        assert_eq!(super::conflict_base("fix has changes not committed yet: commit them first"), None);
+    }
+
     #[test]
     fn the_new_agents_project_is_the_one_in_front_then_the_last_used() {
         use loom_core::window::feed::SideAgent;

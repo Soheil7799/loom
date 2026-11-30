@@ -75,6 +75,8 @@ pub struct Tool {
     pub command: Option<String>,
     pub exit: Option<i64>,
     pub ran_ms: Option<u64>,
+    /// When it started (Unix ms, loomd's clock), for how long one under way has run.
+    pub started: Option<u64>,
     /// The file it worked on (to open it).
     pub path: Option<String>,
 }
@@ -383,6 +385,7 @@ fn group(id: &str, text: &str, toggled: &HashSet<String>, fg: [u8; 3]) -> Messag
                 command: c["input"]["command"].as_str().map(str::to_owned),
                 exit: c["exit"].as_i64(),
                 ran_ms,
+                started: c["started"].as_u64(),
                 path,
             }
         })
@@ -414,12 +417,13 @@ fn thought_row(id: &str, text: &str, streaming: bool, toggled: &HashSet<String>)
         command: None,
         exit: None,
         ran_ms: None,
+        started: None,
         path: None,
     }
 }
 
 /// Whether a call's status says it is still under way.
-fn running(status: &str) -> bool {
+pub fn running(status: &str) -> bool {
     matches!(status, "pending" | "streaming" | "in_progress")
 }
 
@@ -458,6 +462,22 @@ pub fn tool_line(m: &Message, row: usize) -> String {
         line.push_str(&format!(" · {}", ran(ms)));
     }
     line
+}
+
+/// How long the calls of `m` still under way (the row's call, or the folded group's) have
+/// run, from the first one's start, at `now` (Unix ms); none for a call done or just begun.
+pub fn running_for(m: &Message, row: usize, now: u64) -> Option<u64> {
+    let calls: &[Tool] = if m.folded { &m.tools } else { std::slice::from_ref(m.tools.get(row)?) };
+    let started = calls.iter().filter(|t| running(&t.status)).filter_map(|t| t.started).min()?;
+    Some(now.saturating_sub(started)).filter(|ms| *ms >= 3000)
+}
+
+/// "12 s", "3 min 05 s": how long a call under way has run so far (whole seconds).
+pub fn running_label(ms: u64) -> String {
+    match ms / 1000 {
+        s if s < 60 => format!("{s} s"),
+        s => format!("{} min {:02} s", s / 60, s % 60),
+    }
 }
 
 /// "4.2 s", "3 min 05 s": how long a call ran.
@@ -520,6 +540,16 @@ mod tests {
         assert!(m.folded);
         assert_eq!(tool_line(&m, 0), "… Running 3 tools");
         assert_eq!(m.tools[0].title, "Bash");
+    }
+
+    #[test]
+    fn a_call_under_way_says_how_long_it_has_run() {
+        let calls = json!([{ "id": "a", "status": "in_progress", "kind": "Bash", "started": 1_000 }, { "id": "b", "status": "done", "kind": "Read", "started": 500, "ended": 900 }]);
+        let m = group("g", &calls.to_string(), &HashSet::new(), [255, 255, 255]);
+        assert_eq!(running_for(&m, 0, 2_000), None, "just begun");
+        assert_eq!(running_for(&m, 0, 76_500).map(running_label).as_deref(), Some("1 min 15 s"));
+        assert_eq!(running_for(&m, 1, 76_500), None, "done");
+        assert_eq!(running_label(12_900), "12 s");
     }
 
     #[test]

@@ -165,6 +165,12 @@ fn handle() {
         agent.run_recipe(steps);
         Ok(json!({}))
     });
+    hub.handle("set_quiet", |who, params| {
+        let agent = person(who, params, "mute agents' notices")?;
+        let on = params["quiet"].as_bool().ok_or_else(|| Error::Invalid("quiet: true or false".into()))?;
+        agent.set_quiet(on);
+        Ok(json!({}))
+    });
     hub.handle("set_awake", |who, params| {
         let agent = person(who, params, "keep agents awake")?;
         let on = params["awake"].as_bool().ok_or_else(|| Error::Invalid("awake: true or false".into()))?;
@@ -178,7 +184,11 @@ fn handle() {
             Ok(agent) => agent,
             Err(err) => return reply(Err(err)),
         };
-        let files = agent.files();
+        let mut files = agent.files();
+        if params["scope"] == "turn" {
+            let turn = agent.turn_files();
+            files.retain(|(path, _)| turn.contains(path));
+        }
         crate::rt::spawn_local(async move {
             let described = crate::rt::spawn_blocking(move || files.iter().map(|(path, mark)| crate::changes::describe(path, *mark)).collect::<Vec<Value>>()).await;
             reply(described.map(|files| json!({ "files": files })).map_err(|_| Error::Failed("reading the changes stopped unexpectedly".into())));

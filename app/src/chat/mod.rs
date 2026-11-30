@@ -198,6 +198,8 @@ pub struct Chat {
     /// ↑/↓ through the messages sent: which one is shown, and what was typed before.
     history_at: Option<usize>,
     history_draft: String,
+    /// A redraw a second from now is due (a call under way shows how long it has run).
+    ticking: bool,
     _follow: Option<Task<()>>,
     /// The streaming reply shown a little at a time: its id, how much of it shows (bytes),
     /// and how much has come; the task revealing more each frame.
@@ -433,7 +435,7 @@ impl Chat {
                 .ok();
             });
         });
-        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, scale: 1.0, sel: SharedSel::default(), drag: Rc::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, hint_shown: gpui::SharedString::default(), agent: None, forms: Rc::default(), diagrams: Rc::default(), pictures: Rc::default(), form_boxes: Rc::default(), form_of: Default::default(), plan: None, crew: None, usage: None, draft_seen: String::new(), inputs: None, agents: None, history_at: None, history_draft: String::new(), completion: None, completing: None, completed_at: (String::new(), 0), send_focus: cx.focus_handle().tab_stop(true), jump_focus: cx.focus_handle().tab_stop(true), option_menu: None, images: Vec::new(), finding: None, found: Vec::new(), found_at: 0, found_query: String::new(), _follow: None, pace: None, stream_cache: Default::default(), visible: false, _pacer: None, fresh: Rc::default(), _copied: None, pressed: Default::default() }
+        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, scale: 1.0, sel: SharedSel::default(), drag: Rc::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, hint_shown: gpui::SharedString::default(), agent: None, forms: Rc::default(), diagrams: Rc::default(), pictures: Rc::default(), form_boxes: Rc::default(), form_of: Default::default(), plan: None, crew: None, usage: None, draft_seen: String::new(), inputs: None, agents: None, history_at: None, history_draft: String::new(), ticking: false, completion: None, completing: None, completed_at: (String::new(), 0), send_focus: cx.focus_handle().tab_stop(true), jump_focus: cx.focus_handle().tab_stop(true), option_menu: None, images: Vec::new(), finding: None, found: Vec::new(), found_at: 0, found_query: String::new(), _follow: None, pace: None, stream_cache: Default::default(), visible: false, _pacer: None, fresh: Rc::default(), _copied: None, pressed: Default::default() }
     }
 
     /// Applies what loomd sent: compared from the first message it changed.
@@ -1054,6 +1056,14 @@ impl Chat {
     /// A setting's values (value, name), for the palette.
     pub fn values_of(option: &Value) -> Vec<(String, String)> {
         Self::option_values(option)
+    }
+
+    /// `text` added to the message box after what is typed there (a draft is never lost),
+    /// focused, the caret at its end.
+    pub fn add_to_composer(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = self.composer.as_ref().map(|c| c.read(cx).text().trim_end().to_owned()).unwrap_or_default();
+        let text = if typed.is_empty() { text.to_owned() } else { format!("{typed}\n\n{text}") };
+        self.put_in_composer(&text, window, cx);
     }
 
     /// `text` put in the message box (replacing what is there), focused, the caret at its end.
@@ -1964,6 +1974,20 @@ impl Render for Chat {
         // The rail down the left: from the user's first message to the end.
         let first_turn = self.messages.borrow().iter().position(|m| m.role == model::Role::User);
         let working = self.mine(&self.agents).is_some_and(|me| matches!(me["status"].as_str(), Some("working" | "starting")));
+        // A call under way (among the last messages): drawn again in a second, for its time.
+        let calling = working && self.messages.borrow().iter().rev().take(4).any(|m| m.tools.iter().any(|t| model::running(&t.status)));
+        if calling && !self.ticking {
+            self.ticking = true;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+                this.update(cx, |c, cx| {
+                    c.ticking = false;
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
         let reduce = cx.reduce_motion();
         let rows = list(self.list.clone(), move |ix, _window, _cx| {
             render::drawing(chat_id);

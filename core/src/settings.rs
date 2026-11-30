@@ -34,6 +34,13 @@ pub struct Settings {
     /// The session settings every agent starts with, new or woken (option id → value: the
     /// model, the effort…), unless it has a choice of its own; none: Claude Code's.
     pub default_options: std::collections::BTreeMap<String, String>,
+    /// A shell command run in each new worktree of a project (its folder → the command), as a
+    /// job of the new agent's: installing what the checkout needs. Set in loom only (a file in
+    /// the project would run the project's own code unasked).
+    pub worktree_setup: std::collections::BTreeMap<String, String>,
+    /// Projects (their repository's folder) whose own Claude settings may run commands for
+    /// loom's agents: hooks, env, .mcp.json servers (trust.rs). Trusted in loom's window only.
+    pub trusted_projects: Vec<String>,
     pub show_thinking: bool,
     /// Chat text size, as a factor of the normal one.
     /// The look: "system" (the desktop's GTK theme) or one of loom's ("nocturne", loom/default…).
@@ -120,6 +127,8 @@ impl Default for Settings {
             strict_sandbox: false,
             default_mode: String::new(),
             default_options: Default::default(),
+            worktree_setup: Default::default(),
+            trusted_projects: Vec::new(),
             show_thinking: true,
             theme: "nocturne".to_owned(),
             theme_mode: String::new(),
@@ -231,6 +240,9 @@ const WINDOW_ONLY: &[&str] = &[
     "strictSandbox",
     // A program loom runs; what Scribe reads and sends.
     "editor",
+    "worktreeSetup",
+    // what a project's own files may run
+    "trustedProjects",
     "browser",
     "browserDevtools",
     "notesEnabled",
@@ -452,6 +464,8 @@ fn parse(text: &str) -> Settings {
         strict_sandbox: flag("strictSandbox", d.strict_sandbox),
         default_mode: string("defaultMode", &d.default_mode),
         default_options: v["defaultOptions"].as_object().map(|o| o.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned()))).collect()).unwrap_or_else(|| d.default_options.clone()),
+        trusted_projects: v["trustedProjects"].as_array().map(|a| a.iter().filter_map(|p| p.as_str().map(str::to_owned)).collect()).unwrap_or_default(),
+        worktree_setup: v["worktreeSetup"].as_object().map(|o| o.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.trim().to_owned())).filter(|(_, c)| !c.is_empty())).collect()).unwrap_or_default(),
         show_thinking: flag("showThinking", d.show_thinking),
         theme: string("theme", &d.theme),
         theme_mode: string("themeMode", &d.theme_mode),
@@ -513,6 +527,8 @@ fn render(s: &Settings) -> String {
         "strictSandbox": s.strict_sandbox,
         "defaultMode": s.default_mode,
         "defaultOptions": s.default_options,
+        "worktreeSetup": s.worktree_setup,
+        "trustedProjects": s.trusted_projects,
         "showThinking": s.show_thinking,
         "theme": s.theme,
         "themeMode": s.theme_mode,
@@ -560,6 +576,15 @@ fn render(s: &Settings) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_worktree_setup_is_kept_per_project_and_blank_ones_dropped() {
+        let changed = super::with_changes(&super::Settings::default(), &serde_json::json!({ "worktree_setup": { "/p": " npm ci ", "/q": "  " } })).unwrap();
+        assert_eq!(changed.worktree_setup.get("/p").map(String::as_str), Some("npm ci"));
+        assert!(!changed.worktree_setup.contains_key("/q"));
+        assert_eq!(super::parse(&super::render(&changed)).worktree_setup, changed.worktree_setup);
+        assert!(super::WINDOW_ONLY.contains(&"worktreeSetup"));
+    }
+
     use super::*;
 
     #[test]

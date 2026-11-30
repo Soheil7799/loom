@@ -368,6 +368,10 @@ pub struct Agent {
     pub used: Cell<u64>,
     /// Kept awake (the ☕ in the Running list): never suspended for being idle.
     pub awake: Cell<bool>,
+    /// Its desktop notices muted.
+    pub quiet: Cell<bool>,
+    /// It said its project's commands were turned off (trust.rs), once.
+    trust_said: Cell<bool>,
     /// Compacting on its way to being suspended (opening it keeps it awake).
     pub resting: Cell<bool>,
     /// The last turn was stopped (Esc, Stop), not finished.
@@ -487,6 +491,8 @@ impl Agent {
             unsent: Cell::new((0, 0)),
             used: Cell::new(used),
             awake: Cell::new(saved.awake),
+            quiet: Cell::new(saved.quiet),
+            trust_said: Cell::new(false),
             resting: Cell::new(false),
             last_cancelled: Cell::new(false),
             last_error: RefCell::default(),
@@ -501,6 +507,7 @@ impl Agent {
         }
         agent.refresh_header();
         commands::register(&agent);
+        crate::aware::join(&agent);
         agent
     }
 
@@ -648,6 +655,7 @@ impl Agent {
             dirs: self.dirs.borrow().clone(),
             used: self.used.get(),
             awake: self.awake.get(),
+            quiet: self.quiet.get(),
             options: self.config.borrow().clone(),
             chosen: self.chosen.borrow().clone(),
             // Its own choice only: a mode that came from Settings follows them again next time.
@@ -716,6 +724,13 @@ impl Agent {
     /// Kept awake (never suspended for being idle), or not.
     pub fn set_awake(self: &Rc<Self>, on: bool) {
         self.awake.set(on);
+        self.emit(Event::Session);
+        self.emit(Event::Changed);
+    }
+
+    /// Its desktop notices muted, or not.
+    pub fn set_quiet(self: &Rc<Self>, on: bool) {
+        self.quiet.set(on);
         self.emit(Event::Session);
         self.emit(Event::Changed);
     }
@@ -798,6 +813,11 @@ impl Agent {
         self.files.borrow().clone()
     }
 
+    /// The files its latest turn (or the one under way) created or changed.
+    pub fn turn_files(&self) -> Vec<PathBuf> {
+        self.turn_files.borrow().clone()
+    }
+
     /// It used its project's board this turn (its own cards say what it did).
     pub(crate) fn used_board(&self) {
         self.board_used.set(true);
@@ -865,8 +885,15 @@ impl Agent {
             let mut files = agent.files.borrow_mut();
             let mut added = false;
             for (path, mark) in new {
+                // this turn's, even one it wrote in an earlier turn too
+                let mut turn = agent.turn_files.borrow_mut();
+                if !turn.contains(&path) {
+                    crate::aware::edited(&agent, &path);
+                    turn.push(path.clone());
+                    added = true;
+                }
+                drop(turn);
                 if !files.iter().any(|(p, _)| *p == path) {
-                    agent.turn_files.borrow_mut().push(path.clone());
                     files.insert(0, (path, mark));
                     added = true;
                 }
@@ -1038,6 +1065,28 @@ impl Agent {
         if let Some(extra) = self.extra_options.borrow().as_object() {
             for (key, value) in extra {
                 params["_meta"]["claudeCode"]["options"][key] = value.clone();
+            }
+        }
+        // A project nobody trusted: what its own settings would run turned off (trust.rs),
+        // said once to whoever reads this conversation.
+        if let Some((off, said)) = crate::trust::guard(&self.cwd) {
+            let options = &mut params["_meta"]["claudeCode"]["options"];
+            if !options["settings"].is_object() {
+                options["settings"] = json!({});
+            }
+            if let Some(settings) = options["settings"].as_object_mut() {
+                // merged into what is there (an env or permissions of its own stays)
+                for (key, value) in off {
+                    match (settings.get_mut(&key).and_then(Value::as_object_mut), value) {
+                        (Some(mine), Value::Object(more)) => mine.extend(more),
+                        (_, value) => {
+                            settings.insert(key, value);
+                        }
+                    }
+                }
+            }
+            if !self.trust_said.replace(true) {
+                self.view.notice(&said, "warning");
             }
         }
         // The session starts in its mode (--permission-mode), not in Claude Code's own config's
@@ -3344,6 +3393,7 @@ impl Agent {
                             if !turn.contains(path) {
                                 turn.push(path.clone());
                             }
+                            crate::aware::edited(self, path);
                         }
                     }
                     for (path, mark) in writes {
@@ -3536,7 +3586,7 @@ mod tests {
     #[test]
     fn a_resting_agent_takes_a_mode_for_when_it_starts() {
         let dir = std::env::temp_dir();
-        let saved = Saved { cwd: dir.clone(), session_id: None, title: String::new(), named: false, draft: String::new(), dirs: Vec::new(), used: 1, awake: false, options: Value::Null, chosen: json!({}), mode: String::new() };
+        let saved = Saved { cwd: dir.clone(), session_id: None, title: String::new(), named: false, draft: String::new(), dirs: Vec::new(), used: 1, awake: false, quiet: false, options: Value::Null, chosen: json!({}), mode: String::new() };
         let agent = Agent::new(9_001, saved, dir.clone(), crate::jobs::Jobs::new(dir).0);
         assert!(agent.modes().1.contains(&"plan".to_owned()));
         assert_eq!(agent.choose_mode("plan"), Ok(()));
