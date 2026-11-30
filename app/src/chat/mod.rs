@@ -160,6 +160,9 @@ pub struct Chat {
     pictures: render::Pictures,
     /// The text boxes of the forms waiting (an answer of your own, "Other").
     form_boxes: render::FormBoxes,
+    /// The question each form was made for (its message and schema): another question under
+    /// the same entry id (loomd restarted) gets a form of its own.
+    form_of: std::collections::HashMap<String, Value>,
     /// The agent's plan (its to-do list), as it last said it.
     plan: Option<Feed>,
     /// The agent's subagents (tasks it runs) while its turn goes on (`crew/<agent>`).
@@ -430,7 +433,7 @@ impl Chat {
                 .ok();
             });
         });
-        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, scale: 1.0, sel: SharedSel::default(), drag: Rc::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, hint_shown: gpui::SharedString::default(), agent: None, forms: Rc::default(), diagrams: Rc::default(), pictures: Rc::default(), form_boxes: Rc::default(), plan: None, crew: None, usage: None, draft_seen: String::new(), inputs: None, agents: None, history_at: None, history_draft: String::new(), completion: None, completing: None, completed_at: (String::new(), 0), send_focus: cx.focus_handle().tab_stop(true), jump_focus: cx.focus_handle().tab_stop(true), option_menu: None, images: Vec::new(), finding: None, found: Vec::new(), found_at: 0, found_query: String::new(), _follow: None, pace: None, stream_cache: Default::default(), visible: false, _pacer: None, fresh: Rc::default(), _copied: None, pressed: Default::default() }
+        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, scale: 1.0, sel: SharedSel::default(), drag: Rc::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, hint_shown: gpui::SharedString::default(), agent: None, forms: Rc::default(), diagrams: Rc::default(), pictures: Rc::default(), form_boxes: Rc::default(), form_of: Default::default(), plan: None, crew: None, usage: None, draft_seen: String::new(), inputs: None, agents: None, history_at: None, history_draft: String::new(), completion: None, completing: None, completed_at: (String::new(), 0), send_focus: cx.focus_handle().tab_stop(true), jump_focus: cx.focus_handle().tab_stop(true), option_menu: None, images: Vec::new(), finding: None, found: Vec::new(), found_at: 0, found_query: String::new(), _follow: None, pace: None, stream_cache: Default::default(), visible: false, _pacer: None, fresh: Rc::default(), _copied: None, pressed: Default::default() }
     }
 
     /// Applies what loomd sent: compared from the first message it changed.
@@ -566,16 +569,20 @@ impl Chat {
         {
             let mut forms = self.forms.borrow_mut();
             forms.retain(|entry, _| messages.iter().any(|m| m.question.as_ref().is_some_and(|q| q.waiting && q.entry == *entry)));
-            for q in messages[same..].iter().filter_map(|m| m.question.as_ref()).filter(|q| q.waiting) {
+            self.form_of.retain(|entry, _| forms.contains_key(entry));
+            // Every waiting one (not only those changed: a question kept from before a restart
+            // is checked too).
+            for q in messages.iter().filter_map(|m| m.question.as_ref()).filter(|q| q.waiting) {
                 if let Some(schema) = &q.form {
                     // A form kept for this entry id but of another question (loomd restarted:
-                    // its ids begin again) gives way, with its boxes; the same one keeps what
-                    // was filled in.
-                    let keys: Vec<&String> = schema["properties"].as_object().map(|p| p.keys().collect()).unwrap_or_default();
-                    if forms.get(&q.entry).is_some_and(|m| m.fields.iter().map(|f| &f.key).ne(keys.iter().copied())) {
+                    // its ids begin again; AskUserQuestion's fields are always question_N) gives
+                    // way, with its boxes; the same question keeps what was filled in.
+                    let asked = json!({ "text": q.title, "schema": schema });
+                    if self.form_of.get(&q.entry).is_some_and(|before| *before != asked) {
                         forms.remove(&q.entry);
                         self.form_boxes.borrow_mut().retain(|(entry, _), _| *entry != q.entry);
                     }
+                    self.form_of.insert(q.entry.clone(), asked);
                     let model = forms.entry(q.entry.clone()).or_insert_with(|| loom_core::agent::form::FormModel::from_schema(schema));
                     for (f, field) in model.fields.iter().enumerate() {
                         if let loom_core::agent::form::Kind::Text { text, .. } = &field.kind

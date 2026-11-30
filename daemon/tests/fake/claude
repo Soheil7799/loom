@@ -7,6 +7,8 @@ loom drives it, playing turns for loomd's tests (this folder goes first on PATH)
 - "plan": writes its plan (two steps).
 - "bus": says whether the session bus can be reached.
 - "write": writes made.txt as a shell command would.
+- "ask": asks a question (AskUserQuestion, as Claude Code asks loom through can_use_tool) and,
+  once answered, says what it was told.
 Anything else ends the turn with nothing said."""
 import itertools, json, os, socket, sys, threading, time
 
@@ -52,7 +54,15 @@ def later():
     result("all finished")
 
 
+QUESTION = {"questions": [{"question": "Which cache?", "header": "Cache", "multiSelect": False,
+    "options": [{"label": "LRU", "description": "Least recently used goes first"}, {"label": "TTL", "description": "Entries expire"}]}]}
+
+
 def turn(prompt):
+    if "ask" in prompt:
+        assistant({"type": "tool_use", "id": "ask1", "name": "AskUserQuestion", "input": QUESTION})
+        send({"type": "control_request", "request_id": "ask-1", "request": {"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "tool_use_id": "ask1", "input": QUESTION}})
+        return  # the turn goes on when loom answers (below)
     if "background" in prompt:
         assistant(text("started"), {"type": "tool_use", "id": "sub1", "name": "Agent", "input": {"description": "helper", "prompt": "help", "run_in_background": True}})
         send({"type": "user", "parent_tool_use_id": None, "message": {"content": [{"type": "tool_result", "tool_use_id": "sub1", "content": "launched"}]}, "tool_use_result": {"status": "async_launched"}})
@@ -94,6 +104,10 @@ for line in sys.stdin:
         request = msg["request"]
         answer = {"commands": [], "account": {}} if request.get("subtype") == "initialize" else {}
         send({"type": "control_response", "response": {"subtype": "success", "request_id": msg["request_id"], "response": answer}})
+    elif msg.get("type") == "control_response" and msg.get("response", {}).get("request_id") == "ask-1":
+        answered = msg["response"].get("response", {})
+        say("told: " + json.dumps(answered.get("updatedInput", answered).get("answers", answered)))
+        result()
     elif msg.get("type") == "user":
         content = msg["message"]["content"]
         turn(" ".join(b.get("text", "") for b in content) if isinstance(content, list) else content)
