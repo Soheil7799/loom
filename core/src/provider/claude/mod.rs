@@ -8,8 +8,8 @@ mod tools;
 mod transcripts;
 
 /// See `provider::search`.
-pub fn search(sessions: &[String], query: &str) -> Vec<(String, String)> {
-    transcripts::search(sessions, query)
+pub fn search(sessions: &[String], query: &str, limit: usize) -> Vec<(String, String)> {
+    transcripts::search(sessions, query, limit)
 }
 
 /// See `provider::list_of`.
