@@ -28,6 +28,7 @@ mod terminal;
 mod themes;
 mod tips;
 mod todo;
+mod usage;
 
 use gpui::{
     App, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions, actions, prelude::*, px,
@@ -308,6 +309,7 @@ fn main() {
         jobs::bind_keys(cx);
         picker::bind_keys(cx);
         cheatsheet::bind_keys(cx);
+        usage::bind_keys(cx);
         settings::bind_keys(cx);
         board::bind_keys(cx);
         notes::bind_keys(cx);

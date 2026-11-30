@@ -153,6 +153,14 @@ pub const COMMANDS: &[Command] = &[
     Command { name: "browser_open", who: PEOPLE, params: &[("project", "string", true, "the project's id (its folder)")], result: "its `browsers` item", later: false, about: "Starts the project's browser if it doesn't run (agents start it with their loom_browser tool): headed on a screen of its own when Xvfb is installed, with loom's profile for the project. Keeps it from stopping unused." },
     Command { name: "browser_stop", who: PEOPLE, params: &[("project", "string", true, "the project's id (its folder)")], result: "{}", later: false, about: "Stops the project's browser (its profile, and so its logins, stay)." },
     Command { name: "embeddings_check", who: PEOPLE, params: &[], result: "the `embeddings` item", later: true, about: "Checks meaning search again (Settings' Refresh): starts Ollama when nothing answers on this machine, downloads the model when it is missing." },
+    Command {
+        name: "usage_history",
+        who: PEOPLE,
+        params: &[],
+        result: "{days: [{day, rows: [{project, model, turns, input, output, cache_read, cache_write, cost}]}]}",
+        later: false,
+        about: "What the agents' turns used, by day (the last 14, today first, a day with none too), project and model: tokens by kind, and the cost Claude Code gave (null: none). Kept on this computer only.",
+    },
     Command { name: "worktree_merge", who: PEOPLE, params: &[("agent", "string", true, "the agent's id")], result: "{said}", later: true, about: "Merges the branch of an agent's worktree into what its project has checked out (a merge commit). Refused while it has changes not committed; a conflict is undone." },
     Command { name: "worktree_remove", who: PEOPLE, params: &[("agent", "string", true, "the agent's id")], result: "{said}", later: true, about: "Closes an agent and removes its worktree, and its branch once merged (an unmerged branch is kept). Refused while it works or has changes not committed." },
     Command { name: "rename_project", who: PEOPLE, params: &[("project", "string", true, "the project's id (its folder)"), ("name", "string", true, "its new name (empty: the folder's)")], result: "{}", later: false, about: "Renames a project." },
@@ -557,6 +565,7 @@ mod tests {
         crate::bridges::api::serve();
         crate::api::blobs::serve();
         crate::api::web::serve();
+        crate::usage_history::serve();
         for name in crate::api::hub().commands() {
             assert!(COMMANDS.iter().any(|c| c.name == name), "{name} is not in spec.rs");
         }

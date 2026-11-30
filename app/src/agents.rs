@@ -58,6 +58,7 @@ actions!(
         Agent8,
         Agent9,
         ShowCheatsheet,
+        ShowUsageHistory,
         GoToAgent,
         ToggleFiles,
         NewAgent,
@@ -256,6 +257,7 @@ const PALETTE: &[(&str, Make)] = &[
     ("Clear finished jobs (Ctrl+Shift+X)", || Box::new(jobs::ClearFinished)),
     ("Settings (Ctrl+,)", || Box::new(OpenSettings)),
     ("Keyboard shortcuts (Ctrl+/)", || Box::new(ShowCheatsheet)),
+    ("Usage history: tokens and cost by day, project and model", || Box::new(ShowUsageHistory)),
 ];
 
 /// loomd's agents became known while launches' folders waited for them.
@@ -797,6 +799,12 @@ impl Agents {
         }
         let sheet = cx.new(|cx| Cheatsheet::new(window, cx));
         self.show_overlay(sheet, window, cx);
+    }
+
+    /// What the agents' turns used, by day, project and model.
+    fn usage_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let history = cx.new(|cx| crate::usage::UsageHistory::new(window, cx));
+        self.show_overlay(history, window, cx);
     }
 
     /// Ctrl+K: go to an agent by typing part of its name or project.
@@ -3116,6 +3124,7 @@ impl Render for Agents {
             .on_action(cx.listener(|a, _: &jobs::PeekNewest, _, cx| a.toggle_jobs(cx)))
             .on_action(cx.listener(|a, _: &jobs::ClearFinished, _, cx| a.tray.update(cx, |t, _| t.clear_finished())))
             .on_action(cx.listener(|a, _: &ShowCheatsheet, w, cx| a.cheatsheet(w, cx)))
+            .on_action(cx.listener(|a, _: &ShowUsageHistory, w, cx| a.usage_history(w, cx)))
             .on_action(cx.listener(|a, _: &ToggleFiles, window, cx| {
                 if std::mem::take(&mut a.jobs_open) {
                     return cx.notify();

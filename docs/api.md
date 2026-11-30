@@ -943,6 +943,12 @@ Checks meaning search again (Settings' Refresh): starts Ollama when nothing answ
 
 Who: window, cli. Result: `the `embeddings` item`, once done.
 
+### `usage_history`
+
+What the agents' turns used, by day (the last 14, today first, a day with none too), project and model: tokens by kind, and the cost Claude Code gave (null: none). Kept on this computer only.
+
+Who: window, cli. Result: `{days: [{day, rows: [{project, model, turns, input, output, cache_read, cache_write, cost}]}]}`.
+
 ### `worktree_merge`
 
 Merges the branch of an agent's worktree into what its project has checked out (a merge commit). Refused while it has changes not committed; a conflict is undone.

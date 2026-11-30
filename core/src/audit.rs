@@ -46,7 +46,12 @@ pub fn record(peer: &Value, method: &str, params: &Value, outcome: Result<(), St
         "ok": outcome.is_ok(),
         "error": outcome.err(),
     });
-    let _ = writer().send((path, line.to_string()));
+    append(path, line.to_string());
+}
+
+/// Appends `line` to the log at `path` (rotated past `ROTATE`), from the writer's thread.
+pub(crate) fn append(path: PathBuf, line: String) {
+    let _ = writer().send((path, line));
 }
 
 fn writer() -> std::sync::mpsc::Sender<(PathBuf, String)> {

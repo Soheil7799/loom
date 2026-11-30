@@ -2618,6 +2618,20 @@
       },
       "result": "the `embeddings` item"
     },
+    "usage_history": {
+      "description": "What the agents' turns used, by day (the last 14, today first, a day with none too), project and model: tokens by kind, and the cost Claude Code gave (null: none). Kept on this computer only.",
+      "who": [
+        "window",
+        "cli"
+      ],
+      "later": false,
+      "params": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "result": "{days: [{day, rows: [{project, model, turns, input, output, cache_read, cache_write, cost}]}]}"
+    },
     "worktree_merge": {
       "description": "Merges the branch of an agent's worktree into what its project has checked out (a merge commit). Refused while it has changes not committed; a conflict is undone.",
       "who": [
