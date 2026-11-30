@@ -1376,13 +1376,51 @@ fn limit_resets(rejected: Option<Option<i64>>, error: Option<&str>, limit: &Valu
     if rejected.is_none() && !said {
         return None;
     }
-    let at = rejected.flatten().or_else(|| text.rsplit_once('|').and_then(|(_, t)| t.trim().parse().ok())).or_else(|| limit["resetsAt"].as_i64())?;
+    let at = rejected
+        .flatten()
+        .or_else(|| text.rsplit_once('|').and_then(|(_, t)| t.trim().parse().ok()))
+        .or_else(|| resets_clock(text, jiff::Timestamp::now()))
+        .or_else(|| limit["resetsAt"].as_i64())?;
     // Sources differ on the unit: no reset is in 33658 AD, so that big is milliseconds.
     Some(if at > 1_000_000_000_000 { at / 1000 } else { at })
 }
 
+/// The time a limit's text says it resets at ("You've hit your limit · resets 3pm", "resets
+/// 7:30am (UTC)": the CLI's words), the next one after `now`, in Unix seconds; in the zone
+/// it names, else this computer's.
+fn resets_clock(text: &str, now: jiff::Timestamp) -> Option<i64> {
+    let rest = text.split("resets ").nth(1)?;
+    let mut words = rest.split_whitespace();
+    let clock = words.next()?.to_lowercase();
+    let (clock, pm) = if let Some(c) = clock.strip_suffix("pm") { (c.to_owned(), true) } else { (clock.strip_suffix("am")?.to_owned(), false) };
+    let (hour, minute) = match clock.split_once(':') {
+        Some((h, m)) => (h.parse::<i8>().ok()?, m.parse::<i8>().ok()?),
+        None => (clock.parse::<i8>().ok()?, 0),
+    };
+    if !(1..=12).contains(&hour) || !(0..60).contains(&minute) {
+        return None;
+    }
+    let hour = hour % 12 + if pm { 12 } else { 0 };
+    let zone = words.next().and_then(|z| z.strip_prefix('(')?.strip_suffix(')').and_then(|z| jiff::tz::TimeZone::get(z).ok())).unwrap_or_else(jiff::tz::TimeZone::system);
+    let today = now.to_zoned(zone).with().hour(hour).minute(minute).second(0).subsec_nanosecond(0).build().ok()?;
+    let at = if today.timestamp() > now { today } else { today.tomorrow().ok()? };
+    Some(at.timestamp().as_second())
+}
+
 #[cfg(test)]
 mod limit_tests {
+    #[test]
+    fn the_clis_words_say_when_a_limit_resets() {
+        let now: jiff::Timestamp = "2026-12-01T10:00:00Z".parse().unwrap();
+        let at = |text| super::resets_clock(text, now).map(|s| jiff::Timestamp::from_second(s).unwrap().to_string());
+        assert_eq!(at("You've hit your 5-hour limit · resets 7:30am (UTC)").as_deref(), Some("2026-12-02T07:30:00Z"), "past today: tomorrow");
+        assert_eq!(at("You've hit your limit · resets 3pm (UTC)").as_deref(), Some("2026-12-01T15:00:00Z"));
+        assert_eq!(at("You've hit your limit · resets 12am (UTC)").as_deref(), Some("2026-12-02T00:00:00Z"));
+        assert!(at("You've hit your limit · resets 3pm").is_some(), "this computer's zone");
+        assert_eq!(at("You've hit your 5-hour limit · resets …"), None);
+        assert_eq!(at("resets 13pm (UTC)"), None);
+    }
+
     use serde_json::{Value, json};
 
     #[test]
@@ -1393,7 +1431,7 @@ mod limit_tests {
         assert_eq!(super::limit_resets(Some(Some(1_800_003_600_000)), None, &limit), Some(1_800_003_600));
         // Only the error's text: the time it carries, else the last window's.
         assert_eq!(super::limit_resets(None, Some("Claude AI usage limit reached|1800007200"), &limit), Some(1_800_007_200));
-        assert_eq!(super::limit_resets(None, Some("You've hit your limit · resets 3pm"), &limit), Some(1_800_000_000));
+        assert_eq!(super::limit_resets(None, Some("You've hit your limit · resets …"), &limit), Some(1_800_000_000), "no clock said: the window's");
         assert_eq!(super::limit_resets(Some(None), None, &limit), Some(1_800_000_000));
         // Not a limit, not an error, or no time known: nothing to wait for.
         assert_eq!(super::limit_resets(None, Some("The build failed: limit the scope"), &limit), None);
