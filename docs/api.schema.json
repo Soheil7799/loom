@@ -1796,6 +1796,10 @@
           "agent": {
             "type": "string",
             "description": "the agent's id"
+          },
+          "summary": {
+            "type": "boolean",
+            "description": "the copy compacts itself first: a fresh start from Claude Code's summary of the conversation"
           }
         },
         "required": [
@@ -2528,6 +2532,18 @@
           "folder": {
             "type": "string",
             "description": "an absolute folder: its project"
+          },
+          "title": {
+            "type": "string",
+            "description": "its title (none: it names itself)"
+          },
+          "mode": {
+            "type": "string",
+            "description": "plan or default: the mode its session starts in (none: Settings' default)"
+          },
+          "brief": {
+            "type": "string",
+            "description": "its first message, sent once it is open"
           }
         },
         "required": [

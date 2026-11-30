@@ -1544,7 +1544,8 @@ impl Chat {
     }
 
     /// What the composer's word at the caret could become: `/` at the start, the agent's
-    /// commands; after `@`, the project's files (asked of loomd).
+    /// commands; after `@`, the project's files (asked of loomd), or its board's cards, the
+    /// notes or other agents' todos (`@card`, `@note`, `@todo`).
     fn complete(&mut self, composer: &Entity<Input>, cx: &mut Context<Self>) {
         let (text, caret) = {
             let c = composer.read(cx);
@@ -1572,21 +1573,44 @@ impl Chat {
         if let Some(query) = word.strip_prefix('@') {
             let Some(me) = self.mine(&self.agents) else { return };
             let project = me["project_id"].as_str().unwrap_or_default().to_owned();
-            let (range, query) = (word_start..caret, query.to_owned());
+            let (range, word) = (word_start..caret, word.to_owned());
+            let (done, answer) = async_channel::bounded::<Vec<(String, String)>>(1);
+            match mention_kind(query) {
+                Some(("card", filter)) => {
+                    let filter = filter.to_owned();
+                    conn::command_then("loom window", "board", json!({ "project": project }), move |result| {
+                        let _ = done.try_send(result.map(|board| card_mentions(&board, &filter)).unwrap_or_default());
+                    });
+                }
+                Some(("note", filter)) => {
+                    // Only with Notes on (and a vault): the vault walked off the UI thread.
+                    let Some(vault) = loom_core::vault::current() else { return };
+                    let filter = filter.to_owned();
+                    cx.background_spawn(async move {
+                        let _ = done.try_send(note_mentions(&loom_core::vault::all_notes(&vault), &filter));
+                    })
+                    .detach();
+                }
+                Some((_, filter)) => {
+                    let agents = self.agents.as_ref().map(|f| f.items().clone()).unwrap_or_default();
+                    let _ = done.try_send(todo_mentions(&agents, &me, filter));
+                }
+                None => {
+                    let query = query.to_owned();
+                    conn::command_then("loom window", "files_find", json!({ "project": project, "query": query, "limit": 8 }), move |result| {
+                        let files = result.and_then(|r| r["files"].as_array().cloned()).unwrap_or_default().iter().filter_map(|f| f.as_str().map(|f| (format!("@{f}"), String::new()))).collect();
+                        let _ = done.try_send(files);
+                    });
+                }
+            }
             let this = cx.entity().downgrade();
-            let (done, answer) = async_channel::bounded::<Vec<String>>(1);
-            conn::command_then("loom window", "files_find", json!({ "project": project, "query": query, "limit": 8 }), move |result| {
-                let files = result.and_then(|r| r["files"].as_array().cloned()).unwrap_or_default().iter().filter_map(|f| f.as_str().map(str::to_owned)).collect();
-                let _ = done.try_send(files);
-            });
-            let word = format!("@{query}");
             self.completing = Some(cx.spawn(async move |_, cx| {
-                if let Ok(files) = answer.recv().await {
+                if let Ok(items) = answer.recv().await {
                     this.update(cx, |chat, cx| {
                         // Still the word it was asked for (an answer can come after more typing).
                         let still = chat.composer.as_ref().is_some_and(|c| c.read(cx).text().get(range.clone()) == Some(word.as_str()));
                         if still {
-                            chat.offer(range, files.into_iter().map(|f| (format!("@{f}"), String::new())).collect(), cx);
+                            chat.offer(range, items, cx);
                         }
                     })
                     .ok();
@@ -2193,7 +2217,7 @@ impl Render for Chat {
                                 div()
                                     .id("empty-chat")
                                     .role(A11yRole::Note)
-                                    .aria_label("A new conversation: @ mentions a file, / runs a command, ! runs a shell line in the tray")
+                                    .aria_label("A new conversation: @ mentions a file (@card, @note and @todo the rest), / runs a command, ! runs a shell line in the tray")
                                     .flex()
                                     .flex_col()
                                     .gap(px(6.))
@@ -2210,6 +2234,7 @@ impl Render for Chat {
                                             .children((!place.is_empty()).then(|| div().text_color(theme.quiet).child(place)))
                                     }))
                                     .child(hint("@ file", "mention a file"))
+                                    .child(hint("@card @note @todo", "mention a card, a note, a todo"))
                                     .child(hint("/ command", "Claude's commands"))
                                     .child(hint("! line", "run it in the tray"))
                                     .child(div().h(px(8.)))
@@ -2421,6 +2446,83 @@ fn file_link(link: &str, cwd: Option<&std::path::Path>) -> Option<std::path::Pat
         return Some(loom_core::paths::home().join(rest));
     }
     if path.is_absolute() { Some(path.to_path_buf()) } else { cwd.map(|c| c.join(path)) }
+}
+
+/// What `@<query>` mentions besides a file: `card`, `note` or `todo`, alone or narrowed by
+/// `:words` (`@card:login`), with those words. Any other word (`@cardinal.rs`) is a file's.
+fn mention_kind(query: &str) -> Option<(&'static str, &str)> {
+    ["card", "note", "todo"].into_iter().find_map(|kind| {
+        let rest = query.strip_prefix(kind)?;
+        if rest.is_empty() { Some((kind, "")) } else { rest.strip_prefix(':').map(|filter| (kind, filter)) }
+    })
+}
+
+/// Whether `text` holds `filter`, case aside (an empty one: everything).
+fn mentions_match(text: &str, filter: &str) -> bool {
+    text.to_lowercase().contains(&filter.to_lowercase())
+}
+
+/// The board's cards (loomd's `board` answer) whose title or id holds `filter`, as mentions
+/// the agent can look up with loom_board: `card c12 "title"`, with its lane.
+fn card_mentions(board: &Value, filter: &str) -> Vec<(String, String)> {
+    let lanes = board["lanes"].as_array().map(Vec::as_slice).unwrap_or_default();
+    lanes
+        .iter()
+        .flat_map(|lane| lane["cards"].as_array().into_iter().flatten().map(move |card| (lane, card)))
+        .filter_map(|(lane, card)| {
+            let (id, title) = (card["id"].as_u64()?, card["title"].as_str()?);
+            (mentions_match(title, filter) || mentions_match(&format!("c{id}"), filter)).then(|| (format!("card c{id} \"{title}\""), lane["title"].as_str().unwrap_or_default().to_owned()))
+        })
+        .take(8)
+        .collect()
+}
+
+/// The vault's notes (path, name, when changed; the newest first) whose path holds `filter`,
+/// as mentions the agent reads with loom_note_read: `note "Work/Plans.md"`.
+fn note_mentions(notes: &[(String, String, u64)], filter: &str) -> Vec<(String, String)> {
+    notes.iter().filter(|(path, ..)| mentions_match(path, filter)).take(8).map(|(path, name, _)| (format!("note \"{path}\""), name.clone())).collect()
+}
+
+/// The other agents of `me`'s project (loomd's `agents` items) whose title holds `filter`, as
+/// mentions of their todo, read with loom_todo: `todo of "title"`.
+/// shortcut: every other agent is offered, a todo or none (loom_todo says "No todo."); read
+/// each one's `todo/<agent>` to offer only those with one if that turns out to matter.
+fn todo_mentions(agents: &[Value], me: &Value, filter: &str) -> Vec<(String, String)> {
+    agents
+        .iter()
+        .filter(|a| a["project_id"] == me["project_id"] && a["id"] != me["id"])
+        .filter_map(|a| a["title"].as_str().filter(|t| !t.is_empty() && mentions_match(t, filter)))
+        .take(8)
+        .map(|title| (format!("todo of \"{title}\""), "its todo".to_owned()))
+        .collect()
+}
+
+#[cfg(test)]
+mod mention_tests {
+    use serde_json::json;
+
+    #[test]
+    fn card_note_and_todo_are_mentions_and_other_words_files() {
+        assert_eq!(super::mention_kind("card"), Some(("card", "")));
+        assert_eq!(super::mention_kind("note:plans"), Some(("note", "plans")));
+        assert_eq!(super::mention_kind("todo:"), Some(("todo", "")));
+        assert_eq!(super::mention_kind("cardinal.rs"), None);
+        assert_eq!(super::mention_kind("src/main.rs"), None);
+    }
+
+    #[test]
+    fn mentions_name_what_the_agent_looks_up() {
+        let board = json!({ "lanes": [{ "title": "Doing", "cards": [{ "id": 12, "title": "Fix login" }, { "id": 3, "title": "Docs" }] }] });
+        assert_eq!(super::card_mentions(&board, "LOGIN"), [("card c12 \"Fix login\"".to_owned(), "Doing".to_owned())]);
+        assert_eq!(super::card_mentions(&board, "c3").len(), 1);
+        assert_eq!(super::card_mentions(&board, "").len(), 2);
+        assert!(super::card_mentions(&json!(null), "").is_empty());
+        let notes = [("Work/Plans.md".to_owned(), "Plans".to_owned(), 2), ("Home.md".to_owned(), "Home".to_owned(), 1)];
+        assert_eq!(super::note_mentions(&notes, "work"), [("note \"Work/Plans.md\"".to_owned(), "Plans".to_owned())]);
+        let agents = [json!({ "id": "1", "title": "Me", "project_id": "/p" }), json!({ "id": "2", "title": "Tests", "project_id": "/p" }), json!({ "id": "3", "title": "Elsewhere", "project_id": "/q" })];
+        let todos: Vec<String> = super::todo_mentions(&agents, &agents[0], "").into_iter().map(|(text, _)| text).collect();
+        assert_eq!(todos, ["todo of \"Tests\""]);
+    }
 }
 
 #[cfg(test)]

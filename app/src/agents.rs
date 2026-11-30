@@ -1032,6 +1032,26 @@ impl Agents {
         .detach();
     }
 
+    /// A new agent in agent `id`'s folder, started in plan mode (it can't edit), asked to
+    /// review `id`'s uncommitted changes; focused once loomd has made it.
+    pub(super) fn review_agent(&mut self, id: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(item) = self.feeds.agents.as_ref().and_then(|f| f.items().iter().find(|a| a["id"].as_str() == Some(&id.to_string())).cloned()) else { return };
+        let title = item["title"].as_str().unwrap_or("the agent").to_owned();
+        let folder = item["cwd"].as_str().or(item["project_id"].as_str()).unwrap_or_default().to_owned();
+        // The files it changed (loomd keeps them), named in the brief beside what git says.
+        let (done, answer) = async_channel::bounded::<Vec<String>>(1);
+        conn::command_then("loom window", "changes", json!({ "agent": id.to_string() }), move |result| {
+            let files = result.and_then(|r| r["files"].as_array().cloned()).unwrap_or_default().iter().filter_map(|f| f["path"].as_str().map(str::to_owned)).collect();
+            let _ = done.try_send(files);
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let files = answer.recv().await.unwrap_or_default();
+            let params = json!({ "folder": folder, "title": format!("Review of {title}"), "mode": "plan", "brief": review_brief(&title, &files) });
+            this.update_in(cx, |a, window, cx| a.run_then_focus("new_agent", params, window, cx)).ok();
+        })
+        .detach();
+    }
+
     /// A recipe run on the agent in view: its steps sent one per turn (loomd's `run_recipe`).
     pub(super) fn choose_recipe(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(agent) = self.focused() else {
@@ -1652,6 +1672,8 @@ impl Agents {
                 menu
             };
             menu.section()
+                .item("Review with a fresh read-only agent", with(|a, id, w, cx| a.review_agent(id, w, cx)))
+                .section()
                 .item("Suspend (free its memory)", say("suspend", json!({})))
                 .enabled(item["status"] != "suspended" && !busy)
                 // shortcut: no "stop the turn first?" question as GTK asks; Restart waits until it is idle.
@@ -2648,8 +2670,36 @@ fn conflict_base(said: &str) -> Option<&str> {
     said.split(" didn't merge into ").nth(1).and_then(|rest| rest.split(" (nothing changed)").next())
 }
 
+/// The first message of a review of agent `title`'s uncommitted changes (`files`: the ones it
+/// created or changed, as loomd kept them).
+fn review_brief(title: &str, files: &[String]) -> String {
+    let listed = if files.is_empty() { "It listed no files of its own: go by git.".to_owned() } else { format!("The files it created or changed: {}.", files.join(", ")) };
+    format!(
+        "Review the uncommitted changes another agent, \"{title}\", made in this folder. You only read: don't edit, write, revert or commit anything. Start with git status, git diff and git diff --staged. {listed} Look for bugs and risks: wrong logic, missed edge cases, errors swallowed, data that could be lost, security holes, missing tests. Skip style and naming. For each finding give the evidence: file:line, and the command you ran with its output. End with the findings ranked, the worst first; if you find nothing, say so plainly."
+    )
+}
+
 #[cfg(test)]
 mod width_tests {
+    #[test]
+    fn the_hint_bar_follows_the_innermost_pane() {
+        use super::{Pane, pane_of};
+        let stack = |names: &[&str]| names.iter().map(|n| gpui::KeyContext::parse(n).unwrap()).collect::<Vec<_>>();
+        assert_eq!(pane_of(&stack(&["Window", "Agents", "Chat", "Input"])), Some(Pane::Chat));
+        assert_eq!(pane_of(&stack(&["Agents Window", "Files", "FileTree"])), Some(Pane::Files));
+        assert_eq!(pane_of(&stack(&["Agents Window", "SideList"])), Some(Pane::Sidebar));
+        assert_eq!(pane_of(&stack(&["Agents Window", "Chat", "Review"])), Some(Pane::Review));
+        assert_eq!(pane_of(&stack(&["Agents Window"])), None);
+        assert!(super::hints(Some(Pane::Chat)).len() <= 5 && super::hints(None).len() <= 5);
+    }
+
+    #[test]
+    fn a_review_brief_names_the_agent_and_its_files() {
+        let brief = super::review_brief("Fix login", &["/p/a.rs".to_owned(), "/p/b.rs".to_owned()]);
+        assert!(brief.contains("\"Fix login\"") && brief.contains("/p/a.rs, /p/b.rs") && brief.contains("git diff"));
+        assert!(super::review_brief("x", &[]).contains("go by git"));
+    }
+
     #[test]
     fn the_inbox_lists_who_needs_you_asking_first() {
         let agents = serde_json::json!([
@@ -2762,12 +2812,84 @@ impl Render for DraggedAgent {
 
 impl Agents {
     /// Under the island: the pinned job's output, when one is.
-    fn dock(&self, _cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn dock(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         div()
             .flex_shrink_0()
             .flex()
             .flex_col()
             .child(self.tray.clone())
+            .children(self.hint_bar(window, cx))
+    }
+
+    /// A slim bar under the tray: the keys that matter where the focus is, as bound now; none
+    /// when Settings hide it or nothing there has a key.
+    fn hint_bar(&self, window: &Window, cx: &App) -> Option<gpui::Stateful<gpui::Div>> {
+        if self.settings()["hint_bar"] == false {
+            return None;
+        }
+        let theme = Theme::of(cx);
+        let focus = window.focused(cx);
+        let keys: Vec<(String, &str)> = hints(pane_of(&window.context_stack()))
+            .into_iter()
+            .filter_map(|(what, action)| {
+                let key = match &focus {
+                    Some(focus) => loom_ui::kbd::binding_in(&*action, focus, window),
+                    None => loom_ui::kbd::binding_for(&*action, window),
+                };
+                Some((key?, what))
+            })
+            .take(5)
+            .collect();
+        (!keys.is_empty()).then(|| {
+            div()
+                .id("hint-bar")
+                .role(Role::List)
+                .aria_label("Keys for where you are")
+                .flex()
+                .flex_wrap()
+                .gap(px(16.))
+                .px(px(12.))
+                .pt(px(6.))
+                .text_size(px(12.))
+                .text_color(theme.quiet)
+                .children(keys.into_iter().enumerate().map(|(i, (key, what))| {
+                    div()
+                        .id(("hint", i))
+                        .role(Role::ListItem)
+                        .aria_label(format!("{key}: {what}"))
+                        .flex()
+                        .gap(px(6.))
+                        .child(div().font(fonts::font(fonts::MONO, FontWeight::NORMAL)).text_color(theme.fg.opacity(0.8)).child(key))
+                        .child(what)
+                }))
+        })
+    }
+}
+
+/// The panes the hint bar knows, by where the focus is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Pane {
+    Chat,
+    Sidebar,
+    Files,
+    Review,
+}
+
+/// The pane holding the focus, from the key contexts on its path (the innermost known one).
+fn pane_of(stack: &[gpui::KeyContext]) -> Option<Pane> {
+    const PANES: [(&str, Pane); 5] = [("Review", Pane::Review), ("FileTree", Pane::Files), ("Files", Pane::Files), ("SideList", Pane::Sidebar), ("Chat", Pane::Chat)];
+    stack.iter().rev().find_map(|context| PANES.iter().find(|(name, _)| context.contains(name)).map(|(_, pane)| *pane))
+}
+
+/// What the hint bar offers in `pane` (none: wherever else the focus is), most used first;
+/// those with no key there are left out.
+fn hints(pane: Option<Pane>) -> Vec<(&'static str, Box<dyn gpui::Action>)> {
+    match pane {
+        Some(Pane::Chat) => vec![("stop", Box::new(crate::chat::Stop)), ("send into the turn", Box::new(crate::chat::SendNow)), ("next mode", Box::new(crate::chat::NextMode)), ("find", Box::new(crate::chat::Find)), ("every action", Box::new(Palette))],
+        Some(Pane::Sidebar) => vec![("next", Box::new(SideDown)), ("previous", Box::new(SideUp)), ("rename", Box::new(Rename)), ("its menu", Box::new(RowMenu)), ("close", Box::new(CloseAgent))],
+        Some(Pane::Files) => vec![("open", Box::new(crate::files::TreeOpen)), ("unfold", Box::new(crate::files::TreeIn)), ("rename", Box::new(crate::files::TreeRename)), ("trash", Box::new(crate::files::TreeTrash)), ("find a file", Box::new(FindFile))],
+        Some(Pane::Review) => vec![("next", Box::new(crate::review::NextHunk)), ("previous", Box::new(crate::review::PreviousHunk)), ("comment", Box::new(crate::review::CommentHere)), ("send comments", Box::new(crate::review::SendComments)), ("close", Box::new(crate::review::CloseReview))],
+        None => vec![("every action", Box::new(Palette)), ("go to an agent", Box::new(GoToAgent)), ("new agent", Box::new(NewAgent)), ("every key", Box::new(ShowCheatsheet))],
     }
 }
 
@@ -3382,7 +3504,7 @@ impl Render for Agents {
                         };
                         d.child(self.edge(Resize::Files, &theme, cx)).child(panel)
                     }))
-                    .child(self.dock(cx)),
+                    .child(self.dock(window, cx)),
             )
             .child(self.right_strip(&theme, cx))
             .children(self.overlay.clone().map(|view| {

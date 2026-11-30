@@ -206,7 +206,10 @@ impl Agents {
         }
         if here {
             out.push(Item::new(format!("a:recipe:{id}"), "Run a recipe…").group(group).keywords("steps prompts chain review fix"));
+            // (with no conversation yet, loomd says there is nothing to copy)
+            out.push(Item::new(format!("a:summary:{id}"), "New agent from a summary of this conversation").group(group).keywords("fresh compact handoff continue copy fork"));
         }
+        out.push(Item::new(format!("a:review:{id}"), "Review with a fresh read-only agent").group(group).keywords("check diff changes bugs plan second opinion"));
         if loom_core::worktrees::made_from(std::path::Path::new(item["cwd"].as_str().unwrap_or_default())).is_some() {
             out.push(Item::new(format!("a:merge:{id}"), "Merge its branch back").group(group).keywords("worktree git"));
             if !busy {
@@ -305,6 +308,11 @@ impl Agents {
                         return false;
                     }
                     "merge" => self.worktree_git(agent, "worktree_merge", window, cx),
+                    "review" => self.review_agent(agent, window, cx),
+                    "summary" => {
+                        say("fork", json!({ "summary": true }));
+                        self.show_toast("A copy starts and compacts itself: its context will be the summary alone.".into(), cx);
+                    }
                     "unworktree" => {
                         // (closed first: the question that follows takes the keys)
                         self.close_overlay(window, cx);

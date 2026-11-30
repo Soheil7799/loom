@@ -74,6 +74,7 @@ const GENERAL: &[(&str, &[Switch])] = &[
     ("Sidebar", &[("sort_by_urgency", "Waiting agents first"), ("show_running", "Running section open"), ("cycle_running", "Ctrl+Tab skips suspended agents")]),
     ("Starting and closing", &[("start_on_overview", "Start on the overview"), ("keep_working", "Keep agents working when the window closes"), ("confirm_quit", "Ask before quitting while agents work")]),
     ("Editor and terminal", &[("scratch_autohide", "Hide the scratch terminal when it loses focus")]),
+    ("Keys", &[("hint_bar", "Show the keys for where you are, at the window's foot")]),
 ];
 
 const AGENTS: &[(&str, &[Switch])] = &[

@@ -56,6 +56,8 @@ pub struct Settings {
     pub scratch_autohide: bool,
     /// The sidebar puts agents that need you first (else in the order they started).
     pub sort_by_urgency: bool,
+    /// A slim bar at the window's foot shows the keys that matter where the focus is.
+    pub hint_bar: bool,
     /// After a turn, show Claude Code's suggestion of the next message.
     pub suggest_prompts: bool,
     /// Launched, loom shows the overview (no agent resumed until one is opened).
@@ -142,6 +144,7 @@ impl Default for Settings {
             terminal_font: TERMINAL_FONT.to_owned(),
             scratch_autohide: false,
             sort_by_urgency: true,
+            hint_bar: true,
             suggest_prompts: true,
             start_on_overview: true,
             show_running: true,
@@ -481,6 +484,7 @@ fn parse(text: &str) -> Settings {
         terminal_font: string("terminalFont", &d.terminal_font),
         scratch_autohide: flag("scratchAutohide", d.scratch_autohide),
         sort_by_urgency: flag("sortByUrgency", d.sort_by_urgency),
+        hint_bar: flag("hintBar", d.hint_bar),
         suggest_prompts: flag("suggestPrompts", d.suggest_prompts),
         start_on_overview: flag("startOnOverview", d.start_on_overview),
         show_running: flag("showRunning", d.show_running),
@@ -546,6 +550,7 @@ fn render(s: &Settings) -> String {
         "terminalFont": s.terminal_font,
         "scratchAutohide": s.scratch_autohide,
         "sortByUrgency": s.sort_by_urgency,
+        "hintBar": s.hint_bar,
         "suggestPrompts": s.suggest_prompts,
         "startOnOverview": s.start_on_overview,
         "showRunning": s.show_running,
