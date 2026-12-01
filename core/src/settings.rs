@@ -58,6 +58,9 @@ pub struct Settings {
     pub sort_by_urgency: bool,
     /// A slim bar at the window's foot shows the keys that matter where the focus is.
     pub hint_bar: bool,
+    /// Calm mode (Ctrl+B .): the window shows one agent, the rest only when they need the
+    /// user; loomd keeps finished turns off the desktop meanwhile.
+    pub calm: bool,
     /// After a turn, show Claude Code's suggestion of the next message.
     pub suggest_prompts: bool,
     /// Launched, loom shows the overview (no agent resumed until one is opened).
@@ -147,6 +150,7 @@ impl Default for Settings {
             scratch_autohide: false,
             sort_by_urgency: true,
             hint_bar: true,
+            calm: false,
             suggest_prompts: true,
             start_on_overview: true,
             show_running: true,
@@ -265,6 +269,8 @@ const WINDOW_ONLY: &[&str] = &[
     "notesVault",
     // answers agents' questions for the user: never turned on by one
     "awayUntil",
+    // what the user is told of: never quietened by one
+    "calm",
 ];
 
 /// Questions answered for the user while away (said when it ends: loomd).
@@ -491,6 +497,7 @@ fn parse(text: &str) -> Settings {
         scratch_autohide: flag("scratchAutohide", d.scratch_autohide),
         sort_by_urgency: flag("sortByUrgency", d.sort_by_urgency),
         hint_bar: flag("hintBar", d.hint_bar),
+        calm: flag("calm", d.calm),
         suggest_prompts: flag("suggestPrompts", d.suggest_prompts),
         start_on_overview: flag("startOnOverview", d.start_on_overview),
         show_running: flag("showRunning", d.show_running),
@@ -558,6 +565,7 @@ fn render(s: &Settings) -> String {
         "scratchAutohide": s.scratch_autohide,
         "sortByUrgency": s.sort_by_urgency,
         "hintBar": s.hint_bar,
+        "calm": s.calm,
         "suggestPrompts": s.suggest_prompts,
         "startOnOverview": s.start_on_overview,
         "showRunning": s.show_running,
@@ -616,6 +624,7 @@ mod tests {
         let s = Settings {
             idle_minutes: 3,
             notify_done: false,
+            calm: true,
             text_scale: 1.2,
             theme: "peony".into(),
             theme_mode: "light".into(),

@@ -92,6 +92,8 @@ actions!(
         ShowNotes,
         Zoom,
         ToggleSidebar,
+        /// Calm mode, on or off: one agent in view, the rest only when they need the user (Ctrl+B .).
+        ToggleCalm,
         TextBigger,
         TextSmaller,
         TextReset,
@@ -140,6 +142,11 @@ fn relaunch(cx: &mut App) {
         cx.update(|cx| cx.quit());
     })
     .detach();
+}
+
+/// Ctrl+B .: calm mode on or off (a setting: loomd keeps finished turns quiet meanwhile).
+fn toggle_calm(settings: &Value) {
+    conn::command("loom window", "set_settings", json!({ "changes": { "calm": settings["calm"] != true } }));
 }
 
 /// Ctrl+= / Ctrl+- / Ctrl+0: the text zoom one step up, down (70 % to 160 %), or back.
@@ -201,6 +208,7 @@ pub fn bind_keys(cx: &mut App) {
         // The Ctrl+B prefix.
         KeyBinding::new("ctrl-b z", Zoom, Some("Agents")),
         KeyBinding::new("ctrl-b b", ToggleSidebar, Some("Agents")),
+        KeyBinding::new("ctrl-b .", ToggleCalm, Some("Agents")),
         KeyBinding::new("ctrl-b v", ToggleSplit, Some("Agents")),
         KeyBinding::new("ctrl-b h", PreviousPane, Some("Agents")),
         KeyBinding::new("ctrl-b l", NextPane, Some("Agents")),
@@ -281,6 +289,7 @@ const PALETTE: &[(&str, Make)] = &[
     ("The pane after (Alt+→)", || Box::new(NextPane)),
     ("Another agent beside, up to four (Ctrl+B A)", || Box::new(AddPane)),
     ("Close the focused pane (Ctrl+B Q)", || Box::new(ClosePane)),
+    ("Calm mode: one agent, the rest only when they need you, and back (Ctrl+B .)", || Box::new(ToggleCalm)),
 ];
 
 /// loomd's agents became known while launches' folders waited for them.
@@ -2568,12 +2577,73 @@ impl Agents {
             .flex_col()
             .child(self.tray.clone())
             .children(self.hint_bar(window, cx))
+            .children(self.calm_line(cx))
+    }
+
+    /// Calm mode's rail, in place of the left strip and the sidebar: a mark for each agent
+    /// that needs the user (calm.rs), its project's icon with its state on it; a click goes
+    /// to it.
+    fn calm_rail(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let dark = theme.window.l < 0.5;
+        let agents = self.agents();
+        let marks = crate::calm::marks(&agents, self.focused());
+        let reduce = cx.reduce_motion();
+        div()
+            .id("calm-rail")
+            .role(Role::List)
+            .aria_label("Agents that need you")
+            .w(px(48.))
+            .flex_shrink_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(8.))
+            .pt(px(14.))
+            .children(marks.into_iter().map(|a| {
+                let id = a.id;
+                let icon = self.project_icons.get(&(a.project.clone(), dark)).cloned().flatten();
+                let label = format!("{}, {}: {}", a.title, a.project_name, Self::doing(a));
+                loom_ui::focus::ring(div(), theme)
+                    .id(("calm-mark", id as usize))
+                    .role(Role::ListItem)
+                    .map(|d| crate::tips::tip_focus_label(d, &crate::tips::handle(format!("calm-mark-{id}"), cx), label, None))
+                    .p(px(3.))
+                    .rounded(px(8.))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(theme.fg.opacity(0.06)))
+                    .on_click(cx.listener(move |agents, _, window, cx| agents.focus(id, window, cx)))
+                    .child(Self::project_icon(&a.project_name, icon, 28., Some(status_mark(a.status, theme, reduce)), theme))
+            }))
+    }
+
+    /// Calm mode's one line at the foot (calm.rs); a click on it leaves calm mode.
+    fn calm_line(&self, cx: &App) -> Option<gpui::Stateful<gpui::Div>> {
+        if self.settings()["calm"] != true {
+            return None;
+        }
+        let theme = Theme::of(cx);
+        let line = crate::calm::line(&self.agents(), self.focused());
+        Some(
+            div()
+                .id("calm-line")
+                .role(Role::Button)
+                .aria_label(line.clone())
+                .px(px(12.))
+                .pt(px(6.))
+                .text_size(px(12.))
+                .text_color(theme.quiet)
+                .cursor_pointer()
+                .hover(|d| d.text_color(theme.fg))
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleCalm), cx))
+                .child(line),
+        )
     }
 
     /// A slim bar under the tray: the keys that matter where the focus is, as bound now; none
     /// when Settings hide it or nothing there has a key.
     fn hint_bar(&self, window: &Window, cx: &App) -> Option<gpui::Stateful<gpui::Div>> {
-        if self.settings()["hint_bar"] == false || !self.drawn {
+        if self.settings()["hint_bar"] == false || self.settings()["calm"] == true || !self.drawn {
             return None;
         }
         let theme = Theme::of(cx);
@@ -2720,12 +2790,15 @@ impl Render for Agents {
                 cx.notify();
             });
         }
+        // Calm mode (calm.rs): drawn differently only, so leaving it the layout is as it was.
+        let calm_mode = self.settings()["calm"] == true;
         // Only chats on screen pace their replies in (the shown one, the panes beside it); in
         // split view the focused one is marked.
         let shown = self.shown.as_ref().map(|c| c.entity_id());
+        let split = !calm_mode && !self.panes.is_empty();
         for (id, chat) in &self.chats {
-            let visible = (shown == Some(chat.entity_id()) || self.panes.contains(id)) && self.page.is_none() && self.view != View::Overview;
-            let marked = visible && !self.panes.is_empty() && self.focused == Some(*id);
+            let visible = (shown == Some(chat.entity_id()) || split && self.panes.contains(id)) && self.page.is_none() && self.view != View::Overview;
+            let marked = visible && split && self.focused == Some(*id);
             if chat.read(cx).is_visible() != visible || chat.read(cx).is_marked() != marked {
                 chat.update(cx, |c, cx| {
                     c.set_visible(visible);
@@ -2736,7 +2809,7 @@ impl Render for Agents {
         // A narrow window (half a tiling WM's screen): the chat keeps 400 px, and the files
         // panel, opened on purpose, wins over the sidebar (it comes back as the window widens).
         // The right panel of the shown view: the Notes' tools, or the workshop's files panel.
-        let files_shown = !self.zoomed && (self.jobs_open || match self.view {
+        let files_shown = !calm_mode && !self.zoomed && (self.jobs_open || match self.view {
             View::Notes => self.notes_panel_open && self.notes.is_some(),
             _ => self.files_open,
         });
@@ -2748,9 +2821,9 @@ impl Render for Agents {
         // even its narrowest doesn't fit.
         let sidebar_width = self.sidebar_width.min(room - 400. - 96. - if files_shown { files_width } else { 0. });
         let fits_sidebar = sidebar_width >= 220.;
-        let sidebar_drawn = fits_sidebar && !self.zoomed && !self.sidebar_hidden;
+        let sidebar_drawn = fits_sidebar && !self.zoomed && !self.sidebar_hidden && !calm_mode;
         // The middle's width (the window less the strips, the sidebar, the panel and gaps).
-        let centre_room = room - 96. - if fits_sidebar && !self.zoomed && !self.sidebar_hidden { sidebar_width + 6. } else { 0. } - if files_shown { files_width + 6. } else { 0. } - 8.;
+        let centre_room = room - if calm_mode { 48. } else { 96. } - if sidebar_drawn { sidebar_width + 6. } else { 0. } - if files_shown { files_width + 6. } else { 0. } - 8.;
         let dark = theme.window.l < 0.5;
         let terminal = self.terminal_shown.then(|| self.terminal_folder.clone()).flatten().and_then(|f| self.terminals.get(&f).cloned());
         // loom's mark at the top of the left strip, opening About; loomd's state a dot on its
@@ -2808,6 +2881,10 @@ impl Render for Agents {
                 .on_click(cx.listener(|a, _, window, cx| a.loomd_clicked(window, cx)))
                 .child(words)
         });
+        // In calm mode loomd's trouble shows over the island (no sidebar to hold it), and the
+        // rail takes the left strip's place.
+        let (trouble, calm_trouble) = if calm_mode { (None, trouble) } else { (trouble, None) };
+        let left = if calm_mode { self.calm_rail(&theme, cx).into_any_element() } else { self.left_strip(&theme, logo.into_any_element(), cx).into_any_element() };
         let root = div()
             .id("loom")
             .relative()
@@ -2904,6 +2981,7 @@ impl Render for Agents {
                 a.sidebar_hidden = !a.sidebar_hidden;
                 cx.notify();
             }))
+            .on_action(cx.listener(|a, _: &ToggleCalm, _, _| toggle_calm(&a.settings())))
             .on_action(cx.listener(|a, _: &TextBigger, _, _| zoom_text(0.1, a.settings()["text_scale"].as_f64().unwrap_or(1.0))))
             .on_action(cx.listener(|a, _: &TextSmaller, _, _| zoom_text(-0.1, a.settings()["text_scale"].as_f64().unwrap_or(1.0))))
             .on_action(cx.listener(|_, _: &TextReset, _, _| zoom_text(0.0, 1.0)))
@@ -2974,8 +3052,8 @@ impl Render for Agents {
             .text_color(theme.fg)
             .font(fonts::font(fonts::SANS, FontWeight::NORMAL))
             .text_size(px(14.))
-            .child(self.left_strip(&theme, logo.into_any_element(), cx))
-            .when(!self.zoomed && !self.sidebar_hidden && fits_sidebar, |d| d.child(
+            .child(left)
+            .when(sidebar_drawn, |d| d.child(
                 div()
                     .w(px(sidebar_width))
                     .flex_shrink_0()
@@ -3009,6 +3087,7 @@ impl Render for Agents {
                     .pt(px(8.))
                     .pb(px(8.))
                     .pr(px(8.))
+                    .children(calm_trouble)
                     // The chat's island and the files panel's side by side, ending on one line
                     // above the tray (which runs under both).
                     .child(div().flex_1().min_h_0().flex().child(
@@ -3023,7 +3102,7 @@ impl Render for Agents {
                                     .bg(theme.pane)
                                     .shadow_md()
                                     .overflow_hidden()
-                                    .map(|d| match (self.view, self.page.clone(), self.panes_view(&theme)) {
+                                    .map(|d| match (self.view, self.page.clone(), if calm_mode { None } else { self.panes_view(&theme) }) {
                                         // The sidebar hidden (narrow, zoomed): the Notes chats beside the chat.
                                         (View::Notes, ..) if !sidebar_drawn => match self.notes.clone() {
                                             Some(notes) => d.flex().child(div().w(px(240.)).flex_shrink_0().h_full().py(px(8.)).border_r_1().border_color(theme.line).overflow_hidden().child(notes.update(cx, |n, cx| n.side(cx)))).child(div().flex_1().min_w_0().h_full().child(notes)),
@@ -3112,7 +3191,7 @@ impl Render for Agents {
                     }))
                     .child(self.dock(window, cx)),
             )
-            .child(self.right_strip(&theme, cx))
+            .when(!calm_mode, |d| d.child(self.right_strip(&theme, cx)))
             .children(self.overlay.clone().map(|view| {
                 // (no fade: the palette opens by key many times a day)
                 div().id("overlay").absolute().inset_0().flex().justify_center().pt(px(80.)).bg(gpui::hsla(0., 0., 0., 0.3)).occlude().child(view)

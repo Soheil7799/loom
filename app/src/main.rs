@@ -5,6 +5,7 @@
 mod agents;
 mod board;
 mod browser;
+mod calm;
 mod chat;
 mod diffview;
 mod digest;

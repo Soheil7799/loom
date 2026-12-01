@@ -105,6 +105,7 @@ pub const SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("X", "Close the agent"),
             ("Z", "Zoom"),
             ("B", "Sidebar"),
+            (".", "Calm mode: one agent, the rest only when they need you"),
             ("D", "Send what runs to the background"),
             ("F", "Files"),
             ("T", "Scratch terminal"),
