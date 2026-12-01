@@ -40,6 +40,8 @@ pub fn bind_keys(cx: &mut App) {
 /// How often the board is read again while shown.
 // shortcut: polled, not watched; watch the file if this ever costs.
 const REREAD: Duration = Duration::from_secs(3);
+/// How often the tries are compared again at most: git reads every open try's worktree.
+const RECOMPARE: Duration = Duration::from_secs(10);
 
 /// A project page wants an agent: a past conversation resumed (session, folder, title).
 pub struct Resume(pub String, pub String, pub String);
@@ -68,6 +70,8 @@ pub struct Board {
     trying: Option<(i64, Entity<Input>)>,
     /// The open tries of its cards, compared (`board_compare`).
     tries: Vec<Value>,
+    /// When the tries were last compared.
+    compared: Option<std::time::Instant>,
     _reread: Task<()>,
 }
 
@@ -80,23 +84,38 @@ impl Board {
     pub fn new(project: PathBuf, name: String, options: Value, cx: &mut Context<Self>) -> Board {
         let reread = cx.spawn(async move |this, cx| {
             loop {
-                if this.update(cx, |b, cx| b.read(cx)).is_err() {
+                if this.update(cx, |b, cx| b.reread(cx)).is_err() {
                     break;
                 }
                 cx.background_executor().timer(REREAD).await;
             }
         });
-        let board = Board { project, name, lanes: Vec::new(), past: Vec::new(), adding: None, card_focus: Default::default(), options, trying: None, tries: Vec::new(), _reread: reread };
+        let board = Board { project, name, lanes: Vec::new(), past: Vec::new(), adding: None, card_focus: Default::default(), options, trying: None, tries: Vec::new(), compared: None, _reread: reread };
         board.read_past(cx);
         board
     }
 
-    /// The board as the file has it now.
+    /// The board read again as it is polled: a failure is dropped silently (no toast every
+    /// few seconds, e.g. from an older loomd), the tries compared at most every RECOMPARE.
+    fn reread(&mut self, cx: &mut Context<Self>) {
+        let due = self.compared.is_none_or(|at| at.elapsed() >= RECOMPARE);
+        self.read_lanes(cx);
+        if due {
+            self.read_tries(cx);
+        }
+    }
+
+    /// The board as the file has it now, and its tries compared again (after the user acted).
     fn read(&mut self, cx: &mut Context<Self>) {
+        self.read_lanes(cx);
+        self.read_tries(cx);
+    }
+
+    fn read_lanes(&self, cx: &mut Context<Self>) {
         let this = cx.entity().downgrade();
         let (done, answer) = async_channel::bounded::<Vec<Value>>(1);
-        conn::command_then("loom window", "board", json!({ "project": self.project }), move |result| {
-            let _ = done.try_send(result.and_then(|r| r["lanes"].as_array().cloned()).unwrap_or_default());
+        conn::command_result("loom window", "board", json!({ "project": self.project }), move |result| {
+            let _ = done.try_send(result.ok().and_then(|r| r["lanes"].as_array().cloned()).unwrap_or_default());
         });
         cx.spawn(async move |_, cx| {
             if let Ok(lanes) = answer.recv().await {
@@ -110,17 +129,17 @@ impl Board {
             }
         })
         .detach();
-        self.read_tries(cx);
     }
 
     /// The tries of its cards, compared again (git reads them in loomd).
     // shortcut: git runs for each open try at every reread; ask only for cards in view if many
     // tries stay open.
-    fn read_tries(&self, cx: &mut Context<Self>) {
+    fn read_tries(&mut self, cx: &mut Context<Self>) {
+        self.compared = Some(std::time::Instant::now());
         let this = cx.entity().downgrade();
         let (done, answer) = async_channel::bounded::<Vec<Value>>(1);
-        conn::command_then("loom window", "board_compare", json!({ "project": self.project }), move |result| {
-            let _ = done.try_send(result.and_then(|r| r["tries"].as_array().cloned()).unwrap_or_default());
+        conn::command_result("loom window", "board_compare", json!({ "project": self.project }), move |result| {
+            let _ = done.try_send(result.ok().and_then(|r| r["tries"].as_array().cloned()).unwrap_or_default());
         });
         cx.spawn(async move |_, cx| {
             if let Ok(tries) = answer.recv().await {
@@ -207,6 +226,8 @@ impl Render for Board {
         }
         let card_focus = self.card_focus.clone();
         let (tries, trying, presets, this) = (self.tries.clone(), self.trying.clone(), try_presets(&self.options), cx.entity().downgrade());
+        // (while pairing, Keep and Drop are refused: stop pairing first)
+        let paired = loom_core::worktrees::paired_from(&self.project).is_some();
         div()
             .id("project-page")
             .role(Role::Region)
@@ -273,7 +294,7 @@ impl Render for Board {
                                 .on_action(cx.listener(move |b, _: &CardRight, _, cx| b.move_card(id, l, 1, cx)))
                                 .child(div().when(done, |d| d.text_color(theme.quiet)).child(format!("{}{card_title}", if done { "✓ " } else { "" })))
                                 .when(!body.is_empty(), |d| d.child(div().text_size(px(12.)).text_color(theme.quiet).truncate().child(body)))
-                                .children(tries.iter().filter(|t| t["card"].as_i64() == Some(id)).map(|t| try_row(t, &theme, &this)))
+                                .children(tries.iter().filter(|t| t["card"].as_i64() == Some(id)).map(|t| try_row(t, paired, &theme, &this)))
                                 .child(match trying.as_ref().filter(|(card, _)| *card == id) {
                                     Some((_, verify)) => div()
                                         .id(SharedString::from(format!("trying-{id}")))
@@ -358,8 +379,8 @@ impl Render for Board {
 }
 
 /// A try under its card: what it changed and whether its check passed, then Keep (its
-/// branch merged back) and Drop (its worktree removed).
-fn try_row(t: &Value, theme: &Theme, board: &gpui::WeakEntity<Board>) -> impl IntoElement + use<> {
+/// branch merged back) and Drop (its worktree removed), not while the project is `paired`.
+fn try_row(t: &Value, paired: bool, theme: &Theme, board: &gpui::WeakEntity<Board>) -> impl IntoElement + use<> {
     let agent: u32 = t["agent"].as_str().and_then(|a| a.parse().ok()).unwrap_or_default();
     let title = format!("Try {}: {}", t["try"], t["title"].as_str().unwrap_or_default());
     let summary = try_summary(t);
@@ -382,7 +403,8 @@ fn try_row(t: &Value, theme: &Theme, board: &gpui::WeakEntity<Board>) -> impl In
         .border_color(theme.line)
         .child(div().text_size(px(12.)).truncate().child(title))
         .child(div().text_size(px(12.)).text_color(theme.quiet).child(summary))
-        .child(div().flex().gap(px(4.)).child(action("Keep", "worktree_merge")).child(action("Drop", "worktree_remove")))
+        .when(!paired, |d| d.child(div().flex().gap(px(4.)).child(action("Keep", "worktree_merge")).child(action("Drop", "worktree_remove"))))
+        .when(paired, |d| d.child(div().text_size(px(12.)).text_color(theme.quiet).child("Pairing: stop pairing to keep or drop a try")))
 }
 
 /// What a try changed and how its check went, in a line ("3 files, +40 −2 · not committed ·

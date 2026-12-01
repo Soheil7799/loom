@@ -51,6 +51,11 @@ impl Toast {
     pub fn error(text: impl Into<SharedString>) -> Toast {
         Toast { text: text.into(), left: SHOWN, hovered: false, error: true }
     }
+
+    /// An error's toast, kept until dismissed.
+    pub fn is_error(&self) -> bool {
+        self.error
+    }
 }
 
 impl Render for Toast {

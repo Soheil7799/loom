@@ -813,6 +813,10 @@ impl Agents {
     }
 
     fn put_toast(&mut self, toast: Entity<loom_ui::toast::Toast>, cx: &mut Context<Self>) {
+        // (an error stays until closed: a passing notice doesn't hide it)
+        if self.toast.as_ref().is_some_and(|t| t.read(cx).is_error()) && !toast.read(cx).is_error() {
+            return;
+        }
         cx.subscribe(&toast, |a, _, _: &gpui::DismissEvent, cx| {
             a.toast = None;
             cx.notify();
@@ -1106,6 +1110,7 @@ impl Agents {
         let cwd = self.feeds.agents.as_ref().and_then(|f| f.items().iter().find(|a| a["id"].as_str() == Some(&id.to_string())).and_then(|a| a["cwd"].as_str().map(PathBuf::from)));
         let Some((dir, project)) = cwd.and_then(|dir| loom_core::worktrees::made_from(&dir).map(|project| (dir, project))) else { return };
         let name = project.file_name().map_or_else(|| project.display().to_string(), |n| n.to_string_lossy().into_owned());
+        let main_busy = self.feeds.agents.as_ref().is_some_and(|f| f.items().iter().any(|a| a["busy"] == true && a["cwd"].as_str().map(std::path::Path::new) == Some(project.as_path())));
         let this = cx.entity().downgrade();
         let dialog = cx.new(|cx| {
             loom_ui::dialog::Dialog::new(
@@ -1116,7 +1121,7 @@ impl Agents {
             .button("Not now", |_, _| {}, cx)
             .button("Pair", move |_, cx| {
                 let dir = dir.clone();
-                this.update(cx, |a, cx| a.git_toast(move || loom_core::worktrees::pair(&dir), cx)).ok();
+                this.update(cx, |a, cx| a.git_toast(move || loom_core::worktrees::pair(&dir, main_busy), cx)).ok();
             }, cx)
         });
         self.show_dialog(dialog, window, cx);
@@ -1130,12 +1135,16 @@ impl Agents {
         }
     }
 
-    /// `git` run off the UI's thread; what it said (done or not), in a toast.
+    /// `git` run off the UI's thread; what it said, in a toast (a refusal's stays until closed).
     fn git_toast(&mut self, git: impl FnOnce() -> Result<String, String> + Send + 'static, cx: &mut Context<Self>) {
         let done = cx.background_spawn(async move { git() });
         cx.spawn(async move |this, cx| {
-            let said = done.await.unwrap_or_else(|err| err);
-            this.update(cx, |a, cx| a.show_toast(said, cx)).ok();
+            let said = done.await;
+            this.update(cx, |a, cx| match said {
+                Ok(said) => a.show_toast(said, cx),
+                Err(why) => a.show_error(why, cx),
+            })
+            .ok();
         })
         .detach();
     }
@@ -1957,10 +1966,11 @@ impl Agents {
             let menu = if in_worktree {
                 let menu = menu.section()
                     .item("Merge its branch back", with(|a, id, w, cx| a.worktree_git(id, "worktree_merge", w, cx)))
+                    .enabled(!paired)
                     .item("Pair: check out its branch here…", with(|a, id, w, cx| a.pair(id, w, cx)));
                 let menu = if paired { menu.item("Stop pairing", with(|a, id, _, cx| a.unpair(id, cx))) } else { menu };
                 menu.item("Remove its worktree (closes it)", with(|a, id, w, cx| a.worktree_git(id, "worktree_remove", w, cx)))
-                    .enabled(!busy)
+                    .enabled(!busy && !paired)
                     .danger()
             } else {
                 menu

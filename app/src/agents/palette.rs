@@ -214,12 +214,16 @@ impl Agents {
         }
         out.push(Item::new(format!("a:review:{id}"), "Review with a fresh read-only agent").group(group).keywords("check diff changes bugs plan second opinion"));
         if let Some(project) = loom_core::worktrees::made_from(std::path::Path::new(item["cwd"].as_str().unwrap_or_default())) {
-            out.push(Item::new(format!("a:merge:{id}"), "Merge its branch back").group(group).keywords("worktree git"));
+            // (while pairing, merging or removing is refused: stop pairing first)
+            let paired = loom_core::worktrees::paired_from(&project).is_some();
+            if !paired {
+                out.push(Item::new(format!("a:merge:{id}"), "Merge its branch back").group(group).keywords("worktree git"));
+            }
             out.push(Item::new(format!("a:pair:{id}"), "Pair: check out its branch here…").group(group).keywords("worktree git try run switch detach"));
-            if loom_core::worktrees::paired_from(&project).is_some() {
+            if paired {
                 out.push(Item::new(format!("a:unpair:{id}"), "Stop pairing (the project back on its branch)").group(group).keywords("worktree git switch"));
             }
-            if !busy {
+            if !busy && !paired {
                 out.push(Item::new(format!("a:unworktree:{id}"), "Remove its worktree (closes it)").group(group).keywords("worktree git delete").danger());
             }
         }
