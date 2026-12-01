@@ -62,7 +62,7 @@ pub struct Settings {
     pub suggest_prompts: bool,
     /// Launched, loom shows the overview (no agent resumed until one is opened).
     pub start_on_overview: bool,
-    /// The sidebar's Running section open (folded, its header still counts who needs you).
+    /// The sidebar's Open section unfolded (folded, its header still counts who needs you).
     pub show_running: bool,
     /// The sidebar's Projects section open (folded, it is a header at the bottom).
     pub projects_open: bool,

@@ -67,7 +67,7 @@ impl EditorPage {
                         })
                         .ok();
                     }
-                    Err(err) => conn::tell(&format!("{}: {err}", path.display())),
+                    Err(err) => conn::tell_error(&format!("{}: {err}", path.display())),
                 }
             })
             .detach();
@@ -113,7 +113,7 @@ impl EditorPage {
                     })
                     .ok();
                 }
-                Err(err) => conn::tell(&format!("{}: {err}", path.display())),
+                Err(err) => conn::tell_error(&format!("{}: {err}", path.display())),
             }
         })
         .detach();

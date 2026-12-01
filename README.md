@@ -20,7 +20,7 @@ Agents are grouped by project, and a project may hold several git repos.
   lists them too (`loom api web --open`).
 - **Agents first.** Many at once, each with a status (working, needs you, done, idle).
   Idle agents are suspended to save memory and wake when you open them.
-- **A sidebar of projects**, with a Running list above them. Agents can be dragged into any
+- **A sidebar of projects**, with an Open list above them (every live agent, the calm ones dimmed). Agents can be dragged into any
   order, and a cup keeps one awake. Ctrl+Tab can cycle through the running agents only.
 - **A calm home** in a fixed order: what waits on you, what finished while you were away, what runs, today's todos and scheduled prompts, the plan's usage, and who is editing what. Space on a sidebar row peeks at an agent's last reply and answers it in place.
 - **A real chat.** Markdown and code blocks, tool cards, subagents, and pasted images.

@@ -778,16 +778,20 @@ fn question_row(q: &Question, act: &Do, forms: &Forms, boxes: &FormBoxes) -> Any
     } else if q.form.is_some() {
         let forms = forms.borrow();
         if let Some(model) = forms.get(&q.entry) {
+            use loom_core::agent::form::Kind;
             let mut numbered = false;
             let boxes = boxes.borrow();
+            // Claude Code's per-question "Other" box (question_N_custom) sits under its
+            // options, no heading; nor has a flag (its name is its row).
+            let headed = |field: &loom_core::agent::form::Field| !matches!(field.kind, Kind::Flag { .. }) && !(matches!(field.kind, Kind::Text { .. }) && field.key.ends_with("_custom"));
+            let alone = model.fields.iter().filter(|f| headed(f)).count() == 1;
             for (f, field) in model.fields.iter().enumerate() {
-                use loom_core::agent::form::Kind;
-                // Claude Code's per-question "Other" box (question_N_custom) sits under its
-                // options, no heading.
-                let other = matches!(field.kind, Kind::Text { .. }) && field.key.ends_with("_custom");
-                if !other && !matches!(field.kind, Kind::Flag { .. }) {
+                if headed(field) {
                     let heading = if field.description.is_empty() { field.title.clone() } else if field.title == field.key { field.description.clone() } else { format!("{} · {}", field.title, field.description) };
-                    card = card.child(div().pt(px(4.0)).font_weight(FontWeight::MEDIUM).child(heading));
+                    // The one question of the form, its heading already in the title: said once.
+                    if !(alone && said_in(&q.title, &heading)) {
+                        card = card.child(div().pt(px(4.0)).font_weight(FontWeight::MEDIUM).child(heading));
+                    }
                 }
                 match &field.kind {
                     // Each option a row: its mark (a dot for one of them, a box for any), name,
@@ -823,6 +827,13 @@ fn question_row(q: &Question, act: &Do, forms: &Forms, boxes: &FormBoxes) -> Any
         );
     }
     card.into_any_element()
+}
+
+/// Whether `heading` says nothing `title` doesn't: the same words, or a part of them
+/// ("Cache" in "Which cache?"), whatever the case.
+fn said_in(title: &str, heading: &str) -> bool {
+    let heading = heading.trim().to_lowercase();
+    !heading.is_empty() && title.to_lowercase().contains(&heading)
 }
 
 /// One option of a form's question: its mark (a dot for one of them, a box for any of them),
@@ -980,4 +991,15 @@ pub fn picture_square(img: gpui::Stateful<gpui::Img>, side: f32, edge: Hsla) -> 
 /// A code colour from the highlighter (opaque sRGB).
 fn rgb([r, g, b]: [u8; 3]) -> Hsla {
     gpui::Rgba { r: r as f32 / 255.0, g: g as f32 / 255.0, b: b as f32 / 255.0, a: 1.0 }.into()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_heading_the_title_says_already_is_not_repeated() {
+        assert!(super::said_in("Which cache?", "Cache"));
+        assert!(super::said_in("Run the tests?", "run the tests?"));
+        assert!(!super::said_in("Which cache?", "Cache · where results are kept"));
+        assert!(!super::said_in("Which cache?", " "));
+    }
 }

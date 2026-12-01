@@ -32,20 +32,28 @@ pub fn subscribe(resource: &str, ready: impl Fn() + 'static) -> Option<Sub> {
     loomd().map(|remote| remote.subscribe(resource, ready))
 }
 
-type Tell = Box<dyn Fn(&str)>;
+/// Shows a text; true: an error, kept until dismissed.
+type Tell = Box<dyn Fn(&str, bool)>;
 
 thread_local! {
     /// Where a refusal nobody else handles is shown (the window's toast), set at start.
     static REFUSED: RefCell<Option<Tell>> = const { RefCell::new(None) };
 }
 
-/// `text` shown to the user (the window's toast): something they did didn't work.
+/// `text` shown to the user for a few seconds (the window's toast): something they did can't
+/// be done that way.
 pub fn tell(text: &str) {
-    REFUSED.with_borrow(|show| show.as_ref().map(|show| show(text)));
+    REFUSED.with_borrow(|show| show.as_ref().map(|show| show(text, false)));
 }
 
-/// Refusals of `command` and `command_then` are shown through `show` from now on.
-pub fn on_refused(show: impl Fn(&str) + 'static) {
+/// `text` shown to the user until they dismiss it: something failed.
+pub fn tell_error(text: &str) {
+    REFUSED.with_borrow(|show| show.as_ref().map(|show| show(text, true)));
+}
+
+/// Refusals of `command` and `command_then` are shown through `show` from now on (with
+/// whether each is an error).
+pub fn on_refused(show: impl Fn(&str, bool) + 'static) {
     REFUSED.with_borrow_mut(|r| *r = Some(Box::new(show)));
 }
 
@@ -59,7 +67,7 @@ pub fn command(who: &str, method: &str, params: Value) {
 pub fn command_then(who: &str, method: &str, params: Value, then: impl FnOnce(Option<Value>) + 'static) {
     command_result(who, method, params, move |result| {
         if let Err(err) = &result {
-            tell(&format!("That didn't work: {err}"));
+            tell_error(&format!("That didn't work: {err}"));
         }
         then(result.ok());
     });

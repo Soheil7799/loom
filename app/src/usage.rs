@@ -150,6 +150,7 @@ impl Render for UsageHistory {
         let used = shown.iter().any(|d| rows(d).next().is_some());
         let per_day = shown.iter().enumerate().map(|(i, d)| (if i == 0 { "Today".to_owned() } else { d["day"].as_str().unwrap_or_default().to_owned() }, Sum::of(rows(d)))).collect();
         let total = Sum::of(shown.iter().flat_map(rows)).cells();
+        let close = this.clone();
         div()
             .id("usage-history")
             .role(Role::Dialog)
@@ -159,6 +160,8 @@ impl Render for UsageHistory {
             .on_action(cx.listener(|_, _: &Close, _, cx| cx.emit(DismissEvent)))
             .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)))
             .w(px(640.))
+            // As tall as what it holds (the overlay would stretch it), up to 640 px.
+            .self_start()
             .max_h(px(640.))
             .overflow_y_scroll()
             .p(px(20.))
@@ -193,6 +196,9 @@ impl Render for UsageHistory {
                     .child(table("by-day", "Day", per_day, &theme))
                     .child(table("by-project", "Project · model", by_project_and_model(&shown), &theme)),
             })
+            .child(div().flex().justify_end().child(loom_ui::button::small("usage-close", "Close", &theme, move |_, cx| {
+                close.update(cx, |_, cx| cx.emit(DismissEvent)).ok();
+            })))
     }
 }
 
