@@ -27,7 +27,6 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::{Value, json};
 
@@ -67,17 +66,18 @@ pub fn known_version() -> Option<String> {
     VERSION.get().cloned().flatten()
 }
 
-static BARE_TOLD: AtomicBool = AtomicBool::new(false);
-
 const BARE_WHAT: &str = "it skips your login, CLAUDE.md, hooks, skills, plugins and the MCP servers in your settings, and loom's own hooks, such as asking before an agent starts another. Update loom; if CLAUDE_CODE_SIMPLE is set where loom starts, unset it.";
 
 /// Claude Code started bare (`--bare` or `CLAUDE_CODE_SIMPLE`, said to become `-p`'s default
-/// one day): its own tools are then only Bash, Read and Edit, where a full session has many
-/// more. Servers given with `--mcp-config` (loom's) still add their `mcp__` tools. No other
-/// field of `system/init` tells: `apiKeySource` is "none" with a subscription login too.
+/// one day): its own tools are then exactly Bash, Read and Edit, where a full session has many
+/// more, and it lists no `memory_paths`. Both are asked, so settings that narrow the tools
+/// alone aren't taken for it. Servers given with `--mcp-config` (loom's) still add their
+/// `mcp__` tools. `apiKeySource` doesn't tell: it is "none" with a subscription login too.
 fn bare(init: &Value) -> bool {
     let Some(tools) = init["tools"].as_array() else { return false };
-    tools.iter().filter_map(Value::as_str).filter(|t| !t.starts_with("mcp__")).all(|t| matches!(t, "Bash" | "Read" | "Edit"))
+    let mut own: Vec<&str> = tools.iter().filter_map(Value::as_str).filter(|t| !t.starts_with("mcp__")).collect();
+    own.sort_unstable();
+    own == ["Bash", "Edit", "Read"] && init.get("memory_paths").is_none()
 }
 
 /// Permission modes, as loom names them.
@@ -142,8 +142,6 @@ pub struct Link {
     message: RefCell<String>,
     /// What Claude Code said about itself (models, commands, account…).
     init: RefCell<Value>,
-    /// The protocol behaviours its `system/init` names (`interrupt_receipt_v1`…).
-    capabilities: RefCell<Vec<String>>,
     mode: RefCell<String>,
     model: RefCell<String>,
     effort: RefCell<String>,
@@ -234,7 +232,6 @@ impl Link {
             streamed: RefCell::default(),
             message: RefCell::default(),
             init: RefCell::new(Value::Null),
-            capabilities: RefCell::default(),
             mode: RefCell::new("default".to_owned()),
             model: RefCell::new("default".to_owned()),
             effort: RefCell::new("default".to_owned()),
@@ -524,13 +521,6 @@ impl Link {
         if let Some(sub) = ask.sub {
             self.sub_state(&sub, json!({ "state": "running" }));
         }
-    }
-
-    /// Claude Code said it implements protocol behaviour `name` (its `system/init`'s
-    /// `capabilities`), the way to tell what a version does without comparing versions.
-    #[expect(dead_code, reason = "kept for checks to come; nothing asks yet")]
-    pub fn capable(&self, name: &str) -> bool {
-        self.capabilities.borrow().iter().any(|c| c == name)
     }
 
     pub fn respond_error(&self, id: Value, _code: i64, message: &str) {
@@ -1058,13 +1048,8 @@ impl Link {
             }
             "compact_boundary" => self.send(None, json!({ "sessionUpdate": "compaction_update", "status": "completed" })),
             "commands_changed" => self.commands(&message["commands"]),
-            "init" => {
-                *self.capabilities.borrow_mut() = message["capabilities"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
-                // Said once per loomd run: every agent would start the same way.
-                if bare(message) && !BARE_TOLD.swap(true, Ordering::Relaxed) {
-                    self.send(None, json!({ "sessionUpdate": "notice", "title": "Claude Code runs in bare mode", "description": BARE_WHAT, "severity": "warning" }));
-                }
-            }
+            // Said in each agent's own chat (once per start), so the one read is sure to have it.
+            "init" if bare(message) => self.send(None, json!({ "sessionUpdate": "notice", "title": "Claude Code runs in bare mode", "description": BARE_WHAT, "severity": "warning" })),
             // What runs in the background now (all of it: the list replaces the last one).
             "background_tasks_changed" => {
                 let calls = self.task_calls.borrow();
@@ -1515,6 +1500,9 @@ mod bare_tests {
         assert!(super::bare(&bare));
         assert!(!super::bare(&full));
         assert!(!super::bare(&json!({ "type": "system", "subtype": "init" })), "no tools listed: nothing said");
+        assert!(!super::bare(&json!({ "tools": ["mcp__loom__loom_tray"] })), "only servers' tools: nothing said");
+        assert!(!super::bare(&json!({ "tools": ["Bash", "Read"] })), "narrowed by settings, not bare");
+        assert!(!super::bare(&json!({ "tools": ["Bash", "Edit", "Read"], "memory_paths": { "auto": "memory/" } })), "three tools with memory: settings, not bare");
     }
 }
 
