@@ -523,6 +523,9 @@ impl Workspace {
                     let gone = crate::aware::release(me, &paths);
                     return Ok(json!({ "said": format!("Let go of {gone} claimed path{}.", if gone == 1 { "" } else { "s" }) }));
                 }
+                if !settings::get().agent_messages {
+                    return Err("The user turned messages between agents off in loom's Settings.".into());
+                }
                 crate::aware::claim(me, &paths, params["why"].as_str().unwrap_or_default()).map(|said| json!({ "said": said }))
             }),
             "todo_set" => agent.as_ref().ok_or_else(gone).and_then(|a| crate::todo::set(id, a.session_id().as_deref(), params)),

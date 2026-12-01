@@ -72,10 +72,13 @@ fn handle() {
             Ok(checked) => checked,
             Err(err) => return reply(Err(err)),
         };
-        // (the user wrote to it: it may message other agents again)
-        crate::aware::user_spoke(agent.id);
+        // The user wrote to it, once submitted: it may message other agents again.
+        let person = is_person(who);
         if images.is_empty() {
             agent.submit_with(text, Vec::new());
+            if person {
+                crate::aware::user_spoke(&agent);
+            }
             return reply(Ok(json!({})));
         }
         let Some(to_png) = TO_PNG.with_borrow(Clone::clone) else { return reply(Err(Error::Failed("pictures can't be read here".into()))) };
@@ -97,6 +100,9 @@ fn handle() {
                 (_, None) => Err(Error::NotFound("that agent is closed".into())),
                 (Ok(pngs), Some(agent)) => {
                     agent.submit_with(text, pngs);
+                    if person {
+                        crate::aware::user_spoke(&agent);
+                    }
                     Ok(json!({}))
                 }
             });
@@ -425,6 +431,12 @@ pub(crate) fn target(who: &Principal, params: &Value, what: &str) -> Result<Rc<A
     agent.ok_or_else(|| Error::NotFound(format!("agent {id}")))
 }
 
+/// A message from `who` is the user's: loom's window or a paired bridge, never the CLI (an
+/// agent's own process can pass for it).
+fn is_person(who: &Principal) -> bool {
+    matches!(who, Principal::Window | Principal::Bridge(_))
+}
+
 /// What a copy started from a summary (`fork` with `summary`) keeps when it compacts.
 const SUMMARY_COMPACT: &str = "/compact This copy goes on with the work in a fresh context. Keep what that needs: the goal, decisions made and why, the files and code involved, what is done, what is open and the next step.";
 
@@ -470,6 +482,12 @@ mod tests {
             let set = bot.command(mode, "set_option", json!({ "agent": "99", "option": "mode", "value": mode }));
             assert!(matches!(set, Err(Error::Forbidden(_))), "{mode} as an option: {set:?}");
         }
+    }
+
+    #[test]
+    fn only_a_person_lets_a_told_agent_tell_again() {
+        assert!(is_person(&Principal::Window) && is_person(&Principal::Bridge("telegram".into())));
+        assert!(!is_person(&Principal::Cli) && !is_person(&Principal::Agent("1".into())));
     }
 
     #[test]

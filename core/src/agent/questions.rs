@@ -235,7 +235,11 @@ impl Agent {
             }
             pending.remove(index)
         };
-        let name = question.options.iter().find(|(id, _, _)| id == option_id).map(|(_, name, _)| name.clone()).unwrap_or_default();
+        let chosen = question.options.iter().find(|(id, _, _)| id == option_id);
+        let name = chosen.map(|(_, name, _)| name.clone()).unwrap_or_default();
+        if chosen.is_some_and(|(_, _, kind)| kind == "allow_always") {
+            self.granted.set(true);
+        }
         if let Some(conn) = self.conn.borrow().clone() {
             let answer = match &question.url {
                 Some(url) if option_id == "open" => {

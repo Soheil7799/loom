@@ -288,6 +288,9 @@ pub struct Agent {
     title: RefCell<String>,
     /// The title was given by hand.
     named: Cell<bool>,
+    /// "Allow for this session" (or a plan's mode) was granted: it does more unasked than its
+    /// mode says (kept until it closes, to stay on the safe side).
+    granted: Cell<bool>,
     /// The session's settings (model, effort…) as the agent describes them.
     config: RefCell<Value>,
     /// Its own choices of those settings (option id → value): applied whenever it starts.
@@ -468,6 +471,7 @@ impl Agent {
             session_id: RefCell::new(saved.session_id),
             title: RefCell::new(saved.title),
             named: Cell::new(saved.named),
+            granted: Cell::new(false),
             // as last known: shown (and changed) while it rests
             config: RefCell::new(saved.options),
             chosen: RefCell::new(saved.chosen),
@@ -2160,6 +2164,16 @@ impl Agent {
         // Resting, it hasn't said its modes yet: Claude Code's usual ones.
         let modes = if modes.is_empty() { RESTING_MODES.iter().map(|m| (*m).to_owned()).collect() } else { modes.clone() };
         (self.mode.borrow().clone(), modes)
+    }
+
+    /// It was granted more than its mode for this session ("Allow for this session").
+    pub fn granted(&self) -> bool {
+        self.granted.get()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn grant(&self) {
+        self.granted.set(true);
     }
 
     /// The mode a session of it starts in: its own, else Settings' default ("": Claude Code's).
