@@ -14,12 +14,17 @@ use serde_json::{Value, json};
 /// Away this long, the user is told what happened meanwhile.
 const AWAY: Duration = Duration::from_secs(2 * 3600);
 
-/// A digest with something in it came: the home is worth showing.
-pub struct Arrived;
+/// A digest with something in it came: the home is worth showing. `at_start`: the one asked
+/// for as the window opened (a launch that focused an agent keeps it in view).
+pub struct Arrived {
+    pub at_start: bool,
+}
 
 impl EventEmitter<Arrived> for Digest {}
 
 pub struct Digest {
+    /// The window's app id (where `left` is kept).
+    app_id: String,
     /// When the window was last left (Unix seconds); None while it is in front.
     left: Option<u64>,
     /// What loomd said, until dismissed: how long the user was away, and its projects.
@@ -33,6 +38,7 @@ fn path(app_id: &str) -> PathBuf {
         Some(suffix) => format!("gpui-left-{suffix}"),
     })
 }
+
 
 /// The window is left now: kept for the next start (blocking; a few bytes).
 pub fn save_left(app_id: &str) {
@@ -53,8 +59,8 @@ impl Digest {
     /// Made as the window opens: when it was last left, as kept (the user is back now).
     pub fn new(app_id: &str, cx: &mut Context<Self>) -> Digest {
         let left = std::fs::read_to_string(path(app_id)).ok().and_then(|t| t.trim().parse().ok());
-        let mut digest = Digest { left, shown: None };
-        digest.back(cx);
+        let mut digest = Digest { app_id: app_id.to_owned(), left, shown: None };
+        digest.came_back(true, cx);
         digest
     }
 
@@ -66,7 +72,21 @@ impl Digest {
 
     /// The window is in front again: after `AWAY` or more, loomd is asked what happened since.
     pub fn back(&mut self, cx: &mut Context<Self>) {
+        self.came_back(false, cx);
+    }
+
+    fn came_back(&mut self, at_start: bool, cx: &mut Context<Self>) {
         let Some(left) = self.left.take() else { return };
+        // The kept time goes: a crash later must not count the time since as away.
+        let kept = path(&self.app_id);
+        cx.background_spawn(async move {
+            if let Err(err) = std::fs::remove_file(&kept)
+                && err.kind() != std::io::ErrorKind::NotFound
+            {
+                loom_core::log::debug!("digest", "{}: {err}", kept.display());
+            }
+        })
+        .detach();
         let away = loom_core::state::now().saturating_sub(left);
         if away < AWAY.as_secs() {
             return;
@@ -84,7 +104,7 @@ impl Digest {
             }
             this.update(cx, |d, cx| {
                 d.shown = Some((away, projects));
-                cx.emit(Arrived);
+                cx.emit(Arrived { at_start });
                 cx.notify();
             })
             .ok();

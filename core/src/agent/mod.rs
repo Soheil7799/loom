@@ -863,7 +863,7 @@ impl Agent {
         });
     }
 
-    fn set_status(self: &Rc<Self>, status: Status) {
+    pub(crate) fn set_status(self: &Rc<Self>, status: Status) {
         let before = self.status.replace(status);
         if before != status {
             crate::log::debug!(format!("agent {}", self.id), "{before:?} → {status:?} ({})", self.title());
@@ -1815,7 +1815,8 @@ impl Agent {
         }
         // No name yet (Claude names it after its first turn): its first words meanwhile; not
         // a command's (/model).
-        if self.title.borrow().is_empty() && !self.named.get() && !text.trim_start().starts_with('/') {
+        // (nor a message of loom's own, such as another agent's: "[loom] …")
+        if self.title.borrow().is_empty() && !self.named.get() && !text.trim_start().starts_with('/') && !text.starts_with("[loom]") {
             let title = first_words(&text);
             if !title.is_empty() {
                 *self.title.borrow_mut() = title;

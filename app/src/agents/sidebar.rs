@@ -426,7 +426,8 @@ impl Agents {
             }
             icons.insert(p.clone(), icon);
         }
-        // Open: every live agent, numbered for Ctrl+1…9 (the calm ones dimmed, never moved).
+        // Open: every live agent (not resting ones), numbered for Ctrl+1…9 (the calm ones
+        // dimmed, never moved).
         let running: Vec<&SideAgent> = self.running.iter().filter_map(|id| agents.iter().find(|a| a.id == *id)).collect();
         // The rows ↑/↓ go through, in the order they are drawn (one tab stop among them).
         let mut order: Vec<SharedString> = vec!["side-overview".into(), "side-running".into()];

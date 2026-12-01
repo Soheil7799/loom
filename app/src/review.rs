@@ -111,6 +111,8 @@ struct File {
     hash: u64,
     viewed: bool,
     changed: bool,
+    /// Why its text is left out, if it is (loomd caps new files' text per answer).
+    note: Option<String>,
 }
 
 /// The view's rows: each file's header, then (unless viewed) its hunks; `since`: only the
@@ -183,20 +185,29 @@ impl ReviewPage {
         });
         cx.spawn(async move |this, cx| {
             let Ok(changes) = answer.recv().await else { return };
-            let files: Vec<File> = changes
-                .iter()
-                .map(|f| {
-                    let path = f["path"].as_str().unwrap_or_default().to_owned();
-                    let repo = f["repo"].as_str().unwrap_or_default();
-                    let name = std::path::Path::new(&path).strip_prefix(repo).ok().filter(|_| !repo.is_empty()).map_or(path.clone(), |p| p.display().to_string());
-                    let diff = f["diff"].as_str().unwrap_or_default();
-                    let mut hunks = loom_proto::diff::parse_unified(diff);
-                    loom_proto::diff::colour(&mut hunks, &crate::diffview::lang_of(&path), fg);
-                    let hash = hash_of(diff);
-                    let (viewed, changed) = SEEN.with_borrow(|seen| seen.get(&agent).map_or((false, false), |s| (s.viewed.get(&path) == Some(&hash), s.reviewed.as_ref().is_some_and(|r| r.get(&path) != Some(&hash)))));
-                    File { path, name, hunks, hash, viewed, changed }
-                })
-                .collect();
+            // (parsed and coloured off the UI's thread: a big diff would stall it)
+            let parsed = cx.background_spawn(async move {
+                changes
+                    .iter()
+                    .map(|f| {
+                        let path = f["path"].as_str().unwrap_or_default().to_owned();
+                        let repo = f["repo"].as_str().unwrap_or_default();
+                        let name = std::path::Path::new(&path).strip_prefix(repo).ok().filter(|_| !repo.is_empty()).map_or(path.clone(), |p| p.display().to_string());
+                        let diff = f["diff"].as_str().unwrap_or_default();
+                        let mut hunks = loom_proto::diff::parse_unified(diff);
+                        loom_proto::diff::colour(&mut hunks, &crate::diffview::lang_of(&path), fg);
+                        let note = f["note"].as_str().map(str::to_owned);
+                        File { path, name, hunks, hash: hash_of(diff), viewed: false, changed: false, note }
+                    })
+                    .collect::<Vec<File>>()
+            });
+            let mut files = parsed.await;
+            SEEN.with_borrow(|seen| {
+                let Some(s) = seen.get(&agent) else { return };
+                for f in &mut files {
+                    (f.viewed, f.changed) = (s.viewed.get(&f.path) == Some(&f.hash), s.reviewed.as_ref().is_some_and(|r| r.get(&f.path) != Some(&f.hash)));
+                }
+            });
             this.update(cx, |p, cx| {
                 p.rows = Rc::new(rows_of(&files, p.since));
                 p.files = Rc::new(files);
@@ -398,6 +409,10 @@ impl ReviewPage {
 // next review compares with.
 impl Drop for ReviewPage {
     fn drop(&mut self) {
+        // (only "Every change": the latest turn's files are a part, the rest not looked at)
+        if self.turn {
+            return;
+        }
         SEEN.with_borrow_mut(|seen| {
             let reviewed = seen.entry(self.agent).or_default().reviewed.get_or_insert_default();
             reviewed.extend(self.files.iter().map(|f| (f.path.clone(), f.hash)));
@@ -518,6 +533,7 @@ impl Render for ReviewPage {
                                         .child(div().text_color(theme.err).child(format!("−{r}")))
                                         .when(f.changed, |d| d.child(div().font_weight(FontWeight::NORMAL).text_color(theme.wait).child("changed since your last review")))
                                         .when(f.viewed, |d| d.child(div().font_weight(FontWeight::NORMAL).text_color(theme.quiet).child("viewed ✓ (V unfolds)")))
+                                        .when_some(f.note.clone(), |d, note| d.child(div().font_weight(FontWeight::NORMAL).text_color(theme.quiet).truncate().child(note)))
                                         .into_any_element()
                                 }
                                 Row::Head(fi, hi) => {
@@ -583,7 +599,7 @@ mod tests {
 
     #[test]
     fn a_viewed_file_folds_and_since_shows_only_the_changed() {
-        let file = |name: &str, diff: &str, viewed, changed| File { path: format!("/p/{name}"), name: name.into(), hunks: loom_proto::diff::parse_unified(diff), hash: hash_of(diff), viewed, changed };
+        let file = |name: &str, diff: &str, viewed, changed| File { path: format!("/p/{name}"), name: name.into(), hunks: loom_proto::diff::parse_unified(diff), hash: hash_of(diff), viewed, changed, note: None };
         let diff = "@@ -1 +1,2 @@\n a\n+b\n";
         let files = [file("a.rs", diff, false, false), file("b.rs", diff, true, true), file("c.rs", diff, false, true)];
         {

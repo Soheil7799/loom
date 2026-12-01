@@ -66,6 +66,7 @@ pub fn add(project: &Path, branch: &str) -> Result<PathBuf, String> {
         return Err(format!("\"{branch}\" can't be a branch's name"));
     }
     let name = project.file_name().ok_or("the project has no folder name")?.to_string_lossy().into_owned();
+    refuse_paired(project)?;
     let dir = project.parent().ok_or("the project has no parent folder")?.join(format!("{name}.worktrees")).join(branch.replace('/', "-"));
     if dir.exists() {
         return Err(format!("{} is there already", dir.display()));
@@ -104,6 +105,7 @@ fn copy_included(project: &Path, dir: &Path) -> usize {
 pub fn merge(dir: &Path) -> Result<String, String> {
     let project = main_of(dir).ok_or("not a worktree")?;
     let branch = branch_of(dir).ok_or("its worktree has no branch checked out")?;
+    refuse_paired(&project)?;
     if !git(dir, &["status", "--porcelain"])?.trim().is_empty() {
         return Err(format!("{branch} has changes not committed yet: commit them first"));
     }
@@ -133,14 +135,15 @@ pub struct Diffstat {
     pub committed: bool,
 }
 
-/// `dir`'s changes against where its branch left the project's: committed or not (files
-/// never added to git aren't counted).
+/// `dir`'s changes against where its branch left the project's (while pairing, the branch the
+/// project goes back to): committed or not (files never added to git aren't counted). Polled:
+/// no optional locks, so it never blocks a git command of the user's or an agent's.
 pub fn diffstat(dir: &Path) -> Result<Diffstat, String> {
     let project = main_of(dir).ok_or("not a worktree")?;
-    let base = branch_of(&project).ok_or("the project has no branch checked out")?;
+    let base = paired_from(&project).or_else(|| branch_of(&project)).ok_or("the project has no branch checked out")?;
     let fork = git(dir, &["merge-base", "HEAD", &base])?;
-    let mut stat = numstat(&git(dir, &["diff", "--numstat", fork.trim()])?);
-    stat.committed = git(dir, &["status", "--porcelain"])?.trim().is_empty();
+    let mut stat = numstat(&git(dir, &["--no-optional-locks", "diff", "--numstat", fork.trim()])?);
+    stat.committed = git(dir, &["--no-optional-locks", "status", "--porcelain"])?.trim().is_empty();
     Ok(stat)
 }
 
@@ -161,6 +164,7 @@ fn numstat(text: &str) -> Diffstat {
 /// Refused while it has changes not committed.
 pub fn remove(dir: &Path) -> Result<String, String> {
     let project = main_of(dir).ok_or("not a worktree")?;
+    refuse_paired(&project)?;
     let branch = branch_of(dir);
     git(&project, &["worktree", "remove", &dir.to_string_lossy()])?;
     let Some(branch) = branch else { return Ok("Its worktree is removed.".into()) };
@@ -181,6 +185,15 @@ pub fn paired_from(project: &Path) -> Option<String> {
     std::fs::read_to_string(pairing_file(project)).ok().map(|b| b.trim().to_owned()).filter(|b| !b.is_empty())
 }
 
+/// Refused while `project`'s checkout is pairing: it isn't on its branch, so a merge would go
+/// nowhere and the branch would then be deleted as merged.
+fn refuse_paired(project: &Path) -> Result<(), String> {
+    match paired_from(project) {
+        Some(back) => Err(format!("the project's checkout is pairing (detached, not on {back}): stop pairing first")),
+        None => Ok(()),
+    }
+}
+
 /// Changes to files git tracks in `dir` (new files don't count: git refuses on its own to
 /// switch over one it would overwrite).
 fn has_changes(dir: &Path) -> Result<bool, String> {
@@ -190,12 +203,23 @@ fn has_changes(dir: &Path) -> Result<bool, String> {
 /// Pairing: `dir`'s branch, as committed, checked out in its project's main checkout for the
 /// user to run and try. Detached at the branch's commit, as git won't check out a branch
 /// another worktree has; commits made there land on no branch. Refused while the main
-/// checkout has changes not committed; never forced. Pairing again moves it to the newest.
-pub fn pair(dir: &Path) -> Result<String, String> {
+/// checkout has changes not committed, while an agent there is working (`main_busy`, from the
+/// caller, who knows the agents) and when it would overwrite a file git ignores (git does so
+/// without asking); never forced. Pairing again moves it to the newest.
+pub fn pair(dir: &Path, main_busy: bool) -> Result<String, String> {
     let project = main_of(dir).ok_or("not a worktree")?;
     let branch = branch_of(dir).ok_or("its worktree has no branch checked out")?;
+    if main_busy {
+        return Err("an agent working in the project's checkout would see its files change: wait for its turn to end".into());
+    }
     if has_changes(&project)? {
         return Err("the project's checkout has changes not committed: commit or stash them first".into());
+    }
+    let ignored = git(&project, &["ls-files", "--others", "--ignored", "--exclude-standard"])?;
+    let switched = git(&project, &["diff", "--name-only", "HEAD", &branch])?;
+    let lost: Vec<&str> = switched.lines().filter(|f| ignored.lines().any(|i| i == *f)).collect();
+    if !lost.is_empty() {
+        return Err(format!("{branch} would overwrite files git ignores here ({}): move them aside first", lost.join(", ")));
     }
     // Written before switching, so a switch that went through is never left with no way back;
     // pairing again keeps the first one.
@@ -223,6 +247,10 @@ pub fn unpair(project: &Path) -> Result<String, String> {
     let back = paired_from(project).ok_or("the project isn't pairing")?;
     if has_changes(project)? {
         return Err("the project's checkout has changes not committed: commit, stash or discard them first".into());
+    }
+    // (the paired branch's own commits are on it; only ones made here are on no branch)
+    if !git(project, &["rev-list", "HEAD", "--not", "--branches"])?.trim().is_empty() {
+        return Err("commits made while pairing are on no branch and would be lost: keep them on one first (git branch <name>)".into());
     }
     let is_branch = git(project, &["show-ref", "--verify", "--quiet", &format!("refs/heads/{back}")]).is_ok();
     let switched = if is_branch { git(project, &["switch", &back]) } else { git(project, &["switch", "--detach", &back]) };
@@ -335,18 +363,39 @@ mod tests {
         // Changes in the main checkout: refused, nothing noted.
         std::fs::write(project.join("c.txt"), "c\n").unwrap();
         git(&project, &["add", "c.txt"]).unwrap();
-        assert!(pair(&dir).unwrap_err().contains("not committed"));
+        assert!(pair(&dir, false).unwrap_err().contains("not committed"));
         assert_eq!(paired_from(&project), None);
         git(&project, &["rm", "-q", "--cached", "c.txt"]).unwrap();
         std::fs::remove_file(project.join("c.txt")).unwrap();
+        // An agent working in the main checkout: refused.
+        assert!(pair(&dir, true).unwrap_err().contains("working"));
+        // A file git ignores here that the branch has: refused, the file kept.
+        std::fs::write(project.join(".git/info/exclude"), "b.txt\n").unwrap();
+        std::fs::write(project.join("b.txt"), "mine\n").unwrap();
+        assert!(pair(&dir, false).unwrap_err().contains("ignores here (b.txt)"));
+        assert_eq!((std::fs::read_to_string(project.join("b.txt")).unwrap().as_str(), paired_from(&project)), ("mine\n", None));
+        std::fs::remove_file(project.join("b.txt")).unwrap();
         // Paired: detached at the branch's commit, the branch still the worktree's.
-        assert!(pair(&dir).unwrap().contains("try-me's latest commit"));
+        assert!(pair(&dir, false).unwrap().contains("try-me's latest commit"));
         assert!(project.join("b.txt").is_file());
         assert_eq!((branch_of(&project), branch_of(&dir).as_deref()), (None, Some("try-me")));
         assert_eq!(paired_from(&project).as_deref(), Some("main"));
         // Paired again (a newer commit): the way back stays main.
-        pair(&dir).unwrap();
+        pair(&dir, false).unwrap();
         assert_eq!(paired_from(&project).as_deref(), Some("main"));
+        // While pairing: no merge, removal or new worktree (the branch would be deleted as
+        // "merged"); compared against the branch it goes back to.
+        git(&project, &["config", "user.name", "t"]).unwrap();
+        git(&project, &["config", "user.email", "t@t"]).unwrap();
+        for refused in [merge(&dir), remove(&dir), add(&project, "another").map(|d| d.display().to_string())] {
+            assert!(refused.unwrap_err().contains("stop pairing first"));
+        }
+        assert!(dir.exists() && branch_of(&dir).as_deref() == Some("try-me"));
+        assert_eq!(diffstat(&dir).unwrap(), Diffstat { files: 1, added: 1, removed: 0, committed: true });
+        // A commit made while pairing is on no branch: stopping is refused until it is kept.
+        git(&project, &["commit", "-q", "--allow-empty", "-m", "tried"]).unwrap();
+        assert!(unpair(&project).unwrap_err().contains("no branch"));
+        git(&project, &["branch", "tried"]).unwrap();
         // Changes made while trying it: stopping is refused, nothing lost.
         std::fs::write(project.join("b.txt"), "tried\n").unwrap();
         assert!(unpair(&project).unwrap_err().contains("not committed"));

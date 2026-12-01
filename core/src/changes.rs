@@ -30,26 +30,50 @@ fn git(repo: &Path, args: &[&str], input: Option<&str>) -> Result<String, String
 
 /// How much of a new file is shown as its diff.
 const NEW_FILE_BYTES: u64 = 1 << 20;
+/// How much new files' text one `changes` answer holds, all together (the rest: a note).
+pub const NEW_FILES_BYTES: usize = 4 << 20;
 
 /// One file of the agent's: `{path, mark, repo, status, diff}`. `status`: git's two letters
 /// (`??` new, ` M` changed…; empty: as committed); `diff`: against the last commit, or for a
 /// file git doesn't know (new, or created outside a repository) every line of its text added
-/// (none for a binary file, or a file changed outside a repository).
-pub fn describe(path: &Path, mark: Mark) -> Value {
+/// (none for a binary file, a file git ignores, or a file changed outside a repository).
+/// New files' text counts against `budget` (bytes left of NEW_FILES_BYTES): past it, none, and
+/// `note` says why.
+pub fn describe(path: &Path, mark: Mark, budget: &mut usize) -> Value {
     let created = mark == Mark::Created;
     let mark = if created { "created" } else { "changed" };
     let Some(repo) = crate::repos::repo_of(path) else {
-        let diff = if created { added(path) } else { None };
-        return json!({ "path": path, "mark": mark, "repo": null, "status": null, "diff": diff });
+        let (diff, note) = if created { added_within(path, budget) } else { (None, None) };
+        return json!({ "path": path, "mark": mark, "repo": null, "status": null, "diff": diff, "note": note });
     };
     let file = path.strip_prefix(&repo).unwrap_or(path).to_string_lossy().into_owned();
     let status = git(&repo, &["status", "--porcelain=v1", "--", &file], None).ok().and_then(|s| s.lines().next().map(|l| l[..2.min(l.len())].to_owned())).unwrap_or_default();
     let mut diff = git(&repo, &["diff", "HEAD", "--", &file], None).ok().filter(|d| !d.is_empty());
-    // git diffs only what it knows: a new file (or an ignored one) is all added
-    if diff.is_none() && (status == "??" || git(&repo, &["ls-files", "--error-unmatch", "--", &file], None).is_err()) {
-        diff = added(path);
+    let mut note = None;
+    // git diffs only what it knows: a new file is all added (one git ignores, a build's output
+    // or a secret, isn't shown: status lists it as nothing)
+    if diff.is_none() && status == "??" {
+        (diff, note) = added_within(path, budget);
     }
-    json!({ "path": path, "mark": mark, "repo": repo, "status": status, "diff": diff })
+    json!({ "path": path, "mark": mark, "repo": repo, "status": status, "diff": diff, "note": note })
+}
+
+/// A new file's diff (`added`) if `budget` still holds it (taken from it); else a note.
+fn added_within(path: &Path, budget: &mut usize) -> (Option<String>, Option<String>) {
+    let cut = || (None, Some(format!("Not shown: the new files' text shown already reaches {} MiB.", NEW_FILES_BYTES >> 20)));
+    if *budget == 0 {
+        return cut();
+    }
+    match added(path) {
+        Some(diff) if diff.len() > *budget => {
+            *budget = 0;
+            cut()
+        }
+        diff => {
+            *budget -= diff.as_ref().map_or(0, String::len);
+            (diff, None)
+        }
+    }
 }
 
 /// A new text file's diff: every line added (none: unreadable, binary or empty).
@@ -233,7 +257,8 @@ mod tests {
         run(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "1"]);
         // two changes far apart: two hunks
         std::fs::write(&file, before.replace("line 2\n", "two\n").replace("line 28\n", "twenty-eight\n")).unwrap();
-        let described = describe(&file, Mark::Changed);
+        let mut budget = NEW_FILES_BYTES;
+        let described = describe(&file, Mark::Changed, &mut budget);
         assert_eq!(described["status"], " M");
         assert_eq!(described["diff"].as_str().unwrap().matches("\n@@").count(), 2);
         let second = &described["diff"].as_str().unwrap()[described["diff"].as_str().unwrap().rfind("\n@@").unwrap() + 1..];
@@ -247,7 +272,7 @@ mod tests {
         assert!(now.contains("two\n") && now.contains("line 28\n"), "{now}");
         // a staged change undone goes from the index too
         run(&["add", "a.txt"]);
-        let staged = describe(&file, Mark::Changed);
+        let staged = describe(&file, Mark::Changed, &mut budget);
         let first = &staged["diff"].as_str().unwrap()[staged["diff"].as_str().unwrap().find("\n@@").unwrap() + 1..];
         revert(&file, Some((0, first))).unwrap();
         let index = Command::new("git").arg("-C").arg(&dir).args(["show", ":a.txt"]).output().unwrap();
@@ -261,13 +286,22 @@ mod tests {
         assert!(revert(&dir.join("new.txt"), None).is_err(), "a new file isn't reverted");
         // a new file's text is its diff, every line added; a binary one has none
         std::fs::write(dir.join("new.txt"), "x\ny\n").unwrap();
-        let new = describe(&dir.join("new.txt"), Mark::Created);
+        let new = describe(&dir.join("new.txt"), Mark::Created, &mut budget);
         assert_eq!((new["status"].as_str(), new["diff"].as_str()), (Some("??"), Some("@@ -0,0 +1,2 @@\n+x\n+y\n")));
         assert_eq!(loom_proto::diff::counts(&loom_proto::diff::parse_unified(new["diff"].as_str().unwrap())), (2, 0));
         std::fs::write(dir.join("logo.bin"), b"a\0b").unwrap();
-        assert!(describe(&dir.join("logo.bin"), Mark::Created)["diff"].is_null());
+        assert!(describe(&dir.join("logo.bin"), Mark::Created, &mut budget)["diff"].is_null());
         std::fs::write(dir.join("empty.txt"), "").unwrap();
-        assert!(describe(&dir.join("empty.txt"), Mark::Created)["diff"].is_null());
+        assert!(describe(&dir.join("empty.txt"), Mark::Created, &mut budget)["diff"].is_null());
+        // one git ignores: not shown
+        std::fs::write(dir.join(".gitignore"), "secret.env\n").unwrap();
+        std::fs::write(dir.join("secret.env"), "KEY=1\n").unwrap();
+        assert!(describe(&dir.join("secret.env"), Mark::Created, &mut budget)["diff"].is_null());
+        // past the answer's budget: none, and a note
+        let mut small = 5;
+        let cut = describe(&dir.join("new.txt"), Mark::Created, &mut small);
+        assert!(cut["diff"].is_null() && cut["note"].as_str().unwrap().contains("MiB"), "{cut}");
+        assert_eq!(small, 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

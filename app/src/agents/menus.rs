@@ -92,10 +92,11 @@ impl Agents {
             let menu = if in_worktree {
                 let menu = menu.section()
                     .item("Merge its branch back", with(|a, id, w, cx| a.worktree_git(id, "worktree_merge", w, cx)))
+                    .enabled(!paired)
                     .item("Pair: check out its branch here…", with(|a, id, w, cx| a.pair(id, w, cx)));
                 let menu = if paired { menu.item("Stop pairing", with(|a, id, _, cx| a.unpair(id, cx))) } else { menu };
                 menu.item("Remove its worktree (closes it)", with(|a, id, w, cx| a.worktree_git(id, "worktree_remove", w, cx)))
-                    .enabled(!busy)
+                    .enabled(!busy && !paired)
                     .danger()
             } else {
                 menu
