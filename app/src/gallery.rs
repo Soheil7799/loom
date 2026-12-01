@@ -18,7 +18,7 @@ use loom_ui::{focus, fonts, popover, scroll};
 
 actions!(gallery, [OpenMenu]);
 
-/// The gallery's own key: the Menu key or Shift+F10 opens the menu, as in the GTK window.
+/// The gallery's own key: the Menu key or Shift+F10 opens the menu.
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([KeyBinding::new("menu", OpenMenu, None), KeyBinding::new("shift-f10", OpenMenu, None)]);
 }

@@ -1,6 +1,6 @@
 //! The Notes view's right panel (Ctrl+E there): Scribe (what it is doing, its questions, the
 //! changes waiting for the user's OK, what it wrote, each to undo) and the vault's topics (a
-//! chat about one a click away). loomd's `scribe` and `topics`, as the GTK window's Notes tab.
+//! chat about one a click away). loomd's `scribe` and `topics`.
 
 use std::collections::HashMap;
 

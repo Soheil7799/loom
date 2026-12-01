@@ -1,5 +1,4 @@
-//! Driving a test instance from outside, as the GTK window's devhooks do (same file protocol,
-//! same command names). Debug builds only: a release build ignores LOOM_CONTROL.
+//! Driving a test instance from outside. Debug builds only: a release build ignores LOOM_CONTROL.
 //!
 //! `LOOM_CONTROL=/path/cmds`: every 300 ms, if that file exists, its lines are run in order and
 //! the file is deleted. Lines:

@@ -90,7 +90,7 @@ pub enum Detail {
     Text(String),
 }
 
-/// Diffs this small open by themselves (as the GTK window's).
+/// Diffs this small open by themselves.
 const SMALL_DIFF: usize = 40;
 /// A diff's lines drawn in the chat at most (whole hunks).
 const DIFF_LINES: usize = 400;

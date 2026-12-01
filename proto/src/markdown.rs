@@ -1,5 +1,6 @@
-//! Agent messages are Markdown: this turns them into Pango markup for labels, with code
-//! blocks (and tables) set apart to be drawn in a monospace box.
+//! Agent messages are Markdown: this turns them into markup (Pango's tags: `<b>`, `<tt>`,
+//! `<a href>`…) that blocks.rs makes into styled spans, with code blocks (and tables) set
+//! apart to be drawn in a monospace box.
 
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
@@ -256,7 +257,7 @@ pub fn looks_like_path(text: &str) -> bool {
     known || anchored || folder || BARE.contains(&name)
 }
 
-/// Text as Pango markup, as GLib's `markup_escape_text` does: the five markup characters, and
+/// Text as markup: the five markup characters, and
 /// control characters (which markup can't hold raw) as character references.
 fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -376,7 +377,7 @@ mod tests {
     }
 
     #[test]
-    fn escapes_as_glib_does() {
+    fn escapes_markup_and_control_characters() {
         assert_eq!(escape("a<b>&'\"c"), "a&lt;b&gt;&amp;&#39;&quot;c");
         assert_eq!(escape("bell\u{7}\ttab\nline"), "bell&#x7;\ttab\nline");
     }

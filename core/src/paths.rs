@@ -1,4 +1,4 @@
-//! The user's folders, as GLib names them (so nothing moves for existing installs).
+//! The user's folders, by the XDG base directory rules (so nothing moves for existing installs).
 
 use std::path::PathBuf;
 
@@ -21,7 +21,7 @@ pub fn data_dir() -> PathBuf {
     xdg("XDG_DATA_HOME").unwrap_or_else(|| home().join(".local/share"))
 }
 
-/// $XDG_RUNTIME_DIR, else ~/.cache (GLib's fallback too).
+/// $XDG_RUNTIME_DIR, else $XDG_CACHE_HOME, else ~/.cache.
 pub fn runtime_dir() -> PathBuf {
     xdg("XDG_RUNTIME_DIR").or_else(|| xdg("XDG_CACHE_HOME")).unwrap_or_else(|| home().join(".cache"))
 }

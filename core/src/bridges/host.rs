@@ -681,7 +681,7 @@ fn asking_json(serial: u64, a: &Asking) -> Value {
 
 
 /// Base64 as clients send it: line breaks and missing padding are fine (Android's default
-/// breaks lines; GLib, which read it before, took both).
+/// breaks lines).
 pub fn decode(text: &str) -> Option<Vec<u8>> {
     let clean: String = text.chars().filter(|c| !c.is_ascii_whitespace()).collect();
     BASE64_NOPAD.decode(clean.trim_end_matches('=').as_bytes()).ok()

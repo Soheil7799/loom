@@ -46,7 +46,7 @@ const ADDON_PAGES: usize = 6;
 /// The settings with a control of their own to focus (a choice, a slider, a dropdown).
 const CONTROLS: &[&str] = &["theme", "theme_mode", "text_scale", "terminal_font", "default_mode", "scribe_model", "scribe_effort"];
 
-/// The text sizes the slider stops at (the GTK window's): Ctrl+= and Ctrl+- go between them.
+/// The text sizes the slider stops at: Ctrl+= and Ctrl+- go between them.
 const SCALES: &[f64] = &[0.9, 1.0, 1.1, 1.25, 1.4];
 
 /// The permission modes new agents start in: (Claude Code's name, what it reads, what it does).
@@ -577,7 +577,7 @@ impl Render for Settings {
                     .section("Scribe")
                     .child(control_row("Model", "", self.mark("scribe_model", segmented("scribe_model", "Model", self.control("scribe_model"), &[("haiku", "Haiku"), ("sonnet", "Sonnet"), ("opus", "Opus")], values["scribe_model"].as_str().unwrap_or("haiku"))), &theme))
                     .child({
-                        // Calls a day, 20 to 2,000, in steps of 20 (as the GTK window's spin button).
+                        // Calls a day, 20 to 2,000, in steps of 20.
                         let calls = values["notes_daily_calls"].as_u64().unwrap_or(300);
                         let set = move |by: i64| move |_: &mut Window, _: &mut App| Settings::set("notes_daily_calls", json!((calls as i64 + by).clamp(20, 2000)));
                         div()

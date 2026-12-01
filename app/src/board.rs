@@ -1,7 +1,7 @@
 //! A project's page: its board (`.loom/board.md`, lanes of cards) and its past conversations to
 //! pick up again. A focused card moves to the next or previous lane with Alt+→/←; "+ Add" adds
-//! one to a lane. The board is read again every few seconds while shown (an agent, the GTK
-//! window or a text editor may change the file).
+//! one to a lane. The board is read again every few seconds while shown (an agent or a text
+//! editor may change the file).
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -37,7 +37,7 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 /// How often the board is read again while shown.
-// shortcut: polled, not watched; watch the file (as the GTK window does) if this ever costs.
+// shortcut: polled, not watched; watch the file if this ever costs.
 const REREAD: Duration = Duration::from_secs(3);
 
 /// A project page wants an agent: a past conversation resumed (session, folder, title).

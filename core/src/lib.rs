@@ -1,5 +1,5 @@
-//! What loom does, without a UI: the GTK app is one face of it, and later ones (macOS,
-//! Windows) draw the same thing. Nothing here knows about widgets or a main loop: work runs
+//! What loom does, without a UI: loomd runs it, and the window (and any later face) draws
+//! it. Nothing here knows about widgets or a main loop: work runs
 //! on its own threads and reports over channels.
 
 // The settings file is one json! of every setting, deeper than the default allows.
