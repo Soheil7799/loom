@@ -1672,11 +1672,7 @@ impl Render for Chat {
                                     .child(hint("@ file", "mention a file"))
                                     .child(hint("@card @note @todo", "mention a card, a note, a todo"))
                                     .child(hint("/ command", "Claude's commands"))
-                                    .child(hint("! line", "run it in the tray"))
-                                    .child(div().h(px(8.)))
-                                    .child(hint("Ctrl+J", "run a command"))
-                                    .child(hint("Ctrl+`", "scratch terminal"))
-                                    .child(hint("Ctrl+/", "every key")),
+                                    .child(hint("! line", "run it in the tray")),
                                 "empty-chat-in",
                                 220,
                                 6.,

@@ -1042,7 +1042,7 @@ impl Agents {
                         all.push(json!(root));
                     }
                     crate::settings::Settings::save("trusted_projects", Value::Array(all));
-                    a.show_toast("Trusted: its hooks, env and servers load when its agents start again (Restart).".into(), cx);
+                    a.show_toast("Trusted: its hooks, env and servers load when its agents start again (Retry a refused one, Restart a running one).".into(), cx);
                 })
                 .ok();
             }, cx)
@@ -2733,7 +2733,7 @@ fn hints(pane: Option<Pane>, busy: bool) -> Vec<(&'static str, Box<dyn gpui::Act
         Some(Pane::Chat) => vec![("next mode", Box::new(crate::chat::NextMode)), ("find", Box::new(crate::chat::Find)), ("every action", Box::new(Palette))],
         Some(Pane::Sidebar) => vec![("next", Box::new(SideDown)), ("previous", Box::new(SideUp)), ("rename", Box::new(Rename)), ("its menu", Box::new(RowMenu)), ("close", Box::new(CloseAgent))],
         Some(Pane::Files) => vec![("open", Box::new(crate::files::TreeOpen)), ("unfold", Box::new(crate::files::TreeIn)), ("rename", Box::new(crate::files::TreeRename)), ("trash", Box::new(crate::files::TreeTrash)), ("find a file", Box::new(FindFile))],
-        Some(Pane::Review) => vec![("next", Box::new(crate::review::NextHunk)), ("previous", Box::new(crate::review::PreviousHunk)), ("comment", Box::new(crate::review::CommentHere)), ("send comments", Box::new(crate::review::SendComments)), ("close", Box::new(crate::review::CloseReview))],
+        Some(Pane::Review) => vec![("next", Box::new(crate::review::NextHunk)), ("previous", Box::new(crate::review::PreviousHunk)), ("viewed", Box::new(crate::review::ViewedFile)), ("revert", Box::new(crate::review::RevertHunk)), ("comment", Box::new(crate::review::CommentHere)), ("send comments", Box::new(crate::review::SendComments)), ("close", Box::new(crate::review::CloseReview))],
         None => vec![("every action", Box::new(Palette)), ("go to an agent", Box::new(GoToAgent)), ("new agent", Box::new(NewAgent)), ("every key", Box::new(ShowCheatsheet))],
     }
 }

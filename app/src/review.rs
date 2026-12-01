@@ -432,10 +432,11 @@ impl Render for ReviewPage {
         // which rows have a comment (looked at only while there are some)
         let marked: Rc<Vec<bool>> = Rc::new(if comments.is_empty() { Vec::new() } else { (0..rows.len()).map(|i| self.place(i).is_some_and(|at| comments.iter().any(|c| c.on(&at)))).collect() });
         let what = if self.turn { "The latest turn's changes" } else { "Every change" };
+        let count = format!("{} file{}", files.len(), if files.len() == 1 { "" } else { "s" });
         let page = div()
             .id("review")
             .role(Role::Region)
-            .aria_label(format!("{what}: {} files, {added} lines added, {removed} removed", files.len()))
+            .aria_label(format!("{what}: {}, {added} lines added, {removed} removed", count))
             .key_context("Review")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|p, _: &NextHunk, _, cx| p.step(true, cx)))
@@ -461,11 +462,11 @@ impl Render for ReviewPage {
                     .py(px(6.))
                     .border_b_1()
                     .border_color(theme.line)
-                    .child(div().font_weight(FontWeight::BOLD).child(format!("{what} · {} files", files.len())))
+                    .child(div().font_weight(FontWeight::BOLD).child(format!("{what} · {count}")))
                     .child(div().text_color(theme.ok).child(format!("+{added}")))
                     .child(div().text_color(theme.err).child(format!("−{removed}")))
-                    // (gives way first when the buttons need the room)
-                    .child(div().flex_1().min_w_0().truncate().text_right().text_size(px(12.)).text_color(theme.quiet).child("j / k: next / previous · V viewed · C comments · R reverts · Esc closes"))
+                    // (the keys are on the hint bar)
+                    .child(div().flex_1())
                     .child(small("review-scope", if self.turn { "Every change" } else { "Latest turn" }, &theme, move |_, cx| {
                         scope.update(cx, |p, cx| p.toggle_turn(cx)).ok();
                     }).aria_label(if self.turn { "Show every change (T)" } else { "Show only the latest turn's files (T)" }))

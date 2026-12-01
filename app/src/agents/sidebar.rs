@@ -116,7 +116,7 @@ impl Agents {
     }
 
     /// An agent of the Running list: its project's icon (its state on it), its title and
-    /// project, what it does, and its number (Alt+n).
+    /// project, what it does, and its number (Ctrl+n).
     pub(super) fn running_row(&self, a: &SideAgent, number: Option<usize>, focused: bool, icon: Option<PathBuf>, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let id = a.id;
         let doing = Self::doing(a);
@@ -125,7 +125,7 @@ impl Agents {
         loom_ui::focus::ring(div(), theme)
             .id(("running", a.id as usize))
             .role(Role::ListItem)
-            .aria_label(format!("{}, {}, {doing}{}", a.title, a.project_name, if a.awake { ", kept awake" } else { "" }))
+            .aria_label(format!("{}, {}, {doing}{}{}", a.title, a.project_name, if a.awake { ", kept awake" } else { "" }, number.map(|n| format!(", Ctrl+{n}")).unwrap_or_default()))
             .aria_selected(focused)
             .track_focus(&self.side_handle(format!("side-run-{id}"), cx))
             .flex()
@@ -135,8 +135,8 @@ impl Agents {
             .px(px(6.))
             .py(px(4.))
             .rounded(px(8.))
-            .relative()
-            .when(focused, |d| d.bg(theme.fg.opacity(0.09)).child(div().absolute().left(px(2.)).top(px(8.)).bottom(px(8.)).w(px(3.)).rounded_full().bg(theme.accent)))
+            // (a tint only: the tree row's bar marks the selection)
+            .when(focused, |d| d.bg(theme.fg.opacity(0.09)))
             .when(!focused, |d| d.hover(|d| d.bg(theme.fg.opacity(0.05))))
             .cursor_pointer()
             .on_click(cx.listener(move |agents, _, window, cx| agents.focus(id, window, cx)))
@@ -276,9 +276,9 @@ impl Agents {
         let label: SharedString = format!("{}, {}, {}{}{}", a.title, a.project_name, a.status.css(), if a.unseen { ", new" } else { "" }, if a.awake { ", kept awake" } else { "" }).into();
         let renaming = self.renaming.as_ref().filter(|(r, _)| *r == id).map(|(_, input)| input.clone());
         let resting = a.status == Status::Suspended;
-        // A waiting agent's line in the wait colour (its mark says it too); on the focused
-        // row's tint the quiet colour falls under 4.5:1.
-        let meta = if a.status == Status::Blocked { theme.wait } else if focused { theme.fg.opacity(0.8) } else { theme.quiet };
+        // Quiet: only the status mark takes the wait colour; on the focused row's tint the
+        // quiet colour falls under 4.5:1.
+        let meta = if focused { theme.fg.opacity(0.8) } else { theme.quiet };
         let title = div()
             .flex()
             .items_center()

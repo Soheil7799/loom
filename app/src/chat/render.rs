@@ -584,7 +584,7 @@ fn tool_row(m: &Message, part: &Part, segs: &mut Segs, act: &Do) -> AnyElement {
     let text = tool_line(m, part.block);
     let runs = vec![TextRun { len: text.len(), font: font_for(MONO, false, false), color: fg(TOOL_ALPHA), background_color: None, underline: None, strikethrough: None }];
     segs.next = part.seg0;
-    let line = div().px(px(8.0)).py(px(2.0)).font_family(MONO).text_size(px(font_px() * 0.92)).text_color(fg(TOOL_ALPHA)).truncate().child(segs.text((text.clone().into(), runs, Links::new())));
+    let line = div().px(px(8.0)).py(px(2.0)).font_family(MONO).text_size(px(font_px() * 0.92)).text_color(fg(TOOL_ALPHA)).when(!m.tools.is_empty(), |d| d.truncate()).child(segs.text((text.clone().into(), runs, Links::new())));
     let (id, open) = match (m.folded, m.tools.get(part.block)) {
         _ if m.tools.is_empty() => return notice_row(m, line, act),
         (true, _) => (m.id.clone(), false),
@@ -726,7 +726,7 @@ fn under_button(msg: usize, label: &'static str, spoken: &'static str, what: fn(
 }
 
 /// A small button in a question card: `label`, running `act`'s `what` on a click (GPUI's: Enter or Space too).
-fn card_button(id: SharedString, label: String, selected: bool, act: &Do, what: impl Fn() -> Act + 'static) -> AnyElement {
+fn card_button(id: SharedString, label: String, selected: bool, act: &Do, what: impl Fn() -> Act + 'static) -> gpui::Stateful<gpui::Div> {
     let on_click = act.clone();
     let what = Rc::new(what);
     div()
@@ -747,7 +747,6 @@ fn card_button(id: SharedString, label: String, selected: bool, act: &Do, what: 
         .focus_visible(|s| s.border_color(theme().accent.opacity(0.7)))
         .on_click(move |_, window, cx| on_click(what(), window, cx))
         .child(label)
-        .into_any_element()
 }
 
 /// A question's row: waiting, its card (options, or the form's choices); answered, one line.
@@ -764,7 +763,9 @@ fn question_row(q: &Question, act: &Do, forms: &Forms, boxes: &FormBoxes) -> Any
         .gap(px(8.0))
         .p(px(12.0))
         .rounded(px(8.0))
-        .bg(theme().wait.opacity(0.14))
+        .bg(theme().pane)
+        .border_1()
+        .border_color(theme().wait)
         .child(div().font_weight(FontWeight::BOLD).child(q.title.clone()))
         .when(!q.detail.is_empty(), |c| c.child(div().text_color(quiet()).child(q.detail.clone())));
     if !q.options.is_empty() {
@@ -822,7 +823,7 @@ fn question_row(q: &Question, act: &Do, forms: &Forms, boxes: &FormBoxes) -> Any
                 .flex()
                 .gap(px(6.0))
                 .child(card_button(format!("skip-{}", q.entry).into(), "Skip".into(), false, act, move || Act::Send { entry: skip.clone(), skip: true }))
-                .child(card_button(format!("send-{}", q.entry).into(), "Send (Alt+Enter)".into(), true, act, move || Act::Send { entry: send.clone(), skip: false })),
+                .child(card_button(format!("send-{}", q.entry).into(), "Send".into(), true, act, move || Act::Send { entry: send.clone(), skip: false }).aria_label("Send, Alt+Enter").map(|d| crate::tips::tip(d, "Send the answers", Some("Alt+Enter")))),
         );
     }
     card.into_any_element()
