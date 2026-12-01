@@ -6,7 +6,8 @@
 //! - `quit`: close the window (loomd keeps running, as the window leaves it)
 //! - `agent:<n>`: focus the agent at place n in the list (from 1)
 //! - `key:<keys>`: keys pressed as typed, GPUI's names (`ctrl-w`, `f2`, `alt-shift-up`), several
-//!   separated by spaces; `type:<text>` types text into what has focus
+//!   separated by spaces; `type:<text>` types text into what has focus (the launcher's, while it
+//!   is open)
 //! - `prompt:<text>`: send text to the focused agent (`\n`: a line break)
 //! - `fixture:<chat.json>`: show a fixed conversation instead (`[{"role", "text"}]`, roles
 //!   user, assistant, tool: the toolkit bench's chat fixtures; or items as loomd sends them)
@@ -73,6 +74,8 @@ pub fn start(window: AnyWindowHandle, cx: &mut App) {
 
 fn run(line: &str, any: AnyWindowHandle, cx: &mut AsyncApp) -> Result<(), String> {
     let (command, argument) = line.split_once(':').unwrap_or((line, ""));
+    // Keys and typing go to the launcher while it is open, as a keyboard's would.
+    let keys_to = cx.update(|cx| crate::launcher::open(cx)).map_or(any, Into::into);
     match command {
         "quit" => cx.update_window(any, |_, window, _| window.remove_window()).map_err(|e| e.to_string()),
         "snap" => snap(Path::new(argument)),
@@ -160,7 +163,7 @@ fn run(line: &str, any: AnyWindowHandle, cx: &mut AsyncApp) -> Result<(), String
         }
         "key" => cx
             // The window, not its root view: an action the key runs updates that view.
-            .update_window(any, |_, window, cx| {
+            .update_window(keys_to, |_, window, cx| {
                 for key in argument.split_whitespace() {
                     // Keystroke::parse wants 'static text: a test command's few bytes are leaked.
                     let key: &'static str = Box::leak(key.to_owned().into_boxed_str());
@@ -175,7 +178,7 @@ fn run(line: &str, any: AnyWindowHandle, cx: &mut AsyncApp) -> Result<(), String
             .map_err(|e| e.to_string())?,
         "type" => cx
             // The window, not its root view: an action the key runs updates that view.
-            .update_window(any, |_, window, cx| {
+            .update_window(keys_to, |_, window, cx| {
                 for c in argument.replace("\\n", "\n").chars() {
                     let keystroke = if c == '\n' {
                         gpui::Keystroke::parse("shift-enter").map_err(|e| e.to_string())?

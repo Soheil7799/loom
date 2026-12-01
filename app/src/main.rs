@@ -1,6 +1,7 @@
 //! loom: a light, keyboard-first home for coding agents. Its window (GPUI) is a client of
 //! loomd; `loom mcp`, `loom api`, `loom capture`, `loom sandbox` and `loom bridge` run without
-//! one.
+//! one. `loom launcher` (a key bound to it in the desktop's settings) opens the window's
+//! launcher, starting the window first when none runs.
 
 mod agents;
 mod board;
@@ -19,6 +20,7 @@ mod gallery;
 mod icons;
 mod instance;
 mod jobs;
+mod launcher;
 mod notes;
 mod overview;
 mod part;
@@ -250,12 +252,13 @@ fn main() {
     let app_id = std::env::var("LOOM_APP_ID").unwrap_or_else(|_| APP_ID.to_owned());
     // --gallery (debug builds): loom-ui's widgets, with no loomd.
     let gallery = cfg!(debug_assertions) && std::env::args().any(|a| a == "--gallery");
-    // A window already runs for this app id: it gets the folders to open and comes forward.
+    // A window already runs for this app id: it gets the folders to open and comes forward,
+    // or (`loom launcher`) opens its launcher.
     let window_socket = instance::socket_path(&app_id);
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cwd = std::env::current_dir().unwrap_or_default();
-    let folders: Vec<String> = instance::folders(&args, &cwd).iter().map(|p| p.to_string_lossy().into_owned()).collect();
-    if !gallery && instance::hand_over(&window_socket, &folders) {
+    let message = instance::message(&args, &cwd);
+    if !gallery && instance::hand_over(&window_socket, &message) {
         eprintln!("loom: handed over to the window already running");
         return;
     }
@@ -393,7 +396,7 @@ fn main() {
             Ok(window) => {
                 devhooks::start(window.into(), cx);
                 pill::follow(window, cx);
-                follow_launches(window, &window_socket, folders, cx);
+                follow_launches(window, &window_socket, message, cx);
             }
             Err(err) => {
                 eprintln!("loom: no window: {err}");
@@ -403,7 +406,8 @@ fn main() {
     });
 }
 
-/// Opens this launch's `folders`, then each later launch's, bringing the window forward.
+/// Opens this launch's `folders`, then each later launch's, bringing the window forward; a
+/// `loom launcher` launch opens (or closes) the launcher instead, the window left where it is.
 fn follow_launches(window: gpui::WindowHandle<agents::Agents>, socket: &std::path::Path, folders: Vec<String>, cx: &mut App) {
     let launches = match instance::listen(socket) {
         Ok(launches) => {
@@ -424,12 +428,16 @@ fn follow_launches(window: gpui::WindowHandle<agents::Agents>, socket: &std::pat
     cx.spawn(async move |cx| {
         let mut next = Some(folders);
         while let Some(folders) = next.take() {
-            let _ = window.update(cx, |agents, window, cx| {
-                window.activate_window();
-                for folder in &folders {
-                    agents.open_folder(std::path::Path::new(folder), window, cx);
-                }
-            });
+            if folders == [instance::LAUNCHER] {
+                cx.update(|cx| launcher::toggle(window, cx));
+            } else {
+                let _ = window.update(cx, |agents, window, cx| {
+                    window.activate_window();
+                    for folder in &folders {
+                        agents.open_folder(std::path::Path::new(folder), window, cx);
+                    }
+                });
+            }
             next = match &launches {
                 Some(launches) => launches.recv().await.ok(),
                 None => None,

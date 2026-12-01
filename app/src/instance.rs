@@ -48,6 +48,18 @@ pub fn listen(path: &Path) -> std::io::Result<async_channel::Receiver<Vec<String
     Ok(rx)
 }
 
+/// `loom launcher`'s argument: the window opens its launcher (launcher.rs).
+pub const LAUNCHER: &str = "launcher";
+
+/// What a launch hands the window: `launcher` alone for `loom launcher`, else its folders
+/// (absolute, so a folder is never taken for it).
+pub fn message(args: &[String], cwd: &Path) -> Vec<String> {
+    if args.first().is_some_and(|a| a == LAUNCHER) {
+        return vec![LAUNCHER.to_owned()];
+    }
+    folders(args, cwd).iter().map(|p| p.to_string_lossy().into_owned()).collect()
+}
+
 /// The folders among a launch's arguments, made absolute against `cwd`.
 pub fn folders(args: &[String], cwd: &Path) -> Vec<PathBuf> {
     args.iter().filter(|a| !a.starts_with("--")).map(|a| cwd.join(a)).filter(|p| p.is_dir()).filter_map(|p| p.canonicalize().ok()).collect()
@@ -66,6 +78,20 @@ mod tests {
         assert!(hand_over(&path, &["/tmp".into(), "--gallery".into()]));
         assert_eq!(rx.recv_blocking().unwrap(), vec!["/tmp".to_owned(), "--gallery".to_owned()]);
         assert_eq!(folders(&["/tmp".into(), "--gallery".into(), "/no/such".into()], Path::new("/")), vec![Path::new("/tmp").canonicalize().unwrap()]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn loom_launcher_asks_for_the_launcher_and_nothing_else() {
+        let dir = std::env::temp_dir().join(format!("loom-launcher-{}", std::process::id()));
+        // A folder called "launcher" where it runs: still the launcher, the folder not opened.
+        std::fs::create_dir_all(dir.join(LAUNCHER)).unwrap();
+        assert_eq!(message(&[LAUNCHER.into()], &dir), [LAUNCHER]);
+        assert_eq!(message(&[LAUNCHER.into(), ".".into()], &dir), [LAUNCHER]);
+        // Named as a folder ("./launcher") or after another one: a folder, sent absolute.
+        let opened = message(&["./launcher".into()], &dir);
+        assert_eq!(opened, [dir.join(LAUNCHER).canonicalize().unwrap().to_string_lossy()]);
+        assert!(message(&[".".into(), LAUNCHER.into()], &dir).iter().all(|m| m.starts_with('/')));
         let _ = std::fs::remove_dir_all(dir);
     }
 }
