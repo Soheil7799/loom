@@ -94,6 +94,8 @@ actions!(
         ToggleSidebar,
         /// Calm mode, on or off: one agent in view, the rest only when they need the user (Ctrl+B .).
         ToggleCalm,
+        /// The key hints at the window's foot, shown or hidden (Settings' `hint_bar`).
+        ToggleHints,
         TextBigger,
         TextSmaller,
         TextReset,
@@ -315,6 +317,7 @@ const PALETTE: &[(&str, Make)] = &[
     ("Another agent beside, up to four (Ctrl+B A)", || Box::new(AddPane)),
     ("Close the focused pane (Ctrl+B Q)", || Box::new(ClosePane)),
     ("Calm mode: one agent, the rest only when they need you, and back (Ctrl+B .)", || Box::new(ToggleCalm)),
+    ("Key hints at the foot, shown or hidden", || Box::new(ToggleHints)),
 ];
 
 /// loomd's agents became known while launches' folders waited for them.
@@ -2760,34 +2763,43 @@ impl Agents {
         )
     }
 
-    /// A slim bar under the tray: the keys that matter where the focus is, as bound now; none
-    /// when Settings hide it or nothing there has a key.
+    /// A slim bar under the tray: the keys that matter where the focus is, as bound now (the
+    /// window's own where the focus has none, a dialog's); always there at one height, so it
+    /// never comes and goes; none when Settings hide it.
     fn hint_bar(&self, window: &Window, cx: &App) -> Option<gpui::Stateful<gpui::Div>> {
-        if self.settings()["hint_bar"] == false || self.settings()["calm"] == true || !self.drawn {
+        if self.settings()["hint_bar"] == false || self.settings()["calm"] == true {
             return None;
         }
         let theme = Theme::of(cx);
         let focus = window.focused(cx);
         // Its turn under way (a question waits inside one too): Esc stops it.
         let busy = self.focused().and_then(|id| self.agents().iter().find(|a| a.id == id).map(|a| matches!(a.status, Status::Working | Status::Starting | Status::Blocked))).unwrap_or(false);
-        let keys: Vec<(String, &str)> = hints(pane_of(&window.context_stack()), busy)
-            .into_iter()
-            .filter_map(|(what, action)| {
-                let key = match &focus {
-                    Some(focus) => loom_ui::kbd::binding_in(&*action, focus, window),
-                    None => loom_ui::kbd::binding_for(&*action, window),
-                };
-                Some((key?, what))
-            })
-            .take(5)
-            .collect();
-        (!keys.is_empty()).then(|| {
+        let bound = |pane: Option<Pane>, focus: Option<&gpui::FocusHandle>| -> Vec<(String, &'static str)> {
+            hints(pane, busy)
+                .into_iter()
+                .filter_map(|(what, action)| {
+                    let key = match focus {
+                        Some(focus) => loom_ui::kbd::binding_in(&*action, focus, window),
+                        None => loom_ui::kbd::binding_for(&*action, window),
+                    };
+                    Some((key?, what))
+                })
+                .take(5)
+                .collect()
+        };
+        // (not on the first frame: the keys are looked up from what was drawn last)
+        let mut keys = if self.drawn { bound(pane_of(&window.context_stack()), focus.as_ref()) } else { Vec::new() };
+        if keys.is_empty() && self.drawn {
+            keys = bound(None, None);
+        }
+        Some(
             div()
                 .id("hint-bar")
                 .role(Role::List)
                 .aria_label("Keys for where you are")
                 .flex()
-                .flex_wrap()
+                .h(px(24.))
+                .overflow_hidden()
                 .gap(px(16.))
                 .px(px(12.))
                 .pt(px(6.))
@@ -2802,8 +2814,8 @@ impl Agents {
                         .gap(px(6.))
                         .child(div().font(fonts::font(fonts::MONO, FontWeight::NORMAL)).text_color(theme.fg.opacity(0.8)).child(key))
                         .child(what)
-                }))
-        })
+                })),
+        )
     }
 }
 
@@ -3121,6 +3133,9 @@ impl Render for Agents {
                 cx.notify();
             }))
             .on_action(cx.listener(|_, _: &ToggleCalm, _, cx| toggle_calm(cx)))
+            .on_action(cx.listener(|a, _: &ToggleHints, _, _| {
+                conn::command("loom window", "set_settings", json!({ "changes": { "hint_bar": a.settings()["hint_bar"] == false } }));
+            }))
             .on_action(cx.listener(|a, _: &TextBigger, _, _| zoom_text(0.1, a.settings()["text_scale"].as_f64().unwrap_or(1.0))))
             .on_action(cx.listener(|a, _: &TextSmaller, _, _| zoom_text(-0.1, a.settings()["text_scale"].as_f64().unwrap_or(1.0))))
             .on_action(cx.listener(|_, _: &TextReset, _, _| zoom_text(0.0, 1.0)))
