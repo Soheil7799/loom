@@ -30,6 +30,3 @@ gpui_platform = { workspace = true }
 # The shared GPUI kit (the workspace's tag).
 libnevis = { workspace = true }
 
-[dev-dependencies]
-# The end-to-end test reads the web page's live feed over a websocket.
-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }

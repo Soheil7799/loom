@@ -1,5 +1,5 @@
 //! What agents ask of the user beyond their conversation, for a UI with no window of loom's to
-//! show it in (loomd's web page, the phone): the core API's `asks`, each `{id, agent, title,
+//! show it in (the phone): the core API's `asks`, each `{id, agent, title,
 //! kind, path, message, state}`:
 //!
 //! - `open`: a file the agent wants the user to see (`loom_open`);
@@ -11,7 +11,7 @@
 //! - `show`: the user clicked a desktop notice about the agent; a window shows it (gone after
 //!   a minute, so a window started later doesn't jump to it).
 //!
-//! Commands, for people (loom's window, the CLI, a web page): `ask_done {id}` (an edit filled
+//! Commands, for people (loom's window, the CLI): `ask_done {id}` (an edit filled
 //! in; an open or a notify seen, and gone), `ask_cancel {id}` (an edit the user won't fill
 //! in: the agent hears so), `ask_open {id}` (the file opened in the user's editor, on this
 //! computer).

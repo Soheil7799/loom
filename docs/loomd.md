@@ -2,8 +2,7 @@
 
 `loomd` is loom's core as its own program: the agents (restored as loom left them), their
 jobs, the bridges (Telegram, your paired devices) and the core API, with nothing drawn. Every
-face of loom is a client of it: loom's window, a web page (`loom api web --open`), the
-phone, the Telegram bot, `loom api` in a terminal.
+face of loom is a client of it: loom's window, the phone, the Telegram bot, `loom api` in a terminal.
 
 loom's window starts it (the `loomd` installed beside `loom`) when none runs, and stops it
 when it closes, unless Settings → General keeps agents working. Its footer says loomd's
@@ -12,7 +11,6 @@ window runs no core of its own: without loomd it has nothing to show.
 
 ```sh
 loomd                        # until SIGTERM or Ctrl+C
-loomd --web                  # and a link to the web page, as loom's window would open it
 LOOM_APP_ID=… loomd          # another instance's agents and settings, as with loom
 ```
 
@@ -34,18 +32,12 @@ LOOM_APP_ID=… loomd          # another instance's agents and settings, as with
   - conversations: an agent's history is readable while it rests; closed ones (`closed`,
     `reopen`), Claude Code's past ones (`past_conversations`, `search_conversations`, `resume`);
   - the bridges' states (`bridges`), pairing a device (`pairing`, `pair_confirm`: the
-    window's rights, so from `loomd --web`'s page).
+    window's rights).
 - Pictures sent from a bridge: PNG, JPEG, WebP or GIF (made PNG).
 - Agents' loom tools and the bridges run as the `loom` program installed beside loomd.
-- **Who may do what** is as with the window (`docs/trust.md`). With no window, the window's
-  rights (answering agents' questions above all) come only through `loomd --web`: it prints
-  one link, on its own stderr, to whoever started it; that page is then as the window.
-  `loom api web` gives a page the CLI's rights. The bridges act as themselves. Started from a
-  systemd unit, loomd's stderr goes to the journal, which your agents can read too: use
-  `--web` from a terminal.
-
-The web page is a small one built in, listing the agents; a built UI in `LOOM_WEB_UI` or
-`<data dir>/loom/web` (its `index.html` and what it loads) is served instead.
+- **Who may do what** is as with the window (`docs/trust.md`): loom's window has the
+  window's rights (answering agents' questions above all), `loom api` in a terminal the
+  CLI's, and the bridges act as themselves.
 
 Opening loom's window starts loomd if none runs: as a transient systemd user service
 (`loomd-<app id>`, started again if it crashes; its output in loom's state folder,
@@ -58,6 +50,3 @@ on Settings → General → Keep agents working when the window closes):
 cp data/loomd.service ~/.config/systemd/user/
 systemctl --user enable --now loomd       # its output: journalctl --user -u loomd
 ```
-
-(`--web` doesn't belong there: the journal is readable by your agents too. Run
-`loom api web --open` for a page, with the CLI's rights.)

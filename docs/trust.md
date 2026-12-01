@@ -22,7 +22,6 @@ loom decides, when a connection is made; a client never says who it is.
 | agent | an agent's tools, its commands, the jobs it ran in the tray | the connecting process is in that agent's systemd scope, or descends from its process or job |
 | bridge | Telegram, a paired phone | started by loom, on a connection loom made and handed to it |
 | CLI | anything else of yours (`loom api` in a terminal, a script) | none of the above |
-| web page | a UI in a browser or webview, on this computer | the session its one-time link was traded for; it is whoever opened the link (the window, or the CLI) |
 
 As loomd's client, the window is `loom` run as the window from the folder loomd runs from.
 
@@ -74,24 +73,10 @@ but an agent can still write `"strictSandbox": false` into `settings.json`, whic
 when it next starts. An SSH agent whose socket sits right in the runtime folder (systemd's
 `ssh-agent.service`) stays out of reach: allowing its folder would let in the bus beside it.
 
-## The web page
-
-Off until asked for (`web_open`: loom's window, or `loom api web`), and on 127.0.0.1 only. The
-link's token works once, within two minutes, and is traded for a session given in the
-address's fragment (a browser sends a fragment to no server); the page keeps it for its tab
-and takes it out of the address. Not a cookie: a browser sends this computer's cookies to
-every port of it, so any local server the browser visits would read one. Requests must name
-this computer (`127.0.0.1` or `localhost` at that port: a site whose name points here is
-turned away), and the WebSocket must come from the page itself (`Origin`) with the session.
-Nothing may frame the page, and no other site is answered. Another user of this computer can
-reach the port, but has no session. `web_close` stops it and lets every page go, connected
-ones too.
-
 ## loomd
 
 The core with no window (`docs/loomd.md`). One core per app id: loomd and loom's window
-never run together for the same agents. With no window, its rights come only through
-`loomd --web`'s link, printed on loomd's own stderr to whoever started it.
+never run together for the same agents.
 
 ## The audit log
 

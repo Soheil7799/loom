@@ -1,5 +1,4 @@
-//! A commit graph's lanes, as the web page's `lib/lanes.ts` lays them out (the window draws
-//! the same): commits newest first, each after all its children (`git log --date-order`),
+//! A commit graph's lanes, as the window draws them: commits newest first, each after all its children (`git log --date-order`),
 //! one row each, in a lane (a column). A line from a commit to a parent runs down a lane: its
 //! first parent's goes on in the commit's own lane (or joins a lane to its left already
 //! waiting for that parent), another parent's joins the lane waiting for it or takes a free
