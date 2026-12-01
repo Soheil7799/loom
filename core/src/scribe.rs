@@ -601,12 +601,30 @@ fn allowed(vault: &Path, topic: &Topic, change: &Change) -> Result<(), String> {
     if exists && std::fs::read_to_string(vault.join(path)).is_ok_and(|t| crate::vault::has_conflict_marks(&t)) {
         return Err(format!("{note} has a sync conflict in it (<<<<<<< lines): the user settles it first."));
     }
+    let written = match change {
+        Change::Add { text, .. } | Change::Create { text, .. } => text,
+        Change::Replace { new, .. } => new,
+        Change::Property { value, .. } => value,
+    };
+    if let Some(link) = absolute_link(written) {
+        return Err(format!("{link} is a path on this device: notes link files from the vault's root."));
+    }
     match change {
         // A note made meanwhile (by another change): what was to be in it goes into it.
         Change::Create { .. } => Ok(()),
         _ if !exists => Err(format!("{note} does not exist.")),
         _ => Ok(()),
     }
+}
+
+/// The first link in `text` (`[[…]]`, `![[…]]`, `[…](…)`) to an absolute path, if one is:
+/// such a link names a file on one device, so it breaks on every other.
+fn absolute_link(text: &str) -> Option<String> {
+    let markdown = text.split("](").skip(1).filter_map(|rest| rest.split(')').next()).map(|t| t.trim().trim_start_matches('<').to_owned());
+    crate::notes::wikilinks(text).into_iter().chain(markdown).find(|t| {
+        let b = t.as_bytes();
+        t.starts_with('/') || t.starts_with('~') || t.starts_with("file:") || t.starts_with('\\') || (b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'/' | b'\\'))
+    })
 }
 
 /// Makes a change in the vault (after `allowed`): the note before and after, to undo it.
@@ -1160,6 +1178,14 @@ mod tests {
         assert!(allowed(&vault, &topic, &create).is_ok());
         apply(&vault, &add("Finances/Overview.md")).unwrap();
         assert_eq!(std::fs::read_to_string(vault.join("Finances/Overview.md")).unwrap(), "## Recurring\n- Rent: 650\n");
+        // Files linked from the vault's root, never by a device's path.
+        let with = |text: &str| Change::Add { note: "Finances/Overview.md".into(), under: "Recurring".into(), text: text.into() };
+        for ok in ["- receipt ![[Attachments/r.png]]", "- see [scan](Attachments/scan.pdf) and [[Plan]]", "- at /home in prose is no link"] {
+            assert!(allowed(&vault, &topic, &with(ok)).is_ok(), "{ok}");
+        }
+        for bad in ["- ![[/home/u/r.png]]", "- [scan](/home/u/scan.pdf)", "- [s](file:///tmp/x)", "- [[~/notes/x]]", "- [s](C:\\x.pdf)"] {
+            assert!(allowed(&vault, &topic, &with(bad)).is_err(), "{bad}");
+        }
         let _ = std::fs::remove_dir_all(&vault);
     }
 

@@ -151,6 +151,44 @@ pub fn describe(folder: &Folder) -> String {
     }
 }
 
+/// Where files for notes go (pictures, documents), as a path from the vault's root: the
+/// folder Obsidian's "Default location for new attachments" names, else `Attachments`.
+/// Obsidian's per-note choices ("same folder as the note", `./sub`) and anything leaving the
+/// vault fall back to `Attachments` too: loom saves files without a note to put them by.
+pub fn attachments(vault: &Path) -> String {
+    let set = std::fs::read_to_string(vault.join(".obsidian/app.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| v["attachmentFolderPath"].as_str().map(str::to_owned))
+        .unwrap_or_default();
+    match set.trim() {
+        // "Vault folder": the root itself
+        "/" => String::new(),
+        set if !set.starts_with("./")
+            && !set.is_empty()
+            && Path::new(set.trim_start_matches('/')).components().all(|c| matches!(c, std::path::Component::Normal(_))) =>
+        {
+            set.trim_matches('/').to_owned()
+        }
+        _ => "Attachments".to_owned(),
+    }
+}
+
+/// The vault, when `cwd` is it (a Notes chat's agent works there).
+pub fn of_chat(cwd: &Path) -> Option<PathBuf> {
+    let vault = current()?;
+    (crate::history::real(&vault) == crate::history::real(cwd)).then_some(vault)
+}
+
+/// `bytes` saved as a new file `name` in the vault's attachments folder (never over one):
+/// its path from the vault's root, as notes link it (`![[that]]`): nothing device-bound.
+pub fn save_attachment(vault: &Path, name: &str, bytes: &[u8]) -> std::io::Result<String> {
+    let folder = attachments(vault);
+    let saved = crate::files::save_new(&vault.join(&folder), name, bytes)?;
+    let name = saved.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    Ok(if folder.is_empty() { name } else { format!("{folder}/{name}") })
+}
+
 /// The vault of the settings, when Notes is on and one is chosen.
 pub fn current() -> Option<PathBuf> {
     let s = crate::settings::get();
@@ -439,6 +477,24 @@ mod tests {
         std::fs::remove_file(&topics[0].path).unwrap();
         prepare(&root).unwrap();
         assert_eq!(crate::topics::list(&root).len(), topics.len() - 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn attachments_follow_obsidian_or_default() {
+        let root = scratch("attach");
+        std::fs::create_dir_all(root.join(".obsidian")).unwrap();
+        let set = |v: &str| std::fs::write(root.join(".obsidian/app.json"), format!(r#"{{"attachmentFolderPath":{v:?}}}"#)).unwrap();
+        assert_eq!(attachments(&root), "Attachments", "no app.json");
+        for (value, folder) in [("Files/Pics", "Files/Pics"), ("/Media/", "Media"), ("/", ""), ("./", "Attachments"), ("./assets", "Attachments"), ("../out", "Attachments"), ("", "Attachments")] {
+            set(value);
+            assert_eq!(attachments(&root), folder, "{value}");
+        }
+        set("Files/Pics");
+        assert_eq!(save_attachment(&root, "a.png", b"1").unwrap(), "Files/Pics/a.png");
+        assert_eq!(save_attachment(&root, "a.png", b"2").unwrap(), "Files/Pics/a (2).png");
+        set("/");
+        assert_eq!(save_attachment(&root, "b.pdf", b"3").unwrap(), "b.pdf");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

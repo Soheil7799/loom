@@ -2,7 +2,9 @@
 //!
 //! - `save` (`{agent, name, data}`: base64): a file for the agent, written in its folder
 //!   under `<bridge>-files/` (a person's: `loom-files/`; never elsewhere, never over
-//!   another); `{path}` back. Loom's window, the CLI and bridges.
+//!   another); `{path}` back. A Notes chat's goes in the vault's attachments folder instead,
+//!   its path from the vault's root (`vault::save_attachment`). Loom's window, the CLI and
+//!   bridges.
 //! - `transcribe` (`{audio, name?, mime?, agent?}`): speech to text with loom's settings (its
 //!   key never leaves loom), the agent's project's words as a hint; `{text}` back once heard.
 //!   Loom's window, the CLI and bridges.
@@ -39,8 +41,8 @@ pub fn serve() {
             Principal::Bridge(bridge) => format!("{bridge}-files"),
             _ => "loom-files".to_owned(),
         };
-        let dir = match crate::agent::commands::target(who, params, "be sent files") {
-            Ok(agent) => agent.cwd.join(folder),
+        let (dir, vault) = match crate::agent::commands::target(who, params, "be sent files") {
+            Ok(agent) => (agent.cwd.join(folder), crate::vault::of_chat(&agent.cwd)),
             Err(err) => return reply(Err(err)),
         };
         let name = super::safe_name(params["name"].as_str().unwrap_or(""));
@@ -48,6 +50,11 @@ pub fn serve() {
         crate::rt::spawn_local(async move {
             let saved = crate::rt::spawn_blocking(move || {
                 let bytes = super::decode(&data).ok_or("That file could not be read.")?;
+                // A Notes chat's: in the vault's attachments, said from its root (for notes to link)
+                if let Some(vault) = vault {
+                    let path = crate::vault::save_attachment(&vault, &name, &bytes).map_err(|e| format!("Could not save it in the vault: {e}"))?;
+                    return Ok(json!({ "path": path }));
+                }
                 let target = crate::files::save_new(&dir, &name, &bytes).map_err(|e| format!("Could not save it in the agent's folder: {e}"))?;
                 Ok::<_, String>(json!({ "path": target.to_string_lossy() }))
             })

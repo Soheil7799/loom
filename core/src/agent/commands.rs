@@ -77,23 +77,40 @@ fn handle() {
             return reply(Ok(json!({})));
         }
         let Some(to_png) = TO_PNG.with_borrow(Clone::clone) else { return reply(Err(Error::Failed("pictures can't be read here".into()))) };
+        let vault = crate::vault::of_chat(&agent.cwd);
         let agent = Rc::downgrade(&agent);
         crate::rt::spawn_local(async move {
             let pngs = crate::rt::spawn_blocking(move || {
-                images
+                let pngs = images
                     .iter()
                     .map(|data| {
                         let bytes = crate::bridges::decode(data).ok_or("That picture could not be read.")?;
                         to_png(bytes).map(super::view::Png::from).map_err(|_| "That picture could not be read.".to_owned())
                     })
-                    .collect::<Result<Vec<_>, String>>()
+                    .collect::<Result<Vec<_>, String>>()?;
+                // A Notes chat's pictures are kept in the vault too, for its notes to link
+                // (from the vault's root, as Obsidian names pasted ones).
+                let mut saved = Vec::new();
+                if let Some(vault) = vault {
+                    let name = format!("Pasted image {}.png", jiff::Zoned::now().strftime("%Y%m%d%H%M%S"));
+                    for png in &pngs {
+                        saved.push(crate::vault::save_attachment(&vault, &name, png).map_err(|e| format!("Could not save the picture in the vault: {e}"))?);
+                    }
+                }
+                Ok((pngs, saved))
             })
             .await
             .unwrap_or_else(|_| Err("That picture could not be read.".into()));
             reply(match (pngs, agent.upgrade()) {
                 (Err(why), _) => Err(Error::Invalid(why)),
                 (_, None) => Err(Error::NotFound("that agent is closed".into())),
-                (Ok(pngs), Some(agent)) => {
+                (Ok((pngs, saved)), Some(agent)) => {
+                    let text = if saved.is_empty() {
+                        text
+                    } else {
+                        let links: Vec<String> = saved.iter().map(|p| format!("![[{p}]]")).collect();
+                        format!("{text}\n\n(Saved in the vault, to link from notes: {})", links.join(" ")).trim_start().to_owned()
+                    };
                     agent.submit_with(text, pngs);
                     Ok(json!({}))
                 }

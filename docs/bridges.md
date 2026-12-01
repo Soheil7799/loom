@@ -47,7 +47,7 @@ snapshot is always empty.
 | `hello` | | `{settings, agents}`: this bridge's settings and every agent |
 | `agents` | | the agents, in the sidebar's order |
 | `send` | `agent`, `text`, `images` (base64, any format) | the agent; `!` commands are refused |
-| `save` | `agent`, `name`, `data` (base64) | where it was saved (`<agent folder>/<bridge>-files/`) |
+| `save` | `agent`, `name`, `data` (base64) | where it was saved (`<agent folder>/<bridge>-files/`; a Notes chat's: the vault's attachments folder, from the vault's root) |
 | `answer` | `agent`, `serial`, `option` | `{answered, agent}`; "allow for this session" is refused |
 | `form` | `agent`, `serial`, `do`: `pick` (`field`, `option`), `write` (`text`), `send`, `skip` | `{done, problem, agent}` |
 | `stop` | `agent` | the agent |

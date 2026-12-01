@@ -258,7 +258,7 @@ pub const COMMANDS: &[Command] = &[
         params: &[("agent", "string", true, "the agent's id"), ("name", "string", true, "the file's name"), ("data", "string", true, "its bytes, base64")],
         result: "{path}",
         later: true,
-        about: "A file for an agent, saved in its folder under `<bridge>-files/` (a bridge's) or `loom-files/` (the window's or the CLI's), never over another.",
+        about: "A file for an agent, saved in its folder under `<bridge>-files/` (a bridge's) or `loom-files/` (the window's or the CLI's), never over another. A Notes chat's goes in the vault's attachments folder (Obsidian's, else `Attachments/`), `path` then from the vault's root.",
     },
     Command {
         name: "transcribe",

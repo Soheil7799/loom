@@ -90,7 +90,8 @@ impl EditorPage {
     }
 
     /// A link clicked (`[[Note]]`, `[a](b.md)`): the note it names, found as Obsidian finds it
-    /// (`resolve`), opened in this page; not while this one has unsaved changes.
+    /// (`resolve`), opened in this page (a file that is not text: in its own app); not while
+    /// this one has unsaved changes.
     fn follow(&mut self, target: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.editor.read(cx).is_modified() {
             conn::tell("Save first (Ctrl+S): following the link leaves this file.");
@@ -112,6 +113,10 @@ impl EditorPage {
                         cx.notify();
                     })
                     .ok();
+                }
+                // A picture, a PDF…: opened in its own app (this page shows text alone)
+                Err(err) if err.kind() == std::io::ErrorKind::InvalidData => {
+                    cx.update(|_, cx| cx.open_with_system(&path)).ok();
                 }
                 Err(err) => conn::tell_error(&format!("{}: {err}", path.display())),
             }
@@ -200,7 +205,7 @@ fn read(path: PathBuf, cx: &App) -> gpui::Task<std::io::Result<(String, Option<l
     cx.background_executor().spawn(async move {
         let stamp = libnevis::file::stamp(&path);
         let bytes = std::fs::read(&path)?;
-        String::from_utf8(bytes).map(|t| (t, stamp)).map_err(|_| std::io::Error::other("not text (UTF-8)"))
+        String::from_utf8(bytes).map(|t| (t, stamp)).map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "not text (UTF-8)"))
     })
 }
 

@@ -99,6 +99,11 @@ pub fn prepare(agent: &Agent, vault: &Path, scope: Option<&Scope>) -> Before {
         Some((name, folder)) => format!("{PROMPT} This chat is about the topic \"{name}\"; its notes are in the folder {folder}. Keep to it unless the user asks for more."),
         None => PROMPT.to_owned(),
     };
+    let folder = match crate::vault::attachments(vault) {
+        f if f.is_empty() => "the vault's root".to_owned(),
+        f => format!("the folder {f}"),
+    };
+    let prompt = format!("{prompt} Files for notes (pictures, documents) go in {folder}.");
     *agent.extra_options.borrow_mut() = json!({ "model": "sonnet", "appendSystemPrompt": prompt });
     let before: Before = Rc::default();
     let (map, root) = (before.clone(), crate::history::real(vault));
