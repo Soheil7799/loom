@@ -4,35 +4,37 @@
 use std::path::{Path, PathBuf};
 
 /// The memory files there are for `dir`, nearest first: in `dir` and each folder above it up
-/// to its repository's top (only `dir` outside one), CLAUDE.md, CLAUDE.local.md,
-/// .claude/CLAUDE.md and .claude/rules/**/*.md; then `home`'s .claude/CLAUDE.md and rules.
+/// to `/` (as Claude Code reads them), CLAUDE.md, CLAUDE.local.md, .claude/CLAUDE.md and
+/// .claude/rules/**/*.md; then `home`'s .claude/CLAUDE.md and rules.
 pub fn files(dir: &Path, home: &Path) -> Vec<PathBuf> {
-    let top = dir.ancestors().find(|d| d.join(".git").exists()).unwrap_or(dir);
     let mut found = Vec::new();
     for folder in dir.ancestors() {
         for name in ["CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md"] {
             found.push(folder.join(name));
         }
-        rules(&folder.join(".claude/rules"), &mut found);
-        if folder == top {
-            break;
-        }
+        rules(&folder.join(".claude/rules"), RULES_DEPTH, &mut found);
     }
     found.push(home.join(".claude/CLAUDE.md"));
-    rules(&home.join(".claude/rules"), &mut found);
+    rules(&home.join(".claude/rules"), RULES_DEPTH, &mut found);
     let mut seen = std::collections::HashSet::new();
     found.retain(|f| f.is_file() && seen.insert(f.clone()));
     found
 }
 
-/// The .md files in `dir` and its folders, by name.
-fn rules(dir: &Path, found: &mut Vec<PathBuf>) {
+/// How deep rules/ folders are looked into.
+const RULES_DEPTH: usize = 8;
+
+/// The .md files in `dir` and its folders (`depth` levels down), by name; a folder that is a
+/// link is not followed (it could loop, or lead anywhere).
+fn rules(dir: &Path, depth: usize, found: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
-    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    let mut paths: Vec<(PathBuf, bool)> = entries.flatten().map(|e| (e.path(), e.file_type().is_ok_and(|t| t.is_dir()))).collect();
     paths.sort();
-    for path in paths {
-        if path.is_dir() {
-            rules(&path, found);
+    for (path, is_dir) in paths {
+        if is_dir {
+            if depth > 0 {
+                rules(&path, depth - 1, found);
+            }
         } else if path.extension().is_some_and(|e| e == "md") {
             found.push(path);
         }
@@ -44,7 +46,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_nearest_first_up_to_the_repository_then_the_users() {
+    fn the_nearest_first_up_to_the_root_then_the_users() {
         let root = std::env::temp_dir().join(format!("loom-claude-md-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let (home, above, repo) = (root.join("home"), root.join("above"), root.join("above/repo"));
@@ -64,6 +66,8 @@ mod tests {
             std::fs::write(path, text).unwrap();
         }
         std::fs::create_dir_all(repo.join(".git")).unwrap();
+        // a linked folder in rules/ is not followed (this one loops)
+        std::os::unix::fs::symlink(repo.join(".claude/rules"), repo.join(".claude/rules/a/loop")).unwrap();
         let rel: Vec<String> = files(&deep, &home).iter().map(|f| f.strip_prefix(&root).unwrap().display().to_string()).collect();
         assert_eq!(
             rel,
@@ -73,11 +77,12 @@ mod tests {
                 "above/repo/CLAUDE.local.md",
                 "above/repo/.claude/rules/a/c.md",
                 "above/repo/.claude/rules/b.md",
+                "above/CLAUDE.md",
                 "home/.claude/CLAUDE.md",
                 "home/.claude/rules/mine.md",
             ]
         );
-        // Outside a repository: the folder itself only, then the user's.
+        // Outside a repository: the same.
         assert_eq!(files(&above, &home).len(), 3);
         let _ = std::fs::remove_dir_all(&root);
     }
