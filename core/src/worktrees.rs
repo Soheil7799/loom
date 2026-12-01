@@ -136,12 +136,73 @@ pub fn remove(dir: &Path) -> Result<String, String> {
     })
 }
 
+/// The file in `project`'s git folder naming what its checkout had before pairing (a branch,
+/// or a commit if it was detached): a plain file, so the window reads it without running git.
+fn pairing_file(project: &Path) -> PathBuf {
+    project.join(".git").join("loom-paired-from")
+}
+
+/// What `project`'s checkout goes back to when pairing stops; None while not pairing.
+pub fn paired_from(project: &Path) -> Option<String> {
+    std::fs::read_to_string(pairing_file(project)).ok().map(|b| b.trim().to_owned()).filter(|b| !b.is_empty())
+}
+
+/// Changes to files git tracks in `dir` (new files don't count: git refuses on its own to
+/// switch over one it would overwrite).
+fn has_changes(dir: &Path) -> Result<bool, String> {
+    Ok(!git(dir, &["status", "--porcelain", "--untracked-files=no"])?.trim().is_empty())
+}
+
+/// Pairing: `dir`'s branch, as committed, checked out in its project's main checkout for the
+/// user to run and try. Detached at the branch's commit, as git won't check out a branch
+/// another worktree has; commits made there land on no branch. Refused while the main
+/// checkout has changes not committed; never forced. Pairing again moves it to the newest.
+pub fn pair(dir: &Path) -> Result<String, String> {
+    let project = main_of(dir).ok_or("not a worktree")?;
+    let branch = branch_of(dir).ok_or("its worktree has no branch checked out")?;
+    if has_changes(&project)? {
+        return Err("the project's checkout has changes not committed: commit or stash them first".into());
+    }
+    // Written before switching, so a switch that went through is never left with no way back;
+    // pairing again keeps the first one.
+    let first = paired_from(&project).is_none();
+    if first {
+        let back = match branch_of(&project) {
+            Some(back) => back,
+            None => git(&project, &["rev-parse", "HEAD"])?.trim().to_owned(),
+        };
+        std::fs::write(pairing_file(&project), &back).map_err(|e| format!("couldn't note the branch to go back to: {e}"))?;
+    }
+    if let Err(err) = git(&project, &["switch", "--detach", &branch]) {
+        if first {
+            let _ = std::fs::remove_file(pairing_file(&project));
+        }
+        return Err(format!("couldn't check out {branch} (nothing changed): {err}"));
+    }
+    let unsaved = if has_changes(dir)? { " Its changes not committed yet are not in it." } else { "" };
+    Ok(format!("The project's checkout is at {branch}'s latest commit, detached (the branch stays its worktree's): try it there; commits made there land on no branch.{unsaved}"))
+}
+
+/// Pairing stopped: `project`'s checkout back on what it had before. Refused while it has
+/// changes not committed (made while trying the branch); never forced.
+pub fn unpair(project: &Path) -> Result<String, String> {
+    let back = paired_from(project).ok_or("the project isn't pairing")?;
+    if has_changes(project)? {
+        return Err("the project's checkout has changes not committed: commit, stash or discard them first".into());
+    }
+    let is_branch = git(project, &["show-ref", "--verify", "--quiet", &format!("refs/heads/{back}")]).is_ok();
+    let switched = if is_branch { git(project, &["switch", &back]) } else { git(project, &["switch", "--detach", &back]) };
+    switched.map_err(|err| format!("couldn't go back to {back} (still pairing): {err}"))?;
+    std::fs::remove_file(pairing_file(project)).map_err(|e| format!("back on {back}, but the pairing note stays: {e}"))?;
+    Ok(format!("Pairing stopped: the project's checkout is back on {back}."))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn repo() -> PathBuf {
-        let root = std::env::temp_dir().join(format!("loom-worktrees-{}", std::process::id()));
+    fn repo(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("loom-worktrees-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let project = root.join("app");
         std::fs::create_dir_all(&project).unwrap();
@@ -165,7 +226,7 @@ mod tests {
 
     #[test]
     fn a_worktree_is_its_projects_merged_back_then_removed() {
-        let project = repo();
+        let project = repo("merge");
         let dir = add(&project, "fix/tooltip").unwrap();
         assert_eq!(dir, project.parent().unwrap().join("app.worktrees/fix-tooltip"));
         assert_eq!(main_of(&dir).as_deref(), Some(project.as_path()));
@@ -218,6 +279,40 @@ mod tests {
         let said = merge(&other).unwrap_err();
         assert!(said.starts_with("clash didn't merge into main (nothing changed): CONFLICT in "), "a conflict says so: {said}");
         assert!(git(&project, &["status", "--porcelain"]).unwrap().trim().is_empty());
+        let _ = std::fs::remove_dir_all(project.parent().unwrap());
+    }
+
+    #[test]
+    fn pairing_checks_out_the_branch_detached_and_goes_back() {
+        let project = repo("pair");
+        let dir = add(&project, "try-me").unwrap();
+        std::fs::write(dir.join("b.txt"), "b\n").unwrap();
+        git(&dir, &["add", "b.txt"]).unwrap();
+        git(&dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "b"]).unwrap();
+        // Changes in the main checkout: refused, nothing noted.
+        std::fs::write(project.join("c.txt"), "c\n").unwrap();
+        git(&project, &["add", "c.txt"]).unwrap();
+        assert!(pair(&dir).unwrap_err().contains("not committed"));
+        assert_eq!(paired_from(&project), None);
+        git(&project, &["rm", "-q", "--cached", "c.txt"]).unwrap();
+        std::fs::remove_file(project.join("c.txt")).unwrap();
+        // Paired: detached at the branch's commit, the branch still the worktree's.
+        assert!(pair(&dir).unwrap().contains("try-me's latest commit"));
+        assert!(project.join("b.txt").is_file());
+        assert_eq!((branch_of(&project), branch_of(&dir).as_deref()), (None, Some("try-me")));
+        assert_eq!(paired_from(&project).as_deref(), Some("main"));
+        // Paired again (a newer commit): the way back stays main.
+        pair(&dir).unwrap();
+        assert_eq!(paired_from(&project).as_deref(), Some("main"));
+        // Changes made while trying it: stopping is refused, nothing lost.
+        std::fs::write(project.join("b.txt"), "tried\n").unwrap();
+        assert!(unpair(&project).unwrap_err().contains("not committed"));
+        assert_eq!(std::fs::read_to_string(project.join("b.txt")).unwrap(), "tried\n");
+        git(&project, &["checkout", "-q", "--", "b.txt"]).unwrap();
+        assert_eq!(unpair(&project).unwrap(), "Pairing stopped: the project's checkout is back on main.");
+        assert_eq!((branch_of(&project).as_deref(), paired_from(&project)), (Some("main"), None));
+        assert!(!project.join("b.txt").exists());
+        assert!(unpair(&project).is_err(), "not pairing");
         let _ = std::fs::remove_dir_all(project.parent().unwrap());
     }
 }

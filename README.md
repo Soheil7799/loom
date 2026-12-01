@@ -116,6 +116,10 @@ then start an agent in it with Ctrl+N.
 
 Ctrl+B followed by a letter works as in herdr (V split, J/K next/previous, C new agent…).
 
+`loom capture "text"` in a terminal keeps a thought while loom runs: in the notes vault's
+Inbox.md when Notes are on, else (or with `--project <folder>`) as a card on the board of the
+project you are in.
+
 Settings are kept in `~/.config/loom`.
 
 ## Syncing your notes

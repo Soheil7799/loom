@@ -1,5 +1,6 @@
 //! loom: a light, keyboard-first home for coding agents. Its window (GPUI) is a client of
-//! loomd; `loom mcp`, `loom api`, `loom sandbox` and `loom bridge` run without one.
+//! loomd; `loom mcp`, `loom api`, `loom capture`, `loom sandbox` and `loom bridge` run without
+//! one.
 
 mod agents;
 mod board;
@@ -52,6 +53,8 @@ fn windowless(args: &[String]) -> Option<i32> {
         "sandbox" => loom_core::sandbox::run(&rest()),
         // The core API's command-line client.
         "api" => loom_core::api::cli::run(&rest()),
+        // A thought kept from a terminal: the Notes inbox, or a project's board.
+        "capture" => loom_core::capture::run(&rest()),
         // A bridge, started by loomd (core bridges.rs).
         "bridge" => bridge(args.get(1).map(String::as_str)),
         // How well the note agent does on a test set (with that vault's topics, else the defaults).

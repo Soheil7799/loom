@@ -1045,6 +1045,46 @@ impl Agents {
         .detach();
     }
 
+    /// Pairing (worktrees.rs), asked first: agent `id`'s branch checked out in its project's
+    /// main checkout, detached, for the user to run and try.
+    pub(super) fn pair(&mut self, id: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let cwd = self.feeds.agents.as_ref().and_then(|f| f.items().iter().find(|a| a["id"].as_str() == Some(&id.to_string())).and_then(|a| a["cwd"].as_str().map(PathBuf::from)));
+        let Some((dir, project)) = cwd.and_then(|dir| loom_core::worktrees::made_from(&dir).map(|project| (dir, project))) else { return };
+        let name = project.file_name().map_or_else(|| project.display().to_string(), |n| n.to_string_lossy().into_owned());
+        let this = cx.entity().downgrade();
+        let dialog = cx.new(|cx| {
+            loom_ui::dialog::Dialog::new(
+                format!("Check out its branch in {name}?"),
+                format!("{name}'s folder goes to the branch's latest commit, detached: git won't check out a branch its worktree has. Run and try it there; commits made there land on no branch. Stop pairing puts {name} back on what it has now. Refused while {name} has changes not committed."),
+                cx,
+            )
+            .button("Not now", |_, _| {}, cx)
+            .button("Pair", move |_, cx| {
+                let dir = dir.clone();
+                this.update(cx, |a, cx| a.git_toast(move || loom_core::worktrees::pair(&dir), cx)).ok();
+            }, cx)
+        });
+        self.show_dialog(dialog, window, cx);
+    }
+
+    /// Pairing stopped: the main checkout of agent `id`'s project back on what it had before.
+    pub(super) fn unpair(&mut self, id: u32, cx: &mut Context<Self>) {
+        let cwd = self.feeds.agents.as_ref().and_then(|f| f.items().iter().find(|a| a["id"].as_str() == Some(&id.to_string())).and_then(|a| a["cwd"].as_str().map(PathBuf::from)));
+        if let Some(project) = cwd.and_then(|dir| loom_core::worktrees::made_from(&dir)) {
+            self.git_toast(move || loom_core::worktrees::unpair(&project), cx);
+        }
+    }
+
+    /// `git` run off the UI's thread; what it said (done or not), in a toast.
+    fn git_toast(&mut self, git: impl FnOnce() -> Result<String, String> + Send + 'static, cx: &mut Context<Self>) {
+        let done = cx.background_spawn(async move { git() });
+        cx.spawn(async move |this, cx| {
+            let said = done.await.unwrap_or_else(|err| err);
+            this.update(cx, |a, cx| a.show_toast(said, cx)).ok();
+        })
+        .detach();
+    }
+
     /// A new agent in agent `id`'s folder, started in plan mode (it can't edit), asked to
     /// review `id`'s uncommitted changes; focused once loomd has made it.
     pub(super) fn review_agent(&mut self, id: u32, window: &mut Window, cx: &mut Context<Self>) {
@@ -1738,7 +1778,9 @@ impl Agents {
         let quiet = item["quiet"] == true;
         let cwd = PathBuf::from(item["cwd"].as_str().or(item["project_id"].as_str()).unwrap_or_default());
         let (project, collapsed) = (item["project_id"].as_str().unwrap_or_default().to_owned(), self.projects().iter().any(|p| p.path.to_string_lossy() == item["project_id"].as_str().unwrap_or_default() && p.collapsed));
-        let in_worktree = loom_core::worktrees::made_from(&cwd).is_some();
+        let made_from = loom_core::worktrees::made_from(&cwd);
+        let in_worktree = made_from.is_some();
+        let paired = made_from.is_some_and(|p| loom_core::worktrees::paired_from(&p).is_some());
         // its folder's own Claude settings run commands nobody trusted (trust.rs)
         let untrusted = !loom_core::trust::risky(&cwd).is_empty() && !loom_core::trust::trusted(&loom_core::trust::root(&cwd));
         let trust_at = cwd.clone();
@@ -1764,9 +1806,11 @@ impl Agents {
                 });
             let menu = if untrusted { menu.section().item("Trust this project's Claude settings…", with_path(trust_at.clone())) } else { menu };
             let menu = if in_worktree {
-                menu.section()
+                let menu = menu.section()
                     .item("Merge its branch back", with(|a, id, w, cx| a.worktree_git(id, "worktree_merge", w, cx)))
-                    .item("Remove its worktree (closes it)", with(|a, id, w, cx| a.worktree_git(id, "worktree_remove", w, cx)))
+                    .item("Pair: check out its branch here…", with(|a, id, w, cx| a.pair(id, w, cx)));
+                let menu = if paired { menu.item("Stop pairing", with(|a, id, _, cx| a.unpair(id, cx))) } else { menu };
+                menu.item("Remove its worktree (closes it)", with(|a, id, w, cx| a.worktree_git(id, "worktree_remove", w, cx)))
                     .enabled(!busy)
                     .danger()
             } else {
