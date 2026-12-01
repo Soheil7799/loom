@@ -44,7 +44,9 @@ pub fn run(args: &[String]) -> i32 {
     }
 }
 
-fn capture(text: &str, project: Option<String>) -> Result<String, String> {
+/// `text` kept as `loom capture` keeps it (the window's launcher too): what was done with it.
+/// Blocks on loomd's socket.
+pub fn capture(text: &str, project: Option<String>) -> Result<String, String> {
     let mut loom = Connection::open(&default_socket()).map_err(|e| e.to_string())?;
     if project.is_none() {
         let settings = loom.get("settings").map_err(|e| e.to_string())?;

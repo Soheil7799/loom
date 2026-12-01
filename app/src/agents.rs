@@ -745,11 +745,11 @@ impl Agents {
         self.page.clone().and_then(|p| p.downcast::<crate::editor::EditorPage>().ok()).is_some_and(|p| p.read(cx).is_modified(cx))
     }
 
-    fn agents(&self) -> std::rc::Rc<Vec<SideAgent>> {
+    pub(crate) fn agents(&self) -> std::rc::Rc<Vec<SideAgent>> {
         self.side_agents.clone()
     }
 
-    fn projects(&self) -> std::rc::Rc<Vec<SideProject>> {
+    pub(crate) fn projects(&self) -> std::rc::Rc<Vec<SideProject>> {
         self.side_projects.clone()
     }
 
@@ -1034,7 +1034,7 @@ impl Agents {
     }
 
     /// Runs `method` (new_agent, resume), then focuses the agent it answers with.
-    fn run_then_focus(&mut self, method: &str, params: Value, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn run_then_focus(&mut self, method: &str, params: Value, window: &mut Window, cx: &mut Context<Self>) {
         let (done, answer) = async_channel::bounded::<Option<u32>>(1);
         conn::command_then("loom window", method, params, move |result| {
             let _ = done.try_send(result.and_then(|r| r["agent"].as_str().and_then(|a| a.parse().ok())));

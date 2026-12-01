@@ -119,6 +119,23 @@ Ctrl+B followed by a letter works as in herdr (V split, J/K next/previous, C new
 Inbox.md when Notes are on, else (or with `--project <folder>`) as a card on the board of the
 project you are in.
 
+### Global launcher
+
+`loom launcher` opens a small palette over whatever is in front, even with loom's window
+hidden: capture a note, start an agent, go to one, find code by meaning, or open loom. loom
+can't take a global key itself on Wayland, so bind `loom launcher` to a key in your desktop's
+keyboard settings (Super+Space below; pick any free key):
+
+- GNOME: Settings → Keyboard → View and Customize Shortcuts → Custom Shortcuts, command
+  `loom launcher`
+- KDE Plasma: System Settings → Keyboard → Shortcuts → Add New → Command or Script,
+  command `loom launcher`
+- Hyprland: `bind = SUPER, Space, exec, loom launcher`
+- Sway: `bindsym $mod+space exec loom launcher`
+- niri: `Mod+Space { spawn "loom" "launcher"; }` in `binds { }`
+
+Esc or the same key again closes it. With no loom running, it starts loom first.
+
 Settings are kept in `~/.config/loom`.
 
 ## Syncing your notes
