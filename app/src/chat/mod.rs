@@ -453,8 +453,8 @@ impl Chat {
                 cx.notify();
             }
         }
-        // A draft given (a rewind's message, a queued one taken back) goes into an empty input,
-        // as the GTK window's. shortcut: its pictures (draft_images) are not attached again.
+        // A draft given (a rewind's message, a queued one taken back) goes into an empty input.
+        // shortcut: its pictures (draft_images) are not attached again.
         let draft = self.mine(&self.inputs).and_then(|i| i["draft"].as_str().map(str::to_owned)).unwrap_or_default();
         if draft != self.draft_seen {
             if !draft.is_empty()
@@ -887,7 +887,7 @@ impl Chat {
         }));
     }
 
-    /// Message `n`'s right-click menu, as the GTK chat's: what is selected copied, the message
+    /// Message `n`'s right-click menu: what is selected copied, the message
     /// copied whole, edit from it (one of the user's), or quoted into the message box.
     fn message_menu(&mut self, n: usize, at: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(source) = self.sources.get(n) else { return };
@@ -1253,7 +1253,7 @@ impl Chat {
         )
     }
 
-    /// The composer's own controls, as the GTK window's: the permission mode (a click: the
+    /// The composer's own controls: the permission mode (a click: the
     /// next one), the session's settings (each a menu of its values), and Send.
     fn composer_controls(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let me = self.mine(&self.agents);
@@ -1356,7 +1356,7 @@ impl Chat {
 
     /// The agent's context, as a chip: used of its size and how full, warning from 80 % (or
     /// near where it compacts); what fills it, its cost and the account's limits in its tip.
-    /// The chat's header, as the GTK window's: project / where it works › title, and its
+    /// The chat's header: project / where it works › title, and its
     /// context and cost on the right.
     fn header(&self, theme: &Theme, reduce: bool) -> Option<impl IntoElement + use<>> {
         let me = self.mine(&self.agents)?;
@@ -1645,7 +1645,7 @@ impl Chat {
     }
 
     /// Files dropped on the conversation: pictures go with the next message (Claude sees
-    /// them), anything else is mentioned in the composer (`@path`), as the GTK window does.
+    /// them), anything else is mentioned in the composer (`@path`).
     pub fn dropped(&mut self, paths: &[std::path::PathBuf], window: &mut Window, cx: &mut Context<Self>) {
         let Some(composer) = self.composer.clone() else { return };
         let (pictures, others): (Vec<_>, Vec<_>) = paths.iter().cloned().partition(|p| crate::files::picture_format(p).is_some());
@@ -2320,7 +2320,7 @@ enum Mark {
     Failed,
 }
 
-/// Where a mark sits from its row's top: the middle of the first line (as the GTK tube's).
+/// Where a mark sits from its row's top: the middle of the first line.
 const MARK_Y: f32 = 22.;
 
 /// One row's piece of the rail, left of the column: the line through it (from the mark on the

@@ -3733,7 +3733,6 @@ dependencies = [
  "serde_json",
  "tokio",
  "toml 0.8.23",
- "tungstenite",
  "unicode-segmentation",
  "vt100",
 ]
@@ -3815,7 +3814,6 @@ dependencies = [
  "loom-core",
  "serde_json",
  "tokio",
- "tungstenite",
 ]
 
 [[package]]

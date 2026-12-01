@@ -16,8 +16,7 @@ Agents are grouped by project, and a project may hold several git repos.
 
 - **loomd runs them.** Agents, jobs and bridges live in loomd, loom's core with no window;
   the window is its client and starts it when needed. Closing the window stops loomd, or
-  leaves your agents working (Settings → General). A small web page on this computer only
-  lists them too (`loom api web --open`).
+  leaves your agents working (Settings → General).
 - **Agents first.** Many at once, each with a status (working, needs you, done, idle).
   Idle agents are suspended to save memory and wake when you open them.
 - **A sidebar of projects**, with a Running list above them. Agents can be dragged into any

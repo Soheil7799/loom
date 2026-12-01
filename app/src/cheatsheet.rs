@@ -1,5 +1,5 @@
-//! The cheatsheet (Ctrl+/): every shortcut, by what it is for (loom-proto's table, the GTK
-//! window's too). Esc or Ctrl+/ closes it.
+//! The cheatsheet (Ctrl+/): every shortcut, by what it is for (loom-proto's table).
+//! Esc or Ctrl+/ closes it.
 
 use gpui::{App, Context, DismissEvent, EventEmitter, FocusHandle, KeyBinding, Role, Window, actions, div, prelude::*, px};
 use loom_proto::shortcuts::SECTIONS;

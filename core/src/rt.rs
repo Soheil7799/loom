@@ -1,6 +1,6 @@
 //! The core's thread. Agents and their connections are single-threaded (`Rc`, `RefCell`): they
-//! run on one thread, whose host the UI sets. The GTK app gives GLib's main loop; a UI with no
-//! loop of its own runs the core on a thread of its own with any local executor and timer.
+//! run on one thread, whose host sets it: the window gives GPUI's loop, loomd and the bridges
+//! a local tokio executor and timer.
 
 use std::cell::{Cell, RefCell};
 use std::future::Future;

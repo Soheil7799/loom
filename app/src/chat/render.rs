@@ -1,6 +1,5 @@
 //! A conversation's rows drawn: text lines, code boxes, tables, rules, tool lines, each row's
-//! text a selectable segment (select.rs) and its screen-reader node. From the toolkit bench,
-//! where it was measured against loom's GTK chat.
+//! text a selectable segment (select.rs) and its screen-reader node.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -25,7 +24,7 @@ const CODE_LINE_HEIGHT: f32 = 1.35;
 pub const CHAT_PADDING: [f32; 4] = [20.0, 28.0, 28.0, 28.0];
 pub const MESSAGE_GAP: f32 = 16.0;
 pub const COLUMN_MAX: f32 = 800.0;
-/// Shades of the text colour over the window, as the GTK chat draws them.
+/// Shades of the text colour over the window.
 const AGENT_ALPHA: f32 = 0.94;
 const CODE_BG_ALPHA: f32 = 0.07;
 const TABLE_BG_ALPHA: f32 = 0.03;
@@ -100,7 +99,7 @@ fn accent(alpha: f32) -> Hsla {
     theme().accent.opacity(alpha)
 }
 
-/// Inline code's background: grey #888 at 22 % (as the GTK chat's markup).
+/// Inline code's background: grey #888 at 22 %.
 fn code_inline_bg() -> Hsla {
     hsla(0., 0., 0.533, 0.22)
 }
@@ -308,7 +307,7 @@ fn code_block(
         .when(first, |d| d.border_t_1())
         .when(last, |d| d.border_b_1())
         .when(first, |d| {
-            // The language and Copy sit inside the box, at its top right, as in the GTK window.
+            // The language and Copy sit inside the box, at its top right.
             let (on_click, code) = (act.clone(), code.to_owned());
             let theme = theme();
             d.rounded_t(px(8.0)).child(
@@ -417,7 +416,7 @@ fn table(
             } else {
                 cell.clone()
             };
-            // shortcut: equal-width columns (flex_1), not GTK's natural widths; a grid would need
+            // shortcut: equal-width columns (flex_1), not natural widths; a grid would need
             // measuring every cell first.
             r = r.child(
                 div()
@@ -712,7 +711,7 @@ fn under_button(msg: usize, label: &'static str, spoken: &'static str, what: fn(
                 .text_size(px(font_px() * 0.8))
                 .text_color(quiet())
                 .cursor_pointer()
-                // Shown while the pointer is over its row (or it has the keyboard), as GTK's.
+                // Shown while the pointer is over its row (or it has the keyboard).
                 .opacity(0.)
                 .group_hover("chat-row", |s| s.opacity(1.))
                 .hover(|s| s.text_color(fg(1.0)).bg(fg(0.06)))

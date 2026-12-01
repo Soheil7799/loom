@@ -1,8 +1,8 @@
 //! What the core API offers bridges beyond agents' commands (warp, step 4):
 //!
 //! - `save` (`{agent, name, data}`: base64): a file for the agent, written in its folder
-//!   under `<bridge>-files/` (never elsewhere, never over another); `{path}` back. Bridges
-//!   only.
+//!   under `<bridge>-files/` (a person's: `loom-files/`; never elsewhere, never over
+//!   another); `{path}` back. Loom's window, the CLI and bridges.
 //! - `transcribe` (`{audio, name?, mime?, agent?}`): speech to text with loom's settings (its
 //!   key never leaves loom), the agent's project's words as a hint; `{text}` back once heard.
 //!   Loom's window, the CLI and bridges.
@@ -22,6 +22,11 @@ thread_local! {
     static SERVED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// Whether `who` is loom's window (a test instance's CLI too: its tests pair a phone).
+fn window(who: &Principal) -> bool {
+    *who == Principal::Window || (*who == Principal::Cli && crate::api::test_instance())
+}
+
 /// Registers the commands (once).
 pub fn serve() {
     if SERVED.with(|s| s.replace(true)) {
@@ -29,10 +34,10 @@ pub fn serve() {
     }
     let hub = crate::api::hub();
     hub.handle_later("save", |who, params, reply| {
-        // a bridge's under its name; loom's web page's (dropped there: the browser gives no path) under web-files
+        // a bridge's under its name; the window's or the CLI's under loom-files
         let folder = match who {
             Principal::Bridge(bridge) => format!("{bridge}-files"),
-            _ => "web-files".to_owned(),
+            _ => "loom-files".to_owned(),
         };
         let dir = match crate::agent::commands::target(who, params, "be sent files") {
             Ok(agent) => agent.cwd.join(folder),
@@ -84,7 +89,7 @@ pub fn serve() {
     // Each bridge's state, for people (the pairing ticket, a device waiting to be confirmed).
     publish_states();
     hub.handle("pairing", |who, params| {
-        if *who != Principal::Window {
+        if !window(who) {
             return Err(Error::Forbidden("pairing, but from loom's window".into()));
         }
         super::host::pair(params["open"].as_bool().unwrap_or(true));
@@ -92,7 +97,7 @@ pub fn serve() {
     });
     // The device asking to pair (the remote bridge's `candidate`), let in.
     hub.handle("pair_confirm", |who, params| {
-        if *who != Principal::Window {
+        if !window(who) {
             return Err(Error::Forbidden("pairing, but from loom's window".into()));
         }
         // The one the user saw: a device that took its place meanwhile isn't let in.
@@ -151,6 +156,7 @@ mod tests {
         assert!(matches!(cli.command("s1", "save", json!({ "agent": "99", "name": "a", "data": "" })), Err(Error::NotFound(_))));
         assert!(matches!(hub.connect(Principal::Agent("1".into())).command("s1a", "save", json!({ "agent": "1", "name": "a", "data": "" })), Err(Error::Forbidden(_))));
         assert!(matches!(cli.command("s2", "bridge_state", json!({ "state": "ok" })), Err(Error::Forbidden(_))));
+        assert!(matches!(cli.command("s2p", "pairing", json!({ "open": true })), Err(Error::Forbidden(_))), "pairing is the window's");
         let agent = hub.connect(Principal::Agent("1".into()));
         assert!(matches!(agent.command("s3", "transcribe", json!({ "audio": "" })), Err(Error::Forbidden(_))));
         let bot = hub.connect(Principal::Bridge("telegram".into()));

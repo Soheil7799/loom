@@ -1,4 +1,4 @@
-//! loom's menu: a list of commands in a popover, keyboard-first like the GTK window's menus.
+//! loom's menu: a list of commands in a popover, keyboard-first.
 //! ↑/↓ move, Home/End jump, Enter runs, Esc closes; a click runs an item. The owner opens it
 //! (a right click, the Menu key, Shift+F10) where it should appear and drops it on `Dismissed`.
 

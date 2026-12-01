@@ -2,7 +2,7 @@
 //! ways), and its words, kept in memory and refreshed from the files' times. It finds the
 //! notes a question or a change is about fast, without reading the vault each time.
 //!
-//! Plain Rust, no GTK: the MCP server (`loom mcp`) runs it in its own process.
+//! Plain Rust, no UI: the MCP server (`loom mcp`) runs it in its own process.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};

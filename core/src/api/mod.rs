@@ -1,5 +1,5 @@
-//! loom's core API (warp): every face of loom (the GTK window, the bridges, the agents' tools,
-//! later a web UI or a terminal one) reads the core by subscribing to resources and acts on
+//! loom's core API (warp): every face of loom (the window, the bridges, the agents' tools, the
+//! CLI) reads the core by subscribing to resources and acts on
 //! it by commands. A subscription answers a snapshot (in pages, then `synced`), then numbered
 //! `changes`; one that falls behind gets a `resync` and a fresh snapshot instead of a backlog.
 //! `research/core-api/00-decisions.md`, beside the repository, is the law it follows.
@@ -18,7 +18,6 @@ pub mod remote;
 pub mod rpc;
 pub mod shared;
 pub mod spec;
-pub mod web;
 pub mod socket;
 mod store;
 pub use loom_proto::wire;
@@ -100,7 +99,7 @@ const REMEMBERED: usize = 512;
 
 impl std::error::Error for Error {}
 
-/// What hosts the core in this process: `window` (loom's GTK app) or `daemon` (loomd).
+/// What hosts the core in this process: `window` (loom's window) or `daemon` (loomd).
 static HOST_KIND: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
 
 /// Says what hosts the core here (once, at start; `window` if never said).
@@ -146,12 +145,12 @@ fn may_read(who: &Principal, resource: &str) -> bool {
         return *who == Principal::Bridge(name.to_owned());
     }
     // The bridges' states and the conversations closed: people's; the pairing ticket: the
-    // window's (the CLI is whatever loom can't place under an agent).
+    // window's (the CLI is whatever loom can't place under an agent; a test instance's pairs).
     if resource == "bridges" || resource == "closed" || resource == "inputs" || resource == "overview" {
         return matches!(who, Principal::Window | Principal::Cli);
     }
     if resource == "pairing" {
-        return *who == Principal::Window;
+        return *who == Principal::Window || (*who == Principal::Cli && test_instance());
     }
     match who {
         Principal::Window | Principal::Cli => true,
@@ -424,7 +423,7 @@ impl Client {
 }
 
 /// A client's copy of one resource, kept by applying its messages: what every client does,
-/// here for the GTK window and for tests.
+/// here for the window and for tests.
 #[derive(Debug, Default)]
 pub struct Mirror {
     pub items: Vec<Value>,

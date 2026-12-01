@@ -19,7 +19,7 @@ struct Loomd {
     child: Child,
     root: PathBuf,
     app_id: String,
-    /// What loomd said on stderr, line by line (the --web link among it).
+    /// What loomd said on stderr, line by line.
     said: std::sync::mpsc::Receiver<String>,
 }
 
@@ -279,7 +279,7 @@ fn agent_tests() -> bool {
 
 #[test]
 fn loomd_hosts_the_core_with_no_window() {
-    let (mut d, mut c) = start("Core", json!({}), &[], &["--web"]);
+    let (mut d, mut c) = start("Core", json!({}), &[], &[]);
     assert_eq!(c.hello["server"]["host"], "daemon");
     // The spec lists what loomd has, and loomd what the spec lists.
     let commands: Vec<&str> = c.hello["capabilities"]["commands"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
@@ -289,14 +289,6 @@ fn loomd_hosts_the_core_with_no_window() {
     for listed in loom_core::api::spec::COMMANDS {
         assert!(commands.contains(&listed.name), "spec.rs lists {}, which loomd doesn't have", listed.name);
     }
-    // --web's link: a page as the window.
-    let link = loop {
-        let line = d.said.recv_timeout(Duration::from_secs(10)).expect("loomd --web says a link");
-        if let Some(url) = line.split_whitespace().find(|w| w.starts_with("http://127.0.0.1:")) {
-            break url.to_owned();
-        }
-    };
-    assert_eq!(page_principal(&link), "window", "--web's page is as the window");
     // One core per app id.
     let second = spawn(&d.app_id, &d.root, &[], &[]).wait_with_output().unwrap();
     assert_eq!(second.status.code(), Some(3), "a second loomd starts no second core (and says so with 3)");
@@ -311,7 +303,6 @@ fn loomd_hosts_the_core_with_no_window() {
     let dirs = command(&mut c, "dirs_list", json!({ "folder": d.root }));
     assert!(dirs["dirs"].as_array().unwrap().iter().any(|n| n == "project"), "{dirs}");
     assert!(String::from_utf8_lossy(&loom_core::api::wire::bytes_of(output[0]["screen"].as_str().unwrap())).contains("from-loomd"));
-    assert!(command(&mut c, "web_open", json!({}))["url"].as_str().unwrap().starts_with("http://127.0.0.1:"));
 
     // What the window would show, there for a UI.
     let chat = command(&mut c, "notes_open", json!({}))["agent"].as_str().unwrap().to_owned();
@@ -333,7 +324,6 @@ fn loomd_hosts_the_core_with_no_window() {
     }
     let bridges = c.get("bridges").unwrap();
     assert!(bridges.iter().any(|b| b["id"] == "telegram" && b["state"] == "off"), "{bridges:?}");
-    assert!(c.command(&new_id(), "pairing", json!({ "open": true })).is_err_and(|e| e.message.contains("window")), "pairing is the window's");
     command(&mut c, "rename", json!({ "agent": agent, "title": "Renamed" }));
     until(&mut c, "agents", Duration::from_secs(5), "the new title", |a| a.iter().any(|a| a["id"] == agent.as_str() && a["title"] == "Renamed"));
     assert!(c.command(&new_id(), "set_mode", json!({ "agent": agent, "mode": "bypassPermissions" })).is_err_and(|e| e.message.contains("window")));
@@ -424,24 +414,16 @@ fn the_remote_bridge_under_loomd() {
 
 /// The phone's side under loomd, with a stand-in phone (`loom-remote` as a paired device),
 /// on this computer only (the relay a closed port; iroh finds the bridge on loopback): pairing
-/// opened and confirmed through the API from the window's page, then the phone's requests,
-/// its Notes tab among them.
+/// opened and confirmed through the API (a test instance's CLI pairs as the window would),
+/// then the phone's requests, its Notes tab among them.
 #[test]
 fn a_phone_pairs_and_works_under_loomd() {
-    let (d, mut c) = start("Phone", json!({ "remoteEnabled": true, "remoteRelay": "http://127.0.0.1:9" }), &[], &["--web"]);
-    let link = loop {
-        let line = d.said.recv_timeout(Duration::from_secs(10)).expect("loomd --web says a link");
-        if let Some(url) = line.split_whitespace().find(|w| w.starts_with("http://127.0.0.1:")) {
-            break url.to_owned();
-        }
-    };
-    let mut window = Page::open(&link);
+    let (d, mut c) = start("Phone", json!({ "remoteEnabled": true, "remoteRelay": "http://127.0.0.1:9" }), &[], &[]);
     until(&mut c, "bridges", Duration::from_secs(30), "the bridge online", |b| b.iter().any(|b| b["id"] == "remote" && b["state"] == "online"));
-    assert!(window.call("pairing", json!({ "open": true }))["error"].is_null());
-    // The ticket: the window's to see, not the CLI's.
-    assert!(c.get("pairing").is_err(), "the CLI doesn't see the pairing ticket");
+    command(&mut c, "pairing", json!({ "open": true }));
+    // The ticket: only in `pairing`, never in `bridges`.
     assert!(c.get("bridges").unwrap().iter().all(|b| b.get("ticket").is_none()));
-    let ticket = window.until("pairing", Duration::from_secs(20), "a pairing ticket", |p| p.first().is_some_and(|t| t["ticket"].is_string()))[0]["ticket"].as_str().unwrap().to_owned();
+    let ticket = until(&mut c, "pairing", Duration::from_secs(20), "a pairing ticket", |p| p.first().is_some_and(|t| t["ticket"].is_string()))[0]["ticket"].as_str().unwrap().to_owned();
     let phone = d.root.join("phone");
     let remote = PathBuf::from(env!("CARGO_BIN_EXE_loomd")).with_file_name("loom-remote");
     let peer = |args: &[&str]| Command::new(&remote).args(args).env("XDG_CONFIG_HOME", &phone).stderr(Stdio::inherit()).output().unwrap();
@@ -449,9 +431,8 @@ fn a_phone_pairs_and_works_under_loomd() {
     let bridges = until(&mut c, "bridges", Duration::from_secs(30), "the phone asking to pair", |b| b.iter().any(|b| b["id"] == "remote" && b["candidate"].is_object()));
     let candidate = bridges.iter().find(|b| b["id"] == "remote").unwrap()["candidate"].clone();
     assert_eq!(candidate["name"], "test phone");
-    // Not for the CLI; from the window's page, yes.
-    assert!(c.command(&new_id(), "pair_confirm", json!({})).is_err());
-    assert!(window.call("pair_confirm", json!({ "id": candidate["id"] }))["error"].is_null());
+    assert!(c.command(&new_id(), "pair_confirm", json!({})).is_err(), "which device must be said");
+    command(&mut c, "pair_confirm", json!({ "id": candidate["id"] }));
     let paired = pairing.wait_with_output().unwrap();
     assert!(paired.status.success() && String::from_utf8_lossy(&paired.stdout).contains("Paired"), "{paired:?}");
     eprintln!("loomd test: a phone paired through the API");
@@ -469,69 +450,6 @@ fn a_phone_pairs_and_works_under_loomd() {
     let note = peer(&["call", "note_read", r#"{"path": "first.md"}"#]);
     assert!(String::from_utf8_lossy(&note.stdout).contains("A note."), "a note read from the phone: {note:?}");
     eprintln!("loomd test: the phone's requests and Notes tab");
-}
-
-/// A web page's connection, as the browser makes it (the token for a session, then the
-/// WebSocket), for requests made as whoever opened the link.
-struct Page {
-    ws: tungstenite::WebSocket<std::net::TcpStream>,
-    next: u64,
-    /// What `initialize` answered.
-    hello: Value,
-}
-
-impl Page {
-    fn open(link: &str) -> Page {
-        use std::io::{Read, Write};
-        use tungstenite::client::IntoClientRequest;
-        let rest = link.strip_prefix("http://").unwrap();
-        let (host, path) = rest.split_once('/').unwrap();
-        let mut stream = std::net::TcpStream::connect(host).unwrap();
-        write!(stream, "GET /{path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").unwrap();
-        let mut answer = String::new();
-        stream.read_to_string(&mut answer).unwrap();
-        let session = answer.lines().find_map(|l| l.strip_prefix("Location: /#")).expect("a session").trim().to_owned();
-        let mut request = format!("ws://{host}/api?s={session}").into_client_request().unwrap();
-        request.headers_mut().insert("Origin", format!("http://{host}").parse().unwrap());
-        let (ws, _) = tungstenite::client::client(request, std::net::TcpStream::connect(host).unwrap()).map_err(|e| e.to_string()).unwrap();
-        let mut page = Page { ws, next: 0, hello: Value::Null };
-        page.hello = page.call("initialize", json!({}))["result"].clone();
-        page
-    }
-
-    /// Follows `resource` until `done` holds for its items (a snapshot, then its changes).
-    fn until(&mut self, resource: &str, within: Duration, what: &str, done: impl Fn(&[Value]) -> bool) -> Vec<Value> {
-        let sub = self.call("subscribe", json!({ "resource": resource }))["result"]["sub"].as_str().expect("subscribed").to_owned();
-        let mut mirror = loom_core::api::Mirror::default();
-        let _ = self.ws.get_ref().set_read_timeout(Some(Duration::from_millis(200)));
-        let deadline = Instant::now() + within;
-        loop {
-            if mirror.synced && done(&mirror.items) {
-                let _ = self.ws.get_ref().set_read_timeout(None);
-                return mirror.items;
-            }
-            assert!(Instant::now() < deadline, "never {what}: {:#?}", mirror.items);
-            let Ok(message) = self.ws.read() else { continue };
-            let Ok(message) = serde_json::from_str::<Value>(message.to_text().unwrap_or("")) else { continue };
-            if message["method"] == "subscription" && message["params"]["sub"] == sub.as_str()
-                && let Ok(m) = serde_json::from_value::<loom_core::api::Message>(message["params"].clone())
-            {
-                mirror.apply(&m);
-            }
-        }
-    }
-
-    fn call(&mut self, method: &str, params: Value) -> Value {
-        self.next += 1;
-        let id = format!("page-{}-{}", std::process::id(), self.next);
-        self.ws.send(tungstenite::Message::text(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }).to_string())).unwrap();
-        loop {
-            let message: Value = serde_json::from_str(self.ws.read().unwrap().to_text().unwrap()).unwrap();
-            if message["id"] == id.as_str() {
-                return message;
-            }
-        }
-    }
 }
 
 /// What needs Claude Code (LOOM_E2E_AGENT=1).
@@ -622,11 +540,6 @@ fn agents_under_loomd() {
     let saved = std::fs::read_to_string(d.root.join("state/loom/state-LoomDAgents.json")).unwrap();
     assert!(saved.contains("a message queued behind the turn"), "the queued message saved as the draft: {saved}");
     eprintln!("loomd test: a queued message kept on stop");
-}
-
-/// Who a page opened from `link` is.
-fn page_principal(link: &str) -> String {
-    Page::open(link).hello["principal"]["kind"].as_str().unwrap_or_default().to_owned()
 }
 
 unsafe extern "C" {

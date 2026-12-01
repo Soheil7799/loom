@@ -1,7 +1,7 @@
 //! The focused project's jobs: cards in the right panel (each its command and its output's
 //! last lines), one pinned under the chat with its whole terminal, read-only, drawn from the
 //! screen loomd keeps (`job/<id>`); a job that ends while the window is elsewhere says so in a
-//! desktop notification, as the GTK window's does.
+//! desktop notification.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 
 actions!(jobs, [RunCommand, PeekNewest, ClearFinished, CancelCommand]);
 
-/// The tray's keys, as the GTK window's.
+/// The tray's keys.
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("ctrl-j", RunCommand, Some("Agents")),
@@ -257,7 +257,7 @@ impl Tray {
         cx.notify();
     }
 
-    /// A job chip's right-click menu, as the GTK tray's.
+    /// A job chip's right-click menu.
     fn job_menu(&mut self, job: Value, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let id = job["id"].as_str().unwrap_or_default().to_owned();
         let running = job["status"] != "exited";

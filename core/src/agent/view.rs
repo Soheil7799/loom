@@ -1,5 +1,5 @@
 //! What an agent shows, and where: the seam between an agent (here) and the UI drawing it.
-//! The GTK app implements these with its chat; another UI implements them its own way.
+//! transcript.rs (`Recorded`) keeps what an agent shows, for the core API's clients.
 
 use std::any::Any;
 use std::path::{Path, PathBuf};

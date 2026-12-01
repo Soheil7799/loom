@@ -1,7 +1,7 @@
-//! loom's segments (Pango markup from markdown.rs) as plain blocks any toolkit can draw:
+//! loom's segments (markup from markdown.rs) as plain blocks the window draws:
 //! lines of styled spans, code with its colours, tables of styled cells, rules.
 //!
-//! How loom's GTK window draws each (rich.rs + style.css), for the GPUI one to match:
+//! How the window draws each:
 //! - Text: Onest, line height 1.4. Headings bold at 1.35 / 1.18 / 1.05 times, with 10 / 8 / 6 px
 //!   above. Inline code: JetBrains Mono at 0.92, behind it the text colour at 20 % grey
 //!   (the theme's inline-code background). Links underlined. A blank line between paragraphs.
@@ -274,8 +274,7 @@ pub fn first_strong_rtl(text: &str) -> bool {
     false
 }
 
-/// Code colours (syntect, its "base16-eighties.dark" theme). loom uses GtkSourceView's
-/// Adwaita-dark scheme, so the colours differ from the GTK window's. `fg` colours what isn't
+/// Code colours (syntect, its "base16-eighties.dark" theme). `fg` colours what isn't
 /// highlighted.
 pub fn highlight(lang: &str, code: &str, fg: [u8; 3]) -> Vec<Vec<Run>> {
     use std::sync::OnceLock;

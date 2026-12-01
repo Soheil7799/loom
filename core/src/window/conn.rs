@@ -68,7 +68,7 @@ pub fn command_then(who: &str, method: &str, params: Value, then: impl FnOnce(Op
 /// Does command `method` as the window, then `then` with its answer or why it was refused
 /// (logged under `who` too).
 pub fn command_result(who: &str, method: &str, params: Value, then: impl FnOnce(Result<Value, crate::api::Error>) + 'static) {
-    let (_who, said) = (who.to_owned(), method.to_owned());
+    let (who, said) = (who.to_owned(), method.to_owned());
     let reply = move |result: Result<Value, crate::api::Error>| {
         if let Err(err) = &result {
             crate::log::debug!(who, "{said} refused: {err}");

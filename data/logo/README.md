@@ -4,11 +4,10 @@
   `agile-l-dark.svg` / `agile-l-light.svg` (for dark and light backgrounds), and
   `agile-l-small-*.svg` with thicker lines for 16 to 32 px (the favicon uses it).
 - **The wordmark:** "loom" in one line, the fox's head as the l, its tail at the end of the m.
-  `wordmark-dark.svg` / `wordmark-light.svg`. For headers, the README and the GTK sidebar;
+  `wordmark-dark.svg` / `wordmark-light.svg`. For headers, the README and the sidebar;
   below about 90 px wide (40 px tall), use the mark instead.
 - **The alternative mark:** `clever-m-*.svg`, a fox head flowing into an m. Not in use.
-- **The app icon** is `../dev.shirvani.Loom.svg` (the mark on a navy tile); the web page's
-  favicon is `../../web/public/favicon.svg` (the small mark on the same tile).
+- **The app icon** is `../dev.shirvani.Loom.svg` (the mark on a navy tile).
 
 **The PNGs** (`agile-l-*.png`, `wordmark-*.png`) are the SVGs rendered by librsvg, for the
 window (GPUI draws an SVG image at its own size, then shrinks it unfiltered). After editing an SVG, render

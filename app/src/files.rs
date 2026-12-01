@@ -342,7 +342,7 @@ impl Files {
             if self.tab == Tab::Graph {
                 self.read_graph(cx);
             }
-            // Shown open, as the GTK window's: its first level listed now.
+            // Shown open: its first level listed now.
             if let Some(root) = project {
                 self.toggle_dir(root, cx);
             }
@@ -745,7 +745,7 @@ impl Files {
         cx.notify();
     }
 
-    /// A tree row's right-click menu, as the GTK files panel's (the row selected first).
+    /// A tree row's right-click menu (the row selected first).
     fn row_menu(&mut self, path: PathBuf, is_dir: bool, at: gpui::Point<gpui::Pixels>, fg: [u8; 3], window: &mut Window, cx: &mut Context<Self>) {
         self.tree_sel = Some(path.clone());
         let this = cx.entity().downgrade();
@@ -1652,7 +1652,7 @@ impl Render for Files {
     }
 }
 
-/// A lane's width, and its colours (as the GTK window's graph).
+/// A lane's width, and its colours.
 const LANE: f32 = 12.0;
 const LANE_COLOURS: [u32; 7] = [0x7aa3f7, 0x9ecf6b, 0xe0b069, 0xf7758f, 0xba99f7, 0x7dcfff, 0xff9e64];
 

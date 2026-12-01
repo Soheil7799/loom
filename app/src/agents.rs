@@ -137,7 +137,7 @@ fn zoom_text(step: f64, current: f64) {
     conn::command("loom window", "set_settings", json!({ "changes": { "text_scale": scale } }));
 }
 
-/// The sidebar's keys, as the GTK window's (its cheatsheet's Agents section).
+/// The sidebar's keys (the cheatsheet's Agents section).
 pub fn bind_keys(cx: &mut App) {
     // In the shell's context, not none: a binding with none matches at the focused element
     // itself and would beat a view's own (the Notes view's Ctrl+N, a chat's keys).
@@ -187,7 +187,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-4", Tool(3), Some("Agents")),
         KeyBinding::new("alt-left", SwapSides, Some("Agents")),
         KeyBinding::new("alt-right", SwapSides, Some("Agents")),
-        // The Ctrl+B prefix, as the GTK window's.
+        // The Ctrl+B prefix.
         KeyBinding::new("ctrl-b z", Zoom, Some("Agents")),
         KeyBinding::new("ctrl-b b", ToggleSidebar, Some("Agents")),
         KeyBinding::new("ctrl-b v", ToggleSplit, Some("Agents")),
@@ -722,7 +722,7 @@ impl Agents {
     }
 
     /// `loom <folder>`: that folder's first agent, or a new one there.
-    /// shortcut: the GTK window shows the project's page; GPUI has none yet (ticket 23).
+    /// shortcut: no project page to show yet (ticket 23).
     pub fn open_folder(&mut self, folder: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
         // loomd's agents not known yet (a cold start): it waits for them, or it would start a
         // second agent in a folder that has one.
@@ -1344,7 +1344,7 @@ impl Agents {
         if s.is_null() {
             return;
         }
-        // This process's own copy (speech to text and Scribe read it), as the GTK window keeps.
+        // This process's own copy (speech to text and Scribe read it).
         loom_core::settings::adopt(loom_core::settings::from_item(&s, &loom_core::settings::get()));
         let terminal_font = s["terminal_font"].as_str().unwrap_or(loom_core::settings::TERMINAL_FONT);
         if cx.try_global::<crate::terminal::TerminalFont>().is_none_or(|f| f.0 != terminal_font) {
@@ -1397,7 +1397,7 @@ impl Agents {
                 return;
             }
             "blocked" if conn::update_installed() => cx.new(|cx| {
-                // shortcut: restarts now only; the GTK window also offers "when quiet" (once no agent works).
+                // shortcut: restarts now only; add "when quiet" (once no agent works) if asked for.
                 loom_ui::dialog::Dialog::new("Restart into the new loom?", format!("Restarting stops loomd and this window and starts the new ones; conversations are kept.{stops}"), cx)
                     .button("Later", |_, _| {}, cx)
                     .button("Restart now", move |_, cx| relaunch(cx), cx)
@@ -1749,7 +1749,7 @@ impl Agents {
         cx.notify();
     }
 
-    /// An agent's right-click menu, as the GTK sidebar's.
+    /// An agent's right-click menu.
     fn agent_menu(&mut self, id: u32, at: impl Into<loom_ui::popover::Place>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(item) = self.feeds.agents.as_ref().and_then(|f| f.items().iter().find(|a| a["id"].as_str() == Some(&id.to_string())).cloned()) else { return };
         let this = cx.entity().downgrade();
@@ -1821,7 +1821,7 @@ impl Agents {
                 .section()
                 .item("Suspend (free its memory)", say("suspend", json!({})))
                 .enabled(item["status"] != "suspended" && !busy)
-                // shortcut: no "stop the turn first?" question as GTK asks; Restart waits until it is idle.
+                // shortcut: no "stop the turn first?" question; Restart waits until it is idle.
                 .item("Restart", say("restart", json!({})))
                 .enabled(!busy)
                 .item("Close", with(|a, id, w, cx| a.close_agent(id, w, cx)))
@@ -1831,7 +1831,7 @@ impl Agents {
         self.open_menu(menu, at.into(), window, cx);
     }
 
-    /// A project's right-click menu, as the GTK sidebar's.
+    /// A project's right-click menu.
     fn project_menu(&mut self, path: PathBuf, at: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(p) = self.projects().iter().find(|&p| p.path == path).cloned() else { return };
         let this = cx.entity().downgrade();
@@ -2043,7 +2043,7 @@ impl Agents {
     pub fn about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let version = format!("loom {} · Claude Code", env!("CARGO_PKG_VERSION"));
         let text = format!("{TAGLINE}. By shirvani.dev. {version}. MIT licence; GPUI by Zed Industries (Apache-2.0).");
-        // The lockup, as the GTK window's About: the wordmark, who made it, what it is, which.
+        // The lockup: the wordmark, who made it, what it is, which.
         let body = move |theme: &Theme| {
             div()
                 .flex()
@@ -3071,7 +3071,7 @@ fn unfocused_tab(window: &Window, cx: &mut Context<Agents>) -> gpui::Subscriptio
     })
 }
 
-/// `status` as the GTK sidebar draws it: a ring while starting, working or resting (in the
+/// `status` as the sidebar draws it: a ring while starting, working or resting (in the
 /// accent while it works), a small dot when done, a diamond while it waits for you, a square
 /// when it failed.
 fn status_mark(status: Status, theme: &Theme, reduce: bool) -> gpui::AnyElement {
@@ -3088,7 +3088,7 @@ fn status_shape(status: Status, theme: &Theme) -> gpui::Div {
         Status::Working | Status::Starting => base.child(div().size(px(9.)).rounded_full().border_2().border_color(theme.accent)),
         Status::Suspended => base.child(div().size(px(9.)).rounded_full().border_1().border_color(theme.fg.opacity(0.45))),
         Status::Idle => base.child(div().size(px(6.)).rounded_full().bg(theme.ok)),
-        // shortcut: a square, not GTK's 45° diamond (GPUI turns no boxes); the colour tells it.
+        // shortcut: a square, not a 45° diamond (GPUI turns no boxes); the colour tells it.
         Status::Blocked => base.child(div().size(px(8.)).rounded(px(2.)).bg(theme.wait)),
         Status::Failed => base.child(div().size(px(8.)).rounded(px(1.)).bg(theme.err)),
     }
@@ -3549,7 +3549,7 @@ impl Render for Agents {
 
             ).child(self.edge(Resize::Sidebar, &theme, cx)))
             .child(
-                // The island (GTK's): the page or chat on a raised card over the sidebar's
+                // The island: the page or chat on a raised card over the sidebar's
                 // colour; under it the dock, the scratch terminal and the job tray.
                 div()
                     .flex_1()
@@ -3609,7 +3609,7 @@ impl Render for Agents {
                                     }),
                             )
                             // The scratch terminal slides down over the island's top-right
-                            // corner (as GTK's scratchpad): nothing under it moves.
+                            // corner: nothing under it moves.
                             .children(terminal.map(|t| {
                                 let folder = self.terminal_folder.as_ref().and_then(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                                 // Opened by a key, often: a fade only (a moving margin would lay the
@@ -3682,7 +3682,7 @@ fn full() -> gpui::StyleRefinement {
     gpui::StyleRefinement::default().size_full()
 }
 
-/// What loom is, in a line (as the GTK window says it).
+/// What loom is, in a line.
 const TAGLINE: &str = "Your Claude Code agents, side by side";
 
 /// loom's wordmark for a dark or light window (decoded once): a PNG at twice the size About

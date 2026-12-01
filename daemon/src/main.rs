@@ -1,9 +1,6 @@
 //! `loomd`: loom's core as its own program, with no window. The agents (restored as loom
 //! left them), their jobs, the bridges and the core API run here; every face of loom is a
-//! client of it: the web page (`loom api web --open`), the phone, Telegram, the CLI.
-//!
-//! `loomd --web` says, on its stderr only, a link to the web page with the window's rights
-//! (answering agents' questions); `loom api web` gives the CLI's.
+//! client of it: the window, the phone, Telegram, the CLI.
 //!
 //! One core per app id: loomd doesn't start while a loom of its id answers, and loom's window
 //! doesn't while loomd does. It ends on SIGTERM or Ctrl+C, saving the workspace and stopping
@@ -338,7 +335,6 @@ async fn run() -> u8 {
     loom_core::agent::commands::serve();
     loom_core::jobs_api::serve();
     loom_core::bridges::api::serve();
-    loom_core::api::web::serve();
     loom_core::scope::probe();
 
     let ws = Workspace::new(&app_id);
@@ -436,15 +432,6 @@ async fn run() -> u8 {
         }
     });
     eprintln!("loomd: {} agents, API at {}", ws.agents.borrow().len(), socket.display());
-    // `--web`: a link to the web page with the window's rights (it answers agents' questions),
-    // said here only, to whoever started loomd (not through the API: what passes for the CLI
-    // gets the CLI's).
-    if std::env::args().any(|a| a == "--web") {
-        match loom_core::api::web::open(Principal::Window, 0) {
-            Ok(url) => eprintln!("loomd: loom's page, as its window (one use, within two minutes): {url}"),
-            Err(why) => eprintln!("loomd: no web page: {why}"),
-        }
-    }
 
     // Each minute: idle agents suspended (as Settings says; nobody looks at one here), and
     // `stalled` brought up to date.
@@ -481,7 +468,6 @@ async fn run() -> u8 {
         jobs.stop_all();
     }
     loom_core::browser::stop_all();
-    loom_core::api::web::close();
     let _ = std::fs::remove_file(&socket);
     0
 }

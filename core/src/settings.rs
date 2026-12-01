@@ -46,7 +46,7 @@ pub struct Settings {
     pub trusted_projects: Vec<String>,
     pub show_thinking: bool,
     /// Chat text size, as a factor of the normal one.
-    /// The look: "system" (the desktop's GTK theme) or one of loom's ("nocturne", loom/default…).
+    /// The look: "system" (the desktop's colours) or one of loom's ("nocturne", loom/default…).
     pub theme: String,
     /// "dark", "light", or empty: as the desktop prefers.
     pub theme_mode: String,
