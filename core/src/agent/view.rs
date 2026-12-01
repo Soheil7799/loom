@@ -63,8 +63,6 @@ pub trait Workflow {
     fn name(&self) -> String;
     fn task(&self) -> String;
     fn done(&self) -> bool;
-    /// (agents done, agents in all).
-    fn counts(&self) -> (usize, usize);
     /// Stop was asked and nothing came of it: offered again.
     fn stop_unanswered(&self);
     fn ended(&self, status: &str, output: Option<PathBuf>);
@@ -104,7 +102,7 @@ pub trait View {
     fn permission(&self, question: &str, detail: Option<&str>, markdown: bool, options: &[(String, String, String)], choose: Rc<dyn Fn(String)>) -> Rc<dyn Card>;
     fn form(&self, message: &str, schema: &Value, answer: Rc<dyn Fn(Option<Value>)>) -> Rc<dyn Form>;
     /// `alive`: whether the process that launched it still runs.
-    fn workflow(&self, tool_id: &str, launch: Launch, live: bool, alive: Box<dyn Fn() -> bool>, on_changed: Rc<dyn Fn()>, on_stop: Rc<dyn Fn()>) -> Rc<dyn Workflow>;
+    fn workflow(&self, tool_id: &str, launch: Launch, live: bool, alive: Box<dyn Fn() -> bool>, on_stop: Rc<dyn Fn()>) -> Rc<dyn Workflow>;
 
     // Around it: the header, the strip, the usage.
     fn set_commands(&self, commands: Vec<(String, String)>);

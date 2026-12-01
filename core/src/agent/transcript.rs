@@ -739,7 +739,7 @@ impl View for Recorded {
         let card = Rc::new(RecordedCard { transcript: Rc::downgrade(&self.transcript), entry });
         Rc::new(RecordedForm { model: RefCell::new(FormModel::from_schema(schema)), answer, card })
     }
-    fn workflow(&self, tool_id: &str, launch: Launch, live: bool, _alive: Box<dyn Fn() -> bool>, _on_changed: Rc<dyn Fn()>, _on_stop: Rc<dyn Fn()>) -> Rc<dyn Workflow> {
+    fn workflow(&self, tool_id: &str, launch: Launch, live: bool, _alive: Box<dyn Fn() -> bool>, _on_stop: Rc<dyn Fn()>) -> Rc<dyn Workflow> {
         let store = self.agent.borrow().as_ref().map(|id| crate::api::hub().store(&format!("workflows/{id}")));
         let progress = Rc::new(RefCell::new(crate::workflow::Progress::new(&launch, live)));
         let recorded = Rc::new(RecordedWorkflow { tool_id: tool_id.to_owned(), progress, store, launch, unanswered: std::cell::Cell::new(0) });
@@ -904,9 +904,6 @@ impl Workflow for RecordedWorkflow {
     }
     fn done(&self) -> bool {
         self.progress.borrow().done()
-    }
-    fn counts(&self) -> (usize, usize) {
-        self.progress.borrow().counts()
     }
     fn stop_unanswered(&self) {
         if !self.progress.borrow().done() {
