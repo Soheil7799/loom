@@ -72,6 +72,8 @@ fn handle() {
             Ok(checked) => checked,
             Err(err) => return reply(Err(err)),
         };
+        // (the user wrote to it: it may message other agents again)
+        crate::aware::user_spoke(agent.id);
         if images.is_empty() {
             agent.submit_with(text, Vec::new());
             return reply(Ok(json!({})));

@@ -512,8 +512,10 @@ impl Workspace {
                 };
                 let text = crate::aware::tell(me, &other, params["message"].as_str().unwrap_or_default())?;
                 other.view.notice(&format!("A message from agent \"{}\":", me.title()), "dim");
+                // (read before it is sent: it gets it when its turn ends)
+                let working = other.is_busy();
                 other.submit_with(text, Vec::new());
-                Ok(json!({ "to": other.title(), "working": other.is_busy() }))
+                Ok(json!({ "to": other.title(), "working": working }))
             }),
             // Files or folders it works on, for the others of its project to keep off (aware.rs).
             "claim" => agent.as_ref().ok_or_else(gone).and_then(|me| {

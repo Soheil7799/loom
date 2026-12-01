@@ -276,7 +276,7 @@ fn tools(notes: Option<&std::path::Path>) -> Value {
         },
         {
             "name": "loom_tell",
-            "description": "Send a short message to another agent of this project (from loom_agents): it arrives in its chat as a message from you, after its turn if it is working, and the user sees it. For what it must know to work beside you (\"I'm changing the API's error type; don't touch src/api/\"), not for chat. At most one message a minute between two agents, 10 an hour; its answer, if any, comes the same way.",
+            "description": "Send a short message to another agent of this project (from loom_agents): it arrives in its chat as a message from you, after its turn if it is working, and the user sees it. For what it must know to work beside you (\"I'm changing the API's error type; don't touch src/api/\"), not for chat. At most one message a minute between two agents, 10 an hour. Refused to an agent resting (the user wakes it) or allowed more than you (its permission mode); an agent a message went to can't send one on until the user writes to it.",
             "inputSchema": { "type": "object", "properties": {
                 "agent": { "type": "string", "description": "Its title, or its id when two share a title" },
                 "message": { "type": "string", "description": "What to tell it, at most 2 KB" }
