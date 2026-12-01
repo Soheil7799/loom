@@ -148,6 +148,10 @@ impl Index {
         self.notes.len()
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.notes.is_empty()
+    }
+
     /// The path of the note `[[name]]` means: by its path, title or alias (any case).
     pub fn resolve(&self, name: &str) -> Option<String> {
         self.names.get(&clean(name)).cloned()

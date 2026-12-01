@@ -36,7 +36,7 @@ pub fn list_of(sessions: &[String]) -> Vec<Value> {
 }
 
 fn newest_first(mut found: Vec<(std::time::SystemTime, Value)>) -> Vec<Value> {
-    found.sort_by(|a, b| b.0.cmp(&a.0));
+    found.sort_by_key(|f| std::cmp::Reverse(f.0));
     found.into_iter().map(|(_, v)| v).collect()
 }
 

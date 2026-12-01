@@ -197,8 +197,8 @@ mod tests {
         let (mut folder, mut read) = (crate::api::Mirror::default(), crate::api::Mirror::default());
         hub.store("vault/").flush();
         hub.store("note/Work/plan.md").flush();
-        top.drain().iter().for_each(|m| drop(folder.apply(m)));
-        note.drain().iter().for_each(|m| drop(read.apply(m)));
+        top.drain().iter().for_each(|m| _ = folder.apply(m));
+        note.drain().iter().for_each(|m| _ = read.apply(m));
         let ids: Vec<&str> = folder.items.iter().filter_map(|e| e["id"].as_str()).collect();
         assert_eq!(ids, ["Work", "budget.md"]);
         assert_eq!(read.items[0]["links"][0]["path"], "budget.md");
@@ -206,7 +206,7 @@ mod tests {
         run_all(&tasks);
         hub.store("vault/Nowhere").flush();
         let mut gone = crate::api::Mirror::default();
-        missing.drain().iter().for_each(|m| drop(gone.apply(m)));
+        missing.drain().iter().for_each(|m| _ = gone.apply(m));
         assert_eq!(gone.items[0]["kind"], "error");
         // The Telegram bot never reads the vault; a paired device may.
         let bot = hub.connect(Principal::Bridge("telegram".into()));
@@ -251,7 +251,7 @@ mod tests {
                 due.into_iter().for_each(|f| f());
                 run_all(&tasks);
                 hub.store("vault/").flush();
-                top.drain().iter().for_each(|m| drop(folder.apply(m)));
+                top.drain().iter().for_each(|m| _ = folder.apply(m));
                 if done(folder) {
                     return;
                 }

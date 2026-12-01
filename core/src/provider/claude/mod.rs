@@ -99,6 +99,9 @@ struct Ask {
     elicitation: bool,
 }
 
+/// What a changed session option does to the link once Claude Code took it.
+type Apply = dyn Fn(&Link);
+
 pub struct Link {
     me: Weak<Link>,
     cwd: PathBuf,
@@ -922,7 +925,7 @@ impl Link {
 
     fn set_option(&self, params: &Value, reply: Reply) {
         let value = params["value"].as_str().unwrap_or("default").to_owned();
-        let (request, apply): (Value, Box<dyn Fn(&Link)>) = match params["configId"].as_str() {
+        let (request, apply): (Value, Box<Apply>) = match params["configId"].as_str() {
             Some("model") => {
                 let v = value.clone();
                 (json!({ "subtype": "set_model", "model": if value == "default" { Value::Null } else { value.clone().into() } }), Box::new(move |l: &Link| *l.model.borrow_mut() = v.clone()))

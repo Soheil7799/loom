@@ -47,6 +47,12 @@ enum TurnChanges {
 /// gone): one changed again shows the same letters, but not the same time.
 type Stamped = (String, String, u64);
 
+/// A permission question's options: (id, name, kind).
+type Choices = Vec<(String, String, String)>;
+type EventHook = Rc<dyn Fn(&Rc<Agent>, Event)>;
+/// Told of each tool call as it comes (not while a conversation is read back).
+pub type ToolHook = Rc<dyn Fn(&Value)>;
+
 /// The repo's changes as `Stamped` (None: git can't read it).
 fn stamped(repo: &Path) -> Option<(PathBuf, Vec<Stamped>)> {
     let status = crate::repos::status(repo)?;
@@ -196,7 +202,7 @@ pub enum Event {
     /// The agent stopped on an error (what it said).
     Failed(String),
     /// A copy (rewind, fork) to open, and what to send it once open (in order).
-    Forked(Saved, Vec<String>),
+    Forked(Box<Saved>, Vec<String>),
     /// The conversation is being compacted (what came before is about to be summarised).
     Compacting,
 }
@@ -248,7 +254,7 @@ pub struct Sub {
 struct Pending {
     serial: u64,
     rpc: Value,
-    options: Vec<(String, String, String)>,
+    options: Choices,
     card: Rc<dyn Card>,
     title: String,
     /// What it is about: the command, file, URL or plan.
@@ -328,7 +334,7 @@ pub struct Agent {
     /// Session options of its own (a model, instructions), beside loom's.
     pub extra_options: RefCell<Value>,
     /// Told of every tool call, its own and its subagents' (before it runs, then its updates).
-    pub on_tool: RefCell<Option<Rc<dyn Fn(&Value)>>>,
+    pub on_tool: RefCell<Option<ToolHook>>,
     /// Its subagents' edit calls not finished yet.
     sub_edits: RefCell<std::collections::HashSet<String>>,
     /// Commands running in the background, shown in the strip: key → since when.
@@ -408,7 +414,7 @@ pub struct Agent {
     /// The last turn ended on an error (what it said).
     pub last_error: RefCell<Option<String>>,
     pub focused: Cell<bool>,
-    on_event: RefCell<Option<Rc<dyn Fn(&Rc<Agent>, Event)>>>,
+    on_event: RefCell<Option<EventHook>>,
 }
 
 /// The core API's name for agent `id`'s conversation.
@@ -575,7 +581,7 @@ impl Agent {
                 let mut saved = Saved::new(self.cwd.clone());
                 saved.draft = text;
                 saved.dirs = self.dirs.borrow().clone();
-                self.emit(Event::Forked(saved, Vec::new()));
+                self.emit(Event::Forked(Box::new(saved), Vec::new()));
             }
         }
     }
@@ -1695,7 +1701,7 @@ impl Agent {
                     saved.draft = draft.clone();
                     // The fork's own process opens it; this one is not needed for it.
                     let _ = conn_close(&agent, id);
-                    agent.emit(Event::Forked(saved, send.clone()));
+                    agent.emit(Event::Forked(Box::new(saved), send.clone()));
                 }
                 Err(err) => agent.view.notice(&format!("Could not copy the conversation: {}", message(&err)), "error"),
             }
@@ -2588,7 +2594,7 @@ impl Agent {
 
     /// Question entry `entry` (its id in the core API's conversation), if it still waits:
     /// its serial, its options (id, name, kind) and whether it is a form.
-    pub fn question_entry(&self, entry: &str) -> Option<(u64, Vec<(String, String, String)>, bool)> {
+    pub fn question_entry(&self, entry: &str) -> Option<(u64, Choices, bool)> {
         let pending = self.pending.borrow();
         let question = pending.iter().find(|q| q.card.entry().as_deref() == Some(entry))?;
         Some((question.serial, question.options.clone(), question.form.is_some()))
@@ -2757,7 +2763,7 @@ impl Agent {
             .or_else(|| input["url"].as_str())
             .or_else(|| input["plan"].as_str())
             .map(str::to_owned);
-        let options: Vec<(String, String, String)> = params["options"]
+        let options: Choices = params["options"]
             .as_array()
             .map(|options| {
                 options

@@ -341,7 +341,7 @@ mod tests {
             l.extend((45..90).map(|i| text_line(&format!("p{i}"))));
         }
         assert_ne!(45 % C, 0, "the test needs a part-filled last chunk");
-        let mut index = RowIndex::new(&[short.clone()]);
+        let mut index = RowIndex::new(std::slice::from_ref(&short));
         let (full, rows) = (45 / C, 45usize.div_ceil(C));
         assert_eq!(index.len(), rows);
         // The full chunks are unchanged; the part-filled one grows and new ones follow.

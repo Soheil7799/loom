@@ -638,16 +638,15 @@ impl Chat {
                 input.update(cx, |i, cx| i.set_text(&text, cx));
             }
             let at = entry.clone();
-            cx.subscribe(&input, move |chat, input, e: &InputEvent, cx| match e {
-                InputEvent::Changed => {
+            // (Enter keeps the text: the form goes with Alt+Enter, once every question has its
+            // answer)
+            cx.subscribe(&input, move |chat, input, e: &InputEvent, cx| {
+                if let InputEvent::Changed = e {
                     let text = input.read(cx).text().to_string();
                     if let Some(model) = chat.forms.borrow_mut().get_mut(&at) {
                         model.set_text(field, &text);
                     }
                 }
-                // (Enter keeps the text: the form goes with Alt+Enter, once every question has
-                // its answer)
-                _ => {}
             })
             .detach();
             self.form_boxes.borrow_mut().insert((entry, field), input);

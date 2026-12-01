@@ -48,6 +48,9 @@ struct Run {
     italic: bool,
 }
 
+/// A cell of the screen: (column, row).
+type CursorAt = (u16, u16);
+
 /// The screen as libghostty keeps it, and what the shell's keys become.
 struct Screen {
     vt: Vt,
@@ -190,7 +193,7 @@ impl Screen {
 
     /// The rows in view as runs of cells of one look, the cursor's cell (when shown), and
     /// the default background.
-    fn snapshot(&mut self, fallback_fg: Hsla) -> (Vec<Vec<Run>>, Option<(u16, u16)>, Option<Hsla>) {
+    fn snapshot(&mut self, fallback_fg: Hsla) -> (Vec<Vec<Run>>, Option<CursorAt>, Option<Hsla>) {
         let Screen { vt, render, rows, cells, .. } = self;
         let Ok(snap) = render.update(vt) else { return (Vec::new(), None, None) };
         let colors = snap.colors().ok();

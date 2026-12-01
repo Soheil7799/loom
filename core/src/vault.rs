@@ -93,7 +93,7 @@ pub fn all_notes(vault: &Path) -> Vec<(String, String, u64)> {
     }
     let mut out = Vec::new();
     walk(vault, vault, &mut out);
-    out.sort_by(|a, b| b.2.cmp(&a.2));
+    out.sort_by_key(|o| std::cmp::Reverse(o.2));
     out
 }
 

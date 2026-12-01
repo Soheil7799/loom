@@ -569,7 +569,8 @@ fn stem(word: String) -> String {
 
 /// One index per folder searched, in loomd: every agent's loom_find there and the window's
 /// own search share it (each process kept its own before). One unused for half an hour goes.
-static SHARED: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, (std::sync::Arc<std::sync::Mutex<Index>>, std::time::Instant)>>> = std::sync::LazyLock::new(Default::default);
+static SHARED: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, (Shared, std::time::Instant)>>> = std::sync::LazyLock::new(Default::default);
+type Shared = std::sync::Arc<std::sync::Mutex<Index>>;
 /// The meaning model's search, shared the same way.
 static MEANING: std::sync::Mutex<Option<crate::embed::Meaning>> = std::sync::Mutex::new(None);
 

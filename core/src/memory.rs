@@ -39,7 +39,7 @@ pub fn snapshot(agents: &[AgentInfo], previous: Option<u64>) -> (String, u64) {
         let Some(pid) = pid else { continue };
         let tree = below(*pid);
         let mut parts: Vec<(String, u64)> = tree.iter().map(|p| (names.get(p).cloned().unwrap_or_default(), pss(*p))).collect();
-        parts.sort_by(|a, b| b.1.cmp(&a.1));
+        parts.sort_by_key(|p| std::cmp::Reverse(p.1));
         let total: u64 = parts.iter().map(|(_, kb)| kb).sum();
         agents_total += total;
         counted.extend(&tree);
@@ -48,7 +48,7 @@ pub fn snapshot(agents: &[AgentInfo], previous: Option<u64>) -> (String, u64) {
     }
     let others: Vec<u32> = ours.iter().copied().filter(|p| !counted.contains(p)).collect();
     let mut other_parts: Vec<(String, u64)> = others.iter().map(|p| (names.get(p).cloned().unwrap_or_default(), pss(*p))).collect();
-    other_parts.sort_by(|a, b| b.1.cmp(&a.1));
+    other_parts.sort_by_key(|p| std::cmp::Reverse(p.1));
     let other_total: u64 = other_parts.iter().map(|(_, kb)| kb).sum();
     let total = window + agents_total + other_total;
     let mut state_words: Vec<String> = states.iter().map(|(s, n)| format!("{n} {s}")).collect();

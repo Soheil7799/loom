@@ -17,6 +17,9 @@
 
 use crate::markdown::Segment;
 
+/// What an HTML element does to the style of the text inside it.
+type Styler = Box<dyn Fn(&mut Style)>;
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Style {
     pub bold: bool,
@@ -158,7 +161,7 @@ fn cut_front(spans: Vec<Span>, mut bytes: usize) -> Vec<Span> {
 /// Markup (the elements markdown.rs writes) as styled spans, as rich.rs's tag_for reads it.
 pub fn spans(markup: &str) -> Vec<Span> {
     let mut out = Vec::new();
-    let mut open: Vec<Option<Box<dyn Fn(&mut Style)>>> = Vec::new();
+    let mut open: Vec<Option<Styler>> = Vec::new();
     let mut rest = markup;
     while !rest.is_empty() {
         if let Some(after) = rest.strip_prefix('<') {
@@ -187,7 +190,7 @@ pub fn spans(markup: &str) -> Vec<Span> {
     out
 }
 
-fn element(inside: &str) -> Option<Box<dyn Fn(&mut Style)>> {
+fn element(inside: &str) -> Option<Styler> {
     let (name, attrs) = inside.split_once(' ').unwrap_or((inside, ""));
     let attr = |key: &str| attrs.split(&format!("{key}=\"")).nth(1).and_then(|v| v.split('"').next()).map(unescape);
     Some(match name {

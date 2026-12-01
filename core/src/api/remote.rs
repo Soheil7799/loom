@@ -19,6 +19,8 @@ use serde_json::{Value, json};
 use super::{Body, Error, Message};
 
 type Reply = Box<dyn FnOnce(Result<Value, Error>)>;
+/// Told when it connects (true) or loses loomd (false).
+type OnState = Rc<dyn Fn(bool)>;
 
 /// A connection to loomd that comes back after loomd does.
 #[derive(Clone)]
@@ -39,7 +41,7 @@ struct Inner {
     /// What `initialize` answered (the principal loomd gave, its version…); Null: not connected.
     hello: RefCell<Value>,
     /// Told when it connects (true) or loses loomd (false).
-    on_state: RefCell<Option<Rc<dyn Fn(bool)>>>,
+    on_state: RefCell<Option<OnState>>,
     /// Why loomd last refused this client (`initialize` failed: another protocol…).
     refused: RefCell<Option<String>>,
 }

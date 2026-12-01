@@ -701,9 +701,12 @@ pub fn safe_name(name: &str) -> String {
 // bridge's is a `Link`.
 
 
+/// (bridge, test): told of the bridge's state; answers false once done watching.
+type Watcher = (String, Box<dyn Fn(&Value) -> bool>);
+
 thread_local! {
     static STATES: RefCell<HashMap<String, Value>> = RefCell::default();
-    static WATCHERS: RefCell<Vec<(String, Box<dyn Fn(&Value) -> bool>)>> = RefCell::new(Vec::new());
+    static WATCHERS: RefCell<Vec<Watcher>> = RefCell::new(Vec::new());
 }
 
 /// Bridge `name`'s state now.

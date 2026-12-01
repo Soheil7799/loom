@@ -187,11 +187,14 @@ impl Default for Settings {
     }
 }
 
+/// Told of a change; answers false once done listening.
+type Listener = Rc<dyn Fn(&Settings) -> bool>;
+
 thread_local! {
     static CURRENT: RefCell<Option<Settings>> = const { RefCell::new(None) };
     static FILE: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
     /// Told of each change; one that answers false is done listening.
-    static LISTENERS: RefCell<Vec<Rc<dyn Fn(&Settings) -> bool>>> = const { RefCell::new(Vec::new()) };
+    static LISTENERS: RefCell<Vec<Listener>> = const { RefCell::new(Vec::new()) };
 }
 
 /// The strict sandbox's switch for every thread: a job restarted from its waiting thread
