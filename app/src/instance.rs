@@ -14,6 +14,9 @@ pub fn socket_path(app_id: &str) -> PathBuf {
 }
 
 /// Hands `args` to a window already running on `path`; false when none answers.
+// shortcut: this launch's XDG_ACTIVATION_TOKEN / DESKTOP_STARTUP_ID aren't handed over (GPUI
+// uses only its own process's startup token, with no way to activate a window with another),
+// so a compositor strict on focus stealing may not raise loom's window; pass them once GPUI can.
 pub fn hand_over(path: &Path, args: &[String]) -> bool {
     let Ok(mut stream) = UnixStream::connect(path) else { return false };
     let line = serde_json::to_string(args).unwrap_or_default();

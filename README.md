@@ -134,7 +134,10 @@ keyboard settings (Super+Space below; pick any free key):
 - Sway: `bindsym $mod+space exec loom launcher`
 - niri: `Mod+Space { spawn "loom" "launcher"; }` in `binds { }`
 
-Esc or the same key again closes it. With no loom running, it starts loom first.
+Esc or the same key again closes it. With no loom running, it starts loom first. A note it
+closes on before you press Enter is kept as a draft: the next time, "Finish the note" brings
+it back. Where a note went (the vault's Inbox.md, or the card on a board) shows in loom's
+window.
 
 Settings are kept in `~/.config/loom`.
 

@@ -3,7 +3,9 @@
 //! of the project given or of the one the current folder is in. Through the running loom.
 
 use std::io::{IsTerminal, Read, Write};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde_json::json;
 
@@ -45,16 +47,20 @@ pub fn run(args: &[String]) -> i32 {
 }
 
 /// `text` kept as `loom capture` keeps it (the window's launcher too): what was done with it.
-/// Blocks on loomd's socket.
+/// Blocks on loomd's socket, 5 s at most for each answer.
 pub fn capture(text: &str, project: Option<String>) -> Result<String, String> {
-    let mut loom = Connection::open(&default_socket()).map_err(|e| e.to_string())?;
+    let socket = default_socket();
+    let stream = UnixStream::connect(&socket).map_err(|e| format!("loom is not reachable at {} ({e})", socket.display()))?;
+    // A loomd that hangs: an error (the launcher then shows the note), not a wait for ever.
+    let limit = Some(Duration::from_secs(5));
+    stream.set_read_timeout(limit).and_then(|()| stream.set_write_timeout(limit)).map_err(|e| e.to_string())?;
+    let mut loom = Connection::over(stream, "loom api").map_err(|e| e.to_string())?;
     if project.is_none() {
         let settings = loom.get("settings").map_err(|e| e.to_string())?;
         let settings = settings.first().cloned().unwrap_or_default();
-        let vault = settings["notes_vault"].as_str().unwrap_or_default().trim();
-        if settings["notes_enabled"] == true && !vault.is_empty() {
-            let inbox = to_inbox(&crate::state::expand(Path::new(vault)), text, &crate::board::now()).map_err(|e| format!("the vault's Inbox.md: {e}"))?;
-            return Ok(format!("Kept in {}", inbox.display()));
+        let vault = settings["notes_vault"].as_str().unwrap_or_default();
+        if settings["notes_enabled"] == true && !vault.trim().is_empty() {
+            return to_vault(text, vault);
         }
     }
     let folder = match project {
@@ -67,6 +73,12 @@ pub fn capture(text: &str, project: Option<String>) -> Result<String, String> {
     let (title, body) = text.split_once('\n').unwrap_or((text, ""));
     let answer = loom.command(&new_id(), "board_add", json!({ "project": project.to_string_lossy(), "title": title, "body": body })).map_err(|e| e.to_string())?;
     Ok(format!("Card c{} on {}'s board", answer["card"], project.display()))
+}
+
+/// `text` added to the Inbox.md of the notes vault `vault`: what was done with it.
+pub fn to_vault(text: &str, vault: &str) -> Result<String, String> {
+    let inbox = to_inbox(&crate::state::expand(Path::new(vault.trim())), text, &crate::board::now()).map_err(|e| format!("the vault's Inbox.md: {e}"))?;
+    Ok(format!("Kept in {}", inbox.display()))
 }
 
 /// The project `folder` is in (the innermost, for one inside another).
