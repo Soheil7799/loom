@@ -7,15 +7,17 @@ use std::path::{Path, PathBuf};
 /// to `/` (as Claude Code reads them), CLAUDE.md, CLAUDE.local.md, .claude/CLAUDE.md and
 /// .claude/rules/**/*.md; then `home`'s .claude/CLAUDE.md and rules.
 pub fn files(dir: &Path, home: &Path) -> Vec<PathBuf> {
+    // Where a linked rules/ folder may lead: the user's ~/.claude, or `dir`'s repository.
+    let within: Vec<PathBuf> = [Some(home.join(".claude")), crate::repos::repo_of(dir)].into_iter().flatten().filter_map(|d| d.canonicalize().ok()).collect();
     let mut found = Vec::new();
     for folder in dir.ancestors() {
         for name in ["CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md"] {
             found.push(folder.join(name));
         }
-        rules(&folder.join(".claude/rules"), RULES_DEPTH, &mut found);
+        rules(&folder.join(".claude/rules"), &within, &mut found);
     }
     found.push(home.join(".claude/CLAUDE.md"));
-    rules(&home.join(".claude/rules"), RULES_DEPTH, &mut found);
+    rules(&home.join(".claude/rules"), &within, &mut found);
     let mut seen = std::collections::HashSet::new();
     found.retain(|f| f.is_file() && seen.insert(f.clone()));
     found
@@ -27,22 +29,23 @@ const RULES_DEPTH: usize = 8;
 /// Entries one rules/ walk looks at, at most (folders and files together).
 const MAX_ENTRIES: usize = 200;
 
-/// The .md files in `dir` and its folders (`depth` levels down), by name. `dir` may be a link
-/// (one's own dotfiles); a folder in it that is a link is not followed (it could loop).
-fn rules(dir: &Path, depth: usize, found: &mut Vec<PathBuf>) {
-    if !dir.is_dir() {
+/// The .md files in `dir` and its folders (RULES_DEPTH levels down), by name. `dir` may be a
+/// link leading inside one of `within`; a folder in it that is a link is not followed (it
+/// could loop).
+fn rules(dir: &Path, within: &[PathBuf], found: &mut Vec<PathBuf>) {
+    let linked = dir.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink());
+    if !dir.is_dir() || linked && !dir.canonicalize().is_ok_and(|to| within.iter().any(|w| to.starts_with(w))) {
         return;
     }
     let mut left = MAX_ENTRIES;
-    walk(dir, depth, found, &mut left);
+    walk(dir, RULES_DEPTH, found, &mut left);
 }
 
 fn walk(dir: &Path, depth: usize, found: &mut Vec<PathBuf>, left: &mut usize) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
-    // (sorted first: the same ones taken each time)
-    let mut paths: Vec<(PathBuf, bool)> = entries.flatten().map(|e| (e.path(), e.file_type().is_ok_and(|t| t.is_dir()))).collect();
+    // (read no further than the cap; those read, sorted)
+    let mut paths: Vec<(PathBuf, bool)> = entries.flatten().take(*left).map(|e| (e.path(), e.file_type().is_ok_and(|t| t.is_dir()))).collect();
     paths.sort();
-    paths.truncate(*left);
     *left -= paths.len();
     for (path, is_dir) in paths {
         if is_dir {
@@ -85,6 +88,11 @@ mod tests {
         // a rules/ folder that is itself a link is (one's dotfiles), but not the loop in it
         std::fs::create_dir_all(deep.join(".claude")).unwrap();
         std::os::unix::fs::symlink(repo.join(".claude/rules"), deep.join(".claude/rules")).unwrap();
+        // one leading out of the repository and ~/.claude is not
+        std::fs::create_dir_all(root.join("elsewhere")).unwrap();
+        std::fs::write(root.join("elsewhere/x.md"), "").unwrap();
+        std::fs::create_dir_all(repo.join("src/.claude")).unwrap();
+        std::os::unix::fs::symlink(root.join("elsewhere"), repo.join("src/.claude/rules")).unwrap();
         let rel: Vec<String> = files(&deep, &home).iter().map(|f| f.strip_prefix(&root).unwrap().display().to_string()).collect();
         assert_eq!(
             rel,
@@ -109,8 +117,7 @@ mod tests {
         }
         let many = files(&above, &home);
         assert!(many.len() <= MAX_ENTRIES + 3);
-        assert!(many.contains(&home.join(".claude/rules/mine.md")) && many.contains(&home.join(".claude/rules/r0000.md")), "the first by name");
-        assert!(!many.contains(&home.join(".claude/rules/r0249.md")));
+        assert!(many.len() > MAX_ENTRIES - 10, "{}", many.len());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

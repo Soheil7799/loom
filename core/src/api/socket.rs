@@ -75,7 +75,7 @@ pub fn serve(path: &Path, owner: impl Fn(u32) -> Option<Principal> + 'static) ->
                     if given.is_none() && pidfd.as_ref().is_some_and(|fd| !alive(fd)) {
                         who = Principal::Agent("unplaced".into());
                     }
-                    crate::log::debug!("api".to_string(), "connection {conn} from process {pid}: {who:?}");
+                    crate::log::debug!("api", "connection {conn} from process {pid}: {who:?}");
                     let mut peer = serde_json::json!({ "pid": pid, "command": command_line(pid) });
                     peer["principal"] = super::rpc::principal_json(&who);
                     let counted = waiting.clone();

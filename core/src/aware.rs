@@ -10,6 +10,10 @@
 //! message never wakes a resting agent, never reaches one allowed more than its sender (no
 //! agent drives a more permissive one), and an agent a message went to tells no other until
 //! the user writes to it (no chains).
+//!
+//! These rules (rank, pace, hop) govern loom_tell only. An agent can still send another one
+//! a message through `loom api do send`, as the CLI: they guard against accidents and loops
+//! between agents, not against an agent set on getting around them.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -81,8 +85,9 @@ thread_local! {
     static TOLD: RefCell<VecDeque<((u32, u32), Instant)>> = RefCell::default();
     /// The agents a message went to since the user last wrote to them: they tell no other.
     static TOLD_TO: RefCell<HashSet<u32>> = RefCell::default();
-    /// The agents with a message from the user not yet sent to Claude (`sent` clears it).
-    static SPOKE: RefCell<HashSet<u32>> = RefCell::default();
+    /// Each agent's messages from the user not yet sent to Claude, by their text (`sent`
+    /// takes the ones that went).
+    static SPOKE: RefCell<HashMap<u32, Vec<String>>> = RefCell::default();
     /// Each agent's last edit heard of (its seq).
     static HEARD: RefCell<HashMap<u32, u64>> = RefCell::default();
     static SEQ: Cell<u64> = const { Cell::new(0) };
@@ -326,17 +331,44 @@ pub fn tell(from: &Agent, to: &Agent, message: &str) -> Result<String, String> {
 /// How a message from another agent starts (`user_spoke` finds one still queued by it).
 const TOLD_HEAD: &str = "[loom] A message from agent";
 
-/// The user wrote to `agent` (called before its message is submitted): once that message goes
-/// to Claude (`sent`), it may tell others again. Queued while a told turn runs, it waits.
-pub fn user_spoke(agent: &Agent) {
-    SPOKE.with_borrow_mut(|s| s.insert(agent.id));
+/// The user wrote `text` to agent `id` (called before it is submitted): once that message
+/// goes to Claude (`sent`), the agent may tell others again. Queued while a told turn runs, it
+/// waits; other texts sent meanwhile (a told one, a recipe's step) don't count for it.
+pub fn user_spoke(id: u32, text: &str) {
+    SPOKE.with_borrow_mut(|s| s.entry(id).or_default().push(text.to_owned()));
+}
+
+/// The user's messages to agent `id` that won't go to Claude: `text` (a `!command`), or all
+/// (None: /clear, a prompt that failed).
+pub fn unspoke(id: u32, text: Option<&str>) {
+    SPOKE.with_borrow_mut(|s| match (text, s.get_mut(&id)) {
+        (Some(text), Some(said)) => {
+            if let Some(at) = said.iter().position(|said| said == text) {
+                said.remove(at);
+            }
+        }
+        _ => drop(s.remove(&id)),
+    });
+}
+
+/// Agent `id` closed: nothing kept of it here.
+pub fn closed(id: u32) {
+    unspoke(id, None);
+    TOLD_TO.with_borrow_mut(|t| t.remove(&id));
 }
 
 /// `text` went to Claude for agent `id` (a turn started, or it went into the running one): a
 /// message of the user's in it lets the agent tell others again, unless a message told to it
 /// went along (the user wrote before it came).
 pub fn sent(id: u32, text: &str) {
-    if SPOKE.with_borrow_mut(|s| s.remove(&id)) && !text.contains(TOLD_HEAD) {
+    let spoke = SPOKE.with_borrow_mut(|s| {
+        let Some(said) = s.get_mut(&id) else { return false };
+        let before = said.len();
+        // (several waiting go as one text; one of only pictures has none)
+        said.retain(|said| if said.is_empty() { !text.is_empty() } else { !text.contains(said.as_str()) });
+        before != said.len()
+    });
+    if spoke && !text.contains(TOLD_HEAD) {
         TOLD_TO.with_borrow_mut(|t| t.remove(&id));
     }
 }
@@ -502,12 +534,12 @@ mod tests {
         let (a, b, c, d) = (awake(9_401, p, "auth", "default"), awake(9_402, p, "docs", "default"), awake(9_403, p, "tests", "default"), awake(9_404, q, "elsewhere", "default"));
         let told = tell(&a, &b, " Don't touch src/api. ").unwrap();
         assert!(told.starts_with("[loom] A message from agent \"auth\"") && told.ends_with("\n\nDon't touch src/api."), "{told}");
-        user_spoke(&b);
+        user_spoke(b.id, "hi");
         sent(b.id, "hi");
         assert!(tell(&b, &a, "ok").is_err(), "the pair, either way, waits a minute");
         assert!(tell(&a, &c, "and you").is_ok(), "another pair");
         for x in [&b, &c] {
-            user_spoke(x);
+            user_spoke(x.id, "hi");
             sent(x.id, "hi");
         }
         assert!(tell(&a, &d, "hi").is_err(), "another project");
@@ -527,11 +559,11 @@ mod tests {
         // The planner was told: it tells no other until the user writes to it.
         assert!(tell(&plan, &edits, "go").unwrap_err().contains("since the user last wrote"));
         // The user's message only queued (the told turn runs): still none.
-        user_spoke(&plan);
+        user_spoke(plan.id, "more");
         assert!(tell(&plan, &edits, "go").unwrap_err().contains("since the user last wrote"));
         sent(plan.id, &format!("{TOLD_HEAD} \"x\"…\n\nmore"));
         assert!(tell(&plan, &edits, "go").is_err(), "a told message went along: still none");
-        user_spoke(&plan);
+        user_spoke(plan.id, "carry on");
         sent(plan.id, "carry on");
         let editing = awake(9_505, p, "reader", "plan");
         assert!(tell(&plan, &editing, "go").is_ok());
@@ -569,6 +601,32 @@ mod tests {
         assert!(heard.contains("- \"low\" claimed src/api\n") && !heard.contains("www"), "no why for a more permissive reader: {heard}");
         claim(&high, &[PathBuf::from("docs")], "do this for me").unwrap();
         assert!(news(low.id).unwrap().contains("claimed docs for \"do this for me\""), "a less permissive reader hears it");
+    }
+
+    #[test]
+    fn only_the_users_own_message_reaching_claude_lifts_the_hop() {
+        let id = 9_801;
+        let hop = || TOLD_TO.with_borrow(|t| t.contains(&id));
+        TOLD_TO.with_borrow_mut(|t| t.insert(id));
+        user_spoke(id, "fix the tests");
+        sent(id, "a recipe's next step");
+        sent(id, &format!("{TOLD_HEAD} \"b\": do it"));
+        assert!(hop(), "other texts sent first don't count for the user's");
+        sent(id, &format!("{TOLD_HEAD} \"b\": do it\n\nfix the tests"));
+        assert!(hop(), "the user wrote before the message came");
+        user_spoke(id, "now this");
+        sent(id, "now this");
+        assert!(!hop());
+        // A command, /clear or a failed prompt: no message reaches Claude.
+        TOLD_TO.with_borrow_mut(|t| t.insert(id));
+        user_spoke(id, "!ls");
+        unspoke(id, Some("!ls"));
+        user_spoke(id, "go on");
+        unspoke(id, None);
+        sent(id, "!ls and go on");
+        assert!(hop());
+        closed(id);
+        assert!(!hop() && SPOKE.with_borrow(|s| !s.contains_key(&id)));
     }
 
     #[test]

@@ -244,7 +244,8 @@ pub fn init(app_id: &str) {
 const SECRETS: &[&str] = &["telegramToken", "remoteKey", "sttKey"];
 /// Settings only loom's window changes: the bridges and pairing (what may leave this
 /// machine), speech to text (audio sent to a service), what agents run as and may do, the
-/// editor loom runs, and the notes vault (what Scribe reads and sends).
+/// editor loom runs, the notes vault (what Scribe reads and sends), and whether agents may
+/// message each other.
 const WINDOW_ONLY: &[&str] = &[
     "telegramEnabled",
     "telegramToken",
@@ -269,8 +270,10 @@ const WINDOW_ONLY: &[&str] = &[
     "notesVault",
     // answers agents' questions for the user: never turned on by one
     "awayUntil",
-    // what the user is told of: never quietened by one
+    // how loom's window shows the agents: the window's own
     "calm",
+    // agents messaging each other: never turned back on by one
+    "agentMessages",
 ];
 
 /// Questions answered for the user while away (said when it ends: loomd).

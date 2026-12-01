@@ -935,3 +935,28 @@ pub fn forget_past() {
 pub fn start_folder(cwd: &Path) -> PathBuf {
     [cwd.to_owned(), crate::repos::project_of(cwd), crate::paths::home()].into_iter().find(|d| d.is_dir()).unwrap_or_else(|| cwd.to_owned())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tell_and_claim_heed_the_setting_and_same_titles_ask_for_the_id() {
+        let ws = Workspace::new("loom-test");
+        let p = Path::new("/nonexistent/loom-ws-tell/p");
+        let agent = |id: u32, title: &str| {
+            let mut saved = Saved::new(p.to_owned());
+            saved.title = title.to_owned();
+            Agent::new(id, saved, p.to_owned(), Jobs::new(p.to_owned()).0)
+        };
+        ws.agents.borrow_mut().extend([agent(1, "me"), agent(2, "twin"), agent(3, "twin")]);
+        let call = |method: &str, params: Value| ws.answer(1, method, &params).expect("answered here");
+        settings::adopt(settings::Settings { agent_messages: false, ..settings::get() });
+        assert!(call("tell", json!({ "agent": "2", "message": "hi" })).unwrap_err().contains("turned messages between agents off"));
+        assert!(call("claim", json!({ "paths": ["src"] })).unwrap_err().contains("turned messages between agents off"));
+        assert!(call("claim", json!({ "paths": ["src"], "release": true })).is_ok(), "letting go still works");
+        settings::adopt(settings::Settings { agent_messages: true, ..settings::get() });
+        assert_eq!(call("tell", json!({ "agent": "twin", "message": "hi" })).unwrap_err(), "2 agents are named twin: give its id, from loom_agents");
+        assert!(call("tell", json!({ "agent": "nobody", "message": "hi" })).unwrap_err().contains("no other agent named nobody"));
+    }
+}

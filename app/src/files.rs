@@ -191,6 +191,18 @@ fn changes_of(files: &[Value], project: Option<&Path>) -> Vec<Change> {
     changes
 }
 
+/// A file of the repository's git status as loomd's `changes` gives an agent's ({path, repo,
+/// diff}): a staged new file ('A' with a diff) keeps git's diff; an untracked one ('A' with
+/// none) is marked "??" so `changes_of` reads its text.
+fn status_entry(file: &Path, letter: Option<char>, diffs: &std::collections::HashMap<PathBuf, String>, root: &Path) -> Value {
+    let (path, repo) = (file.to_string_lossy(), root.to_string_lossy());
+    match (letter, diffs.get(file)) {
+        (Some('A'), Some(diff)) => json!({ "path": path, "repo": repo, "mark": "created", "diff": diff }),
+        (Some('A'), None) => json!({ "path": path, "repo": repo, "mark": "created", "status": "??" }),
+        (_, diff) => json!({ "path": path, "repo": repo, "diff": diff.cloned().unwrap_or_default() }),
+    }
+}
+
 // The panel, for the test hook's `fakechanges` (debug builds only).
 thread_local! {
     static PANEL: std::cell::RefCell<Option<gpui::WeakEntity<Files>>> = const { std::cell::RefCell::new(None) };
@@ -550,13 +562,7 @@ impl Files {
                 let diffs = split_diff(&whole, &top);
                 // As loomd's `changes` gives an agent's ({path, repo, diff}): the Changes tab
                 // lists them as the Agent tab does; a new file's text is its diff.
-                let listed: Vec<Value> = files
-                    .iter()
-                    .map(|file| match status.get(file) {
-                        Some('A') => json!({ "path": file.to_string_lossy(), "repo": root.to_string_lossy(), "mark": "created" }),
-                        _ => json!({ "path": file.to_string_lossy(), "repo": root.to_string_lossy(), "diff": diffs.get(file).cloned().unwrap_or_default() }),
-                    })
-                    .collect();
+                let listed: Vec<Value> = files.iter().map(|file| status_entry(file, status.get(file).copied(), &diffs, &root)).collect();
                 let repo_changes = changes_of(&listed, Some(&root));
                 let all: Vec<PathBuf> = status.keys().cloned().collect();
                 for file in all {
@@ -1757,6 +1763,21 @@ mod tests {
         assert!(split_diff("", Path::new("/r")).is_empty());
         let quoted = split_diff("diff --git \"a/x y\" \"b/x y\"\n+z\n", Path::new("/r"));
         assert!(quoted.contains_key(Path::new("/r/x y")));
+    }
+
+    #[test]
+    fn a_new_file_of_the_repository_shows_its_lines() {
+        let root = std::env::temp_dir().join(format!("loom-repo-new-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("new.txt"), "a\nb\n").unwrap();
+        let staged = "@@ -0,0 +1 @@\n+s\n".to_owned();
+        let diffs = std::collections::HashMap::from([(root.join("staged.txt"), staged)]);
+        std::fs::write(root.join("staged.txt"), "s\n").unwrap();
+        let listed = [status_entry(&root.join("new.txt"), Some('A'), &diffs, &root), status_entry(&root.join("staged.txt"), Some('A'), &diffs, &root)];
+        let changes = changes_of(&listed, Some(&root));
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(changes.iter().map(|c| (c.name.as_str(), c.mark, c.added, c.removed)).collect::<Vec<_>>(), [("new.txt", 'A', 2, 0), ("staged.txt", 'A', 1, 0)]);
+        assert!(changes[0].diff.contains("+a\n+b"), "{}", changes[0].diff);
     }
 
     #[test]

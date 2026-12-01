@@ -424,7 +424,7 @@ impl Chat {
             let (mut taken, mut left) = (Vec::new(), Vec::new());
             for p in pictures {
                 let small = std::fs::metadata(&p).is_ok_and(|m| m.len() <= MAX);
-                match (small, crate::files::picture_format(&p), std::fs::read(&p).ok().filter(|_| small)) {
+                match (small, crate::files::picture_format(&p), small.then(|| std::fs::read(&p).ok()).flatten()) {
                     (true, Some(format), Some(bytes)) => taken.push(std::sync::Arc::new(gpui::Image::from_bytes(format, bytes))),
                     _ => left.push(p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
                 }

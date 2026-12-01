@@ -630,7 +630,7 @@ mod tests {
             assert_eq!(rows_of(&files, false), [File(0), Head(0, 0), Line(0, 0, 0), Line(0, 0, 1), File(1), File(2), Head(2, 0), Line(2, 0, 0), Line(2, 0, 1)]);
             assert_eq!(rows_of(&files, true), [File(1), File(2), Head(2, 0), Line(2, 0, 0), Line(2, 0, 1)]);
         }
-        assert_eq!(hash_of(diff), hash_of(&diff.to_owned()), "the same diff, the same hash");
+        assert_eq!(hash_of(diff), hash_of(&["@@ -1 +1,2 @@\n", " a\n+b\n"].concat()), "the same diff, the same hash");
         // left out or cut short: changed since a review whatever its hash, never viewed
         let mut noted = [file("d.rs", "", false, false), file("e.rs", diff, false, false)];
         for f in &mut noted {

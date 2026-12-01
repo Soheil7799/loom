@@ -561,7 +561,7 @@ Who: window, cli. Result: `{}`.
 
 The files an agent created or changed, with their diffs.
 
-Who: window, cli. Result: `{files: [{path, mark: created|changed, repo, status: git's two letters, diff: against the last commit (a new file: its text, every line added; none if binary or ignored by git), note: why a new file's text is left out (4 MiB of new files' text per answer)}]}`, once done.
+Who: window, cli. Result: `{files: [{path, mark: created|changed, repo, status: git's two letters, diff: against the last commit (a new file: its text, every line added; none if binary or ignored by git), note: why a new file's text is left out or cut (4 MiB of new files' text per answer, a file's first 1 MiB only, or it can't be read)}]}`, once done.
 
 | Param | Type | |
 |---|---|---|

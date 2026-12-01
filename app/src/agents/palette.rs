@@ -376,7 +376,8 @@ impl Agents {
                                 .collect::<Vec<_>>();
                             if items.is_empty() {
                                 this.update_in(cx, |a, window, cx| {
-                                    if a.overlay.as_ref().is_some_and(|o| o.entity_id() == picker_id) {
+                                    // (only from the list that asked: not one the user went on to since)
+                                    if a.overlay.as_ref().is_some_and(|o| o.entity_id() == picker_id) && picker.upgrade().is_some_and(|p| p.read(cx).page() == asked_on) {
                                         a.close_overlay(window, cx);
                                     }
                                     a.show_toast("Claude reads no CLAUDE.md or rules for this folder: /init writes one.".into(), cx);

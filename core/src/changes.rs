@@ -17,11 +17,19 @@ pub(crate) fn git(repo: &Path, args: &[&str], input: Option<&str>) -> Result<Str
     command.stdin(if input.is_some() { std::process::Stdio::piped() } else { std::process::Stdio::null() });
     command.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     let mut child = command.spawn().map_err(|e| format!("git: {e}"))?;
-    if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
-        stdin.write_all(text.as_bytes()).map_err(|e| format!("git: {e}"))?;
-    }
-    let out = child.wait_with_output().map_err(|e| format!("git: {e}"))?;
+    let stdin = child.stdin.take();
+    // Written from its own thread while the output is read: git may answer as it reads
+    // (check-ignore --stdin), and a full pipe each way would wait forever.
+    let (out, wrote) = std::thread::scope(|scope| {
+        let writer = input.zip(stdin).map(|(text, mut stdin)| scope.spawn(move || stdin.write_all(text.as_bytes())));
+        let out = child.wait_with_output();
+        (out, writer.map(|w| w.join().unwrap_or_else(|_| Err(std::io::Error::other("the writer panicked")))))
+    });
+    let out = out.map_err(|e| format!("git: {e}"))?;
     if out.status.success() {
+        if let Some(Err(e)) = wrote {
+            return Err(format!("git: {e}"));
+        }
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
         Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
@@ -59,11 +67,17 @@ pub fn describe(path: &Path, mark: Mark, budget: &mut usize) -> Value {
 }
 
 /// A new file's diff (`added`) if `budget` still holds it (taken from it); else a note (only
-/// that file left out: smaller ones after it still fit). A longer file's start, noted.
+/// that file left out: smaller ones after it still fit). A longer file's start, noted; one
+/// that can't be read, noted as such.
 fn added_within(path: &Path, budget: &mut usize) -> (Option<String>, Option<String>) {
+    use std::os::unix::fs::OpenOptionsExt;
     let left_out = || Some(format!("Not shown: its text is more than is left of the {} MiB of new files' text shown at once.", NEW_FILES_BYTES >> 20));
     // (past what is left: not read at all; its diff is longer than the bytes it reads)
     let Ok(meta) = std::fs::symlink_metadata(path) else { return (None, None) };
+    // (opened as read_text does: never through a link, never waiting on a FIFO)
+    if meta.is_file() && std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path).is_err() {
+        return (None, Some("Not shown: it can't be read.".to_owned()));
+    }
     if meta.is_file() && meta.len().min(NEW_FILE_BYTES) > *budget as u64 {
         return (None, left_out());
     }
@@ -314,11 +328,14 @@ mod tests {
         let cut = describe(&dir.join("big.txt"), Mark::Created, &mut small);
         assert!(cut["diff"].is_null() && cut["note"].as_str().unwrap().contains("is left of"), "{cut}");
         assert_eq!(small, 30, "the budget kept for the files after it");
-        // budget used up: left out unread (one that can't be read says the same)
+        // budget used up: left out unread; one that can't be read says so instead
         std::fs::write(dir.join("locked.txt"), "x").unwrap();
         std::fs::set_permissions(dir.join("locked.txt"), std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
         let mut none = 0;
-        assert!(describe(&dir.join("locked.txt"), Mark::Created, &mut none)["note"].as_str().unwrap().contains("is left of"));
+        assert!(describe(&dir.join("new.txt"), Mark::Created, &mut none)["note"].as_str().unwrap().contains("is left of"));
+        for mut left in [0, NEW_FILES_BYTES] {
+            assert_eq!(describe(&dir.join("locked.txt"), Mark::Created, &mut left)["note"], "Not shown: it can't be read.");
+        }
         assert!(describe(&dir.join("new.txt"), Mark::Created, &mut small)["diff"].is_string());
         assert_eq!(small, 30 - "@@ -0,0 +1,2 @@\n+x\n+y\n".len());
         // a link (to a secret elsewhere) or a FIFO: never read

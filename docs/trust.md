@@ -61,6 +61,12 @@ process an agent leaves running on its own escapes too. Such a process is taken 
 CLI. That is why the CLI answers no questions and can't open a way off the
 machine: whatever it can do, the agent could already do by editing your files.
 
+The rules for messages between agents (`loom_tell`: no telling a more permissive agent, a
+slow pace per pair, no passing on what it was told until you write to it) hold for
+`loom_tell` only. An agent can still run `loom api do send` and reach another agent as the
+CLI. They keep agents from driving each other by accident or in a loop; they are not a
+security boundary.
+
 **The strict sandbox** (Settings → Advanced, off by default) closes the systemd way out:
 agents and the jobs they start run under Landlock (`loom sandbox`, Linux with Landlock ABI 9)
 and reach no Unix socket but loom's own and the SSH and GPG agents', and no abstract one. No

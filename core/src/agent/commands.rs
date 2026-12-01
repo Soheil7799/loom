@@ -76,7 +76,7 @@ fn handle() {
         let person = is_person(who);
         if images.is_empty() {
             if person {
-                crate::aware::user_spoke(&agent);
+                crate::aware::user_spoke(agent.id, &text);
             }
             agent.submit_with(text, Vec::new());
             return reply(Ok(json!({})));
@@ -100,7 +100,7 @@ fn handle() {
                 (_, None) => Err(Error::NotFound("that agent is closed".into())),
                 (Ok(pngs), Some(agent)) => {
                     if person {
-                        crate::aware::user_spoke(&agent);
+                        crate::aware::user_spoke(agent.id, &text);
                     }
                     agent.submit_with(text, pngs);
                     Ok(json!({}))
@@ -440,8 +440,6 @@ fn is_person(who: &Principal) -> bool {
 /// What a copy started from a summary (`fork` with `summary`) keeps when it compacts.
 const SUMMARY_COMPACT: &str = "/compact This copy goes on with the work in a fresh context. Keep what that needs: the goal, decisions made and why, the files and code involved, what is done, what is open and the next step.";
 
-/// Who may put an agent in `mode`: bypassing permissions only loom's window (as "Always
-/// allow"); a bridge or the CLI only asking or planning (no standing approval).
 /// A choice that allows more than the one call ("Allow for this session", a mode on leaving
 /// plan mode: ACP's "allow_always") is made in loom's window only: a bridge's or the CLI's
 /// is refused (an agent's own process can pass for the CLI).
@@ -452,6 +450,8 @@ fn choice_allowed(who: &Principal, kind: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// Who may put an agent in `mode`: bypassing permissions only loom's window (as "Always
+/// allow"); a bridge or the CLI only asking or planning (no standing approval).
 fn mode_allowed(who: &Principal, mode: &str) -> Result<(), Error> {
     if mode == "bypassPermissions" && *who != Principal::Window {
         return Err(Error::Forbidden("bypassing permissions, but from loom's window".into()));

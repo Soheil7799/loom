@@ -238,14 +238,15 @@ pub fn pair(dir: &Path, main_busy: bool) -> Result<String, String> {
         return Err(STRAY.into());
     }
     // NUL-separated and fed on stdin: names stay unquoted, and any number of them fit.
-    let switched = git(&project, &["diff", "-z", "--name-only", "HEAD", &branch])?;
+    // Each "./"-led, so a name starting with ':' isn't read as pathspec magic.
+    let switched: String = git(&project, &["diff", "-z", "--name-only", "HEAD", &branch])?.split('\0').filter(|name| !name.is_empty()).map(|name| format!("./{name}\0")).collect();
     let ignored = match crate::changes::git(&project, &["check-ignore", "-z", "--stdin"], Some(&switched)) {
         Ok(ignored) => ignored,
         Err(said) if said.is_empty() => String::new(), // (exit 1: none ignored)
         Err(said) => return Err(said),
     };
     // (ignored and there: a name git ignores but no file has is not overwritten)
-    let lost: Vec<&str> = ignored.split('\0').filter(|name| !name.is_empty() && project.join(name).symlink_metadata().is_ok()).collect();
+    let lost: Vec<&str> = ignored.split('\0').filter_map(|name| name.strip_prefix("./")).filter(|name| project.join(name).symlink_metadata().is_ok()).collect();
     if !lost.is_empty() {
         return Err(format!("{branch} would overwrite files git ignores here ({}): move them aside first", lost.join(", ")));
     }
@@ -395,6 +396,26 @@ mod tests {
         std::fs::write(project.join("é.txt"), "mine\n").unwrap();
         assert!(pair(&dir, false).unwrap_err().contains("ignores here (é.txt)"));
         assert_eq!(std::fs::read_to_string(project.join("é.txt")).unwrap(), "mine\n");
+        let _ = std::fs::remove_dir_all(project.parent().unwrap());
+    }
+
+    #[test]
+    fn pairing_checks_many_ignored_names_and_ones_led_by_a_colon() {
+        let project = repo("pair-many");
+        let dir = add(&project, "many").unwrap();
+        std::fs::create_dir_all(dir.join("many")).unwrap();
+        // (past what a pipe holds each way, ~64 KiB)
+        for i in 0..5000 {
+            std::fs::write(dir.join(format!("many/an-ignored-file-with-a-long-name-{i}.txt")), "x").unwrap();
+        }
+        std::fs::write(dir.join(":x"), "b\n").unwrap();
+        git(&dir, &["add", "--", "many", "./:x"]).unwrap();
+        git(&dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "many"]).unwrap();
+        std::fs::write(project.join(".git/info/exclude"), "many/\n:x\n").unwrap();
+        std::fs::write(project.join(":x"), "mine\n").unwrap();
+        let said = pair(&dir, false).unwrap_err();
+        assert!(said.contains("ignores here (:x)"), "{said}");
+        assert_eq!(std::fs::read_to_string(project.join(":x")).unwrap(), "mine\n");
         let _ = std::fs::remove_dir_all(project.parent().unwrap());
     }
 

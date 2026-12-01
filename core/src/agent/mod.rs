@@ -432,6 +432,7 @@ pub fn conversation(id: u32) -> String {
 /// Agent `id`'s resources closed (it is closed): its conversation, subagents' list and their
 /// conversations, plan and workflows; their subscribers are told they are gone.
 pub fn close_resources(id: u32) {
+    crate::aware::closed(id);
     crate::api::close(&conversation(id));
     crate::api::close(&format!("crew/{id}"));
     crate::api::close(&format!("plan/{id}"));
@@ -1800,12 +1801,14 @@ impl Agent {
         self.mark_used();
         // /clear: a fresh conversation in this place (the old one stays in the history).
         if images.is_empty() && text.trim() == "/clear" {
+            crate::aware::unspoke(self.id, None);
             self.clear_conversation();
             return;
         }
         if images.is_empty()
             && let Some(command) = text.trim_start().strip_prefix('!').map(str::trim).filter(|c| !c.is_empty())
         {
+            crate::aware::unspoke(self.id, Some(&text));
             self.shell(command.to_owned());
             return;
         }
@@ -2068,6 +2071,7 @@ impl Agent {
                         }
                     }
                     Err(err) => {
+                        crate::aware::unspoke(agent.id, None);
                         agent.last_cancelled.set(false);
                         *agent.last_error.borrow_mut() = Some(message(&err));
                         agent.view.notice(&format!("Error: {}", message(&err)), "error");

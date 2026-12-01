@@ -145,8 +145,25 @@ fn relaunch(cx: &mut App) {
 }
 
 /// Ctrl+B .: calm mode on or off (a setting: the window drawn calmer, the layout kept).
-fn toggle_calm() {
-    conn::command("loom window", "set_settings", json!({ "changes": { "calm": flip_calm() } }));
+/// Refused, the window takes loomd's settings back (as its feed last said them).
+fn toggle_calm(cx: &mut Context<Agents>) {
+    let (done, answer) = async_channel::bounded::<bool>(1);
+    conn::command_result("loom window", "set_settings", json!({ "changes": { "calm": flip_calm() } }), move |result| {
+        if let Err(err) = &result {
+            conn::tell_error(&format!("That didn't work: {err}"));
+        }
+        let _ = done.try_send(result.is_ok());
+    });
+    cx.spawn(async move |this, cx| {
+        if answer.recv().await == Ok(false) {
+            this.update(cx, |a, cx| {
+                a.apply_settings(cx);
+                cx.notify();
+            })
+            .ok();
+        }
+    })
+    .detach();
 }
 
 /// This window's own copy of the settings with calm flipped at once (a quick second press
@@ -3096,7 +3113,7 @@ impl Render for Agents {
                 a.sidebar_hidden = !a.sidebar_hidden;
                 cx.notify();
             }))
-            .on_action(cx.listener(|_, _: &ToggleCalm, _, _| toggle_calm()))
+            .on_action(cx.listener(|_, _: &ToggleCalm, _, cx| toggle_calm(cx)))
             .on_action(cx.listener(|a, _: &TextBigger, _, _| zoom_text(0.1, a.settings()["text_scale"].as_f64().unwrap_or(1.0))))
             .on_action(cx.listener(|a, _: &TextSmaller, _, _| zoom_text(-0.1, a.settings()["text_scale"].as_f64().unwrap_or(1.0))))
             .on_action(cx.listener(|_, _: &TextReset, _, _| zoom_text(0.0, 1.0)))
