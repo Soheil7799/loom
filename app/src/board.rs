@@ -72,6 +72,8 @@ pub struct Board {
     tries: Vec<Value>,
     /// When the tries were last compared.
     compared: Option<std::time::Instant>,
+    /// The project's checkout is pairing (read with the lanes, not each frame).
+    paired: bool,
     _reread: Task<()>,
 }
 
@@ -90,7 +92,7 @@ impl Board {
                 cx.background_executor().timer(REREAD).await;
             }
         });
-        let board = Board { project, name, lanes: Vec::new(), past: Vec::new(), adding: None, card_focus: Default::default(), options, trying: None, tries: Vec::new(), compared: None, _reread: reread };
+        let board = Board { project, name, lanes: Vec::new(), past: Vec::new(), adding: None, card_focus: Default::default(), options, trying: None, tries: Vec::new(), compared: None, paired: false, _reread: reread };
         board.read_past(cx);
         board
     }
@@ -113,15 +115,19 @@ impl Board {
 
     fn read_lanes(&self, cx: &mut Context<Self>) {
         let this = cx.entity().downgrade();
-        let (done, answer) = async_channel::bounded::<Vec<Value>>(1);
+        // (None on a failure: the last good lanes stay)
+        let (done, answer) = async_channel::bounded::<Option<(Vec<Value>, bool)>>(1);
+        let project = self.project.clone();
         conn::command_result("loom window", "board", json!({ "project": self.project }), move |result| {
-            let _ = done.try_send(result.ok().and_then(|r| r["lanes"].as_array().cloned()).unwrap_or_default());
+            let lanes = result.ok().and_then(|r| r["lanes"].as_array().cloned());
+            let _ = done.try_send(lanes.map(|lanes| (lanes, loom_core::worktrees::paired_from(&project).is_some())));
         });
         cx.spawn(async move |_, cx| {
-            if let Ok(lanes) = answer.recv().await {
+            if let Ok(Some((lanes, paired))) = answer.recv().await {
                 this.update(cx, |b, cx| {
-                    if b.lanes != lanes {
+                    if b.lanes != lanes || b.paired != paired {
                         b.lanes = lanes;
+                        b.paired = paired;
                         cx.notify();
                     }
                 })
@@ -137,12 +143,12 @@ impl Board {
     fn read_tries(&mut self, cx: &mut Context<Self>) {
         self.compared = Some(std::time::Instant::now());
         let this = cx.entity().downgrade();
-        let (done, answer) = async_channel::bounded::<Vec<Value>>(1);
+        let (done, answer) = async_channel::bounded::<Option<Vec<Value>>>(1);
         conn::command_result("loom window", "board_compare", json!({ "project": self.project }), move |result| {
-            let _ = done.try_send(result.ok().and_then(|r| r["tries"].as_array().cloned()).unwrap_or_default());
+            let _ = done.try_send(result.ok().and_then(|r| r["tries"].as_array().cloned()));
         });
         cx.spawn(async move |_, cx| {
-            if let Ok(tries) = answer.recv().await {
+            if let Ok(Some(tries)) = answer.recv().await {
                 this.update(cx, |b, cx| {
                     if b.tries != tries {
                         b.tries = tries;
@@ -227,7 +233,7 @@ impl Render for Board {
         let card_focus = self.card_focus.clone();
         let (tries, trying, presets, this) = (self.tries.clone(), self.trying.clone(), try_presets(&self.options), cx.entity().downgrade());
         // (while pairing, Keep and Drop are refused: stop pairing first)
-        let paired = loom_core::worktrees::paired_from(&self.project).is_some();
+        let paired = self.paired;
         div()
             .id("project-page")
             .role(Role::Region)
