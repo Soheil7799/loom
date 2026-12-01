@@ -1598,7 +1598,6 @@ impl Render for Files {
             Tab::Files => (self.files_tab(&theme, fg, cx), "Files"),
             Tab::Changes => (self.changes_tab(self.repo_scope, &theme, fg, cx), "Changes"),
             Tab::Graph => (self.graph_tab(&theme, cx), "Graph"),
-            // shortcut: an empty tab, its place kept until the widgets come.
             Tab::Widgets => (div().p(px(16.)).text_color(theme.quiet).child("Widgets will live here.").into_any_element(), "Widgets"),
         };
         div()

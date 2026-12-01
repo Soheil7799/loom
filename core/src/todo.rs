@@ -7,18 +7,34 @@
 //! step's own steps one level deep; a status is one of `STATUSES`.
 
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 pub const STATUSES: [&str; 5] = ["todo", "doing", "done", "blocked", "skipped"];
 const MAX_STEPS: usize = 40;
 const MAX_TEXT: usize = 300;
+/// A todo untouched this long goes at start (its conversation is most likely over).
+const KEPT: Duration = Duration::from_secs(30 * 86_400);
 
 static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 /// The folder for `app_id` (a test instance keeps its own), set once at start.
 pub fn init(app_id: &str) {
     let name = crate::state::suffix(app_id).map_or("todos".to_owned(), |s| format!("todos-{s}"));
-    let _ = DIR.set(crate::state::dir().join(name));
+    let dir = crate::state::dir().join(name);
+    prune(&dir, KEPT);
+    let _ = DIR.set(dir);
+}
+
+/// The todos in `dir` not written for `age`, deleted.
+fn prune(dir: &Path, age: Duration) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let old = entry.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e > age));
+        if old && entry.path().extension().is_some_and(|e| e == "json") {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 fn file(session: &str) -> Option<PathBuf> {
@@ -111,7 +127,7 @@ fn note_done(id: u32, before: &Value, after: &Value) {
 }
 
 fn save(session: Option<&str>, doc: &Value) -> Result<(), String> {
-    // shortcut: no session yet (before the first turn) keeps it in memory only; files are never pruned, prune if they pile up.
+    // shortcut: no session yet (before the first turn) keeps it in memory only.
     let Some(path) = session.and_then(file) else { return Ok(()) };
     std::fs::create_dir_all(path.parent().expect("in the todos folder")).map_err(|e| e.to_string())?;
     std::fs::write(&path, serde_json::to_string_pretty(doc).expect("json")).map_err(|e| format!("{}: {e}", path.display()))
@@ -209,5 +225,19 @@ mod tests {
         init("dev.shirvani.LoomTodoTest");
         assert!(file("4f1c-9a").is_some());
         assert!(file("../x").is_none() && file("").is_none() && file("a/b").is_none());
+    }
+
+    #[test]
+    fn old_todos_go() {
+        let dir = std::env::temp_dir().join(format!("loom-todos-{}", crate::rt::uuid()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (old, new) = (dir.join("old.json"), dir.join("new.json"));
+        std::fs::write(&old, "{}").unwrap();
+        std::fs::write(&new, "{}").unwrap();
+        let month_ago = std::time::SystemTime::now() - Duration::from_secs(31 * 86_400);
+        std::fs::File::options().write(true).open(&old).unwrap().set_modified(month_ago).unwrap();
+        prune(&dir, KEPT);
+        assert!(!old.exists() && new.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
