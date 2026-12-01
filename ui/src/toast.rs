@@ -1,4 +1,4 @@
-//! A toast: a short notice at the bottom of the window, announced by screen readers (a polite
+//! A toast: a short notice at the top of the window, under its header, announced by screen readers (a polite
 //! live region), gone after five seconds. As gpui-kit's toasts and live region (Longbridge,
 //! Apache-2.0): its time stops while the pointer rests on it, and a click on it closes it. An
 //! error's toast stays until its Close is pressed, and is announced at once (an alert).
@@ -65,8 +65,8 @@ impl Render for Toast {
         let this = cx.entity().downgrade();
         div()
             .absolute()
-            // Clear of the hint bar at the window's foot.
-            .bottom(px(48.))
+            // Under the header, clear of the composer at the window's foot.
+            .top(px(56.))
             .left_0()
             .right_0()
             .flex()
@@ -104,7 +104,7 @@ impl Render for Toast {
                     }),
                 "toast-in",
                 180,
-                12.,
+                -8.,
             ))
     }
 }

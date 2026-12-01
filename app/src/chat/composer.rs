@@ -150,7 +150,9 @@ impl Chat {
         // The hint bar says the keys already: then only the state.
         // (calm mode hides the hint bar: the keys are said here then)
         let settings = loom_core::settings::get();
-        let working = if settings.hint_bar && !settings.calm { "Working…".to_owned() } else { format!("Working · {} stops · {} sends now", self.key_of(&Stop, "Esc", window), self.key_of(&SendNow, "Ctrl+Enter", window)) };
+        // Asking: the turn waits on a question, not on the model.
+        let asking = me.as_ref().is_some_and(|m| m["status"] == "blocked" || m["questions"].as_u64().unwrap_or(0) > 0);
+        let working = if asking { "Waiting for your answer".to_owned() } else if settings.hint_bar && !settings.calm { "Working…".to_owned() } else { format!("Working · {} stops · {} sends now", self.key_of(&Stop, "Esc", window), self.key_of(&SendNow, "Ctrl+Enter", window)) };
         Some(
             div().w_full().flex().justify_center().px(px(CHAT_PADDING[1])).pb(px(6.)).child(
                 div()

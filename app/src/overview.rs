@@ -386,6 +386,8 @@ impl Overview {
                     small(SharedString::from(format!("answer-in-chat-{id}-{entry}")), "Answer in the conversation", theme, move |_, cx| {
                         this.update(cx, |_, cx| cx.emit(Open(id))).ok();
                     })
+                    // (its own width, not the column's)
+                    .self_start()
                 });
                 div()
                     .flex()
