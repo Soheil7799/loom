@@ -2417,7 +2417,10 @@ impl Agent {
                     Some(more) => format!("{}: {more}", update["title"].as_str().unwrap_or("Notice")),
                     None => update["title"].as_str().unwrap_or("Notice").to_owned(),
                 };
-                let class = if update["severity"].as_str() == Some("error") { "error" } else { "dim" };
+                let class = match update["severity"].as_str() {
+                    Some(severity @ ("error" | "warning")) => severity,
+                    _ => "dim",
+                };
                 self.view.notice(&line, class);
             }
             "compaction_update" => match update["status"].as_str() {
