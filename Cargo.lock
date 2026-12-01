@@ -3714,7 +3714,7 @@ dependencies = [
 
 [[package]]
 name = "loom"
-version = "0.8.1-rc.5"
+version = "0.8.1-rc.6"
 dependencies = [
  "async-channel",
  "ghostty-vt",
@@ -3738,7 +3738,7 @@ dependencies = [
 
 [[package]]
 name = "loom-core"
-version = "0.8.1-rc.5"
+version = "0.8.1-rc.6"
 dependencies = [
  "async-channel",
  "data-encoding",
@@ -3806,7 +3806,7 @@ dependencies = [
 
 [[package]]
 name = "loomd"
-version = "0.8.1-rc.5"
+version = "0.8.1-rc.6"
 dependencies = [
  "image",
  "loom-core",
