@@ -18,7 +18,7 @@ use crate::field::Input;
 use gpui::Focusable as _;
 use loom_ui::theme::Theme;
 
-actions!(picker, [Up, Down, PageUp, PageDown, Take, Close, Back, More]);
+actions!(picker, [Up, Down, PageUp, PageDown, Take, Close, Back, More, Second]);
 
 /// How far PageUp and PageDown move.
 const PAGE: isize = 8;
@@ -37,6 +37,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("backspace", Back, Some("Picker > Input")),
         // What else can be done with the row (as Raycast's action panel).
         KeyBinding::new("ctrl-k", More, context),
+        // The row's second action, if its owner has one (the inbox: mark it seen).
+        KeyBinding::new("ctrl-enter", Second, Some("Picker > Input")),
     ]);
 }
 
@@ -45,6 +47,9 @@ pub struct Picked(pub String);
 
 /// Ctrl+K on an item that has more to do: its id (the owner opens a page of it).
 pub struct MoreOf(pub String);
+
+/// Ctrl+Enter on an item: its id (the owner's second action on it, if it has one).
+pub struct SecondOf(pub String);
 
 /// A first character that narrows the list to some groups (`>` loom's commands, `@` agents…).
 pub struct Prefix {
@@ -62,7 +67,7 @@ pub struct Item {
     pub group: SharedString,
     /// Other words it is found by ("kill" for Stop), not shown.
     pub keywords: String,
-    /// Its key, shown at the right.
+    /// Its key, shown at the right. A digit (1–9) typed into the empty filter takes it.
     pub key: Option<String>,
     /// A toggle's state: shown as on or off.
     pub checked: Option<bool>,
@@ -143,6 +148,7 @@ pub struct Picker {
 }
 
 impl EventEmitter<MoreOf> for Picker {}
+impl EventEmitter<SecondOf> for Picker {}
 impl EventEmitter<Picked> for Picker {}
 impl EventEmitter<DismissEvent> for Picker {}
 
@@ -306,10 +312,14 @@ impl Picker {
     fn make(title: SharedString, placeholder: &'static str, items: Vec<Item>, asking: bool, window: &mut Window, cx: &mut Context<Self>) -> Picker {
         let input = crate::field::new(title.clone(), placeholder, cx);
         // On a new query only (the box also notifies as its caret blinks).
-        cx.subscribe(&input, |picker, _, event: &crate::field::InputEvent, cx| {
+        cx.subscribe(&input, |picker, input, event: &crate::field::InputEvent, cx| {
             if matches!(event, crate::field::InputEvent::Changed) {
                 picker.selected = 0;
                 picker.armed = None;
+                // (the first page's: a page pushed over it has its own rows)
+                if let Some(item) = keyed(&picker.items, input.read(cx).text()).filter(|_| picker.below.is_empty()) {
+                    cx.emit(Picked(item.id.clone()));
+                }
                 cx.notify();
             }
         })
@@ -328,6 +338,18 @@ impl Picker {
     pub fn extend<I: Into<Item>>(&mut self, more: Vec<I>, cx: &mut Context<Self>) {
         self.items.extend(more.into_iter().map(Into::into));
         cx.notify();
+    }
+
+    /// Item `id` taken out of the list (its owner dealt with it there).
+    pub fn remove(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.items.retain(|i| i.id != id);
+        self.selected = self.selected.min(self.items.len().saturating_sub(1));
+        cx.notify();
+    }
+
+    /// The items listed now.
+    pub fn items(&self) -> &[Item] {
+        &self.items
     }
 
     /// A second list over this one (the choice an action asks for); Backspace in its empty
@@ -426,6 +448,13 @@ impl Picker {
     fn more(&mut self, cx: &mut Context<Self>) {
         if let Some((item, _)) = self.shown(cx).get(self.selected).filter(|(i, _)| i.more) {
             cx.emit(MoreOf(item.id.clone()));
+        }
+    }
+
+    /// Ctrl+Enter: the selected item's second action, its owner's to do.
+    fn second(&mut self, cx: &mut Context<Self>) {
+        if let Some((item, _)) = self.shown(cx).get(self.selected) {
+            cx.emit(SecondOf(item.id.clone()));
         }
     }
 
@@ -530,6 +559,7 @@ impl Render for Picker {
             .on_action(cx.listener(|p, _: &Close, _, cx| p.close(cx)))
             .on_action(cx.listener(|p, _: &Back, _, cx| p.back(cx)))
             .on_action(cx.listener(|p, _: &More, _, cx| p.more(cx)))
+            .on_action(cx.listener(|p, _: &Second, _, cx| p.second(cx)))
             .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)))
             .w(px(560.))
             // As tall as what it lists, not the overlay.
@@ -581,6 +611,12 @@ impl Render for Picker {
                 .child(libnevis::scrollbar::vertical("picked-bar", &self.scroll).color(theme.fg)),
             )
     }
+}
+
+/// The item whose key is `typed`, a digit from 1 to 9 (typed into the empty filter).
+fn keyed<'a>(items: &'a [Item], typed: &str) -> Option<&'a Item> {
+    let digit = matches!(typed.as_bytes(), [b'1'..=b'9']);
+    items.iter().find(|i| digit && i.key.as_deref() == Some(typed))
 }
 
 /// Matched bytes of `text` as ranges, each a whole character.
@@ -637,6 +673,14 @@ mod tests {
         let items = vec![Item::new("s", "Confirm quit").checked(true), Item::new("f", "Firmware")];
         assert_eq!(ids(&items, "irm"), ["f", "s"], "a short query: the switch matching inside a word waits");
         assert_eq!(ids(&items, "conf")[0], "s", "at its word's start: in its place");
+    }
+
+    #[test]
+    fn a_digit_takes_the_item_keyed_so() {
+        let items = vec![Item::new("a", "Fix login").key(Some("1".into())), Item::new("b", "Tests").key(Some("2".into())), Item::new("c", "Quit").key(Some("Ctrl+Q".into()))];
+        assert_eq!(keyed(&items, "2").map(|i| i.id.as_str()), Some("b"));
+        assert!(keyed(&items, "3").is_none() && keyed(&items, "12").is_none() && keyed(&items, "").is_none());
+        assert!(keyed(&[Item::new("x", "x").key(Some("x".into()))], "x").is_none(), "only digits");
     }
 
     #[test]

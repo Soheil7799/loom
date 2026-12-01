@@ -617,11 +617,10 @@ impl Agents {
             "schedule" => {
                 let Some(agent) = self.focused() else { return true };
                 let title = self.agents().iter().find(|a| a.id == agent).map(|a| a.title.clone()).unwrap_or_default();
-                let has_conversation = self.feeds.agents.as_ref().and_then(|f| f.items().iter().find(|a| a["id"].as_str() == Some(&agent.to_string())).map(|a| a["session"].is_string())).unwrap_or(false);
                 self.close_overlay(window, cx);
                 self.open_overview(window, cx);
                 if let Some(overview) = self.overview.clone() {
-                    overview.update(cx, |o, cx| o.ask_schedule(agent, title, has_conversation, window, cx));
+                    overview.update(cx, |o, cx| o.ask_schedule(agent, title, window, cx));
                 }
                 return false;
             }

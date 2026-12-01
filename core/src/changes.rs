@@ -28,21 +28,67 @@ fn git(repo: &Path, args: &[&str], input: Option<&str>) -> Result<String, String
     }
 }
 
+/// How much of a new file is shown as its diff.
+const NEW_FILE_BYTES: u64 = 1 << 20;
+
 /// One file of the agent's: `{path, mark, repo, status, diff}`. `status`: git's two letters
-/// (`??` new, ` M` changed…; empty: as committed); `diff`: against the last commit (none
-/// outside a repository, or for a new file: its text is all of it).
+/// (`??` new, ` M` changed…; empty: as committed); `diff`: against the last commit, or for a
+/// file git doesn't know (new, or created outside a repository) every line of its text added
+/// (none for a binary file, or a file changed outside a repository).
 pub fn describe(path: &Path, mark: Mark) -> Value {
-    let mark = match mark {
-        Mark::Created => "created",
-        Mark::Changed => "changed",
-    };
+    let created = mark == Mark::Created;
+    let mark = if created { "created" } else { "changed" };
     let Some(repo) = crate::repos::repo_of(path) else {
-        return json!({ "path": path, "mark": mark, "repo": null, "status": null, "diff": null });
+        let diff = if created { added(path) } else { None };
+        return json!({ "path": path, "mark": mark, "repo": null, "status": null, "diff": diff });
     };
     let file = path.strip_prefix(&repo).unwrap_or(path).to_string_lossy().into_owned();
     let status = git(&repo, &["status", "--porcelain=v1", "--", &file], None).ok().and_then(|s| s.lines().next().map(|l| l[..2.min(l.len())].to_owned())).unwrap_or_default();
-    let diff = git(&repo, &["diff", "HEAD", "--", &file], None).ok().filter(|d| !d.is_empty());
+    let mut diff = git(&repo, &["diff", "HEAD", "--", &file], None).ok().filter(|d| !d.is_empty());
+    // git diffs only what it knows: a new file (or an ignored one) is all added
+    if diff.is_none() && (status == "??" || git(&repo, &["ls-files", "--error-unmatch", "--", &file], None).is_err()) {
+        diff = added(path);
+    }
     json!({ "path": path, "mark": mark, "repo": repo, "status": status, "diff": diff })
+}
+
+/// A new text file's diff: every line added (none: unreadable, binary or empty).
+pub fn added(path: &Path) -> Option<String> {
+    read_text(path).map(|text| new_file_diff(&text)).filter(|diff| !diff.is_empty())
+}
+
+/// A text file's first NEW_FILE_BYTES (none: unreadable, or binary: not UTF-8, or a NUL in it).
+// shortcut: a longer file shows its start only, unmarked; say so on the page if it bites
+fn read_text(path: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path).ok()?.take(NEW_FILE_BYTES).read_to_end(&mut bytes).ok()?;
+    // (cut at the cap inside a character: up to it)
+    let text = match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(e) if e.utf8_error().error_len().is_none() => {
+            let valid = e.utf8_error().valid_up_to();
+            let mut bytes = e.into_bytes();
+            bytes.truncate(valid);
+            String::from_utf8(bytes).ok()?
+        }
+        Err(_) => return None,
+    };
+    (!text.contains('\0')).then_some(text)
+}
+
+/// A new file's diff: every line of `text` added (empty: no lines, no hunk).
+fn new_file_diff(text: &str) -> String {
+    if text.is_empty() {
+        return String::new();
+    }
+    let mut diff = format!("@@ -0,0 +1,{} @@\n", text.lines().count());
+    for line in text.lines() {
+        diff.push('+');
+        diff.push_str(line);
+        diff.push('\n');
+    }
+    diff
 }
 
 /// A unified diff's hunks: each its `@@` line and its lines (with their `+`, `-` or ` `).
@@ -213,6 +259,15 @@ mod tests {
         assert!(revert(&file, Some((0, second))).is_err(), "nothing left to revert");
         std::fs::write(dir.join("new.txt"), "x").unwrap();
         assert!(revert(&dir.join("new.txt"), None).is_err(), "a new file isn't reverted");
+        // a new file's text is its diff, every line added; a binary one has none
+        std::fs::write(dir.join("new.txt"), "x\ny\n").unwrap();
+        let new = describe(&dir.join("new.txt"), Mark::Created);
+        assert_eq!((new["status"].as_str(), new["diff"].as_str()), (Some("??"), Some("@@ -0,0 +1,2 @@\n+x\n+y\n")));
+        assert_eq!(loom_proto::diff::counts(&loom_proto::diff::parse_unified(new["diff"].as_str().unwrap())), (2, 0));
+        std::fs::write(dir.join("logo.bin"), b"a\0b").unwrap();
+        assert!(describe(&dir.join("logo.bin"), Mark::Created)["diff"].is_null());
+        std::fs::write(dir.join("empty.txt"), "").unwrap();
+        assert!(describe(&dir.join("empty.txt"), Mark::Created)["diff"].is_null());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1339,14 +1339,29 @@ impl Agents {
     }
 
     /// Ctrl+I: every agent that needs the user, to go to one: its questions first, then
-    /// failed, then finished with something not seen yet. Ctrl+K on one: go, or mark it seen.
+    /// failed, then finished with something not seen yet. 1–9 go to a row's agent; Ctrl+Enter
+    /// marks the selected one seen; Ctrl+K on one: go, or mark it seen.
     fn inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let raw: Vec<Value> = self.feeds.agents.as_ref().map(|f| f.items().clone()).unwrap_or_default();
         let items = inbox_items(&raw);
         if items.is_empty() {
             return self.show_toast("Nothing needs you: no questions, failures or unseen replies".into(), cx);
         }
-        let picker = cx.new(|cx| Picker::new("What needs you", items, window, cx));
+        let picker = cx.new(|cx| {
+            let mut picker = Picker::new("What needs you", items, window, cx);
+            picker.set_placeholder("Type to filter, 1–9 to go, Ctrl+Enter marks it seen", cx);
+            picker
+        });
+        // Marked seen, it leaves the list; the last one gone, so does the inbox.
+        cx.subscribe_in(&picker, window, |a, picker, crate::picker::SecondOf(id): &crate::picker::SecondOf, window, cx| {
+            let Some(agent) = id.strip_prefix("go:") else { return };
+            conn::command("loom window", "mark_seen", json!({ "agent": agent }));
+            picker.update(cx, |p, cx| p.remove(id, cx));
+            if !picker.read(cx).items().iter().any(|i| i.id.starts_with("go:")) {
+                a.close_overlay(window, cx);
+            }
+        })
+        .detach();
         cx.subscribe_in(&picker, window, |a, _, Picked(id): &Picked, window, cx| {
             let (verb, agent) = id.split_once(':').unwrap_or((id, ""));
             match verb {
@@ -2892,7 +2907,8 @@ fn saved_widths(saved: &Value) -> (f32, f32, f32) {
 }
 
 /// The inbox's rows (`agents` items): agents asking, then failed, then finished with
-/// something unseen; each goes to its agent (`go:<id>`), and a last row marks all seen.
+/// something unseen; each goes to its agent (`go:<id>`), the first nine keyed 1–9, and a last
+/// row marks all seen.
 fn inbox_items(agents: &[Value]) -> Vec<crate::picker::Item> {
     let name = |a: &Value| format!("{} · {}", a["title"].as_str().unwrap_or_default(), a["project"].as_str().unwrap_or_default());
     let mut asking = Vec::new();
@@ -2913,6 +2929,9 @@ fn inbox_items(agents: &[Value]) -> Vec<crate::picker::Item> {
     }
     let any_unseen = !unseen.is_empty();
     let mut items: Vec<crate::picker::Item> = asking.into_iter().chain(failed).chain(unseen).collect();
+    for (n, item) in items.iter_mut().take(9).enumerate() {
+        item.key = Some((n + 1).to_string());
+    }
     if any_unseen {
         items.push(crate::picker::Item::new("all-seen", "Mark every agent seen").group("Finished, not seen"));
     }
@@ -2984,6 +3003,8 @@ mod width_tests {
         let items = super::inbox_items(agents.as_array().unwrap());
         let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
         assert_eq!(ids, ["go:3", "go:2", "go:1", "all-seen"]);
+        let keys: Vec<Option<&str>> = items.iter().map(|i| i.key.as_deref()).collect();
+        assert_eq!(keys, [Some("1"), Some("2"), Some("3"), None], "the rows keyed 1–9, not Mark every agent seen");
         assert!(super::inbox_items(&[]).is_empty());
     }
 
