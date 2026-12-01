@@ -177,8 +177,9 @@ fn changes_of(files: &[Value], project: Option<&Path>) -> Vec<Change> {
             let mark = if !Path::new(&path).exists() { 'D' } else if created { 'A' } else { 'M' };
             let diff = match file["diff"].as_str() {
                 Some(diff) => diff.to_owned(),
-                // git diffs only files it knows: a new one's text is all of it.
-                None if created => loom_core::changes::added(Path::new(&path)).unwrap_or_default(),
+                // An older loomd's new file (git knows nothing of it): its text, read here. Not
+                // one left out on purpose (a note) or git ignores (no "??").
+                None if created && file["status"] == "??" && file["note"].is_null() => loom_core::changes::added(Path::new(&path)).unwrap_or_default(),
                 None => String::new(),
             };
             let (added, removed) = loom_proto::diff::counts(&loom_proto::diff::parse_unified(&diff));
