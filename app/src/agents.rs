@@ -484,8 +484,10 @@ impl Agents {
         let app_id = Self::app_id();
         let digest = cx.new(|cx| crate::digest::Digest::new(&app_id, cx));
         // Something happened while the user was away: the home, where the digest is on top.
-        cx.subscribe_in(&digest, window, |a, _, _: &crate::digest::Arrived, window, cx| {
-            if a.view != View::Overview {
+        // (at start, only on the default view: a launch that focused an agent keeps it)
+        cx.subscribe_in(&digest, window, |a, _, arrived: &crate::digest::Arrived, window, cx| {
+            let kept = arrived.at_start && (a.focused.is_some() || a.view != View::Workshop);
+            if a.view != View::Overview && !kept {
                 a.open_overview(window, cx);
             }
         })
@@ -3193,7 +3195,7 @@ impl Agents {
 }
 
 /// The Open section's count: how many, and how many of them work or wait for the user
-/// ("3 · 1 working"); done and resting ones aren't.
+/// ("3 · 1 working"); done ones aren't (a resting one isn't in the section at all).
 fn open_count(open: &[&SideAgent]) -> String {
     match open.iter().filter(|a| matches!(a.status, Status::Working | Status::Starting | Status::Blocked)).count() {
         0 => open.len().to_string(),
@@ -3366,7 +3368,8 @@ impl Agents {
             }
             icons.insert(p.clone(), icon);
         }
-        // Open: every live agent, numbered for Ctrl+1…9 (the calm ones dimmed, never moved).
+        // Open: every live agent (not resting ones), numbered for Ctrl+1…9 (the calm ones
+        // dimmed, never moved).
         let running: Vec<&SideAgent> = self.running.iter().filter_map(|id| agents.iter().find(|a| a.id == *id)).collect();
         // The rows ↑/↓ go through, in the order they are drawn (one tab stop among them).
         let mut order: Vec<SharedString> = vec!["side-overview".into(), "side-running".into()];
