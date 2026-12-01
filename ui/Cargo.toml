@@ -8,7 +8,6 @@ license = "MIT"
 [dependencies]
 loom-proto = { path = "../proto" }
 gpui = { workspace = true }
-unicode-segmentation = "1"
 # The desktop portal's reduced-motion setting, followed live (as gpui-base does); the same
 # ashpd and features GPUI's Linux platform already builds.
 ashpd = { version = "0.13", default-features = false, features = ["async-io", "settings"] }

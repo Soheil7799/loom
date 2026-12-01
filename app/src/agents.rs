@@ -581,7 +581,7 @@ impl Agents {
                     }
                     // Away mode's end: its banner goes (nothing else redraws then).
                     let until = a.settings()["away_until"].as_u64().unwrap_or(0);
-                    if until != 0 && until <= Self::now() && until + 2 > Self::now() {
+                    if until != 0 && until <= loom_core::state::now() && until + 2 > loom_core::state::now() {
                         cx.notify();
                     }
                 });
@@ -1518,14 +1518,10 @@ impl Agents {
     }
 
     /// Unix seconds now.
-    fn now() -> u64 {
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
-    }
-
     /// Away mode: for how long (or ended). While on, Claude's own questions are answered
     /// "decide yourself, note it on the board"; permissions still wait.
     fn choose_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let now = Self::now();
+        let now = loom_core::state::now();
         let mut choices: Vec<(u64, String)> = vec![(now + 3600, "For 1 hour".into()), (now + 3 * 3600, "For 3 hours".into())];
         for hour in [7, 9] {
             if let Some(at) = loom_core::settings::next_clock(hour) {
@@ -2472,7 +2468,7 @@ impl Agents {
             Status::Failed if !a.failed.is_empty() => a.failed.clone(),
             Status::Failed => "Failed".into(),
             Status::Suspended => "Resting".into(),
-            Status::Idle if a.used > 0 => format!("Done · {}", loom_core::paths::ago(Self::now().saturating_sub(a.used))),
+            Status::Idle if a.used > 0 => format!("Done · {}", loom_core::vault::ago(a.used)),
             Status::Idle => "Done".into(),
         }
     }
@@ -2647,7 +2643,7 @@ impl Agents {
             .gap(px(6.))
             .min_w_0()
             .child(div().min_w_0().truncate().text_size(px(13.)).font_weight(if a.unseen { FontWeight::SEMIBOLD } else { FontWeight::NORMAL }).when(resting && !focused, |t| t.text_color(theme.quiet)).child(a.title.clone()))
-            .when(show_used && a.used > 0, |t| t.child(div().flex_shrink_0().text_size(px(12.)).text_color(meta).child(format!("· {}", loom_core::paths::ago(Self::now().saturating_sub(a.used))))));
+            .when(show_used && a.used > 0, |t| t.child(div().flex_shrink_0().text_size(px(12.)).text_color(meta).child(format!("· {}", loom_core::vault::ago(a.used)))));
         // (the usual branch alone says nothing: shown when it is another, or has changes)
         // shortcut: "main"/"master" by name; compare with the repo's default branch if a
         // project on trunk or develop shows it on every row.
@@ -3414,7 +3410,7 @@ impl Agents {
         }
         // Away mode on: said at the top of the sidebar, a click ends it.
         let away_until = self.settings()["away_until"].as_u64().unwrap_or(0);
-        let away_banner = (away_until > Self::now()).then(|| {
+        let away_banner = (away_until > loom_core::state::now()).then(|| {
             div()
                 .id("away")
                 .role(Role::Button)

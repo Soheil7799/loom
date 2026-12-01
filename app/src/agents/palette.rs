@@ -131,7 +131,7 @@ impl Agents {
             items.push(Item::new(format!("act:{i}"), name).group("loom").key(key));
         }
         items.push(Item::new("quit", "Quit loom").group("loom").keywords("exit close").key(Some("Ctrl+Q".into())));
-        if self.settings()["away_until"].as_u64().unwrap_or(0) > super::Agents::now() {
+        if self.settings()["away_until"].as_u64().unwrap_or(0) > loom_core::state::now() {
             items.push(Item::new("away-end", "End away mode (agents ask you again)").group("loom"));
         }
         // Each project and each agent: a page of what can be done with it.

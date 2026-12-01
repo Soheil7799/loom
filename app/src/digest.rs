@@ -34,13 +34,9 @@ fn path(app_id: &str) -> PathBuf {
     })
 }
 
-fn now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
-}
-
 /// The window is left now: kept for the next start (blocking; a few bytes).
 pub fn save_left(app_id: &str) {
-    if let Err(err) = std::fs::write(path(app_id), now().to_string()) {
+    if let Err(err) = std::fs::write(path(app_id), loom_core::state::now().to_string()) {
         loom_core::log::debug!("digest", "{}: {err}", path(app_id).display());
     }
 }
@@ -64,14 +60,14 @@ impl Digest {
 
     /// The window went to the back: when, kept (on a thread of its own: a file write).
     pub fn left(&mut self, app_id: String, cx: &mut Context<Self>) {
-        self.left = Some(now());
+        self.left = Some(loom_core::state::now());
         cx.background_spawn(async move { save_left(&app_id) }).detach();
     }
 
     /// The window is in front again: after `AWAY` or more, loomd is asked what happened since.
     pub fn back(&mut self, cx: &mut Context<Self>) {
         let Some(left) = self.left.take() else { return };
-        let away = now().saturating_sub(left);
+        let away = loom_core::state::now().saturating_sub(left);
         if away < AWAY.as_secs() {
             return;
         }

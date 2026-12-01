@@ -195,7 +195,6 @@ pub enum Event {
     Unsent(usize),
     /// The agent stopped on an error (what it said).
     Failed(String),
-    /// A copy of the conversation was made (fork, rewind): to open beside it.
     /// A copy (rewind, fork) to open, and what to send it once open (in order).
     Forked(Saved, Vec<String>),
     /// The conversation is being compacted (what came before is about to be summarised).

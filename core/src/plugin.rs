@@ -177,14 +177,9 @@ fn shipped_mark(file: &Path) -> PathBuf {
     file.with_file_name(format!(".{name}.shipped"))
 }
 
-/// FNV-1a: stable across Rust versions (unlike std's hasher), enough to tell texts apart.
+/// Stable across Rust versions (unlike std's hasher), enough to tell texts apart.
 fn hash(text: &str) -> String {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in text.bytes() {
-        h ^= u64::from(byte);
-        h = h.wrapping_mul(0x0100_0000_01b3);
-    }
-    format!("{h:016x}")
+    format!("{:016x}", crate::embed::hash(text))
 }
 
 fn write_new(path: &Path, text: &str) -> std::io::Result<()> {

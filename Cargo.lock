@@ -3733,7 +3733,6 @@ dependencies = [
  "serde_json",
  "tokio",
  "toml 0.8.23",
- "unicode-segmentation",
  "vt100",
 ]
 
@@ -3803,7 +3802,6 @@ dependencies = [
  "gpui_wgpu",
  "libnevis",
  "loom-proto",
- "unicode-segmentation",
 ]
 
 [[package]]
