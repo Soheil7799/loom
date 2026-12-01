@@ -209,9 +209,16 @@ impl Agents {
             // (with no conversation yet, loomd says there is nothing to copy)
             out.push(Item::new(format!("a:summary:{id}"), "New agent from a summary of this conversation").group(group).keywords("fresh compact handoff continue copy fork"));
         }
+        if here {
+            out.push(Item::new(format!("a:memory:{id}"), "Claude's memory files for this agent…").group(group).keywords("CLAUDE.md rules instructions edit"));
+        }
         out.push(Item::new(format!("a:review:{id}"), "Review with a fresh read-only agent").group(group).keywords("check diff changes bugs plan second opinion"));
-        if loom_core::worktrees::made_from(std::path::Path::new(item["cwd"].as_str().unwrap_or_default())).is_some() {
+        if let Some(project) = loom_core::worktrees::made_from(std::path::Path::new(item["cwd"].as_str().unwrap_or_default())) {
             out.push(Item::new(format!("a:merge:{id}"), "Merge its branch back").group(group).keywords("worktree git"));
+            out.push(Item::new(format!("a:pair:{id}"), "Pair: check out its branch here…").group(group).keywords("worktree git try run switch detach"));
+            if loom_core::worktrees::paired_from(&project).is_some() {
+                out.push(Item::new(format!("a:unpair:{id}"), "Stop pairing (the project back on its branch)").group(group).keywords("worktree git switch"));
+            }
             if !busy {
                 out.push(Item::new(format!("a:unworktree:{id}"), "Remove its worktree (closes it)").group(group).keywords("worktree git delete").danger());
             }
@@ -225,7 +232,7 @@ impl Agents {
     /// What can be done with project `path`.
     fn project_items(&self, path: &str) -> Vec<Item> {
         let collapsed = self.projects().iter().any(|p| p.path.to_string_lossy() == path && p.collapsed);
-        vec![
+        let mut items = vec![
             Item::new(format!("new:{path}"), "New agent here"),
             Item::new(format!("wt:{path}"), "New agent in a worktree of its own…").keywords("branch git"),
             Item::new(format!("wt-setup:{path}"), "Worktree setup command…").keywords("install npm cargo branch git"),
@@ -237,7 +244,11 @@ impl Agents {
             Item::new(format!("p:up:{path}"), "Move up in the sidebar"),
             Item::new(format!("p:down:{path}"), "Move down in the sidebar"),
             Item::new(format!("p:remove:{path}"), "Remove from the sidebar").danger(),
-        ]
+        ];
+        if loom_core::worktrees::paired_from(std::path::Path::new(path)).is_some() {
+            items.insert(1, Item::new(format!("p:unpair:{path}"), "Stop pairing (back on its branch)").keywords("worktree git switch"));
+        }
+        items
     }
 
     /// Does what the palette's `id` names; false when it opened a page instead (the palette
@@ -281,6 +292,11 @@ impl Agents {
                 return false;
             }
             "board" => self.open_board(PathBuf::from(rest), window, cx),
+            "edit" => {
+                self.close_overlay(window, cx);
+                self.open_editor(PathBuf::from(rest), window, cx);
+                return false;
+            }
             "term" => self.show_terminal(PathBuf::from(rest), window, cx),
             "a" => {
                 let (verb, agent) = rest.split_once(':').unwrap_or((rest, ""));
@@ -308,6 +324,28 @@ impl Agents {
                         return false;
                     }
                     "merge" => self.worktree_git(agent, "worktree_merge", window, cx),
+                    "pair" => {
+                        // (closed first: the question that follows takes the keys)
+                        self.close_overlay(window, cx);
+                        self.pair(agent, window, cx);
+                        return false;
+                    }
+                    "unpair" => self.unpair(agent, cx),
+                    "memory" => {
+                        let home = loom_core::paths::home();
+                        let items = loom_core::claude_md::files(std::path::Path::new(&folder), &home)
+                            .into_iter()
+                            .map(|path| {
+                                let shown = path.strip_prefix(&home).map_or_else(|_| path.display().to_string(), |rest| format!("~/{}", rest.display()));
+                                Item::new(format!("edit:{}", path.display()), shown)
+                            })
+                            .collect::<Vec<_>>();
+                        if items.is_empty() {
+                            self.show_toast("Claude reads no CLAUDE.md or rules for this folder: /init writes one.".into(), cx);
+                            return true;
+                        }
+                        return push("Claude's memory files, nearest first".into(), items, cx);
+                    }
                     "review" => self.review_agent(agent, window, cx),
                     "summary" => {
                         say("fork", json!({ "summary": true }));
@@ -341,6 +379,10 @@ impl Agents {
                     "up" => conn::command("loom window", "move_project", json!({ "project": path, "by": -1 })),
                     "down" => conn::command("loom window", "move_project", json!({ "project": path, "by": 1 })),
                     "remove" => conn::command("loom window", "remove_project", json!({ "project": path })),
+                    "unpair" => {
+                        let project = PathBuf::from(path);
+                        self.git_toast(move || loom_core::worktrees::unpair(&project), cx);
+                    }
                     _ => {}
                 }
             }
