@@ -10,7 +10,7 @@ use loom_core::agent::{Agent, Event};
 use loom_core::api::{Error, Principal};
 use loom_core::history::Past;
 use loom_core::jobs::Jobs;
-use loom_core::notes_chat::{Before, chats, collect_edits, prepare, remember_chat, saved_for, scope_of};
+use loom_core::notes_chat::{Before, Scope, chats, collect_edits, prepare, remember_chat, remember_topic, saved_for, scope_of};
 use serde_json::{Value, json};
 
 /// Notes chats' agents' ids start here (the window's do too: never an agent's of the sidebar).
@@ -19,6 +19,8 @@ const FIRST: u32 = 1_000_001;
 struct Open {
     agent: Rc<Agent>,
     before: Before,
+    /// The topic the chat is about, remembered with its session once it has one.
+    scope: Option<Scope>,
 }
 
 pub struct Notes {
@@ -120,7 +122,7 @@ impl Notes {
                 notes.event(agent, &event);
             }
         });
-        self.open.borrow_mut().push(Open { agent: agent.clone(), before });
+        self.open.borrow_mut().push(Open { agent: agent.clone(), before, scope });
         self.publish();
         Some(agent)
     }
@@ -132,6 +134,11 @@ impl Notes {
             Event::Session => {
                 if let (Some(session), Some(vault)) = (agent.session_id(), loom_core::vault::current()) {
                     remember_chat(&vault, &session);
+                    if let Some(open) = self.open.borrow().iter().find(|o| Rc::ptr_eq(&o.agent, agent))
+                        && let Some((topic, _)) = &open.scope
+                    {
+                        remember_topic(&vault, &session, topic);
+                    }
                 }
                 self.refresh();
             }

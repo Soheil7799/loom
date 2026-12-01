@@ -143,3 +143,19 @@ pub fn collect_edits(vault: &Path, before: &Before, done: impl FnOnce(Vec<(Strin
         }
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_chat_keeps_its_topic() {
+        let vault = std::env::temp_dir().join(format!("loom-chat-topic-{}", crate::rt::uuid()));
+        std::fs::create_dir_all(vault.join(crate::vault::TOPICS)).unwrap();
+        std::fs::write(vault.join(crate::vault::TOPICS).join("Garden.md"), "---\nfolder: Plants\n---\n").unwrap();
+        assert_eq!(scope_of(&vault, "s1"), None);
+        remember_topic(&vault, "s1", "Garden");
+        assert_eq!(scope_of(&vault, "s1"), Some(("Garden".to_owned(), "Plants".to_owned())));
+        let _ = std::fs::remove_dir_all(&vault);
+    }
+}
