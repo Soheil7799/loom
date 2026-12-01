@@ -183,8 +183,7 @@ impl Host for Daemon {
         {
             desktop(&agent.title(), &format!("Wants to: {title}"), Some(agent));
         }
-        // Calm mode: only questions reach the desktop.
-        if matches!(event, Event::Done) && loom_core::settings::get().notify_done && !loom_core::settings::get().calm && !agent.quiet.get() && !looking {
+        if matches!(event, Event::Done) && loom_core::settings::get().notify_done && !agent.quiet.get() && !looking {
             let said = agent.last_reply(140).filter(|r| !r.is_empty());
             desktop(&agent.title(), said.as_deref().unwrap_or("Finished"), Some(agent));
         }

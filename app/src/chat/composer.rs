@@ -148,7 +148,9 @@ impl Chat {
         let queued: Vec<String> = input.as_ref().and_then(|i| i["queued"].as_array().cloned()).unwrap_or_default().iter().map(|q| q.as_str().or(q["text"].as_str()).unwrap_or_default().to_owned()).collect();
         let busy = me.as_ref().is_some_and(|m| m["busy"].as_bool().unwrap_or(false));
         // The hint bar says the keys already: then only the state.
-        let working = if loom_core::settings::get().hint_bar { "Working…".to_owned() } else { format!("Working · {} stops · {} sends now", self.key_of(&Stop, "Esc", window), self.key_of(&SendNow, "Ctrl+Enter", window)) };
+        // (calm mode hides the hint bar: the keys are said here then)
+        let settings = loom_core::settings::get();
+        let working = if settings.hint_bar && !settings.calm { "Working…".to_owned() } else { format!("Working · {} stops · {} sends now", self.key_of(&Stop, "Esc", window), self.key_of(&SendNow, "Ctrl+Enter", window)) };
         Some(
             div().w_full().flex().justify_center().px(px(CHAT_PADDING[1])).pb(px(6.)).child(
                 div()

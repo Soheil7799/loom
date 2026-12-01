@@ -145,8 +145,9 @@ fn relaunch(cx: &mut App) {
 }
 
 /// Ctrl+B .: calm mode on or off (a setting: loomd keeps finished turns quiet meanwhile).
-fn toggle_calm(settings: &Value) {
-    conn::command("loom window", "set_settings", json!({ "changes": { "calm": settings["calm"] != true } }));
+fn toggle_calm() {
+    // (this window's own copy: the feed's may lag a quick second press)
+    conn::command("loom window", "set_settings", json!({ "changes": { "calm": !loom_core::settings::get().calm } }));
 }
 
 /// Ctrl+= / Ctrl+- / Ctrl+0: the text zoom one step up, down (70 % to 160 %), or back.
@@ -2583,10 +2584,21 @@ impl Agents {
     /// Calm mode's rail, in place of the left strip and the sidebar: a mark for each agent
     /// that needs the user (calm.rs), its project's icon with its state on it; a click goes
     /// to it.
+    /// Calm mode is on (Settings' `calm`).
+    fn calm(&self) -> bool {
+        self.settings()["calm"] == true
+    }
+
+    /// The agent drawn in the middle: the focused one, unless a page or the home covers it.
+    fn shown_agent(&self) -> Option<u32> {
+        self.focused().filter(|_| self.page.is_none() && self.view == View::Workshop)
+    }
+
     fn calm_rail(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let dark = theme.window.l < 0.5;
         let agents = self.agents();
-        let marks = crate::calm::marks(&agents, self.focused());
+        // (the agent in the middle, if one is: a page or the home hides it, and then it counts)
+        let marks = crate::calm::marks(&agents, self.shown_agent());
         let reduce = cx.reduce_motion();
         div()
             .id("calm-rail")
@@ -2619,15 +2631,16 @@ impl Agents {
 
     /// Calm mode's one line at the foot (calm.rs); a click on it leaves calm mode.
     fn calm_line(&self, cx: &App) -> Option<gpui::Stateful<gpui::Div>> {
-        if self.settings()["calm"] != true {
+        if !self.calm() || !self.drawn {
             return None;
         }
         let theme = Theme::of(cx);
-        let line = crate::calm::line(&self.agents(), self.focused());
+        let line = crate::calm::line(&self.agents(), self.shown_agent());
         Some(
             div()
                 .id("calm-line")
-                .role(Role::Button)
+                // (a line to read; Ctrl+B . leaves, the click is a shortcut for the mouse)
+                .role(Role::Label)
                 .aria_label(line.clone())
                 .px(px(12.))
                 .pt(px(6.))
@@ -2927,6 +2940,9 @@ impl Render for Agents {
             .on_action(cx.listener(|a, _: &ShowCheatsheet, w, cx| a.cheatsheet(w, cx)))
             .on_action(cx.listener(|a, _: &ShowUsageHistory, w, cx| a.usage_history(w, cx)))
             .on_action(cx.listener(|a, _: &ToggleFiles, window, cx| {
+                if a.calm() {
+                    return;
+                }
                 if std::mem::take(&mut a.jobs_open) {
                     return cx.notify();
                 }
@@ -2955,7 +2971,7 @@ impl Render for Agents {
             .on_action(cx.listener(|a, _: &Inbox, w, cx| a.inbox(w, cx)))
             .on_action(cx.listener(|a, _: &Palette, w, cx| a.palette(w, cx)))
             .on_action(cx.listener(|a, _: &ShowOverview, w, cx| a.open_overview(w, cx)))
-            .on_action(cx.listener(|a, _: &ToggleSplit, w, cx| a.toggle_split(w, cx)))
+            .on_action(cx.listener(|a, _: &ToggleSplit, w, cx| if !a.calm() { a.toggle_split(w, cx) }))
             .on_action(cx.listener(|a, _: &FindFile, w, cx| a.find_file(w, cx)))
             .on_action(cx.listener(|a, _: &ToggleNotes, w, cx| {
                 // The Notes view, or back to the workshop.
@@ -2968,20 +2984,24 @@ impl Render for Agents {
             .on_action(cx.listener(|a, _: &ShowWorkshop, w, cx| a.show_workshop(w, cx)))
             .on_action(cx.listener(|a, _: &ShowNotes, w, cx| a.show_notes(w, cx)))
             .on_action(cx.listener(|a, Tool(n): &Tool, w, cx| a.pick_tool(*n, w, cx)))
-            .on_action(cx.listener(|a, _: &PreviousPane, w, cx| a.step_pane(-1, w, cx)))
-            .on_action(cx.listener(|a, _: &NextPane, w, cx| a.step_pane(1, w, cx)))
-            .on_action(cx.listener(|a, _: &AddPane, w, cx| a.add_pane(w, cx)))
-            .on_action(cx.listener(|a, _: &ClosePane, w, cx| a.close_pane(w, cx)))
+            .on_action(cx.listener(|a, _: &PreviousPane, w, cx| if !a.calm() { a.step_pane(-1, w, cx) }))
+            .on_action(cx.listener(|a, _: &NextPane, w, cx| if !a.calm() { a.step_pane(1, w, cx) }))
+            .on_action(cx.listener(|a, _: &AddPane, w, cx| if !a.calm() { a.add_pane(w, cx) }))
+            .on_action(cx.listener(|a, _: &ClosePane, w, cx| if !a.calm() { a.close_pane(w, cx) }))
             .on_action(cx.listener(|a, _: &Zoom, _, cx| {
                 a.zoomed = !a.zoomed;
                 a.sidebar_hidden = false;
                 cx.notify();
             }))
             .on_action(cx.listener(|a, _: &ToggleSidebar, _, cx| {
+                // (calm hides it anyway: leaving calm, the layout is as it was)
+                if a.calm() {
+                    return;
+                }
                 a.sidebar_hidden = !a.sidebar_hidden;
                 cx.notify();
             }))
-            .on_action(cx.listener(|a, _: &ToggleCalm, _, _| toggle_calm(&a.settings())))
+            .on_action(cx.listener(|_, _: &ToggleCalm, _, _| toggle_calm()))
             .on_action(cx.listener(|a, _: &TextBigger, _, _| zoom_text(0.1, a.settings()["text_scale"].as_f64().unwrap_or(1.0))))
             .on_action(cx.listener(|a, _: &TextSmaller, _, _| zoom_text(-0.1, a.settings()["text_scale"].as_f64().unwrap_or(1.0))))
             .on_action(cx.listener(|_, _: &TextReset, _, _| zoom_text(0.0, 1.0)))
