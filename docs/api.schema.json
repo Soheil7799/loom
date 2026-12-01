@@ -4145,6 +4145,14 @@
           "tries": {
             "type": "integer",
             "description": "2 (default) or 3"
+          },
+          "options": {
+            "type": "array",
+            "description": "one object per try (2 or 3, in place of `tries`): its session settings by id (model, effort…, never the mode), chosen before it starts; it is titled with its model and effort"
+          },
+          "verify": {
+            "type": "string",
+            "description": "loom's window only: a command each try runs in its folder (a job in the tray) once its turn ends: exit 0 passes (`board_compare`'s `checked`)"
           }
         },
         "required": [
@@ -4153,6 +4161,27 @@
         ]
       },
       "result": "{agents}"
+    },
+    "board_compare": {
+      "description": "The open tries of the project's cards (`board_tries`), side by side: each `{card, try, agent, title, files, added, removed, committed, checked}` (`checked`: its check passed, null when none ran; `error` in place of the counts when git couldn't tell). Keep one with `worktree_merge`, drop the others with `worktree_remove`.",
+      "who": [
+        "window",
+        "cli"
+      ],
+      "later": true,
+      "params": {
+        "type": "object",
+        "properties": {
+          "project": {
+            "type": "string",
+            "description": ""
+          }
+        },
+        "required": [
+          "project"
+        ]
+      },
+      "result": "{tries}"
     },
     "board_archive": {
       "description": "Done's cards moved to .loom/board-archive.md (a board of its own, newest first); new cards never take their ids.",

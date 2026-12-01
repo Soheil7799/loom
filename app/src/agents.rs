@@ -18,7 +18,7 @@ use gpui::Focusable as _;
 use loom_ui::theme::Theme;
 use serde_json::{Value, json};
 
-use crate::board::{Board, Resume};
+use crate::board::{Board, KeepTry, Resume};
 use crate::cheatsheet::Cheatsheet;
 use crate::chat::Chat;
 use crate::picker::{Picked, Picker};
@@ -1190,11 +1190,15 @@ impl Agents {
     /// A project's page (its board, its past conversations) in place of the chat.
     pub fn open_board(&mut self, project: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.projects().iter().find(|&p| p.path == project).cloned().map_or_else(|| project.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), |p| p.name);
-        let board = cx.new(|cx| Board::new(project, name, cx));
+        // The session settings an agent offers (its project's first): what tries can pick from.
+        let here = project.to_string_lossy().into_owned();
+        let options = self.feeds.agents.as_ref().and_then(|f| f.items().iter().filter(|a| a["options"].as_array().is_some_and(|o| o.iter().any(|o| o["id"] == "model"))).min_by_key(|a| a["project_id"].as_str() != Some(here.as_str())).map(|a| a["options"].clone())).unwrap_or_default();
+        let board = cx.new(|cx| Board::new(project, name, options, cx));
         cx.subscribe_in(&board, window, |a, _, Resume(session, folder, title), window, cx| {
             a.run_then_focus("resume", json!({ "session": session, "folder": folder, "title": title }), window, cx);
         })
         .detach();
+        cx.subscribe_in(&board, window, |a, _, KeepTry(agent, method), window, cx| a.worktree_git(*agent, method, window, cx)).detach();
         self.page = Some(board.into());
         // (Overview would stay drawn over it; focus left on a chat no longer drawn would swallow
         // the window's keys)

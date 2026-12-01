@@ -678,7 +678,17 @@ fn commands(daemon: &Rc<Daemon>) {
             _ => return reply(Err(Error::Forbidden("only a project of the sidebar's".into()))),
         };
         let Some(id) = params["card"].as_u64().map(|id| id as u32) else { return reply(Err(Error::Invalid("which card?".into()))) };
-        let tries = params["tries"].as_u64().unwrap_or(2).clamp(2, 3) as usize;
+        let choices = match try_choices(params) {
+            Ok(choices) => choices,
+            Err(why) => return reply(Err(Error::Invalid(why))),
+        };
+        let tries = choices.len();
+        // A check runs a command unattended, later: set in loom's window only (an agent's own
+        // process passes for the CLI), as run_recipe's.
+        let verify = params["verify"].as_str().map(str::trim).filter(|v| !v.is_empty()).map(str::to_owned);
+        if verify.is_some() && *who != Principal::Window {
+            return reply(Err(Error::Forbidden("a check command, but from loom's window".into())));
+        }
         let board = loom_core::board::Board::load(&project);
         let Some(card) = board.cards().find(|c| c.id == id).cloned() else { return reply(Err(Error::NotFound(format!("card c{id}")))) };
         let weak = weak.clone();
@@ -715,15 +725,62 @@ fn commands(daemon: &Rc<Daemon>) {
             let agents: Vec<String> = dirs
                 .into_iter()
                 .enumerate()
-                .map(|(n, dir)| {
-                    let agent = daemon.ws.add_agent(Saved::new(dir));
+                .zip(choices)
+                .map(|((n, dir), chosen)| {
+                    let mut saved = Saved::new(dir);
+                    // Titled with its model, chosen before it starts: its session opens in it.
+                    if let Some(title) = try_title(id, n + 1, &chosen) {
+                        (saved.title, saved.named) = (title, true);
+                    }
+                    saved.chosen = serde_json::Value::Object(chosen);
+                    let agent = daemon.ws.add_agent(saved);
                     agent.card.set(Some(id));
+                    if let Some(verify) = &verify {
+                        agent.start_run(loom_core::unattended::Bounds { verify: Some(verify.clone()), ..Default::default() });
+                    }
                     agent.submit_with(card_message(&card, Some((n + 1, tries))), Vec::new());
                     agent.id.to_string()
                 })
                 .collect();
             daemon.ws.publish_agents();
             reply(Ok(json!({ "agents": agents })));
+        });
+    });
+    // The open tries of a project's cards, side by side: what each changed, and whether its
+    // check passed; git runs off loomd's thread.
+    let weak = Rc::downgrade(daemon);
+    hub.handle_later("board_compare", move |who, params, reply| {
+        if !human(who) {
+            return reply(Err(Error::Forbidden("an agent's worktree".into())));
+        }
+        let project = match params["project"].as_str().map(|p| loom_core::project_files::inside(p, &loom_core::project_files::projects())) {
+            Some(Ok(project)) => project,
+            _ => return reply(Err(Error::Forbidden("only a project of the sidebar's".into()))),
+        };
+        let Some(daemon) = weak.upgrade() else { return reply(Err(Error::NotFound("loom".into()))) };
+        let tries: Vec<_> = daemon
+            .ws
+            .agents_in_order()
+            .into_iter()
+            .filter(|a| a.project == project)
+            .filter_map(|a| try_of(&a.cwd).map(|(card, n)| (card, n, a.id, a.title(), a.checked.get(), a.cwd.clone())))
+            .collect();
+        loom_core::rt::spawn_local(async move {
+            let compared = loom_core::rt::spawn_blocking(move || {
+                tries
+                    .into_iter()
+                    .map(|(card, n, agent, title, checked, dir)| {
+                        let mut item = json!({ "card": card, "try": n, "agent": agent.to_string(), "title": title, "checked": checked });
+                        match loom_core::worktrees::diffstat(&dir) {
+                            Ok(s) => (item["files"], item["added"], item["removed"], item["committed"]) = (json!(s.files), json!(s.added), json!(s.removed), json!(s.committed)),
+                            Err(why) => item["error"] = json!(why),
+                        }
+                        item
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .await;
+            reply(compared.map(|tries| json!({ "tries": tries })).map_err(|_| Error::Failed("git stopped".into())));
         });
     });
     let weak = Rc::downgrade(daemon);
@@ -845,6 +902,36 @@ fn take_back(dirs: &[std::path::PathBuf]) {
     }
 }
 
+/// Each try's own session settings (`options`: an object per try, model, effort…), else
+/// `tries` with none of their own. Never the mode: a try works as Settings say.
+fn try_choices(params: &serde_json::Value) -> Result<Vec<serde_json::Map<String, serde_json::Value>>, String> {
+    let Some(each) = params["options"].as_array() else {
+        return Ok(vec![Default::default(); params["tries"].as_u64().unwrap_or(2).clamp(2, 3) as usize]);
+    };
+    if !(2..=3).contains(&each.len()) {
+        return Err("options: one per try, 2 or 3".into());
+    }
+    each.iter()
+        .map(|o| {
+            let o = o.as_object().ok_or("options: an object per try (model, effort…)")?;
+            Ok(o.iter().filter(|(id, value)| *id != "mode" && value.is_string()).map(|(id, value)| (id.clone(), value.clone())).collect())
+        })
+        .collect()
+}
+
+/// A try's title with the model and effort it was given ("c12 try 1 · opus high"); None
+/// with neither (its own title comes as it works).
+fn try_title(card: u32, n: usize, chosen: &serde_json::Map<String, serde_json::Value>) -> Option<String> {
+    let given: Vec<&str> = ["model", "effort"].iter().filter_map(|id| chosen.get(*id)?.as_str()).collect();
+    (!given.is_empty()).then(|| format!("c{card} try {n} · {}", given.join(" ")))
+}
+
+/// The card and try a try's folder is of (`card-<id>-try-<n>`, as board_tries names them).
+fn try_of(dir: &Path) -> Option<(u32, usize)> {
+    let (card, n) = dir.file_name()?.to_str()?.strip_prefix("card-")?.split_once("-try-")?;
+    Some((card.parse().ok()?, n.parse().ok()?))
+}
+
 /// What an agent put on a card is told: the card's words, and how to log its work on it. One
 /// of several tries (n of all) leaves the card where it is: the user keeps one try.
 fn card_message(card: &loom_core::board::Card, of: Option<(usize, usize)>) -> String {
@@ -864,6 +951,29 @@ fn card_message(card: &loom_core::board::Card, of: Option<(usize, usize)>) -> St
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
+    #[test]
+    fn tries_take_a_model_each_never_a_mode() {
+        let none = super::try_choices(&json!({ "tries": 3 })).unwrap();
+        assert_eq!(none.len(), 3);
+        assert!(none.iter().all(|c| c.is_empty() && super::try_title(4, 1, c).is_none()), "no settings of their own: untitled");
+        let each = super::try_choices(&json!({ "options": [{ "model": "opus", "effort": "high", "mode": "bypassPermissions" }, { "model": "sonnet", "fast": 1 }] })).unwrap();
+        assert_eq!(serde_json::Value::Object(each[0].clone()), json!({ "model": "opus", "effort": "high" }), "the mode is dropped");
+        assert_eq!(serde_json::Value::Object(each[1].clone()), json!({ "model": "sonnet" }), "only text values");
+        assert_eq!(super::try_title(12, 1, &each[0]).as_deref(), Some("c12 try 1 · opus high"));
+        assert!(super::try_choices(&json!({ "options": [{ "model": "opus" }] })).is_err(), "one try is no comparison");
+        assert!(super::try_choices(&json!({ "options": ["opus", "sonnet"] })).is_err());
+    }
+
+    #[test]
+    fn a_tries_folder_says_its_card_and_try() {
+        use std::path::Path;
+        assert_eq!(super::try_of(Path::new("/w/app.worktrees/card-12-try-3")), Some((12, 3)));
+        assert_eq!(super::try_of(Path::new("/w/app.worktrees/fix-tooltip")), None);
+        assert_eq!(super::try_of(Path::new("/w/app.worktrees/card-x-try-1")), None);
+    }
+
     #[test]
     fn a_jpeg_from_a_phone_becomes_a_png() {
         let mut jpeg = std::io::Cursor::new(Vec::new());

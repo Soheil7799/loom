@@ -123,6 +123,40 @@ pub fn merge(dir: &Path) -> Result<String, String> {
     }
 }
 
+/// What a worktree's branch changed since it left what its project has checked out.
+#[derive(Debug, Default, PartialEq)]
+pub struct Diffstat {
+    pub files: usize,
+    pub added: usize,
+    pub removed: usize,
+    /// Nothing waits to be committed (else a merge is refused).
+    pub committed: bool,
+}
+
+/// `dir`'s changes against where its branch left the project's: committed or not (files
+/// never added to git aren't counted).
+pub fn diffstat(dir: &Path) -> Result<Diffstat, String> {
+    let project = main_of(dir).ok_or("not a worktree")?;
+    let base = branch_of(&project).ok_or("the project has no branch checked out")?;
+    let fork = git(dir, &["merge-base", "HEAD", &base])?;
+    let mut stat = numstat(&git(dir, &["diff", "--numstat", fork.trim()])?);
+    stat.committed = git(dir, &["status", "--porcelain"])?.trim().is_empty();
+    Ok(stat)
+}
+
+/// `git diff --numstat`'s lines summed (a binary file counts, its lines don't).
+fn numstat(text: &str) -> Diffstat {
+    let mut stat = Diffstat::default();
+    for line in text.lines() {
+        let mut parts = line.split('\t');
+        let (Some(added), Some(removed), Some(_)) = (parts.next(), parts.next(), parts.next()) else { continue };
+        stat.files += 1;
+        stat.added += added.parse().unwrap_or(0);
+        stat.removed += removed.parse().unwrap_or(0);
+    }
+    stat
+}
+
 /// `dir` removed, and its branch with it once merged (an unmerged one is kept, and said).
 /// Refused while it has changes not committed.
 pub fn remove(dir: &Path) -> Result<String, String> {
@@ -225,6 +259,12 @@ mod tests {
     }
 
     #[test]
+    fn numstat_lines_are_summed() {
+        assert_eq!(numstat("3\t1\tsrc/a.rs\n-\t-\tlogo.png\n10\t0\tdocs/b.md\n"), Diffstat { files: 3, added: 13, removed: 1, committed: false });
+        assert_eq!(numstat(""), Diffstat::default());
+    }
+
+    #[test]
     fn a_worktree_is_its_projects_merged_back_then_removed() {
         let project = repo("merge");
         let dir = add(&project, "fix/tooltip").unwrap();
@@ -257,10 +297,13 @@ mod tests {
         assert!(with_env.join("config/local.toml").is_file());
         assert!(!with_env.join("build/out").exists());
         git(&project, &["worktree", "remove", "--force", &with_env.to_string_lossy()]).unwrap();
+        assert_eq!(diffstat(&dir).unwrap(), Diffstat { committed: true, ..Default::default() });
         std::fs::write(dir.join("a.txt"), "a\n").unwrap();
         assert!(merge(&dir).unwrap_err().contains("not committed"));
         git(&dir, &["add", "a.txt"]).unwrap();
+        assert_eq!(diffstat(&dir).unwrap(), Diffstat { files: 1, added: 1, removed: 0, committed: false }, "staged, not committed: counted");
         git(&dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "a"]).unwrap();
+        assert_eq!(diffstat(&dir).unwrap(), Diffstat { files: 1, added: 1, removed: 0, committed: true });
         // (the merge commit needs a name too)
         git(&project, &["config", "user.name", "t"]).unwrap();
         git(&project, &["config", "user.email", "t@t"]).unwrap();
