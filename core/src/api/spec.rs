@@ -60,7 +60,7 @@ pub const COMMANDS: &[Command] = &[
         ],
         result: "{}",
         later: false,
-        about: "Answers a question waiting in a conversation; the first answer wins (later ones: conflict). Bridges never answer \"Always allow\"; the CLI answers nothing (but in a test instance, LOOM_TEST_INSTANCE=1).",
+        about: "Answers a question waiting in a conversation; the first answer wins (later ones: conflict). \"Allow for this session\" is answered in loom's window only; the CLI answers nothing else either (but in a test instance, LOOM_TEST_INSTANCE=1).",
     },
     Command {
         name: "set_mode",

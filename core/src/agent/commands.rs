@@ -2,8 +2,9 @@
 //! `stop` a turn. Each is checked against who sends it, its arguments included:
 //!
 //! - an agent (through its loom tools) does none of them;
-//! - a bridge (the phone, Telegram) sends no `!` commands and never answers "Always allow";
-//! - the command-line client answers no questions (but in a test instance);
+//! - a bridge (the phone, Telegram) sends no `!` commands and never allows for the session;
+//! - the command-line client answers no questions (but in a test instance), and never allows
+//!   for the session;
 //! - loom's window does everything.
 //!
 //! Their effect shows in `agents` and `conversation/<agent>`; a question answered elsewhere
@@ -128,13 +129,11 @@ fn handle() {
         let Some((_, _, kind)) = options.iter().find(|(id, _, _)| id == option) else {
             return Err(Error::Invalid(format!("no option {option}")));
         };
-        if matches!(who, Principal::Bridge(_)) && kind == "allow_always" {
-            return Err(Error::Forbidden("\"Always allow\" from a bridge".into()));
-        }
+        choice_allowed(who, kind)?;
         agent.choose_serial(serial, option);
         Ok(json!({}))
     });
-    // A permission mode: "bypassPermissions" from loom's window only (as "Always allow").
+    // A permission mode: "bypassPermissions" from loom's window only (as "Allow for this session").
     hub.handle("set_mode", |who, params| {
         let mode = params["mode"].as_str().ok_or_else(|| Error::Invalid("which mode?".into()))?;
         mode_allowed(who, mode)?;
@@ -425,6 +424,16 @@ const SUMMARY_COMPACT: &str = "/compact This copy goes on with the work in a fre
 
 /// Who may put an agent in `mode`: bypassing permissions only loom's window (as "Always
 /// allow"); a bridge or the CLI only asking or planning (no standing approval).
+/// A choice that allows more than the one call ("Allow for this session", a mode on leaving
+/// plan mode: ACP's "allow_always") is made in loom's window only: a bridge's or the CLI's
+/// is refused (an agent's own process can pass for the CLI).
+fn choice_allowed(who: &Principal, kind: &str) -> Result<(), Error> {
+    if kind == "allow_always" && *who != Principal::Window {
+        return Err(Error::Forbidden("allowing for the session, but in loom's window".into()));
+    }
+    Ok(())
+}
+
 fn mode_allowed(who: &Principal, mode: &str) -> Result<(), Error> {
     if mode == "bypassPermissions" && *who != Principal::Window {
         return Err(Error::Forbidden("bypassing permissions, but from loom's window".into()));
@@ -454,6 +463,16 @@ mod tests {
         for mode in ["acceptEdits", "auto", "bypassPermissions"] {
             let set = bot.command(mode, "set_option", json!({ "agent": "99", "option": "mode", "value": mode }));
             assert!(matches!(set, Err(Error::Forbidden(_))), "{mode} as an option: {set:?}");
+        }
+    }
+
+    #[test]
+    fn only_the_window_allows_for_the_session() {
+        assert_eq!(choice_allowed(&Principal::Window, "allow_always"), Ok(()));
+        for who in [Principal::Cli, Principal::Bridge("telegram".into()), Principal::Bridge("remote".into())] {
+            assert!(matches!(choice_allowed(&who, "allow_always"), Err(Error::Forbidden(_))), "{who:?}");
+            assert_eq!(choice_allowed(&who, "allow_once"), Ok(()), "{who:?}: once is theirs");
+            assert_eq!(choice_allowed(&who, "reject_once"), Ok(()), "{who:?}");
         }
     }
 

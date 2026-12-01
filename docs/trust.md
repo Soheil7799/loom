@@ -41,7 +41,7 @@ connects, so a process id reused afterwards can't be taken for it.
 ## What each may do
 
 - **The window:** everything.
-- **Bridges:** read and answer agents, without "Always allow" and without `!` commands
+- **Bridges:** read and answer agents, without "Allow for this session" and without `!` commands
   (Telegram reads less: no notes).
 - **The CLI:** read everything and do most things (send messages, start and close agents,
   run jobs, change most settings). It may **not**:

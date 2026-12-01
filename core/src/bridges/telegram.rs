@@ -1048,7 +1048,7 @@ impl Bot {
 const HELP: &str = "🧭 Agents: pick the agent you write to. A reply to one of its messages goes to it too.\n\
 🟠 Needs me: every question waiting for you.\n\
 ⏹ Stop and 📄 Last reply: for the agent you write to.\n\
-Questions and permission requests come with buttons; \"Always allow\" is only offered in loom.";
+Questions and permission requests come with buttons; \"Allow for this session\" is only offered in loom.";
 
 fn describe(agent: &View) -> (&'static str, &'static str) {
     match agent.status() {

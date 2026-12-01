@@ -582,7 +582,8 @@ pub fn todo_entries(input: &Value) -> Vec<Value> {
 // ---- permissions ----------------------------------------------------------------------
 
 pub const ALLOW_ONCE: &str = "allow-once";
-pub const ALLOW_ALWAYS: &str = "allow-with-updates";
+/// Claude Code's suggested rules applied to this session only (never written to settings).
+pub const ALLOW_SESSION: &str = "allow-session";
 pub const REJECT: &str = "reject";
 const EXIT_PLAN_AUTO: &str = "exit-plan-auto";
 const EXIT_PLAN_BYPASS: &str = "exit-plan-bypass";
@@ -608,8 +609,8 @@ fn option(id: &str, name: &str, kind: &str) -> Value {
 }
 
 /// The choices for a permission question about `tool` (`suggestions`: the rules Claude Code
-/// proposes for "don't ask again"; `modes`: the modes there are, for leaving plan mode;
-/// `used`: how full the context is, in percent, for its "clear context" choice).
+/// proposes, allowed here for the session only; `modes`: the modes there are, for leaving
+/// plan mode; `used`: how full the context is, in percent, for its "clear context" choice).
 pub fn permission_options(tool: &str, input: &Value, suggestions: &Value, modes: &[String], used: Option<u64>) -> Vec<Value> {
     match tool {
         "ExitPlanMode" => {
@@ -640,8 +641,10 @@ pub fn permission_options(tool: &str, input: &Value, suggestions: &Value, modes:
         "EnterPlanMode" => vec![option(ALLOW_ONCE, "Yes, enter plan mode", "allow_once"), option(REJECT, "No, start implementing now", "reject_once")],
         _ => {
             let mut options = vec![option(ALLOW_ONCE, "Yes", "allow_once")];
+            // Its kind is ACP's "allow_always", which every bridge refuses: it is chosen in loom's
+            // window only.
             if suggestions.as_array().is_some_and(|s| !s.is_empty()) {
-                options.push(option(ALLOW_ALWAYS, &always_name(tool, input, suggestions), "allow_always"));
+                options.push(option(ALLOW_SESSION, &session_name(tool, input, suggestions), "allow_always"));
             }
             options.push(option(REJECT, "No", "reject_once"));
             options
@@ -649,25 +652,36 @@ pub fn permission_options(tool: &str, input: &Value, suggestions: &Value, modes:
     }
 }
 
-/// "Yes, and don't ask again for …", naming what the suggested rule allows.
-fn always_name(tool: &str, input: &Value, suggestions: &Value) -> String {
+/// "Allow for this session", naming what the suggested rule allows.
+fn session_name(tool: &str, input: &Value, suggestions: &Value) -> String {
     let rules: Vec<&Value> = suggestions.as_array().into_iter().flatten().flat_map(|s| s["rules"].as_array().into_iter().flatten()).collect();
     let contents: Vec<&str> = rules.iter().filter_map(|r| r["ruleContent"].as_str()).collect();
     if let Some(mode) = suggestions.as_array().into_iter().flatten().find_map(|s| (s["type"] == "setMode").then(|| s["mode"].as_str()).flatten()) {
         return match mode {
-            "acceptEdits" => "Yes, and auto-accept edits".to_owned(),
-            other => format!("Yes, and switch to {other}"),
+            "acceptEdits" => "Allow for this session: auto-accept edits".to_owned(),
+            other => format!("Allow for this session: switch to {other}"),
         };
     }
-    match tool {
-        "Bash" | "PowerShell" if !contents.is_empty() => format!("Yes, and don't ask again for {} commands", contents.join(", ")),
+    let what = match tool {
+        "Bash" | "PowerShell" if !contents.is_empty() => format!("{} commands", contents.join(", ")),
         "WebFetch" => match input["url"].as_str().and_then(|u| u.split("://").nth(1)).and_then(|r| r.split('/').next()) {
-            Some(host) => format!("Yes, and don't ask again for {host}"),
-            None => "Yes, and don't ask again".to_owned(),
+            Some(host) => host.to_owned(),
+            None => return "Allow for this session".to_owned(),
         },
-        _ if !contents.is_empty() => format!("Yes, and don't ask again for {}", contents.join(", ")),
-        _ => format!("Yes, and don't ask again for {tool} commands"),
+        _ if !contents.is_empty() => contents.join(", "),
+        _ => format!("{tool} commands"),
+    };
+    format!("Allow for this session: {what}")
+}
+
+/// The suggested updates kept to this session: Claude Code drops them when it exits, and
+/// writes nothing to a settings file.
+fn for_session(suggestions: &Value) -> Value {
+    let mut updates = suggestions.clone();
+    for update in updates.as_array_mut().into_iter().flatten() {
+        update["destination"] = "session".into();
     }
+    updates
 }
 
 /// Claude Code's permission result for the option picked (None: cancelled), and the mode to
@@ -705,7 +719,7 @@ pub fn permission_result(option: Option<&str>, tool: &str, input: &Value, sugges
     }
     match option {
         ALLOW_ONCE => (allow(None, false), None),
-        ALLOW_ALWAYS => (allow(Some(suggestions.clone()), true), None),
+        ALLOW_SESSION => (allow(Some(for_session(suggestions)), false), None),
         _ => (deny("User refused permission to run tool", false), None),
     }
 }
@@ -881,10 +895,14 @@ mod tests {
         let suggestions = json!([{ "type": "addRules", "rules": [{ "toolName": "Bash", "ruleContent": "ls:*" }], "behavior": "allow", "destination": "localSettings" }]);
         let options = permission_options("Bash", &json!({ "command": "ls" }), &suggestions, &[], None);
         assert_eq!(options.len(), 3);
-        assert_eq!(options[1]["name"], "Yes, and don't ask again for ls:* commands");
-        let (result, _) = permission_result(Some(ALLOW_ALWAYS), "Bash", &json!({ "command": "ls" }), &suggestions, "t1");
+        assert_eq!(options[1]["name"], "Allow for this session: ls:* commands");
+        let (result, _) = permission_result(Some(ALLOW_SESSION), "Bash", &json!({ "command": "ls" }), &suggestions, "t1");
         assert_eq!(result["behavior"], "allow");
-        assert_eq!(result["updatedPermissions"], suggestions);
+        // The rule as suggested, but for this session: nothing reaches a settings file.
+        assert_eq!(result["updatedPermissions"][0]["rules"], suggestions[0]["rules"]);
+        assert_eq!(result["updatedPermissions"][0]["destination"], "session");
+        assert_eq!(result["decisionClassification"], "user_temporary");
+        assert!(options.iter().all(|o| !o["name"].as_str().unwrap().contains("don't ask again")));
         let (result, mode) = permission_result(Some("exit-plan-default"), "ExitPlanMode", &json!({}), &Value::Null, "t1");
         assert_eq!(result["behavior"], "allow");
         assert_eq!(mode, Some("default"));

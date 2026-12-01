@@ -562,7 +562,7 @@ impl Host {
                 });
                 return;
             }
-            // "Always allow" is a decision made at the desk, never from a bridge.
+            // "Allow for this session" is a decision made at the desk, never from a bridge.
             "answer" => agent().and_then(|agent| {
                 let option = p["option"].as_u64().unwrap_or(0) as usize;
                 let kind = agent.asking(serial).and_then(|a| a.options.get(option).map(|o| o.1.clone()));
