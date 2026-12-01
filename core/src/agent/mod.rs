@@ -673,10 +673,26 @@ impl Agent {
         self.used.set(crate::state::now());
     }
 
-    /// Names the agent by hand (empty: back to the agent's own titles).
+    /// Names the agent by hand (empty: back to the agent's own titles), in the agent program
+    /// too: one name for the session in both.
     pub fn rename(self: &Rc<Self>, title: &str) {
-        *self.title.borrow_mut() = title.trim().to_owned();
-        self.named.set(!title.trim().is_empty());
+        let title = title.trim();
+        *self.title.borrow_mut() = title.to_owned();
+        self.named.set(!title.is_empty());
+        match (self.conn.borrow().clone(), self.session_id()) {
+            (Some(conn), Some(session)) => conn.request("_session/rename", json!({ "sessionId": session, "title": title }), |_| {}),
+            // Not running: its transcript takes the name, as /rename writes it (read on resume).
+            // shortcut: Claude Code's transcript only, a second provider needs its own way.
+            (None, Some(session)) if !title.is_empty() => {
+                if let Some(path) = crate::state::claude_file(&session) {
+                    let line = json!({ "type": "custom-title", "customTitle": title, "sessionId": session });
+                    if let Err(err) = std::fs::OpenOptions::new().append(true).open(&path).and_then(|mut f| std::io::Write::write_all(&mut f, format!("{line}\n").as_bytes())) {
+                        crate::log::debug!(format!("agent {}", self.id), "rename not written to {}: {err}", path.display());
+                    }
+                }
+            }
+            _ => {}
+        }
         self.emit(Event::Session);
         self.emit(Event::Changed);
     }
@@ -2542,8 +2558,11 @@ impl Agent {
                     self.view.set_suggestion(text.map(str::to_owned));
                     self.emit(Event::Changed);
                 }
-                // A name given by hand stays.
-                if let Some(title) = update["title"].as_str().filter(|t| !t.is_empty() && !self.named.get()) {
+                // A name given by hand stays, but for one given in the agent program (/rename):
+                // loom's name is the program's.
+                let named_there = update["_meta"]["loom/named"] == true;
+                if let Some(title) = update["title"].as_str().filter(|t| !t.is_empty() && (named_there || !self.named.get()) && *t != *self.title.borrow()) {
+                    self.named.set(self.named.get() || named_there);
                     *self.title.borrow_mut() = title.to_owned();
                     self.emit(Event::Session);
                     self.emit(Event::Changed);

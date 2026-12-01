@@ -377,6 +377,8 @@ impl Link {
                     reply(result.map(|id| json!({ "sessionId": id })).map_err(|e| error(&e)));
                 });
             }
+            // Named in loom: Claude Code's name too (it says it back: `session_title_changed`).
+            "_session/rename" => self.control(json!({ "subtype": "rename_session", "title": params["title"] }), move |result| reply(result.map(|_| json!({})))),
             // What runs in the foreground (commands, subagents) goes on in the background.
             "_session/background" => self.control(json!({ "subtype": "background_tasks" }), move |result| reply(result.map(|_| json!({})))),
             // Files as they were at a message (Claude's edits since then undone); dryRun: what would change.
@@ -1047,6 +1049,13 @@ impl Link {
                 }
             }
             "compact_boundary" => self.send(None, json!({ "sessionUpdate": "compaction_update", "status": "completed" })),
+            // The session's name given by hand (/rename, `rename_session`; at start when it has
+            // one): loom's name is Claude Code's.
+            "session_title_changed" => {
+                if let Some(title) = message["title"].as_str().filter(|t| !t.trim().is_empty()) {
+                    self.send(None, json!({ "sessionUpdate": "session_info_update", "title": title, "_meta": { "loom/named": true } }));
+                }
+            }
             "commands_changed" => self.commands(&message["commands"]),
             // Said in each agent's own chat (once per start), so the one read is sure to have it.
             "init" if bare(message) => self.send(None, json!({ "sessionUpdate": "notice", "title": "Claude Code runs in bare mode", "description": BARE_WHAT, "severity": "warning" })),
