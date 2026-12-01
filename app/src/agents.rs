@@ -450,6 +450,9 @@ pub struct Agents {
     pending_folders: Vec<PathBuf>,
     /// The asks already handled.
     asks_done: std::collections::HashSet<String>,
+    /// Agents snoozed in the inbox (Alt+S), each with its activity then: out of the inbox until
+    /// that changes. The window's own: it hides a row here, nothing loomd tells anyone else.
+    snoozed: HashMap<String, Value>,
     /// A page shown in place of the chat: a project's (its board, its past conversations), or
     /// the overview.
     page: Option<gpui::AnyView>,
@@ -561,6 +564,7 @@ impl Agents {
         jobs_open: false,
         edited: 0,
         asks_done: std::collections::HashSet::new(),
+        snoozed: HashMap::new(),
         pending_folders: Vec::new(),
         view: View::Workshop,
         notes: None,
@@ -653,6 +657,11 @@ impl Agents {
         let (closed_changed, asks_changed, settings_changed) = (changed(&self.feeds.closed), changed(&self.feeds.asks), changed(&self.feeds.settings));
         if !(agents_changed || projects_changed || closed_changed || asks_changed || settings_changed) && !self.side_agents.is_empty() {
             return;
+        }
+        if agents_changed && let Some(feed) = &self.feeds.agents {
+            // Checked on every change, not only when the inbox opens: a question answered and
+            // a new one asked would leave the same count behind.
+            keep_snoozed(&mut self.snoozed, &feed.items());
         }
         if agents_changed || self.side_agents.is_empty() {
             self.side_agents = std::rc::Rc::new(self.feeds.agents.as_ref().map(|f| f.items().iter().filter_map(SideAgent::from).collect()).unwrap_or_default());
@@ -1445,34 +1454,86 @@ impl Agents {
     }
 
     /// Ctrl+I: every agent that needs the user, to go to one: its questions first, then
-    /// failed, then finished with something not seen yet. 1–9 go to a row's agent; Ctrl+Enter
-    /// marks the selected one seen; Ctrl+K on one: go, or mark it seen.
+    /// failed, then finished with something not seen yet, in three tabs (Tab, Shift+Tab: needs
+    /// you, finished, all). 1–9 go to a row's agent; Ctrl+Enter marks the selected one seen;
+    /// Alt+S snoozes it until it has news; Ctrl+K on one: go, mark it seen or snooze it.
     fn inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let raw: Vec<Value> = self.feeds.agents.as_ref().map(|f| f.items().clone()).unwrap_or_default();
-        let items = inbox_items(&raw);
-        if items.is_empty() {
+        keep_snoozed(&mut self.snoozed, &raw);
+        let (_, counts) = inbox_items(&raw, &self.snoozed, INBOX_ALL);
+        if counts[INBOX_ALL] == 0 && self.snoozed.is_empty() {
             return self.show_toast("Nothing needs you: no questions, failures or unseen replies".into(), cx);
         }
+        // The first tab with something on it; only snoozed ones: All, with its row to show them.
+        let tab = (0..INBOX_ALL).find(|t| counts[*t] > 0).unwrap_or(INBOX_ALL);
+        let (items, counts) = inbox_items(&raw, &self.snoozed, tab);
         let picker = cx.new(|cx| {
             let mut picker = Picker::new("What needs you", items, window, cx);
-            picker.set_placeholder("Type to filter, 1–9 to go, Ctrl+Enter marks it seen", cx);
+            picker.set_placeholder("Type to filter, 1–9 to go, Ctrl+Enter marks it seen, Alt+S snoozes, Tab switches", cx);
+            picker.set_tabs(inbox_tabs(counts), tab, cx);
             picker
         });
-        // Marked seen, it leaves the list; the last one gone, so does the inbox.
-        cx.subscribe_in(&picker, window, |a, picker, crate::picker::SecondOf(id): &crate::picker::SecondOf, window, cx| {
-            let Some(agent) = id.strip_prefix("go:") else { return };
-            conn::command("loom window", "mark_seen", json!({ "agent": agent }));
-            picker.update(cx, |p, cx| p.remove(id, cx));
-            if !picker.read(cx).items().iter().any(|i| i.id.starts_with("go:")) {
-                a.close_overlay(window, cx);
+        // The rows marked seen while it is open (loomd's word on them comes a moment later).
+        let done: std::rc::Rc<std::cell::RefCell<Vec<String>>> = Default::default();
+        // Listed again after each change; nothing left anywhere, the inbox closes.
+        let relist = {
+            let done = done.clone();
+            move |a: &mut Agents, picker: &Entity<Picker>, window: &mut Window, cx: &mut Context<Agents>| {
+                let mut raw: Vec<Value> = a.feeds.agents.as_ref().map(|f| f.items().clone()).unwrap_or_default();
+                raw.retain(|ag| !done.borrow().iter().any(|id| ag["id"].as_str() == Some(id)));
+                let tab = picker.read(cx).tab();
+                let (items, counts) = inbox_items(&raw, &a.snoozed, tab);
+                if counts[INBOX_ALL] == 0 && a.snoozed.is_empty() {
+                    return a.close_overlay(window, cx);
+                }
+                picker.update(cx, |p, cx| {
+                    p.set_items(items, cx);
+                    p.set_tabs(inbox_tabs(counts), tab, cx);
+                });
+            }
+        };
+        let snooze = |a: &mut Agents, agent: &str| {
+            if let Some(item) = a.feeds.agents.as_ref().and_then(|f| f.items().iter().find(|i| i["id"].as_str() == Some(agent)).cloned()) {
+                a.snoozed.insert(agent.to_owned(), activity(&item));
+            }
+        };
+        cx.subscribe_in(&picker, window, {
+            let (done, relist) = (done.clone(), relist.clone());
+            move |a, picker, crate::picker::SecondOf(id): &crate::picker::SecondOf, window, cx| {
+                let Some(agent) = id.strip_prefix("go:") else { return };
+                conn::command("loom window", "mark_seen", json!({ "agent": agent }));
+                done.borrow_mut().push(agent.to_owned());
+                relist(a, picker, window, cx);
             }
         })
         .detach();
-        cx.subscribe_in(&picker, window, |a, _, Picked(id): &Picked, window, cx| {
+        cx.subscribe_in(&picker, window, {
+            let relist = relist.clone();
+            move |a, picker, crate::picker::SnoozeOf(id): &crate::picker::SnoozeOf, window, cx| {
+                // (the first page's rows only: a row's own page lists its actions)
+                let Some(agent) = id.strip_prefix("go:").filter(|_| picker.read(cx).page().0 == 0) else { return };
+                snooze(a, agent);
+                relist(a, picker, window, cx);
+            }
+        })
+        .detach();
+        cx.subscribe_in(&picker, window, {
+            let relist = relist.clone();
+            move |a, picker, _: &crate::picker::Tabbed, window, cx| relist(a, picker, window, cx)
+        })
+        .detach();
+        cx.subscribe_in(&picker, window, move |a, picker, Picked(id): &Picked, window, cx| {
             let (verb, agent) = id.split_once(':').unwrap_or((id, ""));
             match verb {
                 "seen" => conn::command("loom window", "mark_seen", json!({ "agent": agent })),
                 "all-seen" => conn::command("loom window", "mark_seen", json!({ "all": true })),
+                "snooze" => snooze(a, agent),
+                "unsnooze" => {
+                    let tab = picker.read(cx).tab();
+                    let raw: Vec<Value> = a.feeds.agents.as_ref().map(|f| f.items().clone()).unwrap_or_default();
+                    a.snoozed.retain(|id, _| !raw.iter().any(|ag| ag["id"].as_str() == Some(id) && inbox_kind(ag).is_some_and(|k| on_tab(k, tab))));
+                    return relist(a, picker, window, cx);
+                }
                 _ => {
                     if let Ok(id) = agent.parse() {
                         a.close_overlay(window, cx);
@@ -1486,7 +1547,11 @@ impl Agents {
         .detach();
         cx.subscribe_in(&picker, window, |_, picker, crate::picker::MoreOf(id): &crate::picker::MoreOf, _, cx| {
             let Some(agent) = id.strip_prefix("go:") else { return };
-            let items = vec![crate::picker::Item::new(format!("go:{agent}"), "Go to it"), crate::picker::Item::new(format!("seen:{agent}"), "Mark it seen")];
+            let items = vec![
+                crate::picker::Item::new(format!("go:{agent}"), "Go to it"),
+                crate::picker::Item::new(format!("seen:{agent}"), "Mark it seen"),
+                crate::picker::Item::new(format!("snooze:{agent}"), "Snooze it until it has news").key(Some("Alt+S".into())),
+            ];
             picker.update(cx, |p, cx| p.push("The agent", items, cx));
         })
         .detach();
@@ -2482,36 +2547,92 @@ fn saved_widths(saved: &Value) -> (f32, f32, f32) {
     (get("sidebar", SIDEBAR_WIDTH, (220., 480.)), get("workshop_panel", crate::files::PANEL_WIDTH, (300., 1200.)), get("notes_panel", crate::files::PANEL_WIDTH, (300., 1200.)))
 }
 
-/// The inbox's rows (`agents` items): agents asking, then failed, then finished with
-/// something unseen; each goes to its agent (`go:<id>`), the first nine keyed 1–9, and a last
-/// row marks all seen.
-fn inbox_items(agents: &[Value]) -> Vec<crate::picker::Item> {
-    let name = |a: &Value| format!("{} · {}", a["title"].as_str().unwrap_or_default(), a["project"].as_str().unwrap_or_default());
-    let mut asking = Vec::new();
-    let mut failed = Vec::new();
-    let mut unseen = Vec::new();
-    for a in agents {
-        let Some(id) = a["id"].as_str() else { continue };
-        let row = |label: String, group: &'static str| crate::picker::Item::new(format!("go:{id}"), label).group(group).more();
-        let n = a["questions"].as_u64().unwrap_or(0);
-        if n > 0 || a["status"] == "blocked" {
-            let n = n.max(1);
-            asking.push(row(format!("{} · {n} question{}", name(a), if n == 1 { "" } else { "s" }), "Asking you"));
-        } else if a["status"] == "failed" {
-            failed.push(row(name(a), "Failed"));
-        } else if a["unseen"] == true && !matches!(a["status"].as_str(), Some("working" | "starting")) {
-            unseen.push(row(name(a), "Finished, not seen"));
-        }
+/// The inbox's tabs (Tab, Shift+Tab): the agents asking or failed, those finished with
+/// something unseen, and all of them.
+const INBOX_TABS: [&str; 3] = ["Needs you", "Finished", "All"];
+const INBOX_ALL: usize = 2;
+
+/// What an agent needs from the user, as the inbox sorts it: 0 it asks (and how many
+/// questions), 1 it failed, 2 it finished with something unseen; None: nothing.
+fn inbox_kind(a: &Value) -> Option<(usize, u64)> {
+    let n = a["questions"].as_u64().unwrap_or(0);
+    if n > 0 || a["status"] == "blocked" {
+        Some((0, n.max(1)))
+    } else if a["status"] == "failed" {
+        Some((1, 0))
+    } else if a["unseen"] == true && !matches!(a["status"].as_str(), Some("working" | "starting")) {
+        Some((2, 0))
+    } else {
+        None
     }
-    let any_unseen = !unseen.is_empty();
-    let mut items: Vec<crate::picker::Item> = asking.into_iter().chain(failed).chain(unseen).collect();
+}
+
+/// Whether a row of `kind` (`inbox_kind`) is on inbox tab `tab`.
+fn on_tab((kind, _): (usize, u64), tab: usize) -> bool {
+    match tab {
+        0 => kind < 2,
+        1 => kind == 2,
+        _ => true,
+    }
+}
+
+/// What changes when an agent has news (a question asked or answered, a turn started or
+/// ended, a failure): a snooze lasts while it stays the same.
+fn activity(a: &Value) -> Value {
+    json!([a["questions"], a["status"] == "blocked", a["status"] == "failed", a["busy"], a["last_turn"]["turns"], a["failed"]["times"]])
+}
+
+/// The snoozes still holding among `agents` (`agents` items): their agent still there, still
+/// needing the user and with no news since.
+fn keep_snoozed(snoozed: &mut HashMap<String, Value>, agents: &[Value]) {
+    snoozed.retain(|id, then| agents.iter().any(|a| a["id"].as_str() == Some(id) && inbox_kind(a).is_some() && activity(a) == *then));
+}
+
+/// The inbox's tab labels, each with its count.
+fn inbox_tabs(counts: [usize; 3]) -> Vec<SharedString> {
+    INBOX_TABS.iter().zip(counts).map(|(tab, n)| format!("{tab} {n}").into()).collect()
+}
+
+/// The inbox's rows on `tab` (`INBOX_TABS`) and each tab's count, from `agents` (`agents`
+/// items): agents asking, then failed, then finished with something unseen; each goes to its
+/// agent (`go:<id>`), the first nine keyed 1–9. Those `snoozed` with no news since are left
+/// out, a last row showing them again; with finished ones listed, a row marks all seen.
+fn inbox_items(agents: &[Value], snoozed: &HashMap<String, Value>, tab: usize) -> (Vec<crate::picker::Item>, [usize; 3]) {
+    let name = |a: &Value| format!("{} · {}", a["title"].as_str().unwrap_or_default(), a["project"].as_str().unwrap_or_default());
+    let mut rows: [Vec<crate::picker::Item>; 3] = Default::default();
+    let mut counts = [0; 3];
+    let mut hidden = 0;
+    for a in agents {
+        let (Some(id), Some(need)) = (a["id"].as_str(), inbox_kind(a)) else { continue };
+        if snoozed.get(id) == Some(&activity(a)) {
+            hidden += usize::from(on_tab(need, tab));
+            continue;
+        }
+        for (t, count) in counts.iter_mut().enumerate() {
+            *count += usize::from(on_tab(need, t));
+        }
+        if !on_tab(need, tab) {
+            continue;
+        }
+        let (label, group) = match need {
+            (0, n) => (format!("{} · {n} question{}", name(a), if n == 1 { "" } else { "s" }), "Asking you"),
+            (1, _) => (name(a), "Failed"),
+            _ => (name(a), "Finished, not seen"),
+        };
+        rows[need.0].push(crate::picker::Item::new(format!("go:{id}"), label).group(group).more());
+    }
+    let any_unseen = !rows[2].is_empty();
+    let mut items: Vec<crate::picker::Item> = rows.into_iter().flatten().collect();
     for (n, item) in items.iter_mut().take(9).enumerate() {
         item.key = Some((n + 1).to_string());
     }
     if any_unseen {
         items.push(crate::picker::Item::new("all-seen", "Mark every agent seen").group("Finished, not seen"));
     }
-    items
+    if hidden > 0 {
+        items.push(crate::picker::Item::new("unsnooze", format!("{hidden} snoozed: show {}", if hidden == 1 { "it" } else { "them" })).group("Snoozed"));
+    }
+    (items, counts)
 }
 
 /// The branch a worktree's merge conflicted with, from what loomd said ("<branch> didn't
@@ -2583,12 +2704,42 @@ mod width_tests {
             { "id": "4", "title": "busy", "project": "p", "status": "working", "unseen": true },
             { "id": "5", "title": "quiet", "project": "p", "status": "idle" },
         ]);
-        let items = super::inbox_items(agents.as_array().unwrap());
-        let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
-        assert_eq!(ids, ["go:3", "go:2", "go:1", "all-seen"]);
+        let none = std::collections::HashMap::new();
+        let ids = |tab| super::inbox_items(agents.as_array().unwrap(), &none, tab).0.into_iter().map(|i| i.id).collect::<Vec<_>>();
+        assert_eq!(ids(super::INBOX_ALL), ["go:3", "go:2", "go:1", "all-seen"]);
+        assert_eq!(ids(0), ["go:3", "go:2"], "Needs you: asking and failed");
+        assert_eq!(ids(1), ["go:1", "all-seen"], "Finished: done, not seen");
+        let (items, counts) = super::inbox_items(agents.as_array().unwrap(), &none, super::INBOX_ALL);
+        assert_eq!(counts, [2, 1, 3]);
         let keys: Vec<Option<&str>> = items.iter().map(|i| i.key.as_deref()).collect();
         assert_eq!(keys, [Some("1"), Some("2"), Some("3"), None], "the rows keyed 1–9, not Mark every agent seen");
-        assert!(super::inbox_items(&[]).is_empty());
+        assert!(super::inbox_items(&[], &none, 0).0.is_empty());
+        assert_eq!(super::inbox_tabs(counts), ["Needs you 2", "Finished 1", "All 3"]);
+    }
+
+    #[test]
+    fn a_snoozed_agent_comes_back_with_news() {
+        let agent = |status: &str, questions: u64, turns: u64| serde_json::json!({ "id": "3", "title": "asks", "project": "p", "status": status, "questions": questions, "busy": true, "last_turn": { "turns": turns }, "failed": { "times": 0 } });
+        let done = serde_json::json!({ "id": "1", "title": "done", "project": "p", "status": "idle", "unseen": true });
+        let before = [agent("blocked", 1, 4), done.clone()];
+        let mut snoozed = std::collections::HashMap::from([("3".to_owned(), super::activity(&before[0]))]);
+        let (items, counts) = super::inbox_items(&before, &snoozed, super::INBOX_ALL);
+        let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, ["go:1", "all-seen", "unsnooze"], "snoozed: out of the list, a row to show it");
+        assert_eq!(counts, [0, 1, 1], "nor counted");
+        assert_eq!(super::inbox_items(&before, &snoozed, 1).0.last().map(|i| i.id.as_str()), Some("all-seen"), "the snoozed row only on its own tabs");
+        super::keep_snoozed(&mut snoozed, &before);
+        assert!(snoozed.contains_key("3"), "no news: it holds");
+        let news = |now: serde_json::Value| {
+            let mut kept = snoozed.clone();
+            super::keep_snoozed(&mut kept, &[now]);
+            kept.is_empty()
+        };
+        assert!(news(agent("blocked", 2, 4)), "a second question");
+        assert_eq!(super::inbox_items(&[agent("blocked", 2, 4)], &snoozed, 0).0[0].id, "go:3", "a new question is never hidden, even before the snooze is dropped");
+        assert!(news(agent("working", 0, 4)), "the question answered: dropped then, so the next one (the same count again) shows");
+        assert!(news(agent("blocked", 1, 5)), "a turn ended");
+        assert!(news(done), "the agent gone: its snooze too");
     }
 
     #[test]
