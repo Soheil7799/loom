@@ -1505,7 +1505,14 @@ impl Agents {
             return;
         }
         // This process's own copy (speech to text and Scribe read it).
-        loom_core::settings::adopt(loom_core::settings::from_item(&s, &loom_core::settings::get()));
+        let before = loom_core::settings::get();
+        let now = loom_core::settings::from_item(&s, &before);
+        // The composer's "Working" line names Esc only without the hint bar (cached chats redrawn).
+        let hints_changed = (now.hint_bar, now.calm) != (before.hint_bar, before.calm);
+        loom_core::settings::adopt(now);
+        if hints_changed {
+            cx.refresh_windows();
+        }
         let terminal_font = s["terminal_font"].as_str().unwrap_or(loom_core::settings::TERMINAL_FONT);
         if cx.try_global::<crate::terminal::TerminalFont>().is_none_or(|f| f.0 != terminal_font) {
             cx.set_global(crate::terminal::TerminalFont(terminal_font.to_owned()));
@@ -2780,7 +2787,8 @@ impl Agents {
                 .filter_map(|(what, action)| {
                     let key = match focus {
                         Some(focus) => loom_ui::kbd::binding_in(&*action, focus, window),
-                        None => loom_ui::kbd::binding_for(&*action, window),
+                        // (the root's: GPUI's own lookup goes by the last drawn context, empty after a frame)
+                    None => loom_ui::kbd::binding_in(&*action, &self.focus_handle, window),
                     };
                     Some((key?, what))
                 })
@@ -2798,6 +2806,7 @@ impl Agents {
                 .role(Role::List)
                 .aria_label("Keys for where you are")
                 .flex()
+                .flex_wrap()
                 .h(px(24.))
                 .overflow_hidden()
                 .gap(px(16.))
