@@ -18,7 +18,7 @@ use crate::field::Input;
 use gpui::Focusable as _;
 use loom_ui::theme::Theme;
 
-actions!(picker, [Up, Down, PageUp, PageDown, Take, Close, Back, More, Second]);
+actions!(picker, [Up, Down, PageUp, PageDown, Take, Close, Back, More, Second, Snooze, NextTab, PreviousTab]);
 
 /// How far PageUp and PageDown move.
 const PAGE: isize = 8;
@@ -39,6 +39,11 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-k", More, context),
         // The row's second action, if its owner has one (the inbox: mark it seen).
         KeyBinding::new("ctrl-enter", Second, Some("Picker > Input")),
+        // The row put off until it has news (the inbox: snooze it).
+        KeyBinding::new("alt-s", Snooze, Some("Picker > Input")),
+        // A picker with tabs switches them; one without lets the keys move the focus as before.
+        KeyBinding::new("tab", NextTab, context),
+        KeyBinding::new("shift-tab", PreviousTab, context),
     ]);
 }
 
@@ -50,6 +55,12 @@ pub struct MoreOf(pub String);
 
 /// Ctrl+Enter on an item: its id (the owner's second action on it, if it has one).
 pub struct SecondOf(pub String);
+
+/// Alt+S on an item: its id (the owner puts it off, if it can).
+pub struct SnoozeOf(pub String);
+
+/// Another tab was switched to (`tab()` says which); the owner lists its items.
+pub struct Tabbed;
 
 /// A first character that narrows the list to some groups (`>` loom's commands, `@` agents…).
 pub struct Prefix {
@@ -145,10 +156,16 @@ pub struct Picker {
     fallback: Option<&'static str>,
     /// The first characters that narrow the list (`?` lists them).
     prefixes: &'static [Prefix],
+    /// Fixed views of the list (labels with their counts) and the one shown; the owner fills
+    /// each when it is switched to.
+    tabs: Vec<SharedString>,
+    tab: usize,
 }
 
 impl EventEmitter<MoreOf> for Picker {}
 impl EventEmitter<SecondOf> for Picker {}
+impl EventEmitter<SnoozeOf> for Picker {}
+impl EventEmitter<Tabbed> for Picker {}
 impl EventEmitter<Picked> for Picker {}
 impl EventEmitter<DismissEvent> for Picker {}
 
@@ -326,7 +343,7 @@ impl Picker {
         .detach();
         let focus = input.read(cx).focus_handle(cx);
         focus.focus(window, cx);
-        Picker { title, items, below: Vec::new(), input, selected: 0, scroll: ScrollHandle::new(), asking, recent: None, armed: None, fallback: None, prefixes: &[] }
+        Picker { title, items, below: Vec::new(), input, selected: 0, scroll: ScrollHandle::new(), asking, recent: None, armed: None, fallback: None, prefixes: &[], tabs: Vec::new(), tab: 0 }
     }
 
     /// What the empty filter says.
@@ -340,16 +357,24 @@ impl Picker {
         cx.notify();
     }
 
-    /// Item `id` taken out of the list (its owner dealt with it there).
-    pub fn remove(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.items.retain(|i| i.id != id);
+    /// The first page's items, all new (its owner listed them again).
+    pub fn set_items(&mut self, items: Vec<Item>, cx: &mut Context<Self>) {
+        self.items = items;
         self.selected = self.selected.min(self.items.len().saturating_sub(1));
+        self.armed = None;
         cx.notify();
     }
 
-    /// The items listed now.
-    pub fn items(&self) -> &[Item] {
-        &self.items
+    /// Tabs over the list (labels with their counts), `tab` the one shown.
+    pub fn set_tabs(&mut self, tabs: Vec<SharedString>, tab: usize, cx: &mut Context<Self>) {
+        self.tabs = tabs;
+        self.tab = tab;
+        cx.notify();
+    }
+
+    /// The tab shown.
+    pub fn tab(&self) -> usize {
+        self.tab
     }
 
     /// Which list shows: how many are under it, and its title (an answer that comes later is
@@ -464,6 +489,31 @@ impl Picker {
         }
     }
 
+    /// Alt+S: the selected item put off, its owner's to do.
+    fn snooze(&mut self, cx: &mut Context<Self>) {
+        if let Some((item, _)) = self.shown(cx).get(self.selected) {
+            cx.emit(SnoozeOf(item.id.clone()));
+        }
+    }
+
+    /// Tab, Shift+Tab: the next or previous tab, round the ends (on the first page only; with
+    /// no tabs, the key goes on).
+    fn turn(&mut self, by: isize, cx: &mut Context<Self>) {
+        if self.tabs.is_empty() || !self.below.is_empty() {
+            return cx.propagate();
+        }
+        self.show_tab((self.tab as isize + by).rem_euclid(self.tabs.len() as isize) as usize, cx);
+    }
+
+    /// Tab `tab` shown (its owner lists its items).
+    fn show_tab(&mut self, tab: usize, cx: &mut Context<Self>) {
+        self.tab = tab;
+        self.selected = 0;
+        self.armed = None;
+        cx.emit(Tabbed);
+        cx.notify();
+    }
+
     /// Esc: a typed filter cleared first, then back a page, then the picker closed.
     fn close(&mut self, cx: &mut Context<Self>) {
         if !self.input.read(cx).text().is_empty() {
@@ -548,6 +598,22 @@ impl Render for Picker {
                     .into_any_element(),
             );
         }
+        // Linear's inbox: the views side by side, the one shown marked.
+        let tabs = (!self.tabs.is_empty() && self.below.is_empty()).then(|| {
+            div().id("picker-tabs").role(Role::TabList).aria_label(self.title.clone()).flex().gap(px(14.)).px(px(4.)).text_size(px(12.)).children(self.tabs.iter().enumerate().map(|(i, label)| {
+                let on = i == self.tab;
+                div()
+                    .id(("picker-tab", i))
+                    .role(Role::Tab)
+                    .aria_label(label.clone())
+                    .aria_selected(on)
+                    .text_color(if on { theme.fg } else { theme.quiet })
+                    .when(on, |d| d.font_weight(FontWeight::SEMIBOLD))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |p, _, _, cx| p.show_tab(i, cx)))
+                    .child(label.clone())
+            }))
+        });
         let crumbs = (!self.below.is_empty()).then(|| {
             let trail = self.below.iter().map(|p| p.title.to_string()).chain([self.title.to_string()]).collect::<Vec<_>>().join(" › ");
             div().px(px(4.)).text_size(px(12.)).text_color(theme.quiet).child(format!("{trail}  ·  Backspace goes back"))
@@ -566,6 +632,9 @@ impl Render for Picker {
             .on_action(cx.listener(|p, _: &Back, _, cx| p.back(cx)))
             .on_action(cx.listener(|p, _: &More, _, cx| p.more(cx)))
             .on_action(cx.listener(|p, _: &Second, _, cx| p.second(cx)))
+            .on_action(cx.listener(|p, _: &Snooze, _, cx| p.snooze(cx)))
+            .on_action(cx.listener(|p, _: &NextTab, _, cx| p.turn(1, cx)))
+            .on_action(cx.listener(|p, _: &PreviousTab, _, cx| p.turn(-1, cx)))
             .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)))
             .w(px(560.))
             // As tall as what it lists, not the overlay.
@@ -579,6 +648,7 @@ impl Render for Picker {
             .border_1()
             .border_color(theme.line)
             .shadow_lg()
+            .children(tabs)
             .children(crumbs)
             .child(self.input.clone())
             // The count, announced as it changes (a screen reader hears how many, not the list).
