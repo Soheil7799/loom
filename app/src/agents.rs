@@ -1531,7 +1531,6 @@ impl Agents {
         .detach();
     }
 
-    /// Unix seconds now.
     /// Away mode: for how long (or ended). While on, Claude's own questions are answered
     /// "decide yourself, note it on the board"; permissions still wait.
     fn choose_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {

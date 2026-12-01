@@ -49,6 +49,10 @@ pub fn chat_topics(vault: &Path) -> HashMap<String, String> {
 
 pub fn remember_topic(vault: &Path, session: &str, topic: &str) {
     let mut all = chat_topics(vault);
+    // (said again on each rename of the chat: written only when it changes)
+    if all.get(session).map(String::as_str) == Some(topic) {
+        return;
+    }
     all.insert(session.to_owned(), topic.to_owned());
     let _ = std::fs::create_dir_all(vault.join(crate::vault::OWN));
     let _ = std::fs::write(topics_file(vault), serde_json::to_string(&all).unwrap_or_default());
