@@ -168,7 +168,8 @@ struct Change {
 /// loomd's `changes` files as the Changes tab lists them, grouped by repository (those in
 /// none last). Reads each new file git has no diff for: off the window's thread.
 fn changes_of(files: &[Value], project: Option<&Path>) -> Vec<Change> {
-    // New files' text read here, 4 MiB in all at most (as loomd's `changes` bounds its own):
+    // New files' text read here until 4 MiB is read (each file 1 MiB at most: about 5 in all;
+    // as loomd's `changes` bounds its own):
     // a folder of big generated files mustn't be read whole at each refresh.
     let mut budget: usize = 4 << 20;
     let mut changes: Vec<Change> = files

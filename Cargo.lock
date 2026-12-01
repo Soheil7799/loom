@@ -3714,7 +3714,7 @@ dependencies = [
 
 [[package]]
 name = "loom"
-version = "0.8.1-rc.3"
+version = "0.8.1-rc.4"
 dependencies = [
  "async-channel",
  "ghostty-vt",
@@ -3738,7 +3738,7 @@ dependencies = [
 
 [[package]]
 name = "loom-core"
-version = "0.8.1-rc.3"
+version = "0.8.1-rc.4"
 dependencies = [
  "async-channel",
  "data-encoding",
@@ -3760,7 +3760,7 @@ dependencies = [
 
 [[package]]
 name = "loom-link"
-version = "0.8.1-rc.3"
+version = "0.8.1-rc.4"
 dependencies = [
  "data-encoding",
  "iroh",
@@ -3770,7 +3770,7 @@ dependencies = [
 
 [[package]]
 name = "loom-proto"
-version = "0.8.1-rc.3"
+version = "0.8.1-rc.4"
 dependencies = [
  "data-encoding",
  "pulldown-cmark",
@@ -3783,7 +3783,7 @@ dependencies = [
 
 [[package]]
 name = "loom-remote"
-version = "0.8.1-rc.3"
+version = "0.8.1-rc.4"
 dependencies = [
  "data-encoding",
  "iroh",
@@ -3794,7 +3794,7 @@ dependencies = [
 
 [[package]]
 name = "loom-ui"
-version = "0.8.1-rc.3"
+version = "0.8.1-rc.4"
 dependencies = [
  "ashpd",
  "futures",
@@ -3806,7 +3806,7 @@ dependencies = [
 
 [[package]]
 name = "loomd"
-version = "0.8.1-rc.3"
+version = "0.8.1-rc.4"
 dependencies = [
  "image",
  "loom-core",
