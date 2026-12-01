@@ -34,6 +34,7 @@ Who: window, cli, bridge, agent.
 | `project` | string | its project's name |
 | `project_id` | string | its project's id (folder) |
 | `cwd` | string | the folder it works in (its project's, or a worktree of it) |
+| `session` | string? | its conversation's session id (none before it has one) |
 | `status` | string | idle, working, asking, suspended, … |
 | `unseen` | boolean | something new the user hasn't seen |
 | `busy` | boolean | a turn under way |

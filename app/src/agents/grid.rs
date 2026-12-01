@@ -1,6 +1,8 @@
 //! Split view's panes: up to four agents side by side, in reading order, two to a row. Kept
 //! apart from the window so the rules (who takes which place, where focus goes) are tested.
 
+use serde_json::{Value, json};
+
 /// The most agents shown at once.
 pub const MOST: usize = 4;
 
@@ -40,9 +42,51 @@ pub fn remove(panes: &mut Vec<u32>, agent: u32) -> Option<u32> {
     next
 }
 
+/// A split kept as a set (`agents`: the agents feed's items): each pane's agent by its
+/// session, or by its id while it has none (ids last only as long as loomd runs).
+pub fn to_set(panes: &[u32], agents: &[Value]) -> Vec<Value> {
+    panes
+        .iter()
+        .map(|id| match agents.iter().find(|a| a["id"].as_str() == Some(&id.to_string())).and_then(|a| a["session"].as_str()) {
+            Some(session) => json!({ "session": session }),
+            None => json!({ "agent": id }),
+        })
+        .collect()
+}
+
+/// A set's panes among the agents open now: the gone skipped, none twice, four at most.
+pub fn from_set(set: &[Value], agents: &[Value]) -> Vec<u32> {
+    let mut panes = Vec::new();
+    for pane in set {
+        let found = match pane["session"].as_str() {
+            Some(session) => agents.iter().find(|a| a["session"].as_str() == Some(session)),
+            None => pane["agent"].as_u64().and_then(|id| agents.iter().find(|a| a["id"].as_str() == Some(&id.to_string()))),
+        };
+        if let Some(id) = found.and_then(|a| a["id"].as_str()?.parse::<u32>().ok())
+            && !panes.contains(&id)
+            && panes.len() < MOST
+        {
+            panes.push(id);
+        }
+    }
+    panes
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_set_finds_its_agents_by_session_and_skips_the_gone() {
+        let agents = [json!({ "id": "1", "session": "s1" }), json!({ "id": "2", "session": null }), json!({ "id": "3", "session": "s3" })];
+        let set = to_set(&[3, 2, 1], &agents);
+        assert_eq!(set, [json!({ "session": "s3" }), json!({ "agent": 2 }), json!({ "session": "s1" })]);
+        assert_eq!(from_set(&set, &agents), [3, 2, 1]);
+        // loomd restarted: new ids, the same sessions; agent 2 (no session) is another now
+        let now = [json!({ "id": "7", "session": "s1" }), json!({ "id": "8", "session": "s3" })];
+        assert_eq!(from_set(&set, &now), [8, 7]);
+        assert_eq!(from_set(&[json!({ "session": "s1" }), json!({ "session": "s1" }), json!("junk")], &agents), [1]);
+    }
 
     #[test]
     fn focusing_a_shown_agent_keeps_the_grid_and_another_takes_the_focused_place() {
