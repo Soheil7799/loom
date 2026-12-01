@@ -1001,7 +1001,7 @@ impl Settings {
     }
 
     /// loom's Claude folder: its skills, agents and commands (on and off, edited, put back,
-    /// made), its hooks, and the rules "Yes, and don't ask again" added. Files open in the
+    /// made), its hooks, and the allow rules kept in its settings. Files open in the
     /// system's editor (the GPUI window has none yet).
     fn claude_page(&self, body: Sheet, theme: &Theme, cx: &mut Context<Self>) -> Sheet {
         let Some(page) = &self.claude else { return body };
@@ -1074,7 +1074,7 @@ impl Settings {
         body = body.section("Allowed without asking");
         let count = page.rules.len();
         if count == 0 {
-            return body.child(div().px(px(10.)).child(note("No rules yet. “Yes, and don't ask again” on a question adds one.".into())));
+            return body.child(div().px(px(10.)).child(note("No rules. “Allow for this session” on a question adds none: it ends with the agent.".into())));
         }
         let open = self.rules_open;
         let what = format!("{count} {} Claude may use without asking", if count == 1 { "command or tool" } else { "commands and tools" });
@@ -1347,7 +1347,7 @@ impl Settings {
                 .child(div().flex_1().flex().flex_col().child("Pair a device").child(note(if can_pair { "The code works for ten minutes.".into() } else { "Once Remote is online, with a relay.".into() })))
                 .when(can_pair, |d| d.child(small("show-code", "Show code", theme, |_, _| conn::command("loom window", "pairing", json!({ "open": true }))))),
         )
-        .child(div().px(px(10.)).text_size(px(12.)).text_color(theme.quiet).child("A paired device can do what the Telegram bot can: read replies, send messages, answer questions. “Always allow” and ! commands stay in loom."))
+        .child(div().px(px(10.)).text_size(px(12.)).text_color(theme.quiet).child("A paired device can do what the Telegram bot can: read replies, send messages, answer questions. “Allow for this session” and ! commands stay in loom."))
         .section("Connection")
         .child(
             div()
@@ -1454,7 +1454,7 @@ impl Settings {
                     .child(div().text_size(px(12.)).text_color(theme.quiet).child("Its user ID, linked with the code above or typed here (Enter saves it). The bot ignores everyone else."))
                     .child(div().w_full().child(self.mark("telegram_user", self.telegram_user.clone()))),
             )
-            .child(div().px(px(10.)).pt(px(8.)).text_size(px(12.)).text_color(theme.quiet).child("Messages pass through Telegram's servers. “Always allow” and ! commands stay in loom."))
+            .child(div().px(px(10.)).pt(px(8.)).text_size(px(12.)).text_color(theme.quiet).child("Messages pass through Telegram's servers. “Allow for this session” and ! commands stay in loom."))
     }
 }
 

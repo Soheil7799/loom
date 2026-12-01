@@ -488,7 +488,7 @@ Who: window, cli, bridge. Result: `{}`, once done.
 
 ### `answer`
 
-Answers a question waiting in a conversation; the first answer wins (later ones: conflict). Bridges never answer "Always allow"; the CLI answers nothing (but in a test instance, LOOM_TEST_INSTANCE=1).
+Answers a question waiting in a conversation; the first answer wins (later ones: conflict). "Allow for this session" is answered in loom's window only; the CLI answers nothing else either (but in a test instance, LOOM_TEST_INSTANCE=1).
 
 Who: window, bridge. Result: `{}`.
 

@@ -18,8 +18,8 @@ loom writes one line on the bridge's stdin:
 
 - `api_fd`: the file descriptor the bridge's connection to loom's core API is on, already
   made by loom (one end of a socket pair). Who is on that connection loom fixed: this
-  bridge, with a bridge's rights (no "Always allow", no `!` commands; Telegram reads no
-  notes). There is no socket to connect to and no secret: nothing else can act as the
+  bridge, with a bridge's rights (no "Allow for this session", no `!` commands; Telegram
+  reads no notes). There is no socket to connect to and no secret: nothing else can act as the
   bridge, so an agent can't answer its own permission requests through it.
 - `settings`: this bridge's own settings, its token or key included. They come on this line
   only (the API never carries secrets); a bridge whose settings change is told (`settings`
@@ -48,7 +48,7 @@ snapshot is always empty.
 | `agents` | | the agents, in the sidebar's order |
 | `send` | `agent`, `text`, `images` (base64, any format) | the agent; `!` commands are refused |
 | `save` | `agent`, `name`, `data` (base64) | where it was saved (`<agent folder>/<bridge>-files/`) |
-| `answer` | `agent`, `serial`, `option` | `{answered, agent}`; "always allow" is refused |
+| `answer` | `agent`, `serial`, `option` | `{answered, agent}`; "allow for this session" is refused |
 | `form` | `agent`, `serial`, `do`: `pick` (`field`, `option`), `write` (`text`), `send`, `skip` | `{done, problem, agent}` |
 | `stop` | `agent` | the agent |
 | `last_reply` | `agent` | its last reply (Markdown), or null |
