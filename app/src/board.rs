@@ -12,6 +12,7 @@ use gpui::{
 };
 use loom_core::window::conn;
 use crate::field::{Input, InputEvent};
+use loom_ui::button::small;
 use gpui::Focusable as _;
 use loom_ui::theme::Theme;
 use serde_json::{Value, json};
@@ -45,6 +46,12 @@ pub struct Resume(pub String, pub String, pub String);
 
 impl gpui::EventEmitter<Resume> for Board {}
 
+/// A try kept (its branch merged back: `worktree_merge`) or dropped (`worktree_remove`, asked
+/// first): the agent's id and which.
+pub struct KeepTry(pub u32, pub &'static str);
+
+impl gpui::EventEmitter<KeepTry> for Board {}
+
 pub struct Board {
     project: PathBuf,
     name: String,
@@ -55,6 +62,12 @@ pub struct Board {
     /// Each card's focus, kept by its id: moved to another lane it keeps the focus, so
     /// Alt+→ twice moves it twice (an element-path focus would be lost with its old lane).
     card_focus: std::collections::HashMap<i64, gpui::FocusHandle>,
+    /// The session settings an agent of loom's offers (model, effort…): the tries' choices.
+    options: Value,
+    /// The card whose tries are being set up, and its "Check with" box.
+    trying: Option<(i64, Entity<Input>)>,
+    /// The open tries of its cards, compared (`board_compare`).
+    tries: Vec<Value>,
     _reread: Task<()>,
 }
 
@@ -64,7 +77,7 @@ impl Board {
         &self.project
     }
 
-    pub fn new(project: PathBuf, name: String, cx: &mut Context<Self>) -> Board {
+    pub fn new(project: PathBuf, name: String, options: Value, cx: &mut Context<Self>) -> Board {
         let reread = cx.spawn(async move |this, cx| {
             loop {
                 if this.update(cx, |b, cx| b.read(cx)).is_err() {
@@ -73,7 +86,7 @@ impl Board {
                 cx.background_executor().timer(REREAD).await;
             }
         });
-        let board = Board { project, name, lanes: Vec::new(), past: Vec::new(), adding: None, card_focus: Default::default(), _reread: reread };
+        let board = Board { project, name, lanes: Vec::new(), past: Vec::new(), adding: None, card_focus: Default::default(), options, trying: None, tries: Vec::new(), _reread: reread };
         board.read_past(cx);
         board
     }
@@ -97,6 +110,46 @@ impl Board {
             }
         })
         .detach();
+        self.read_tries(cx);
+    }
+
+    /// The tries of its cards, compared again (git reads them in loomd).
+    // shortcut: git runs for each open try at every reread; ask only for cards in view if many
+    // tries stay open.
+    fn read_tries(&self, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        let (done, answer) = async_channel::bounded::<Vec<Value>>(1);
+        conn::command_then("loom window", "board_compare", json!({ "project": self.project }), move |result| {
+            let _ = done.try_send(result.and_then(|r| r["tries"].as_array().cloned()).unwrap_or_default());
+        });
+        cx.spawn(async move |_, cx| {
+            if let Ok(tries) = answer.recv().await {
+                this.update(cx, |b, cx| {
+                    if b.tries != tries {
+                        b.tries = tries;
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Card `card`'s tries set up: what to check them with asked, the ways to try it offered.
+    fn start_trying(&mut self, card: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let verify = crate::field::kept("Check with", "Optional: a command each try runs when it's done, e.g. cargo test (exit 0 passes)", cx);
+        verify.read(cx).focus_handle(cx).focus(window, cx);
+        self.trying = Some((card, verify));
+        cx.notify();
+    }
+
+    /// Card `card` tried by new agents, each with its settings in `each`.
+    fn start_tries(&mut self, card: i64, each: Vec<Value>, cx: &mut Context<Self>) {
+        let verify = self.trying.as_ref().map(|(_, v)| v.read(cx).text().trim().to_owned()).filter(|v| !v.is_empty());
+        conn::command("loom window", "board_tries", json!({ "project": self.project, "card": card, "options": each, "verify": verify }));
+        self.trying = None;
+        self.read(cx);
     }
 
     fn read_past(&self, cx: &mut Context<Self>) {
@@ -153,6 +206,7 @@ impl Render for Board {
             self.card_focus.entry(id).or_insert_with(|| cx.focus_handle().tab_stop(true));
         }
         let card_focus = self.card_focus.clone();
+        let (tries, trying, presets, this) = (self.tries.clone(), self.trying.clone(), try_presets(&self.options), cx.entity().downgrade());
         div()
             .id("project-page")
             .role(Role::Region)
@@ -219,6 +273,42 @@ impl Render for Board {
                                 .on_action(cx.listener(move |b, _: &CardRight, _, cx| b.move_card(id, l, 1, cx)))
                                 .child(div().when(done, |d| d.text_color(theme.quiet)).child(format!("{}{card_title}", if done { "✓ " } else { "" })))
                                 .when(!body.is_empty(), |d| d.child(div().text_size(px(12.)).text_color(theme.quiet).truncate().child(body)))
+                                .children(tries.iter().filter(|t| t["card"].as_i64() == Some(id)).map(|t| try_row(t, &theme, &this)))
+                                .child(match trying.as_ref().filter(|(card, _)| *card == id) {
+                                    Some((_, verify)) => div()
+                                        .id(SharedString::from(format!("trying-{id}")))
+                                        .role(Role::Group)
+                                        .aria_label(format!("Try {card_title} with agents: each way starts them"))
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(4.))
+                                        .child(verify.clone())
+                                        .child(div().flex().flex_wrap().gap(px(4.)).children(presets.iter().enumerate().map(|(i, (label, each))| {
+                                            let (this, each) = (this.clone(), each.clone());
+                                            small(SharedString::from(format!("try-{id}-{i}")), label.clone(), &theme, move |_, cx| {
+                                                this.update(cx, |b, cx| b.start_tries(id, each.clone(), cx)).ok();
+                                            })
+                                        })).child(small(SharedString::from(format!("try-{id}-cancel")), "Cancel", &theme, {
+                                            let this = this.clone();
+                                            move |_, cx| {
+                                                this.update(cx, |b, cx| {
+                                                    b.trying = None;
+                                                    cx.notify();
+                                                })
+                                                .ok();
+                                            }
+                                        })))
+                                        .into_any_element(),
+                                    None if done => div().into_any_element(),
+                                    None => small(SharedString::from(format!("try-{id}")), "Try with agents…", &theme, {
+                                        let this = this.clone();
+                                        move |window, cx| {
+                                            this.update(cx, |b, cx| b.start_trying(id, window, cx)).ok();
+                                        }
+                                    })
+                                    .text_size(px(12.))
+                                    .into_any_element(),
+                                })
                         }))
                         .child(match adding_here {
                             Some(input) => div().child(input).into_any_element(),
@@ -264,5 +354,119 @@ impl Render for Board {
                         .child(div().text_size(px(12.)).text_color(theme.quiet).child(c["updated"].as_str().unwrap_or_default().chars().take(10).collect::<String>()))
                 })),
             )
+    }
+}
+
+/// A try under its card: what it changed and whether its check passed, then Keep (its
+/// branch merged back) and Drop (its worktree removed).
+fn try_row(t: &Value, theme: &Theme, board: &gpui::WeakEntity<Board>) -> impl IntoElement + use<> {
+    let agent: u32 = t["agent"].as_str().and_then(|a| a.parse().ok()).unwrap_or_default();
+    let title = format!("Try {}: {}", t["try"], t["title"].as_str().unwrap_or_default());
+    let summary = try_summary(t);
+    let action = |label: &'static str, method: &'static str| {
+        let board = board.clone();
+        small(SharedString::from(format!("{method}-{agent}")), label, theme, move |_, cx| {
+            board.update(cx, |_, cx| cx.emit(KeepTry(agent, method))).ok();
+        })
+        .text_size(px(12.))
+    };
+    div()
+        .id(SharedString::from(format!("try-row-{agent}")))
+        .role(Role::Group)
+        .aria_label(format!("{title}: {summary}"))
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .pt(px(4.))
+        .border_t_1()
+        .border_color(theme.line)
+        .child(div().text_size(px(12.)).truncate().child(title))
+        .child(div().text_size(px(12.)).text_color(theme.quiet).child(summary))
+        .child(div().flex().gap(px(4.)).child(action("Keep", "worktree_merge")).child(action("Drop", "worktree_remove")))
+}
+
+/// What a try changed and how its check went, in a line ("3 files, +40 −2 · not committed ·
+/// check passed").
+fn try_summary(t: &Value) -> String {
+    if let Some(why) = t["error"].as_str() {
+        return why.to_owned();
+    }
+    let files = t["files"].as_u64().unwrap_or(0);
+    let mut line = format!("{files} file{}, +{} −{}", if files == 1 { "" } else { "s" }, t["added"].as_u64().unwrap_or(0), t["removed"].as_u64().unwrap_or(0));
+    if t["committed"] == false {
+        line.push_str(" · not committed");
+    }
+    match t["checked"].as_bool() {
+        Some(true) => line.push_str(" · check passed"),
+        Some(false) => line.push_str(" · check failed"),
+        None => {}
+    }
+    line
+}
+
+/// The ways to try a card the session settings offer, each a label and its tries' settings:
+/// the same ×2 and ×3, each model once and each pair of them (three at most), and the same
+/// model at each effort.
+fn try_presets(options: &Value) -> Vec<(String, Vec<Value>)> {
+    // An option's values and names, flat or in groups; "default" is what "Same" already is.
+    let values = |id: &str| -> Vec<(String, String)> {
+        let option = options.as_array().into_iter().flatten().find(|o| o["id"] == id);
+        let entries = option.and_then(|o| o["options"].as_array()).into_iter().flatten();
+        let flat = entries.flat_map(|e| e["options"].as_array().cloned().unwrap_or_else(|| vec![e.clone()]));
+        flat.filter_map(|v| {
+            let value = v["value"].as_str().filter(|v| *v != "default")?.to_owned();
+            Some((value.clone(), v["name"].as_str().map_or(value, str::to_owned)))
+        })
+        .take(3)
+        .collect()
+    };
+    let mut presets = vec![("Same model ×2".to_owned(), vec![json!({}); 2]), ("Same model ×3".to_owned(), vec![json!({}); 3])];
+    let models = values("model");
+    let mut sets: Vec<Vec<&(String, String)>> = Vec::new();
+    if models.len() == 3 {
+        sets.push(models.iter().collect());
+    }
+    for (i, a) in models.iter().enumerate() {
+        sets.extend(models[i + 1..].iter().map(|b| vec![a, b]));
+    }
+    for set in sets {
+        let label = set.iter().map(|(_, name)| name.as_str()).collect::<Vec<_>>().join(", ");
+        presets.push((label, set.iter().map(|(value, _)| json!({ "model": value })).collect()));
+    }
+    let efforts = values("effort");
+    if efforts.len() >= 2 {
+        let label = format!("Efforts: {}", efforts.iter().map(|(_, name)| name.as_str()).collect::<Vec<_>>().join(", "));
+        presets.push((label, efforts.iter().map(|(value, _)| json!({ "effort": value })).collect()));
+    }
+    presets
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    #[test]
+    fn a_card_is_tried_with_each_model_the_sessions_offer() {
+        let options = json!([
+            { "id": "mode", "options": [{ "value": "plan" }, { "value": "default" }] },
+            { "id": "model", "options": [{ "value": "default", "name": "Default" }, { "value": "opus", "name": "Opus" }, { "value": "sonnet", "name": "Sonnet" }, { "value": "haiku", "name": "Haiku" }] },
+            { "id": "effort", "options": [{ "value": "default" }, { "value": "low", "name": "Low" }, { "value": "high", "name": "High" }] },
+        ]);
+        let presets = super::try_presets(&options);
+        let labels: Vec<&str> = presets.iter().map(|(l, _)| l.as_str()).collect();
+        assert_eq!(labels, ["Same model ×2", "Same model ×3", "Opus, Sonnet, Haiku", "Opus, Sonnet", "Opus, Haiku", "Sonnet, Haiku", "Efforts: Low, High"]);
+        assert_eq!(presets[1].1, vec![json!({}); 3]);
+        assert_eq!(presets[2].1, [json!({ "model": "opus" }), json!({ "model": "sonnet" }), json!({ "model": "haiku" })]);
+        assert_eq!(presets[6].1, [json!({ "effort": "low" }), json!({ "effort": "high" })]);
+        // nothing known of the sessions yet: the same settings only
+        assert_eq!(super::try_presets(&json!(null)).len(), 2);
+    }
+
+    #[test]
+    fn a_try_says_what_it_changed_and_how_its_check_went() {
+        let t = json!({ "files": 3, "added": 40, "removed": 2, "committed": false, "checked": true });
+        assert_eq!(super::try_summary(&t), "3 files, +40 −2 · not committed · check passed");
+        assert_eq!(super::try_summary(&json!({ "files": 1, "added": 1, "removed": 0, "committed": true, "checked": null })), "1 file, +1 −0");
+        assert_eq!(super::try_summary(&json!({ "error": "not a worktree" })), "not a worktree");
     }
 }

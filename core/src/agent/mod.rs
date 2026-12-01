@@ -349,6 +349,8 @@ pub struct Agent {
     board_used: Cell<bool>,
     /// The board card it was started from (Work on this), until its work is logged on it.
     pub card: Cell<Option<u32>>,
+    /// Whether its last unattended run's check passed (None: none was checked).
+    pub checked: Cell<Option<bool>>,
     /// Its folder's git changes when the turn began (read in the background): what a shell
     /// command wrote is what differs at the turn's end.
     turn_changes: RefCell<TurnChanges>,
@@ -490,6 +492,7 @@ impl Agent {
             turn_files: RefCell::default(),
             board_used: Cell::new(false),
             card: Cell::new(None),
+            checked: Cell::new(None),
             turn_changes: RefCell::new(TurnChanges::None),
             repos: RefCell::default(),
             repo_status: RefCell::default(),
@@ -1916,6 +1919,9 @@ impl Agent {
         let Some(mut run) = self.run.take() else { return };
         run.saw(&self.turn_files.borrow());
         let outcome = run.outcome(checked.as_ref());
+        if let Some(checked) = &checked {
+            self.checked.set(Some(checked.is_ok()));
+        }
         self.view.notice(&outcome.text, if outcome.failed { "error" } else { "dim" });
         if let Some(session) = self.session_id()
             && let Err(err) = crate::board::note_run(&self.project, &session, self.card.get(), &outcome.text)

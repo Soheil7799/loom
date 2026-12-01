@@ -1617,6 +1617,18 @@ Who: window, cli. Result: `{agents}`, once done.
 | `project` | string |  |
 | `card` | integer |  |
 | `tries` | integer? | 2 (default) or 3 |
+| `options` | array? | one object per try (2 or 3, in place of `tries`): its session settings by id (model, effort…, never the mode), chosen before it starts; it is titled with its model and effort |
+| `verify` | string? | loom's window only: a command each try runs in its folder (a job in the tray) once its turn ends: exit 0 passes (`board_compare`'s `checked`) |
+
+### `board_compare`
+
+The open tries of the project's cards (`board_tries`), side by side: each `{card, try, agent, title, files, added, removed, committed, checked}` (`checked`: its check passed, null when none ran; `error` in place of the counts when git couldn't tell). Keep one with `worktree_merge`, drop the others with `worktree_remove`.
+
+Who: window, cli. Result: `{tries}`, once done.
+
+| Param | Type | |
+|---|---|---|
+| `project` | string |  |
 
 ### `board_archive`
 

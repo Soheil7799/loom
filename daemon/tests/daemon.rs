@@ -259,6 +259,17 @@ fn a_card_tried_twice_gets_two_agents_in_worktrees_of_their_own() {
     assert!(folders[0] != folders[1] && folders.iter().all(|f| f.contains("project.worktrees")), "{folders:?}");
     let board = command(&mut c, "board", json!({ "project": project }));
     assert!(board["lanes"][2]["cards"].as_array().unwrap().iter().any(|c| c["id"] == card), "the card goes to Doing: {board}");
+    // Compared side by side: nothing changed yet, nothing checked.
+    let compared = command(&mut c, "board_compare", json!({ "project": project }))["tries"].as_array().unwrap().clone();
+    assert_eq!(compared.len(), 2, "{compared:?}");
+    assert!(compared.iter().all(|t| t["card"] == card && t["files"] == 0 && t["committed"] == true && t["checked"].is_null()), "{compared:?}");
+    // Each with a model of its own: titled with it.
+    let models = command(&mut c, "board_add", json!({ "project": project, "title": "Models" }))["card"].as_u64().unwrap();
+    let agents = command(&mut c, "board_tries", json!({ "project": project, "card": models, "options": [{ "model": "opus" }, { "model": "sonnet", "effort": "high" }] }))["agents"].as_array().unwrap().clone();
+    assert_eq!(agent_item(&mut c, agents[1].as_str().unwrap())["title"], format!("c{models} try 2 · sonnet high"));
+    // a check command is the window's alone
+    let checked = c.command(&new_id(), "board_tries", json!({ "project": project, "card": models, "verify": "true" }));
+    assert!(checked.is_err(), "{checked:?}");
     // tried again: the branches are there already, refused before any agent starts
     let again = c.command(&new_id(), "board_tries", json!({ "project": project, "card": card }));
     assert!(again.is_err(), "{again:?}");
