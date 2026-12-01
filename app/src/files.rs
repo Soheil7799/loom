@@ -178,7 +178,7 @@ fn changes_of(files: &[Value], project: Option<&Path>) -> Vec<Change> {
             let diff = match file["diff"].as_str() {
                 Some(diff) => diff.to_owned(),
                 // git diffs only files it knows: a new one's text is all of it.
-                None if created => read_text(Path::new(&path)).map(|text| new_file_diff(&text)).unwrap_or_default(),
+                None if created => loom_core::changes::added(Path::new(&path)).unwrap_or_default(),
                 None => String::new(),
             };
             let (added, removed) = loom_proto::diff::counts(&loom_proto::diff::parse_unified(&diff));
@@ -188,25 +188,6 @@ fn changes_of(files: &[Value], project: Option<&Path>) -> Vec<Change> {
         .collect();
     changes.sort_by_key(|c| (c.repo.is_none(), c.repo.clone()));
     changes
-}
-
-/// A text file's first MAX_BYTES (none: unreadable, or not text).
-fn read_text(path: &Path) -> Option<String> {
-    use std::io::Read;
-    let mut bytes = Vec::new();
-    std::fs::File::open(path).ok()?.take(MAX_BYTES).read_to_end(&mut bytes).ok()?;
-    String::from_utf8(bytes).ok()
-}
-
-/// A new file's diff: every line of `text` added.
-fn new_file_diff(text: &str) -> String {
-    let mut diff = format!("@@ -0,0 +1,{} @@\n", text.lines().count());
-    for line in text.lines() {
-        diff.push('+');
-        diff.push_str(line);
-        diff.push('\n');
-    }
-    diff
 }
 
 // The panel, for the test hook's `fakechanges` (debug builds only).
@@ -1779,8 +1760,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_file_is_all_added_and_named_in_its_repository() {
-        assert_eq!(loom_proto::diff::counts(&loom_proto::diff::parse_unified(&new_file_diff("a\nb\n"))), (2, 0));
+    fn a_file_is_named_in_its_repository() {
         let files = [
             json!({ "path": "/nowhere/p/src/a.rs", "mark": "changed", "repo": "/nowhere/p", "diff": "@@ -1 +1,2 @@\n-x\n+y\n+z\n" }),
             json!({ "path": "/elsewhere/b.rs", "mark": "changed", "repo": null, "diff": null }),

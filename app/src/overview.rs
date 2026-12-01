@@ -46,12 +46,11 @@ pub struct Overview {
     _edits: Task<()>,
 }
 
-/// A schedule being made: for which agent (its id, title, whether it has a conversation to go
-/// on), the prompt and when, and whether it goes on that conversation.
+/// A schedule being made: for which agent (its id and title), the prompt and when, and
+/// whether it goes on the agent's conversation (when it has one).
 struct Asking {
     agent: u32,
     title: String,
-    has_conversation: bool,
     prompt: Entity<Input>,
     when: Entity<Input>,
     same: bool,
@@ -195,7 +194,7 @@ impl Overview {
     }
 
     /// Schedule… for `agent` (from the palette): what to send it, and when, asked.
-    pub fn ask_schedule(&mut self, agent: u32, title: String, has_conversation: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn ask_schedule(&mut self, agent: u32, title: String, window: &mut Window, cx: &mut Context<Self>) {
         let prompt = crate::field::new("The prompt", "What to send it", cx);
         let when = crate::field::new("When", "09:00, weekdays 9:30, every 2h, in 20m… then Enter", cx);
         // (the box empties itself on Enter: what was in it comes with the event)
@@ -216,8 +215,16 @@ impl Overview {
             .detach();
         }
         prompt.read(cx).focus_handle(cx).focus(window, cx);
-        self.asking = Some(Asking { agent, title, has_conversation, prompt, when, same: has_conversation, verify, turns, quiet: false });
+        self.asking = Some(Asking { agent, title, prompt, when, same: true, verify, turns, quiet: false });
         cx.notify();
+    }
+
+    /// Whether agent `agent` has a conversation to go on: its card's `session` (the `overview`
+    /// feed's, people's alone; `agents` doesn't carry it). Asked as the form is drawn and sent,
+    /// not when it opens: the feed of a fresh overview arrives a moment later.
+    fn has_conversation(&self, agent: u32) -> bool {
+        let id = agent.to_string();
+        self.overview.as_ref().is_some_and(|f| f.items().iter().any(|c| c["id"].as_str() == Some(id.as_str()) && c["session"].is_string()))
     }
 
     /// The prompt asked for, scheduled (loomd says if "when" can't be read); `typed`: "when"
@@ -242,7 +249,7 @@ impl Overview {
         };
         // Closed once loomd took it; refused ("when" unreadable), the form stays with what was typed.
         let (done, answer) = async_channel::bounded::<Result<(), String>>(1);
-        conn::command_result("loom window", "schedule_new", json!({ "agent": a.agent.to_string(), "prompt": prompt, "when": when, "same": a.same && a.has_conversation, "verify": Some(verify).filter(|v| !v.is_empty()), "max_turns": max_turns, "quiet": a.quiet }), move |result| {
+        conn::command_result("loom window", "schedule_new", json!({ "agent": a.agent.to_string(), "prompt": prompt, "when": when, "same": a.same && self.has_conversation(a.agent), "verify": Some(verify).filter(|v| !v.is_empty()), "max_turns": max_turns, "quiet": a.quiet }), move |result| {
             let _ = done.try_send(result.map(|_| ()).map_err(|e| e.to_string()));
         });
         cx.spawn(async move |this, cx| {
@@ -293,7 +300,7 @@ impl Overview {
                     })
                     .ok();
                 }))
-                .when(a.has_conversation, |d| {
+                .when(self.has_conversation(a.agent), |d| {
                     d.child(small("schedule-same", if a.same { "In its conversation ✓" } else { "In a new conversation each time" }, theme, move |_, cx| {
                         switch
                             .update(cx, |o, cx| {

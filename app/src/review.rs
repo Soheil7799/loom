@@ -2,8 +2,11 @@
 //! file's hunks under its name (+/− counts), each hunk with Revert (asked first); j and k go
 //! to the next and previous hunk, T narrows it to the latest turn's files. A line clicked (or
 //! C on a hunk) takes a comment; the comments go to the agent as one message, drafted in its
-//! box to send.
+//! box to send. V marks a file viewed (folded until its diff changes); a file whose diff
+//! changed since the last review closed is marked so, and S shows only those.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::Focusable as _;
@@ -14,7 +17,7 @@ use loom_ui::button::small;
 use loom_ui::theme::Theme;
 use serde_json::{Value, json};
 
-actions!(review, [NextHunk, PreviousHunk, CloseReview, RevertHunk, CommentHere, CancelComment, LatestTurn, SendComments]);
+actions!(review, [NextHunk, PreviousHunk, CloseReview, RevertHunk, CommentHere, CancelComment, LatestTurn, SendComments, ViewedFile, SinceReview]);
 
 pub fn bind_keys(cx: &mut App) {
     let c = Some("Review");
@@ -25,6 +28,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("r", RevertHunk, c),
         KeyBinding::new("c", CommentHere, c),
         KeyBinding::new("t", LatestTurn, c),
+        KeyBinding::new("v", ViewedFile, c),
+        KeyBinding::new("s", SinceReview, c),
         KeyBinding::new("ctrl-enter", SendComments, c),
         // (the comment box is outside "Review": its letters are typed, not keys)
         KeyBinding::new("escape", CancelComment, Some("ReviewComment > Input")),
@@ -75,15 +80,58 @@ fn message(comments: &[Comment]) -> String {
     text
 }
 
-/// One changed file: its path, shown name, and hunks (coloured once).
+/// What was looked at in an agent's changes: the files marked viewed, and every file's diff
+/// as the last review left it (none: never reviewed), each by its path and its diff's hash.
+#[derive(Default)]
+struct Seen {
+    viewed: HashMap<String, u64>,
+    reviewed: Option<HashMap<String, u64>>,
+}
+
+// Per agent, while the window runs (a review page is made anew each time it opens).
+thread_local! {
+    static SEEN: RefCell<HashMap<u32, Seen>> = RefCell::default();
+}
+
+/// A diff's hash: the file is as it was looked at while it stays the same.
+fn hash_of(diff: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    diff.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// One changed file: its path, shown name, and hunks (coloured once); its diff's hash, and
+/// whether it is marked viewed (folded) or changed since the last review.
+#[derive(Clone)]
 struct File {
     path: String,
     name: String,
     hunks: Vec<Hunk>,
+    hash: u64,
+    viewed: bool,
+    changed: bool,
+}
+
+/// The view's rows: each file's header, then (unless viewed) its hunks; `since`: only the
+/// files changed since the last review.
+fn rows_of(files: &[File], since: bool) -> Vec<Row> {
+    let mut rows = Vec::new();
+    for (fi, f) in files.iter().enumerate().filter(|(_, f)| !since || f.changed) {
+        rows.push(Row::File(fi));
+        if f.viewed {
+            continue;
+        }
+        for (hi, h) in f.hunks.iter().enumerate() {
+            rows.push(Row::Head(fi, hi));
+            rows.extend((0..h.lines.len()).map(|li| Row::Line(fi, hi, li)));
+        }
+    }
+    rows
 }
 
 /// A row of the view: a file's header, a hunk's head, or a hunk's line.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Row {
     File(usize),
     Head(usize, usize),
@@ -106,6 +154,8 @@ pub struct ReviewPage {
     commenting: Option<(Comment, Entity<crate::field::Input>)>,
     /// Closing was asked once with comments not sent: told, and the next close goes.
     warned: bool,
+    /// Only the files changed since the last review (S).
+    since: bool,
 }
 
 /// A hunk as git shows it, from its @@ line (what loomd's revert checks it against).
@@ -117,7 +167,7 @@ impl ReviewPage {
     pub fn new(agent: u32, window: &mut Window, cx: &mut Context<Self>) -> ReviewPage {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
-        let page = ReviewPage { agent, files: Rc::default(), rows: Rc::default(), scroll: UniformListScrollHandle::new(), at: 0, focus_handle, confirming: None, turn: false, comments: Vec::new(), commenting: None, warned: false };
+        let page = ReviewPage { agent, files: Rc::default(), rows: Rc::default(), scroll: UniformListScrollHandle::new(), at: 0, focus_handle, confirming: None, turn: false, comments: Vec::new(), commenting: None, warned: false, since: false };
         page.read(cx);
         page
     }
@@ -127,7 +177,7 @@ impl ReviewPage {
         let fg = Theme::of(cx).fg.to_rgb();
         let fg = [fg.r, fg.g, fg.b].map(|c| (c * 255.0).round() as u8);
         let (done, answer) = async_channel::bounded::<Vec<Value>>(1);
-        let scope = if self.turn { "turn" } else { "all" };
+        let (agent, scope) = (self.agent, if self.turn { "turn" } else { "all" });
         conn::command_then("loom window", "changes", json!({ "agent": self.agent.to_string(), "scope": scope }), move |result| {
             let _ = done.try_send(result.and_then(|r| r["files"].as_array().cloned()).unwrap_or_default());
         });
@@ -139,22 +189,17 @@ impl ReviewPage {
                     let path = f["path"].as_str().unwrap_or_default().to_owned();
                     let repo = f["repo"].as_str().unwrap_or_default();
                     let name = std::path::Path::new(&path).strip_prefix(repo).ok().filter(|_| !repo.is_empty()).map_or(path.clone(), |p| p.display().to_string());
-                    let mut hunks = loom_proto::diff::parse_unified(f["diff"].as_str().unwrap_or_default());
+                    let diff = f["diff"].as_str().unwrap_or_default();
+                    let mut hunks = loom_proto::diff::parse_unified(diff);
                     loom_proto::diff::colour(&mut hunks, &crate::diffview::lang_of(&path), fg);
-                    File { path, name, hunks }
+                    let hash = hash_of(diff);
+                    let (viewed, changed) = SEEN.with_borrow(|seen| seen.get(&agent).map_or((false, false), |s| (s.viewed.get(&path) == Some(&hash), s.reviewed.as_ref().is_some_and(|r| r.get(&path) != Some(&hash)))));
+                    File { path, name, hunks, hash, viewed, changed }
                 })
                 .collect();
-            let mut rows = Vec::new();
-            for (fi, f) in files.iter().enumerate() {
-                rows.push(Row::File(fi));
-                for (hi, h) in f.hunks.iter().enumerate() {
-                    rows.push(Row::Head(fi, hi));
-                    rows.extend((0..h.lines.len()).map(|li| Row::Line(fi, hi, li)));
-                }
-            }
             this.update(cx, |p, cx| {
+                p.rows = Rc::new(rows_of(&files, p.since));
                 p.files = Rc::new(files);
-                p.rows = Rc::new(rows);
                 p.at = p.at.min(p.rows.len().saturating_sub(1));
                 cx.notify();
             })
@@ -183,6 +228,40 @@ impl ReviewPage {
         self.turn = !self.turn;
         self.at = 0;
         self.read(cx);
+        cx.notify();
+    }
+
+    /// The current file (the one row `at` is in) marked viewed and folded, or unfolded again:
+    /// V, or its header clicked. It stays so for this agent while its diff is the same.
+    pub fn toggle_viewed(&mut self, cx: &mut Context<Self>) {
+        let Some(&(Row::File(fi) | Row::Head(fi, _) | Row::Line(fi, ..))) = self.rows.get(self.at) else { return };
+        self.toggle_viewed_file(fi, cx);
+    }
+
+    fn toggle_viewed_file(&mut self, fi: usize, cx: &mut Context<Self>) {
+        let Some(f) = Rc::make_mut(&mut self.files).get_mut(fi) else { return };
+        f.viewed = !f.viewed;
+        let (path, hash, viewed) = (f.path.clone(), f.hash, f.viewed);
+        SEEN.with_borrow_mut(|seen| {
+            let marked = &mut seen.entry(self.agent).or_default().viewed;
+            if viewed {
+                marked.insert(path, hash);
+            } else {
+                marked.remove(&path);
+            }
+        });
+        self.rows = Rc::new(rows_of(&self.files, self.since));
+        // the file's header stays where the keyboard is
+        self.at = self.rows.iter().position(|r| *r == Row::File(fi)).unwrap_or(0);
+        self.scroll.scroll_to_item(self.at, gpui::ScrollStrategy::Top);
+        cx.notify();
+    }
+
+    /// Every file, or only those changed since the last review (S).
+    pub fn toggle_since(&mut self, cx: &mut Context<Self>) {
+        self.since = !self.since;
+        self.rows = Rc::new(rows_of(&self.files, self.since));
+        self.at = 0;
         cx.notify();
     }
 
@@ -269,7 +348,8 @@ impl ReviewPage {
 
     /// The next (or previous) hunk's head brought to the top.
     pub fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let heads: Vec<usize> = self.rows.iter().enumerate().filter(|(_, r)| matches!(r, Row::Head(..))).map(|(i, _)| i).collect();
+        // (a viewed file's header too: else a folded file is never reached, to unfold it)
+        let heads: Vec<usize> = self.rows.iter().enumerate().filter(|(_, r)| matches!(r, Row::Head(..)) || matches!(r, Row::File(fi) if self.files.get(*fi).is_some_and(|f| f.viewed))).map(|(i, _)| i).collect();
         let next = if forward { heads.iter().find(|i| **i > self.at).or(heads.last()) } else { heads.iter().rev().find(|i| **i < self.at).or(heads.first()) };
         if let Some(&row) = next {
             self.at = row;
@@ -314,13 +394,25 @@ impl ReviewPage {
     }
 }
 
+// However it closes (Esc, another agent picked, the window gone), what it showed is what the
+// next review compares with.
+impl Drop for ReviewPage {
+    fn drop(&mut self) {
+        SEEN.with_borrow_mut(|seen| {
+            let reviewed = seen.entry(self.agent).or_default().reviewed.get_or_insert_default();
+            reviewed.extend(self.files.iter().map(|f| (f.path.clone(), f.hash)));
+        });
+    }
+}
+
 impl Render for ReviewPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx);
         let (files, rows) = (self.files.clone(), self.rows.clone());
         let (added, removed) = files.iter().map(|f| loom_proto::diff::counts(&f.hunks)).fold((0, 0), |(a, r), (x, y)| (a + x, r + y));
         let this = cx.entity().downgrade();
-        let (close, scope, send) = (this.clone(), this.clone(), this.clone());
+        let (close, scope, send, since) = (this.clone(), this.clone(), this.clone(), this.clone());
+        let changed = files.iter().filter(|f| f.changed).count();
         let comments = self.comments.clone();
         // which rows have a comment (looked at only while there are some)
         let marked: Rc<Vec<bool>> = Rc::new(if comments.is_empty() { Vec::new() } else { (0..rows.len()).map(|i| self.place(i).is_some_and(|at| comments.iter().any(|c| c.on(&at)))).collect() });
@@ -338,6 +430,8 @@ impl Render for ReviewPage {
             .on_action(cx.listener(|p, _: &CommentHere, window, cx| p.comment_on(p.at, window, cx)))
             .on_action(cx.listener(|p, _: &LatestTurn, _, cx| p.toggle_turn(cx)))
             .on_action(cx.listener(|p, _: &SendComments, _, cx| p.send_comments(cx)))
+            .on_action(cx.listener(|p, _: &ViewedFile, _, cx| p.toggle_viewed(cx)))
+            .on_action(cx.listener(|p, _: &SinceReview, _, cx| p.toggle_since(cx)))
             .flex_1()
             .min_h_0()
             .w_full()
@@ -356,10 +450,15 @@ impl Render for ReviewPage {
                     .child(div().text_color(theme.ok).child(format!("+{added}")))
                     .child(div().text_color(theme.err).child(format!("−{removed}")))
                     // (gives way first when the buttons need the room)
-                    .child(div().flex_1().min_w_0().truncate().text_right().text_size(px(12.)).text_color(theme.quiet).child("j / k: next / previous · C comments · R reverts · Esc closes"))
+                    .child(div().flex_1().min_w_0().truncate().text_right().text_size(px(12.)).text_color(theme.quiet).child("j / k: next / previous · V viewed · C comments · R reverts · Esc closes"))
                     .child(small("review-scope", if self.turn { "Every change" } else { "Latest turn" }, &theme, move |_, cx| {
                         scope.update(cx, |p, cx| p.toggle_turn(cx)).ok();
                     }).aria_label(if self.turn { "Show every change (T)" } else { "Show only the latest turn's files (T)" }))
+                    .when(changed > 0 || self.since, |d| {
+                        d.child(small("review-since", if self.since { "Every file".to_owned() } else { format!("{changed} changed since last review") }, &theme, move |_, cx| {
+                            since.update(cx, |p, cx| p.toggle_since(cx)).ok();
+                        }).aria_label(if self.since { "Show every file (S)" } else { "Show only the files changed since your last review (S)" }))
+                    })
                     .when(!comments.is_empty(), |d| {
                         let n = comments.len();
                         d.child(small("review-send", format!("Send {n} comment{}", if n == 1 { "" } else { "s" }), &theme, move |_, cx| {
@@ -374,6 +473,7 @@ impl Render for ReviewPage {
                 let n = self.comments.len();
                 d.child(div().px(px(12.)).py(px(6.)).text_size(px(13.)).text_color(theme.wait).child(format!("{n} comment{} not sent: Ctrl+Enter sends them, Esc again drops them.", if n == 1 { "" } else { "s" })))
             })
+            .when(self.since && changed == 0 && !files.is_empty(), |d| d.child(div().p(px(16.)).text_color(theme.quiet).child("Nothing changed since your last review: S shows every file.")))
             .when(files.is_empty(), |d| {
                 let empty = if self.turn { "No files from the latest turn: it changed none, or loomd restarted since (it keeps them in memory)." } else { "No changes: the agent's files are as the last commit has them." };
                 d.child(div().p(px(16.)).text_color(theme.quiet).child(empty))
@@ -390,7 +490,14 @@ impl Render for ReviewPage {
                                 let row = div().id(("review-row", i)).w_full().h(px(22.)).flex().items_center().overflow_hidden().border_l_2().border_color(if commented { theme.accent } else { gpui::transparent_black() });
                                 // (a hunk's head holds Revert: C comments on the hunk)
                                 let row = match rows[i] {
-                                    Row::File(_) | Row::Head(..) => row,
+                                    // a file's header: viewed, or not (as V)
+                                    Row::File(fi) => {
+                                        let this = this.clone();
+                                        row.cursor_pointer().on_click(move |_, _, cx| {
+                                            this.update(cx, |p, cx| p.toggle_viewed_file(fi, cx)).ok();
+                                        })
+                                    }
+                                    Row::Head(..) => row,
                                     Row::Line(..) => {
                                         let this = this.clone();
                                         row.cursor_pointer().on_click(move |_, window, cx| {
@@ -402,7 +509,16 @@ impl Render for ReviewPage {
                                 Row::File(fi) => {
                                     let f = &files[fi];
                                     let (a, r) = loom_proto::diff::counts(&f.hunks);
-                                    div().flex().gap(px(8.)).font_weight(FontWeight::BOLD).child(f.name.clone()).child(div().text_color(theme.ok).child(format!("+{a}"))).child(div().text_color(theme.err).child(format!("−{r}"))).into_any_element()
+                                    div()
+                                        .flex()
+                                        .gap(px(8.))
+                                        .font_weight(FontWeight::BOLD)
+                                        .child(f.name.clone())
+                                        .child(div().text_color(theme.ok).child(format!("+{a}")))
+                                        .child(div().text_color(theme.err).child(format!("−{r}")))
+                                        .when(f.changed, |d| d.child(div().font_weight(FontWeight::NORMAL).text_color(theme.wait).child("changed since your last review")))
+                                        .when(f.viewed, |d| d.child(div().font_weight(FontWeight::NORMAL).text_color(theme.quiet).child("viewed ✓ (V unfolds)")))
+                                        .into_any_element()
                                 }
                                 Row::Head(fi, hi) => {
                                     let this = this.clone();
@@ -463,5 +579,20 @@ mod tests {
         assert!(!c(Some(1), "+a", "x").on(&c(Some(2), "+a", "x")));
         assert!(!Comment { head: true, ..c(Some(1), "+a", "x") }.on(&c(Some(1), "+a", "x")), "the hunk's and its first line's are two");
         assert!(message(&[Comment { head: true, ..c(Some(3), "+b", "rethink") }]).contains("1. the change at a.rs:3, on `+b`"));
+    }
+
+    #[test]
+    fn a_viewed_file_folds_and_since_shows_only_the_changed() {
+        let file = |name: &str, diff: &str, viewed, changed| File { path: format!("/p/{name}"), name: name.into(), hunks: loom_proto::diff::parse_unified(diff), hash: hash_of(diff), viewed, changed };
+        let diff = "@@ -1 +1,2 @@\n a\n+b\n";
+        let files = [file("a.rs", diff, false, false), file("b.rs", diff, true, true), file("c.rs", diff, false, true)];
+        {
+            // (Row's File, not the struct, from here)
+            use Row::*;
+            assert_eq!(rows_of(&files, false), [File(0), Head(0, 0), Line(0, 0, 0), Line(0, 0, 1), File(1), File(2), Head(2, 0), Line(2, 0, 0), Line(2, 0, 1)]);
+            assert_eq!(rows_of(&files, true), [File(1), File(2), Head(2, 0), Line(2, 0, 0), Line(2, 0, 1)]);
+        }
+        assert_eq!(hash_of(diff), hash_of(&diff.to_owned()), "the same diff, the same hash");
+        assert_ne!(hash_of(diff), hash_of("@@ -1 +1,2 @@\n a\n+c\n"));
     }
 }
