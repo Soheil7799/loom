@@ -17,7 +17,8 @@ pub fn files(dir: &Path, home: &Path) -> Vec<PathBuf> {
         rules(&folder.join(".claude/rules"), &within, &mut found);
     }
     found.push(home.join(".claude/CLAUDE.md"));
-    rules(&home.join(".claude/rules"), &within, &mut found);
+    // (the user's own rules, wherever their link leads: dotfiles often link them)
+    rules(&home.join(".claude/rules"), &[PathBuf::from("/")], &mut found);
     let mut seen = std::collections::HashSet::new();
     found.retain(|f| f.is_file() && seen.insert(f.clone()));
     found

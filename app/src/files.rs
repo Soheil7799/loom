@@ -168,6 +168,9 @@ struct Change {
 /// loomd's `changes` files as the Changes tab lists them, grouped by repository (those in
 /// none last). Reads each new file git has no diff for: off the window's thread.
 fn changes_of(files: &[Value], project: Option<&Path>) -> Vec<Change> {
+    // New files' text read here, 4 MiB in all at most (as loomd's `changes` bounds its own):
+    // a folder of big generated files mustn't be read whole at each refresh.
+    let mut budget: usize = 4 << 20;
     let mut changes: Vec<Change> = files
         .iter()
         .map(|file| {
@@ -179,7 +182,11 @@ fn changes_of(files: &[Value], project: Option<&Path>) -> Vec<Change> {
                 Some(diff) => diff.to_owned(),
                 // An older loomd's new file (git knows nothing of it): its text, read here. Not
                 // one left out on purpose (a note) or git ignores (no "??").
-                None if created && file["status"] == "??" && file["note"].is_null() => loom_core::changes::added(Path::new(&path)).unwrap_or_default(),
+                None if created && file["status"] == "??" && file["note"].is_null() && budget > 0 => {
+                    let text = loom_core::changes::added(Path::new(&path)).unwrap_or_default();
+                    budget = budget.saturating_sub(text.len());
+                    text
+                }
                 None => String::new(),
             };
             let (added, removed) = loom_proto::diff::counts(&loom_proto::diff::parse_unified(&diff));

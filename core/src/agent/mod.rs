@@ -1801,14 +1801,12 @@ impl Agent {
         self.mark_used();
         // /clear: a fresh conversation in this place (the old one stays in the history).
         if images.is_empty() && text.trim() == "/clear" {
-            crate::aware::unspoke(self.id, None);
             self.clear_conversation();
             return;
         }
         if images.is_empty()
             && let Some(command) = text.trim_start().strip_prefix('!').map(str::trim).filter(|c| !c.is_empty())
         {
-            crate::aware::unspoke(self.id, Some(&text));
             self.shell(command.to_owned());
             return;
         }
@@ -1923,7 +1921,6 @@ impl Agent {
                     agent.send_next();
                 }
                 Ok(answer) => {
-                    crate::aware::sent(agent.id, &text);
                     let sent_context = std::mem::take(&mut *agent.context.borrow_mut());
                     agent.journal("user", &text);
                     // Claude may not have taken it yet: it can be taken back until then (with
@@ -2009,7 +2006,6 @@ impl Agent {
         self.end_autonomous(false);
         let Some(conn) = self.conn.borrow().clone() else { return };
         let Some(session) = self.session_id.borrow().clone() else { return };
-        crate::aware::sent(self.id, &text);
         self.turn.set(true);
         self.read_turn_changes();
         self.last_heard.set(Instant::now());
@@ -2071,7 +2067,6 @@ impl Agent {
                         }
                     }
                     Err(err) => {
-                        crate::aware::unspoke(agent.id, None);
                         agent.last_cancelled.set(false);
                         *agent.last_error.borrow_mut() = Some(message(&err));
                         agent.view.notice(&format!("Error: {}", message(&err)), "error");

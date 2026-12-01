@@ -246,7 +246,7 @@ pub fn pair(dir: &Path, main_busy: bool) -> Result<String, String> {
         Err(said) => return Err(said),
     };
     // (ignored and there: a name git ignores but no file has is not overwritten)
-    let lost: Vec<&str> = ignored.split('\0').filter_map(|name| name.strip_prefix("./")).filter(|name| project.join(name).symlink_metadata().is_ok()).collect();
+    let lost: Vec<&str> = ignored.split('\0').map(|name| name.strip_prefix("./").unwrap_or(name)).filter(|name| !name.is_empty()).filter(|name| project.join(name).symlink_metadata().is_ok()).collect();
     if !lost.is_empty() {
         return Err(format!("{branch} would overwrite files git ignores here ({}): move them aside first", lost.join(", ")));
     }
