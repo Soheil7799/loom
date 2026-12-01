@@ -154,6 +154,14 @@ pub const COMMANDS: &[Command] = &[
         later: false,
         about: "Who is on what: for each project with two agents or more open, the files its agents edited in the last 30 minutes (newest first, a file once per agent, at most 4 per agent; `file` in its repository's folder, `minutes` ago). Kept in loomd's memory only.",
     },
+    Command {
+        name: "digest",
+        who: PEOPLE,
+        params: &[("since", "string", true, "a time (as the API gives them): when the user left")],
+        result: "{since, projects: [{project, commits: [{hash, subject}], agents: [{agent, title, turns, files, named, failures, failed, done, runs: [{outcome, failed}], waiting}]}]}",
+        later: true,
+        about: "What happened while the user was away, for each project where something did: the commits in its agents' folders since then (each once, newest first, 50 per folder at most), and each agent that did something: its turns, the files they changed (how many, the first 3 named), its failures (the last one's words), the todo steps it did, its unattended runs' outcomes, and the titles of its questions waiting now. Kept in loomd's memory only (the agents open now, since loomd started).",
+    },
     Command { name: "stop", who: &["window", "cli", "bridge"], params: &[("agent", "string", true, "the agent's id")], result: "{}", later: false, about: "Stops the agent's turn." },
     Command { name: "loomd_stop", who: WINDOW, params: &[], result: "{}", later: false, about: "loomd stops, as on SIGTERM: agents stopped (their conversations resume next time), the workspace saved. The window restarts an older loomd with it." },
     Command {

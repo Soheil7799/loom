@@ -404,7 +404,9 @@ pub struct Agents {
     /// Applies what loomd sends while the view lives.
     _follow: Task<()>,
     /// Tab with nothing focused, and the desktop turning dark or light.
-    _window_subs: [gpui::Subscription; 2],
+    /// What happened while the user was away (the home's top, when they come back).
+    digest: Entity<crate::digest::Digest>,
+    _window_subs: [gpui::Subscription; 3],
 }
 
 impl Agents {
@@ -463,6 +465,15 @@ impl Agents {
         let todo_panel = cx.new(|cx| crate::part::Part::new(&todos, |t, _, cx| t.panel(cx).into_any_element(), cx));
         let files = cx.new(Files::new);
         let file_reader = cx.new(|cx| crate::part::Part::new(&files, |f, _, cx| f.file_reader(&Theme::of(cx), cx).unwrap_or_else(|| div().into_any_element()), cx));
+        let app_id = Self::app_id();
+        let digest = cx.new(|cx| crate::digest::Digest::new(&app_id, cx));
+        // Something happened while the user was away: the home, where the digest is on top.
+        cx.subscribe_in(&digest, window, |a, _, _: &crate::digest::Arrived, window, cx| {
+            if a.view != View::Overview {
+                a.open_overview(window, cx);
+            }
+        })
+        .detach();
         let mut agents = Agents { sidebar, jobs_panel, todo_panel, notes_panel: None, file_reader, side_agents: Default::default(), side_projects: Default::default(), previous: None, beside: None, split: None, focus_handle,
         tray,
         todos,
@@ -521,10 +532,19 @@ impl Agents {
         overlay: None,
         toast: None,
         drawn: false,
-        _window_subs: [unfocused_tab(window, cx), cx.observe_window_appearance(window, |a, window, cx| {
-            cx.set_global(crate::themes::SystemDark(appearance_dark(window)));
-            a.apply_settings(cx);
-        })],
+        _window_subs: [
+            unfocused_tab(window, cx),
+            cx.observe_window_appearance(window, |a, window, cx| {
+                cx.set_global(crate::themes::SystemDark(appearance_dark(window)));
+                a.apply_settings(cx);
+            }),
+            // Left and back: the digest's clock.
+            cx.observe_window_activation(window, |a, window, cx| {
+                let active = window.is_window_active();
+                a.digest.update(cx, |d, cx| if active { d.back(cx) } else { d.left(Self::app_id(), cx) });
+            }),
+        ],
+        digest,
         feeds, focused: None, running: Vec::new(), chats: HashMap::new(), shown: None, renaming: None, _follow: follow };
         cx.set_global(crate::themes::SystemDark(appearance_dark(window)));
         // The tooltips in the theme's colours, as it changes.
@@ -1187,7 +1207,8 @@ impl Agents {
     /// The overview made (once; the workshop shows it when no agent is open).
     fn ensure_overview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.overview.is_none() {
-            let overview = cx.new(Overview::new);
+            let digest = self.digest.clone();
+            let overview = cx.new(|cx| Overview::new(digest, cx));
             cx.subscribe_in(&overview, window, |a, _, Open(id), window, cx| a.focus(*id, window, cx)).detach();
             self.overview = Some(overview);
         }

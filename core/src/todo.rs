@@ -63,6 +63,7 @@ pub fn show(id: u32, session: Option<&str>) {
 pub fn set(id: u32, session: Option<&str>, doc: &Value) -> Result<Value, String> {
     let doc = normalize(doc)?;
     save(session, &doc)?;
+    note_done(id, &get(id), &doc);
     publish(id, &doc);
     Ok(doc)
 }
@@ -97,8 +98,16 @@ pub fn step(id: u32, session: Option<&str>, at: &str, status: Option<&str>, note
     }
     let doc = normalize(&doc)?;
     save(session, &doc)?;
+    note_done(id, &get(id), &doc);
     publish(id, &doc);
     Ok(doc)
+}
+
+/// The steps `after` has done that `before` hadn't, noted for the digest.
+fn note_done(id: u32, before: &Value, after: &Value) {
+    for title in crate::digest::steps_done(before, after) {
+        crate::digest::note(id, crate::digest::Noted::StepDone(title));
+    }
 }
 
 fn save(session: Option<&str>, doc: &Value) -> Result<(), String> {

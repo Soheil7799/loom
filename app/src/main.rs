@@ -6,6 +6,7 @@ mod board;
 mod browser;
 mod chat;
 mod diffview;
+mod digest;
 mod editor;
 mod field;
 mod frame;
@@ -158,6 +159,8 @@ fn may_quit(window: &mut gpui::Window, cx: &mut App) -> bool {
 /// agents working; else loomd is told at once that nobody looks. Both blocking: a command
 /// sent the usual way could still wait to go when the process ends.
 fn closing(app_id: &str) {
+    // When the window was left, for the digest the next start shows.
+    digest::save_left(app_id);
     // A restart into a newer loom has stopped it already.
     if LOOMD_STOPPED.load(std::sync::atomic::Ordering::Relaxed) {
         return;

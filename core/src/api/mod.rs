@@ -127,7 +127,7 @@ pub fn test_instance() -> bool {
 /// for a replay nor written to the audit log.
 pub fn reads_only(method: &str, params: &Value) -> bool {
     match method {
-        "blob" | "search_notes" | "set_looking" | "recent_edits" => true,
+        "blob" | "search_notes" | "set_looking" | "recent_edits" | "digest" => true,
         "tool" => matches!(params["name"].as_str(), Some("job_output" | "list_jobs" | "list_agents" | "notes_info" | "edit_state" | "board" | "todo")),
         "bridge" => matches!(
             params["method"].as_str(),
