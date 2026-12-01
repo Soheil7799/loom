@@ -2553,7 +2553,7 @@ mod width_tests {
         let agent = |status| SideAgent { id: 0, title: String::new(), project: Default::default(), project_name: String::new(), status, unseen: false, used: 0, place: String::new(), edited: 0, awake: false, failed: String::new() };
         let (done, working, waiting, resting) = (agent(Status::Idle), agent(Status::Working), agent(Status::Blocked), agent(Status::Suspended));
         assert_eq!(super::open_count(&[&done, &resting]), "2");
-        assert_eq!(super::open_count(&[&done, &working, &waiting]), "3 · 2 working");
+        assert_eq!(super::open_count(&[&done, &working, &waiting]), "3 · 1 working · 1 waiting", "waiting on the user isn't working");
         assert_eq!(super::open_count(&[]), "0");
     }
 
@@ -2807,13 +2807,20 @@ impl Agents {
     }
 }
 
-/// The Open section's count: how many, and how many of them work or wait for the user
-/// ("3 · 1 working"); done ones aren't (a resting one isn't in the section at all).
+/// The Open section's count: how many, how many of them work, and how many wait for the
+/// user ("3 · 1 working · 1 waiting"); done ones aren't counted apart (a resting one isn't
+/// in the section at all).
 fn open_count(open: &[&SideAgent]) -> String {
-    match open.iter().filter(|a| matches!(a.status, Status::Working | Status::Starting | Status::Blocked)).count() {
-        0 => open.len().to_string(),
-        busy => format!("{} · {busy} working", open.len()),
+    let working = open.iter().filter(|a| matches!(a.status, Status::Working | Status::Starting)).count();
+    let waiting = open.iter().filter(|a| a.status == Status::Blocked).count();
+    let mut said = open.len().to_string();
+    if working > 0 {
+        said.push_str(&format!(" · {working} working"));
     }
+    if waiting > 0 {
+        said.push_str(&format!(" · {waiting} waiting"));
+    }
+    said
 }
 
 /// The panes the hint bar knows, by where the focus is.
