@@ -1,4 +1,4 @@
-//! The window's shell for now: the sidebar (the Running list, then each project and its agents)
+//! The window's shell for now: the sidebar (the Open list, then each project and its agents)
 //! and the focused agent's conversation beside it. Everything comes from loomd and follows it
 //! live; what the user does goes back as commands.
 
@@ -123,7 +123,7 @@ fn relaunch(cx: &mut App) {
         .stdin(std::process::Stdio::null())
         .spawn();
     if let Err(err) = spawned {
-        conn::tell(&format!("loom couldn't restart: {err}"));
+        conn::tell_error(&format!("loom couldn't restart: {err}"));
         return;
     }
     // Quit once loomd has the stop (sent and quitting at once, it could be lost).
@@ -446,13 +446,13 @@ impl Agents {
         focus_handle.focus(window, cx);
         // loomd's refusals of what the user did, in a toast (they come from the core's thread,
         // with no view at hand: through a channel).
-        let (refused, refusals) = async_channel::unbounded::<String>();
-        conn::on_refused(move |text| {
-            let _ = refused.try_send(text.to_owned());
+        let (refused, refusals) = async_channel::unbounded::<(String, bool)>();
+        conn::on_refused(move |text, error| {
+            let _ = refused.try_send((text.to_owned(), error));
         });
         cx.spawn(async move |this, cx| {
-            while let Ok(text) = refusals.recv().await {
-                if this.update(cx, |a, cx| a.show_toast(text, cx)).is_err() {
+            while let Ok((text, error)) = refusals.recv().await {
+                if this.update(cx, |a, cx| if error { a.show_error(text, cx) } else { a.show_toast(text, cx) }).is_err() {
                     break;
                 }
             }
@@ -783,6 +783,16 @@ impl Agents {
     /// A toast saying `text`, gone after a few seconds.
     pub fn show_toast(&mut self, text: String, cx: &mut Context<Self>) {
         let toast = cx.new(|cx| loom_ui::toast::Toast::new(text, cx));
+        self.put_toast(toast, cx);
+    }
+
+    /// A toast saying the error `text`, kept until it is closed.
+    pub fn show_error(&mut self, text: String, cx: &mut Context<Self>) {
+        let toast = cx.new(|_| loom_ui::toast::Toast::error(text));
+        self.put_toast(toast, cx);
+    }
+
+    fn put_toast(&mut self, toast: Entity<loom_ui::toast::Toast>, cx: &mut Context<Self>) {
         cx.subscribe(&toast, |a, _, _: &gpui::DismissEvent, cx| {
             a.toast = None;
             cx.notify();
@@ -1056,7 +1066,7 @@ impl Agents {
             this.update_in(cx, |a, window, cx| match result {
                 Ok(answer) => a.show_toast(answer["said"].as_str().unwrap_or("Done.").to_owned(), cx),
                 Err(said) => {
-                    a.show_toast(said.clone(), cx);
+                    a.show_error(said.clone(), cx);
                     let Some(base) = conflict_base(&said) else { return };
                     a.focus(id, window, cx);
                     if let Some(chat) = a.shown.clone() {
@@ -1165,11 +1175,11 @@ impl Agents {
             });
             cx.spawn_in(window, async move |this, cx| {
                 let Ok(result) = answer.recv().await else { return };
-                let text = match result {
-                    Ok(()) => format!("Recipe started: {count} steps, one per turn. Esc ends it."),
-                    Err(err) => err,
-                };
-                this.update(cx, |a, cx| a.show_toast(text, cx)).ok();
+                this.update(cx, |a, cx| match result {
+                    Ok(()) => a.show_toast(format!("Recipe started: {count} steps, one per turn. Esc ends it."), cx),
+                    Err(err) => a.show_error(err, cx),
+                })
+                .ok();
             })
             .detach();
         })
@@ -1692,7 +1702,7 @@ impl Agents {
                 this.update_in(cx, |a, window, cx| {
                     let found = match result {
                         Ok(answer) => answer["found"].as_array().cloned().unwrap_or_default(),
-                        Err(err) => return a.show_toast(err, cx),
+                        Err(err) => return a.show_error(err, cx),
                     };
                     if found.is_empty() {
                         return a.show_toast("No past conversation says all of those words.".into(), cx);
@@ -1749,7 +1759,7 @@ impl Agents {
             this.update_in(cx, |a, window, cx| {
                 let found = match result {
                     Ok(answer) => answer["found"].as_array().cloned().unwrap_or_default(),
-                    Err(err) => return a.show_toast(err, cx),
+                    Err(err) => return a.show_error(err, cx),
                 };
                 if found.is_empty() {
                     return a.show_toast("Nothing found: try other words (what the code would call it).".into(), cx);
@@ -1786,11 +1796,12 @@ impl Agents {
         let path = cx.prompt_for_new_path(&folder, Some("conversation.md"));
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(path))) = path.await {
-                let said = match std::fs::write(&path, text) {
-                    Ok(()) => format!("Saved {}", path.display()),
-                    Err(err) => format!("Not saved: {err}"),
-                };
-                this.update(cx, |a, cx| a.show_toast(said, cx)).ok();
+                let saved = std::fs::write(&path, text);
+                this.update(cx, |a, cx| match saved {
+                    Ok(()) => a.show_toast(format!("Saved {}", path.display()), cx),
+                    Err(err) => a.show_error(format!("Not saved: {err}"), cx),
+                })
+                .ok();
             }
         })
         .detach();
@@ -1946,9 +1957,9 @@ impl Agents {
             let menu = loom_ui::menu::Menu::new(format!("{}'s menu", p.name), window, cx)
                 .item("New agent here", loom_ui::menu::on(&this, move |a, w, cx| a.run_then_focus("new_agent", json!({ "folder": new_here }), w, cx)))
                 .item("New agent in a worktree of its own…", loom_ui::menu::on(&this, move |a, w, cx| a.new_worktree_agent(worktree.clone(), w, cx)))
-                .item("Board and conversations…", loom_ui::menu::on(&this, move |a, w, cx| a.open_board(board.clone(), w, cx)))
-                .section()
-                .item("Worktree setup command…", loom_ui::menu::on(&this, move |a, w, cx| a.worktree_setup(setup.clone(), w, cx)));
+                .item("Worktree setup command…", loom_ui::menu::on(&this, move |a, w, cx| a.worktree_setup(setup.clone(), w, cx)))
+                .item("Board and conversations…", loom_ui::menu::on(&this, move |a, w, cx| a.open_board(board.clone(), w, cx)));
+            // (with the new agents: what their start loads)
             let menu = if untrusted { menu.item("Trust this project's Claude settings…", loom_ui::menu::on(&this, move |a, w, cx| a.trust_project(&trust_project, w, cx))) } else { menu };
             menu.section()
                 .item("Open in the file manager", move |_, cx| cx.open_with_system(&open))
@@ -2031,7 +2042,7 @@ impl Agents {
                     let term = cx.new(|cx| crate::terminal::Terminal::new(started, cx));
                     self.terminals.insert(folder.clone(), term);
                 }
-                Err(err) => return self.show_toast(format!("No terminal: {err}"), cx),
+                Err(err) => return self.show_error(format!("No terminal: {err}"), cx),
             }
         }
         if let Some(term) = self.terminals.get(&folder) {
@@ -2355,7 +2366,7 @@ impl Agents {
 
     /// A section's heading (Running, Projects): its chevron, name and count, folding it; the
     /// Projects one also moves the focused agent's project up and down.
-    fn section_head(&self, id: &'static str, name: &str, count: usize, folded: bool, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn section_head(&self, id: &'static str, name: &str, count: String, folded: bool, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let quiet = theme.quiet;
         div()
             .flex()
@@ -2387,7 +2398,7 @@ impl Agents {
                     }))
                     .child(crate::icons::icon(if folded { crate::icons::CHEVRON_RIGHT } else { crate::icons::CHEVRON_DOWN }, quiet, 12.))
                     .child(div().text_color(theme.fg.opacity(0.75)).child(format!("{name} ·")))
-                    .child(div().font_weight(FontWeight::MEDIUM).child(count.to_string())),
+                    .child(div().font_weight(FontWeight::MEDIUM).child(count)),
             )
     }
 
@@ -2431,6 +2442,8 @@ impl Agents {
     fn running_row(&self, a: &SideAgent, number: Option<usize>, focused: bool, icon: Option<PathBuf>, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let id = a.id;
         let doing = Self::doing(a);
+        // Done and seen, or resting: nothing to do there now, so it steps back.
+        let calm = !focused && (a.status == Status::Suspended || a.status == Status::Idle && !a.unseen);
         loom_ui::focus::ring(div(), theme)
             .id(("running", a.id as usize))
             .role(Role::ListItem)
@@ -2465,7 +2478,7 @@ impl Agents {
                             .flex()
                             .items_center()
                             .gap(px(6.))
-                            .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(a.title.clone()))
+                            .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).when(calm, |t| t.text_color(theme.quiet)).child(a.title.clone()))
                             .child(div().flex_shrink_0().px(px(6.)).rounded(px(4.)).bg(theme.fg.opacity(0.08)).text_size(px(12.)).text_color(theme.fg.opacity(0.75)).child(a.project_name.clone())),
                     )
                     .child(
@@ -2585,8 +2598,9 @@ impl Agents {
         let label: SharedString = format!("{}, {}, {}{}{}", a.title, a.project_name, a.status.css(), if a.unseen { ", new" } else { "" }, if a.awake { ", kept awake" } else { "" }).into();
         let renaming = self.renaming.as_ref().filter(|(r, _)| *r == id).map(|(_, input)| input.clone());
         let resting = a.status == Status::Suspended;
-        // On the focused row's accent tint the quiet colour falls under 4.5:1.
-        let meta = if focused { theme.fg.opacity(0.8) } else { theme.quiet };
+        // A waiting agent's line in the wait colour (its mark says it too); on the focused
+        // row's tint the quiet colour falls under 4.5:1.
+        let meta = if a.status == Status::Blocked { theme.wait } else if focused { theme.fg.opacity(0.8) } else { theme.quiet };
         let title = div()
             .flex()
             .items_center()
@@ -2615,11 +2629,9 @@ impl Agents {
             .pr(px(8.))
             .py(px(4.))
             .rounded(px(6.))
-            // Flat until it matters: a waiting or failed agent, the focused one, the pointer.
+            // Flat until it matters: a failed agent, the focused one, the pointer (a waiting one
+            // says so by its mark and line, not a slab of gold).
             .map(|row| match (a.status, focused) {
-                // A waiting agent keeps its colour when focused: the wait is the news.
-                (Status::Blocked, true) => row.bg(theme.wait.opacity(0.36)),
-                (Status::Blocked, false) => row.bg(theme.wait.opacity(0.26)),
                 // A quiet tint: the accent bar on its edge says which (a blue slab was the
                 // biggest colour on screen).
                 (_, true) => row.bg(theme.fg.opacity(0.09)),
@@ -2933,7 +2945,20 @@ mod width_tests {
         assert_eq!(pane_of(&stack(&["Agents Window", "SideList"])), Some(Pane::Sidebar));
         assert_eq!(pane_of(&stack(&["Agents Window", "Chat", "Review"])), Some(Pane::Review));
         assert_eq!(pane_of(&stack(&["Agents Window"])), None);
-        assert!(super::hints(Some(Pane::Chat)).len() <= 5 && super::hints(None).len() <= 5);
+        assert!(super::hints(Some(Pane::Chat), true).len() <= 5 && super::hints(None, false).len() <= 5);
+        let said = |busy| super::hints(Some(Pane::Chat), busy).into_iter().map(|(what, _)| what).collect::<Vec<_>>();
+        assert!(said(true).contains(&"stop"), "a turn under way stops");
+        assert!(!said(false).contains(&"stop") && !said(false).contains(&"send into the turn"), "idle: nothing to stop");
+    }
+
+    #[test]
+    fn the_open_count_says_how_many_work() {
+        use loom_core::{agent::Status, window::feed::SideAgent};
+        let agent = |status| SideAgent { id: 0, title: String::new(), project: Default::default(), project_name: String::new(), status, unseen: false, used: 0, place: String::new(), edited: 0, awake: false, failed: String::new() };
+        let (done, working, waiting, resting) = (agent(Status::Idle), agent(Status::Working), agent(Status::Blocked), agent(Status::Suspended));
+        assert_eq!(super::open_count(&[&done, &resting]), "2");
+        assert_eq!(super::open_count(&[&done, &working, &waiting]), "3 · 2 working");
+        assert_eq!(super::open_count(&[]), "0");
     }
 
     #[test]
@@ -3072,7 +3097,9 @@ impl Agents {
         }
         let theme = Theme::of(cx);
         let focus = window.focused(cx);
-        let keys: Vec<(String, &str)> = hints(pane_of(&window.context_stack()))
+        // Its turn under way (a question waits inside one too): Esc stops it.
+        let busy = self.focused().and_then(|id| self.agents().iter().find(|a| a.id == id).map(|a| matches!(a.status, Status::Working | Status::Starting | Status::Blocked))).unwrap_or(false);
+        let keys: Vec<(String, &str)> = hints(pane_of(&window.context_stack()), busy)
             .into_iter()
             .filter_map(|(what, action)| {
                 let key = match &focus {
@@ -3109,6 +3136,15 @@ impl Agents {
     }
 }
 
+/// The Open section's count: how many, and how many of them work or wait for the user
+/// ("3 · 1 working"); done and resting ones aren't.
+fn open_count(open: &[&SideAgent]) -> String {
+    match open.iter().filter(|a| matches!(a.status, Status::Working | Status::Starting | Status::Blocked)).count() {
+        0 => open.len().to_string(),
+        busy => format!("{} · {busy} working", open.len()),
+    }
+}
+
 /// The panes the hint bar knows, by where the focus is.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Pane {
@@ -3125,10 +3161,12 @@ fn pane_of(stack: &[gpui::KeyContext]) -> Option<Pane> {
 }
 
 /// What the hint bar offers in `pane` (none: wherever else the focus is), most used first;
-/// those with no key there are left out.
-fn hints(pane: Option<Pane>) -> Vec<(&'static str, Box<dyn gpui::Action>)> {
+/// those with no key there are left out. Stopping and sending into the turn only while the
+/// agent in view is `busy`.
+fn hints(pane: Option<Pane>, busy: bool) -> Vec<(&'static str, Box<dyn gpui::Action>)> {
     match pane {
-        Some(Pane::Chat) => vec![("stop", Box::new(crate::chat::Stop)), ("send into the turn", Box::new(crate::chat::SendNow)), ("next mode", Box::new(crate::chat::NextMode)), ("find", Box::new(crate::chat::Find)), ("every action", Box::new(Palette))],
+        Some(Pane::Chat) if busy => vec![("stop", Box::new(crate::chat::Stop)), ("send into the turn", Box::new(crate::chat::SendNow)), ("next mode", Box::new(crate::chat::NextMode)), ("find", Box::new(crate::chat::Find)), ("every action", Box::new(Palette))],
+        Some(Pane::Chat) => vec![("next mode", Box::new(crate::chat::NextMode)), ("find", Box::new(crate::chat::Find)), ("every action", Box::new(Palette))],
         Some(Pane::Sidebar) => vec![("next", Box::new(SideDown)), ("previous", Box::new(SideUp)), ("rename", Box::new(Rename)), ("its menu", Box::new(RowMenu)), ("close", Box::new(CloseAgent))],
         Some(Pane::Files) => vec![("open", Box::new(crate::files::TreeOpen)), ("unfold", Box::new(crate::files::TreeIn)), ("rename", Box::new(crate::files::TreeRename)), ("trash", Box::new(crate::files::TreeTrash)), ("find a file", Box::new(FindFile))],
         Some(Pane::Review) => vec![("next", Box::new(crate::review::NextHunk)), ("previous", Box::new(crate::review::PreviousHunk)), ("comment", Box::new(crate::review::CommentHere)), ("send comments", Box::new(crate::review::SendComments)), ("close", Box::new(crate::review::CloseReview))],
@@ -3272,7 +3310,7 @@ impl Agents {
             }
             icons.insert(p.clone(), icon);
         }
-        // Running: what works or waits, numbered for Alt+1…9.
+        // Open: every live agent, numbered for Ctrl+1…9 (the calm ones dimmed, never moved).
         let running: Vec<&SideAgent> = self.running.iter().filter_map(|id| agents.iter().find(|a| a.id == *id)).collect();
         // The rows ↑/↓ go through, in the order they are drawn (one tab stop among them).
         let mut order: Vec<SharedString> = vec!["side-overview".into(), "side-running".into()];
@@ -3309,15 +3347,15 @@ impl Agents {
         }
         // The overview of every agent on top (the new agent and project rows sit at the foot).
         list = list.child(side_row("overview-row", "Overview", "Ctrl+Alt+3", self.view == View::Overview, &theme).track_focus(&self.side_handle("side-overview", cx)).on_click(|_, window, cx| window.dispatch_action(Box::new(ShowOverview), cx)));
-        // Running is always there (what works or waits); its count says when nothing does.
-        list = list.child(self.section_head("running", "Running", running.len(), self.running_folded, &theme, cx));
+        // Open is always there (every live agent); its count says how many work or wait.
+        list = list.child(self.section_head("running", "Open", open_count(&running), self.running_folded, &theme, cx));
         if !self.running_folded {
             for (i, a) in running.iter().enumerate() {
                 let icon = icons.get(&a.project).cloned().flatten();
                 list = list.child(self.running_row(a, (i < 9).then_some(i + 1), focused == Some(a.id), icon, &theme, cx));
             }
         }
-        list = list.child(self.section_head("projects", "Projects", all_projects.len(), self.projects_folded, &theme, cx));
+        list = list.child(self.section_head("projects", "Projects", all_projects.len().to_string(), self.projects_folded, &theme, cx));
         if !self.projects_folded {
             if all_projects.is_empty() && synced {
                 list = list.child(div().px(px(24.)).py(px(8.)).text_color(theme.quiet).child("No projects yet: Ctrl+Shift+N opens a folder"));

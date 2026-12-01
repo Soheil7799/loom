@@ -376,7 +376,7 @@ impl Files {
         cx.spawn(async move |this, cx| {
             let failed = work.await;
             if let Some(first) = failed.first() {
-                conn::tell(first);
+                conn::tell_error(first);
             }
             this.update(cx, |f, cx| {
                 // Listed again: every open folder (a move takes a file out of another), and
@@ -740,7 +740,7 @@ impl Files {
                 self.list_dir(dir, cx);
                 self.read_status(cx);
             }
-            Err(err) => conn::tell(&format!("Not done: {err}")),
+            Err(err) => conn::tell_error(&format!("Not done: {err}")),
         }
         cx.notify();
     }
@@ -804,7 +804,7 @@ impl Files {
                             })
                             .ok();
                         }
-                        Err(err) => conn::tell(&format!("Not moved to the trash: {err}")),
+                        Err(err) => conn::tell_error(&format!("Not moved to the trash: {err}")),
                     }
                 }, cx)
         });
@@ -915,7 +915,7 @@ impl Files {
                         f.read_sel.borrow_mut().set_selection(None);
                         f.shown = Some(Shown { path, lines: lines.into(), cut, picture });
                     }
-                    Err(err) => conn::tell(&format!("{}: {err}", path.display())),
+                    Err(err) => conn::tell_error(&format!("{}: {err}", path.display())),
                 }
                 cx.notify();
             })

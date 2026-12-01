@@ -67,6 +67,22 @@ fn shell_writes(repo: &Path, before: &[Stamped], now: &[Stamped]) -> Vec<(PathBu
         .collect()
 }
 
+/// An agent's title until Claude names it: its first message's first words (at most six, up to
+/// 40 characters, "…" when cut), on one line; empty for nothing but spaces.
+fn first_words(text: &str) -> String {
+    let mut title = String::new();
+    for word in text.split_whitespace() {
+        if title.split(' ').count() >= 6 || !title.is_empty() && title.chars().count() + 1 + word.chars().count() > 40 {
+            return format!("{title}…");
+        }
+        if !title.is_empty() {
+            title.push(' ');
+        }
+        title.push_str(word);
+    }
+    title
+}
+
 /// A tool's title for people: no Markdown ticks, and "mcp__server__tool" as "server · tool".
 /// One line: a multi-line command (a heredoc) shows its first line and "…"; the rest
 /// would spill over the card around it.
@@ -1953,6 +1969,17 @@ impl Agent {
             self.show_waiting();
             return;
         }
+        // No name yet (Claude names it after its first turn): its first words meanwhile; not
+        // a command's (/model).
+        if self.title.borrow().is_empty() && !self.named.get() && !text.trim_start().starts_with('/') {
+            let title = first_words(&text);
+            if !title.is_empty() {
+                *self.title.borrow_mut() = title;
+                self.refresh_header();
+                self.emit(Event::Session);
+                self.emit(Event::Changed);
+            }
+        }
         self.recorded.message_starts();
         if !text.is_empty() {
             self.view.user(&text);
@@ -3733,6 +3760,15 @@ fn own_mode(chosen: &Value, saved: &str, default: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_first_message_names_the_agent_until_claude_does() {
+        assert_eq!(super::first_words("  fix the\nlogin  bug "), "fix the login bug");
+        assert_eq!(super::first_words("one two three four five six seven"), "one two three four five six…");
+        assert_eq!(super::first_words("supercalifragilistic expialidocious and more"), "supercalifragilistic expialidocious and…");
+        assert_eq!(super::first_words("a"), "a");
+        assert_eq!(super::first_words(" \n "), "");
+    }
+
     #[test]
     fn a_resting_agent_shows_the_settings_it_will_start_with() {
         let config = json!([

@@ -1205,14 +1205,22 @@ impl Chat {
         });
     }
 
+    /// The key bound to `action` in the chat, as people read it (`fallback` before the chat is
+    /// first drawn), so the line above the composer and Send's tip say the key that works.
+    fn key_of(&self, action: &dyn gpui::Action, fallback: &str, window: &Window) -> String {
+        loom_ui::kbd::binding_in(action, &self.focus_handle, window).unwrap_or_else(|| fallback.to_owned())
+    }
+
     /// Above the composer: the messages queued for when the turn ends (× takes one back), the
     /// suggestion, and the mode chip.
-    fn input_bar(&self, theme: &Theme, _cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+    fn input_bar(&self, theme: &Theme, window: &Window) -> Option<impl IntoElement + use<>> {
         let agent = self.agent?;
         let input = self.mine(&self.inputs);
         let me = self.mine(&self.agents);
         let queued: Vec<String> = input.as_ref().and_then(|i| i["queued"].as_array().cloned()).unwrap_or_default().iter().map(|q| q.as_str().or(q["text"].as_str()).unwrap_or_default().to_owned()).collect();
         let busy = me.as_ref().is_some_and(|m| m["busy"].as_bool().unwrap_or(false));
+        // The hint bar says the keys already: then only the state.
+        let working = if loom_core::settings::get().hint_bar { "Working…".to_owned() } else { format!("Working · {} stops · {} sends now", self.key_of(&Stop, "Esc", window), self.key_of(&SendNow, "Ctrl+Enter", window)) };
         Some(
             div().w_full().flex().justify_center().px(px(CHAT_PADDING[1])).pb(px(6.)).child(
                 div()
@@ -1254,7 +1262,7 @@ impl Chat {
                             .gap(px(8.))
                             .items_center()
                             .text_color(theme.quiet)
-                            .when(busy, |d| d.child("Working · Esc stops · Ctrl+Enter sends now")),
+                            .when(busy, |d| d.child(working)),
                     ),
             ),
         )
@@ -1262,7 +1270,7 @@ impl Chat {
 
     /// The composer's own controls: the permission mode (a click: the
     /// next one), the session's settings (each a menu of its values), and Send.
-    fn composer_controls(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn composer_controls(&self, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let me = self.mine(&self.agents);
         let mode = me.as_ref().and_then(|m| m["mode"].as_str().map(str::to_owned));
         let busy = me.as_ref().is_some_and(|m| m["busy"].as_bool().unwrap_or(false));
@@ -1293,6 +1301,7 @@ impl Chat {
         };
         let send_this = this.clone();
         let send_focus = self.send_focus.clone();
+        let stop_key = self.key_of(&Stop, "Esc", window);
         let empty = self.composer.as_ref().is_none_or(|i| i.read(cx).text().is_empty());
         div()
             .flex()
@@ -1341,7 +1350,7 @@ impl Chat {
                     .when(empty && !busy, |d| d.aria_description("nothing to send yet"))
                     .when(!empty && !busy, |d| d.hover(|d| d.bg(theme.accent.opacity(0.85))).active(|d| d.bg(theme.accent.opacity(0.7))))
                     .when(busy, |d| d.hover(|d| d.bg(theme.fg.opacity(0.14))).active(|d| d.bg(theme.fg.opacity(0.2))))
-                    .map(|d| if busy { crate::tips::tip_focus_label(d, &send_focus, "Stop the turn", Some("Esc")) } else { crate::tips::tip_focus_label(d, &send_focus, "Send", Some("Enter")) })
+                    .map(|d| if busy { crate::tips::tip_focus_label(d, &send_focus, "Stop the turn", Some(&stop_key)) } else { crate::tips::tip_focus_label(d, &send_focus, "Send", Some("Enter")) })
                     .on_click(move |_, window, cx| {
                         send_this
                             .update(cx, |c, cx| {
@@ -1682,7 +1691,7 @@ impl Chat {
         cx.spawn(async move |this, cx| {
             let (taken, left) = read.await;
             if !left.is_empty() {
-                conn::tell(&format!("Not attached (over 20 MB or unreadable): {}", left.join(", ")));
+                conn::tell_error(&format!("Not attached (over 20 MB or unreadable): {}", left.join(", ")));
             }
             this.update(cx, |c, cx| {
                 c.images.extend(taken);
@@ -2278,12 +2287,12 @@ impl Render for Chat {
             })
             .children(self.plan_card(&theme))
             .children(self.crew_strip(&theme, cx))
-            .children(self.input_bar(&theme, cx))
+            .children(self.input_bar(&theme, window))
             .children(self.option_menu.as_ref().map(|(menu, at)| loom_ui::popover::place(*at, menu.clone())))
             .children(self.composer.clone().map(|composer| {
                 let completing = self.completion.is_some();
                 let focused = composer.read(cx).is_focused(window);
-                let controls = self.agent.map(|_| self.composer_controls(&theme, cx));
+                let controls = self.agent.map(|_| self.composer_controls(&theme, window, cx));
                 let pictures = self.pictures(&theme, cx);
                 div()
                     .w_full()
@@ -2382,8 +2391,8 @@ fn rail(ix: usize, msg: usize, mark: Option<Mark>, first: bool, working: Option<
     }
     if let Some(mark) = mark {
         let shape = match mark {
-            // Gold means you: your turns on the rail (as Claude's questions to you are gold).
-            Mark::Turn => div().size(px(12.)).flex().items_center().justify_center().rounded_full().bg(theme.pane).child(div().size(px(8.)).rounded_full().bg(theme.wait)).into_any_element(),
+            // Your turns on the rail: neutral (gold is kept for what waits for you).
+            Mark::Turn => div().size(px(12.)).flex().items_center().justify_center().rounded_full().bg(theme.pane).child(div().size(px(8.)).rounded_full().bg(theme.fg.opacity(0.6))).into_any_element(),
             Mark::Wait => div().size(px(12.)).flex().items_center().justify_center().rounded(px(2.)).bg(theme.pane).child(gpui::svg().path(crate::icons::MARK_SQUARE).size(px(8.)).text_color(theme.wait).with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::FRAC_PI_4)))).into_any_element(),
             Mark::Failed => div().size(px(11.)).flex().items_center().justify_center().bg(theme.pane).child(div().size(px(7.)).rounded(px(1.)).bg(theme.err)).into_any_element(),
         };

@@ -88,6 +88,8 @@ pub struct Menu {
     min_width: gpui::Pixels,
     scroll: gpui::ScrollHandle,
     focus_handle: FocusHandle,
+    /// Opened by a key: shown at once (a fade would only slow a keyboard user down).
+    keyed: bool,
 }
 
 impl EventEmitter<DismissEvent> for Menu {}
@@ -106,7 +108,7 @@ impl Menu {
         // Opened from a press on something focusable (a chip): that press focuses it after
         // this; the menu takes the keys back once the press is handled.
         cx.defer_in(window, |m: &mut Menu, window, cx| m.focus_handle.focus(window, cx));
-        Menu { label: label.into(), items: Vec::new(), section: false, selected: 0, min_width: px(220.), scroll: gpui::ScrollHandle::new(), focus_handle }
+        Menu { label: label.into(), items: Vec::new(), section: false, selected: 0, min_width: px(220.), scroll: gpui::ScrollHandle::new(), focus_handle, keyed: window.last_input_was_keyboard() }
     }
 
     /// Adds a command reading `label`.
@@ -213,9 +215,7 @@ impl Render for Menu {
         }
         let theme = Theme::of(cx);
         let count = self.items.len();
-        // A fade only: placed above its button when there is no room below, a slide from
-        // above would come from the wrong side.
-        crate::motion::fade_in(div()
+        let menu = div()
             .id("menu")
             .role(Role::Menu)
             .aria_label(self.label.clone())
@@ -291,6 +291,9 @@ impl Render for Menu {
                     .when(item.after_line, |d| d.child(div().mx(px(8.)).my(px(4.)).h(px(1.)).bg(theme.fg.opacity(0.1))))
                     .child(row)
             })))
-            .child(libnevis::scrollbar::vertical("menu-bar", &self.scroll).color(theme.fg)), "menu-in", 120)
+            .child(libnevis::scrollbar::vertical("menu-bar", &self.scroll).color(theme.fg));
+        // A fade only: placed above its button when there is no room below, a slide from
+        // above would come from the wrong side.
+        if self.keyed { menu.into_any_element() } else { crate::motion::fade_in(menu, "menu-in", 120).into_any_element() }
     }
 }

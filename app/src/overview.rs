@@ -18,6 +18,7 @@ use loom_core::schedule::Schedule;
 use loom_core::window::conn;
 use loom_core::window::feed::{Feed, SideAgent};
 use loom_ui::button::small;
+use loom_ui::fonts;
 use loom_ui::theme::Theme;
 use serde_json::{Value, json};
 
@@ -254,7 +255,7 @@ impl Overview {
                     })
                     .ok();
                 }
-                Ok(Err(why)) => conn::tell(&format!("Not scheduled: {why}")),
+                Ok(Err(why)) => conn::tell_error(&format!("Not scheduled: {why}")),
                 Err(_) => {}
             }
         })
@@ -357,6 +358,7 @@ impl Overview {
     fn waiting_card(&self, agent: &SideAgent, questions: Vec<Value>, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let id = agent.id;
         let said = if questions.is_empty() { Some("Waits for you in its conversation".to_owned()) } else { None };
+        let this = cx.entity().downgrade();
         self.agent_line(agent, said, theme.quiet, theme, cx)
             .aria_label(format!("{} waits for you{}", agent.title, if questions.is_empty() { String::new() } else { format!(", {} questions", questions.len()) }))
             .p(px(10.))
@@ -367,6 +369,13 @@ impl Overview {
             .children(questions.into_iter().map(|q| {
                 let entry = q["entry"].as_str().unwrap_or_default().to_owned();
                 let options = q["options"].as_array().cloned().unwrap_or_default();
+                // A form (no options to pick here) is answered in the conversation.
+                let in_chat = options.is_empty().then(|| {
+                    let this = this.clone();
+                    small(SharedString::from(format!("answer-in-chat-{id}-{entry}")), "Answer in the conversation", theme, move |_, cx| {
+                        this.update(cx, |_, cx| cx.emit(Open(id))).ok();
+                    })
+                });
                 div()
                     .flex()
                     .flex_col()
@@ -386,13 +395,15 @@ impl Overview {
                             .py(px(2.))
                             .rounded(px(6.))
                             .border_1()
-                            .border_color(theme.line)
+                            // (theme.line is under 3:1 against the pane: a control's edge needs it)
+                            .border_color(theme.fg.opacity(0.45))
                             .text_size(px(12.))
                             .cursor_pointer()
                             .focus_visible(|d| d.border_color(theme.accent.opacity(0.7)))
                             .on_click(move |_, _, _| conn::command("loom window", "answer", json!({ "agent": id.to_string(), "entry": entry, "option": option })))
                             .child(name)
                     })))
+                    .children(in_chat)
             }))
     }
 
@@ -469,7 +480,7 @@ impl Overview {
                                 .gap(px(8.))
                                 .min_w_0()
                                 .child(div().flex_shrink_0().max_w(px(180.)).truncate().child(e["title"].as_str().unwrap_or_default().to_owned()))
-                                .child(div().flex_1().min_w_0().truncate().child(e["file"].as_str().unwrap_or_default().to_owned()))
+                                .child(div().flex_1().min_w_0().truncate().font(fonts::font(fonts::MONO, FontWeight::NORMAL)).text_size(px(12.)).text_color(theme.quiet).child(e["file"].as_str().unwrap_or_default().to_owned()))
                                 .child(div().flex_shrink_0().text_color(theme.quiet).child(ago))
                         }))
                         .into_any_element(),
@@ -480,11 +491,13 @@ impl Overview {
 }
 
 /// A section of the home: its name over its rows; None when it has none.
-fn block(id: &'static str, name: &'static str, rows: Vec<gpui::AnyElement>) -> Option<gpui::AnyElement> {
+fn block(id: &'static str, name: &'static str, rows: Vec<gpui::AnyElement>, theme: &Theme) -> Option<gpui::AnyElement> {
     if rows.is_empty() {
         return None;
     }
-    Some(div().id(id).role(Role::List).aria_label(name).flex().flex_col().gap(px(10.)).child(div().font_weight(FontWeight::SEMIBOLD).child(name)).children(rows).into_any_element())
+    // Quieter than the agents' names under it, and apart from the section above.
+    let heading = div().pt(px(8.)).text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.quiet).child(name);
+    Some(div().id(id).role(Role::List).aria_label(name).flex().flex_col().gap(px(10.)).child(heading).children(rows).into_any_element())
 }
 
 impl Render for Overview {
@@ -558,11 +571,11 @@ impl Render for Overview {
         let who = self.who_is_on_what(&agents, &theme);
         let mut take = |key: &str| rows.remove(key).unwrap_or_default();
         let sections: Vec<gpui::AnyElement> = [
-            block("home-waiting", "Waiting on you", take("waiting")),
-            block("home-away", "Since you were away", take("away")),
-            block("home-running", "Running", take("running")),
-            block("home-today", "Today", take("today")),
-            block("home-who", "Who's on what", who),
+            block("home-waiting", "Waiting on you", take("waiting"), &theme),
+            block("home-away", "Since you were away", take("away"), &theme),
+            block("home-running", "Running", take("running"), &theme),
+            block("home-today", "Today", take("today"), &theme),
+            block("home-who", "Who's on what", who, &theme),
         ]
         .into_iter()
         .flatten()

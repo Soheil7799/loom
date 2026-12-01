@@ -196,8 +196,10 @@ pub fn fuzzy(text: &str, word: &str) -> Option<(i32, Vec<usize>)> {
     Some((score, bytes))
 }
 
-/// `items` matching `query` (every word, fuzzily, in its label, group or keywords), best first;
-/// with an empty query, as given. Each with the bytes of its label to mark.
+/// `items` matching `query` (every word, fuzzily, in its label, group or keywords), best first,
+/// those scoring under half the best left out; with an empty query, as given. A switch (toggled
+/// in place) comes after the rest for a short query unless its label has a word starting with
+/// each word typed. Each with the bytes of its label to mark.
 pub fn ranked<'a>(items: &'a [Item], query: &str, recent: &HashMap<String, u64>) -> Vec<(&'a Item, Vec<usize>)> {
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     if words.is_empty() {
@@ -231,7 +233,15 @@ pub fn ranked<'a>(items: &'a [Item], query: &str, recent: &HashMap<String, u64>)
             Some((score, i, item, marks))
         })
         .collect();
-    scored.sort_by_key(|(score, i, ..)| (std::cmp::Reverse(*score), *i));
+    // Letters scattered through a long label match nearly anything: only near the best.
+    let best = scored.iter().map(|(score, ..)| *score).max().unwrap_or(0);
+    scored.retain(|(score, ..)| *score * 2 >= best);
+    let short = query.trim().chars().count() <= 4;
+    let at_word_start = |item: &Item| {
+        let label = item.label.to_lowercase();
+        words.iter().all(|w| label.split(|c: char| !c.is_alphanumeric()).any(|word| word.starts_with(w.as_str())))
+    };
+    scored.sort_by_key(|(score, i, item, _)| (short && item.checked.is_some() && !at_word_start(item), std::cmp::Reverse(*score), *i));
     scored.into_iter().map(|(_, _, item, marks)| (item, marks)).collect()
 }
 
@@ -368,7 +378,8 @@ impl Picker {
             None => (self.items.clone(), query.trim().to_owned()),
         };
         let mut shown: Vec<(Item, Vec<usize>)> = ranked(&items, &query, &recent).into_iter().map(|(i, m)| (i.clone(), m)).collect();
-        if let (Some(label), false, true, None) = (self.fallback, query.is_empty(), on_first, narrowed) {
+        // Only when nothing else matches: a weak match beats leaving the list.
+        if let (Some(label), false, true, None, true) = (self.fallback, query.is_empty(), on_first, narrowed, shown.is_empty()) {
             shown.push((Item::new(format!("ask:{query}"), format!("{label}: {query}")), Vec::new()));
         }
         shown
@@ -616,6 +627,16 @@ mod tests {
         assert_eq!(ids("prefs", &none), ["c"], "found by a keyword");
         let recent = HashMap::from([("c".to_owned(), 5)]);
         assert_eq!(ids("", &recent), ["c", "a", "b"], "empty: the recent first");
+    }
+
+    #[test]
+    fn weak_matches_drop_and_switches_wait_for_a_word_start() {
+        let items = vec![Item::new("a", "New agent"), Item::new("b", "Show the window's ancient options in a list")];
+        let ids = |items: &[Item], q: &str| ranked(items, q, &HashMap::new()).into_iter().map(|(i, _)| i.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&items, "new"), ["a"], "scattered letters far under the best are left out");
+        let items = vec![Item::new("s", "Confirm quit").checked(true), Item::new("f", "Firmware")];
+        assert_eq!(ids(&items, "irm"), ["f", "s"], "a short query: the switch matching inside a word waits");
+        assert_eq!(ids(&items, "conf")[0], "s", "at its word's start: in its place");
     }
 
     #[test]
