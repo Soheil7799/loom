@@ -237,16 +237,15 @@ pub fn pair(dir: &Path, main_busy: bool) -> Result<String, String> {
     if paired_from(&project).is_some() && stray_commits(&project)? {
         return Err(STRAY.into());
     }
-    let switched = git(&project, &["diff", "--name-only", "HEAD", &branch])?;
-    let switched: Vec<&str> = switched.lines().collect();
-    let ignored = if switched.is_empty() {
-        String::new()
-    } else {
-        let mut args = vec!["--literal-pathspecs", "ls-files", "--others", "--ignored", "--exclude-standard", "--"];
-        args.extend(&switched);
-        git(&project, &args)?
+    // NUL-separated and fed on stdin: names stay unquoted, and any number of them fit.
+    let switched = git(&project, &["diff", "-z", "--name-only", "HEAD", &branch])?;
+    let ignored = match crate::changes::git(&project, &["check-ignore", "-z", "--stdin"], Some(&switched)) {
+        Ok(ignored) => ignored,
+        Err(said) if said.is_empty() => String::new(), // (exit 1: none ignored)
+        Err(said) => return Err(said),
     };
-    let lost: Vec<&str> = ignored.lines().collect();
+    // (ignored and there: a name git ignores but no file has is not overwritten)
+    let lost: Vec<&str> = ignored.split('\0').filter(|name| !name.is_empty() && project.join(name).symlink_metadata().is_ok()).collect();
     if !lost.is_empty() {
         return Err(format!("{branch} would overwrite files git ignores here ({}): move them aside first", lost.join(", ")));
     }
@@ -382,6 +381,20 @@ mod tests {
         let said = merge(&other).unwrap_err();
         assert!(said.starts_with("clash didn't merge into main (nothing changed): CONFLICT in "), "a conflict says so: {said}");
         assert!(git(&project, &["status", "--porcelain"]).unwrap().trim().is_empty());
+        let _ = std::fs::remove_dir_all(project.parent().unwrap());
+    }
+
+    #[test]
+    fn pairing_sees_ignored_files_with_any_name() {
+        let project = repo("pair-names");
+        let dir = add(&project, "names").unwrap();
+        std::fs::write(dir.join("é.txt"), "b\n").unwrap();
+        git(&dir, &["add", "é.txt"]).unwrap();
+        git(&dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "é"]).unwrap();
+        std::fs::write(project.join(".git/info/exclude"), "é.txt\n").unwrap();
+        std::fs::write(project.join("é.txt"), "mine\n").unwrap();
+        assert!(pair(&dir, false).unwrap_err().contains("ignores here (é.txt)"));
+        assert_eq!(std::fs::read_to_string(project.join("é.txt")).unwrap(), "mine\n");
         let _ = std::fs::remove_dir_all(project.parent().unwrap());
     }
 

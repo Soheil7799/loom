@@ -1920,6 +1920,7 @@ impl Agent {
                     agent.send_next();
                 }
                 Ok(answer) => {
+                    crate::aware::sent(agent.id, &text);
                     let sent_context = std::mem::take(&mut *agent.context.borrow_mut());
                     agent.journal("user", &text);
                     // Claude may not have taken it yet: it can be taken back until then (with
@@ -2005,6 +2006,7 @@ impl Agent {
         self.end_autonomous(false);
         let Some(conn) = self.conn.borrow().clone() else { return };
         let Some(session) = self.session_id.borrow().clone() else { return };
+        crate::aware::sent(self.id, &text);
         self.turn.set(true);
         self.read_turn_changes();
         self.last_heard.set(Instant::now());

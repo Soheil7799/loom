@@ -72,13 +72,13 @@ fn handle() {
             Ok(checked) => checked,
             Err(err) => return reply(Err(err)),
         };
-        // The user wrote to it, once submitted: it may message other agents again.
+        // The user wrote to it: once that is sent to Claude, it may message other agents again.
         let person = is_person(who);
         if images.is_empty() {
-            agent.submit_with(text, Vec::new());
             if person {
                 crate::aware::user_spoke(&agent);
             }
+            agent.submit_with(text, Vec::new());
             return reply(Ok(json!({})));
         }
         let Some(to_png) = TO_PNG.with_borrow(Clone::clone) else { return reply(Err(Error::Failed("pictures can't be read here".into()))) };
@@ -99,10 +99,10 @@ fn handle() {
                 (Err(why), _) => Err(Error::Invalid(why)),
                 (_, None) => Err(Error::NotFound("that agent is closed".into())),
                 (Ok(pngs), Some(agent)) => {
-                    agent.submit_with(text, pngs);
                     if person {
                         crate::aware::user_spoke(&agent);
                     }
+                    agent.submit_with(text, pngs);
                     Ok(json!({}))
                 }
             });

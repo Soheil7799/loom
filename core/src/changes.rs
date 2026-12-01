@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use crate::agent::Mark;
 
 /// git in `repo`, as `repos::status` runs it (no optional locks, names as they are).
-fn git(repo: &Path, args: &[&str], input: Option<&str>) -> Result<String, String> {
+pub(crate) fn git(repo: &Path, args: &[&str], input: Option<&str>) -> Result<String, String> {
     use std::io::Write;
     let mut command = Command::new("git");
     command.args(["--no-optional-locks", "-c", "core.quotePath=false", "-C"]).arg(repo).args(args);
@@ -61,11 +61,17 @@ pub fn describe(path: &Path, mark: Mark, budget: &mut usize) -> Value {
 /// A new file's diff (`added`) if `budget` still holds it (taken from it); else a note (only
 /// that file left out: smaller ones after it still fit). A longer file's start, noted.
 fn added_within(path: &Path, budget: &mut usize) -> (Option<String>, Option<String>) {
+    let left_out = || Some(format!("Not shown: its text is more than is left of the {} MiB of new files' text shown at once.", NEW_FILES_BYTES >> 20));
+    // (past what is left: not read at all; its diff is longer than the bytes it reads)
+    let Ok(meta) = std::fs::symlink_metadata(path) else { return (None, None) };
+    if meta.is_file() && meta.len().min(NEW_FILE_BYTES) > *budget as u64 {
+        return (None, left_out());
+    }
     match added(path) {
-        Some(diff) if diff.len() > *budget => (None, Some(format!("Not shown: its text is more than is left of the {} MiB of new files' text shown at once.", NEW_FILES_BYTES >> 20))),
+        Some(diff) if diff.len() > *budget => (None, left_out()),
         diff => {
             *budget -= diff.as_ref().map_or(0, String::len);
-            let long = diff.is_some() && std::fs::symlink_metadata(path).is_ok_and(|m| m.len() > NEW_FILE_BYTES);
+            let long = diff.is_some() && meta.len() > NEW_FILE_BYTES;
             (diff, long.then(|| format!("Shown: its first {} MiB only.", NEW_FILE_BYTES >> 20)))
         }
     }
@@ -78,10 +84,14 @@ pub fn added(path: &Path) -> Option<String> {
 
 /// A text file's first NEW_FILE_BYTES (none: unreadable, or binary: not UTF-8, or a NUL in
 /// it). A regular file only: never what a link points at (an agent's link to ~/.ssh/… stays
-/// unread), nor a FIFO or a device (opened without blocking, checked once open).
+/// unread), nor a FIFO or a device (never opened; opened without blocking and checked once
+/// open, should it be swapped in between).
 fn read_text(path: &Path) -> Option<String> {
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
+    if !std::fs::symlink_metadata(path).ok()?.is_file() {
+        return None;
+    }
     let mut file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path).ok()?;
     if !file.metadata().ok()?.is_file() {
         return None;
@@ -304,6 +314,11 @@ mod tests {
         let cut = describe(&dir.join("big.txt"), Mark::Created, &mut small);
         assert!(cut["diff"].is_null() && cut["note"].as_str().unwrap().contains("is left of"), "{cut}");
         assert_eq!(small, 30, "the budget kept for the files after it");
+        // budget used up: left out unread (one that can't be read says the same)
+        std::fs::write(dir.join("locked.txt"), "x").unwrap();
+        std::fs::set_permissions(dir.join("locked.txt"), std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+        let mut none = 0;
+        assert!(describe(&dir.join("locked.txt"), Mark::Created, &mut none)["note"].as_str().unwrap().contains("is left of"));
         assert!(describe(&dir.join("new.txt"), Mark::Created, &mut small)["diff"].is_string());
         assert_eq!(small, 30 - "@@ -0,0 +1,2 @@\n+x\n+y\n".len());
         // a link (to a secret elsewhere) or a FIFO: never read

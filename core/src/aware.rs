@@ -81,6 +81,8 @@ thread_local! {
     static TOLD: RefCell<VecDeque<((u32, u32), Instant)>> = RefCell::default();
     /// The agents a message went to since the user last wrote to them: they tell no other.
     static TOLD_TO: RefCell<HashSet<u32>> = RefCell::default();
+    /// The agents with a message from the user not yet sent to Claude (`sent` clears it).
+    static SPOKE: RefCell<HashSet<u32>> = RefCell::default();
     /// Each agent's last edit heard of (its seq).
     static HEARD: RefCell<HashMap<u32, u64>> = RefCell::default();
     static SEQ: Cell<u64> = const { Cell::new(0) };
@@ -324,11 +326,18 @@ pub fn tell(from: &Agent, to: &Agent, message: &str) -> Result<String, String> {
 /// How a message from another agent starts (`user_spoke` finds one still queued by it).
 const TOLD_HEAD: &str = "[loom] A message from agent";
 
-/// The user wrote to `agent` (its message submitted): it may tell others again, unless a
-/// message told to it still waits for its turn's end (the user wrote before it came).
+/// The user wrote to `agent` (called before its message is submitted): once that message goes
+/// to Claude (`sent`), it may tell others again. Queued while a told turn runs, it waits.
 pub fn user_spoke(agent: &Agent) {
-    if !agent.queued().iter().any(|t| t.starts_with(TOLD_HEAD)) {
-        TOLD_TO.with_borrow_mut(|t| t.remove(&agent.id));
+    SPOKE.with_borrow_mut(|s| s.insert(agent.id));
+}
+
+/// `text` went to Claude for agent `id` (a turn started, or it went into the running one): a
+/// message of the user's in it lets the agent tell others again, unless a message told to it
+/// went along (the user wrote before it came).
+pub fn sent(id: u32, text: &str) {
+    if SPOKE.with_borrow_mut(|s| s.remove(&id)) && !text.contains(TOLD_HEAD) {
+        TOLD_TO.with_borrow_mut(|t| t.remove(&id));
     }
 }
 
@@ -494,10 +503,13 @@ mod tests {
         let told = tell(&a, &b, " Don't touch src/api. ").unwrap();
         assert!(told.starts_with("[loom] A message from agent \"auth\"") && told.ends_with("\n\nDon't touch src/api."), "{told}");
         user_spoke(&b);
+        sent(b.id, "hi");
         assert!(tell(&b, &a, "ok").is_err(), "the pair, either way, waits a minute");
         assert!(tell(&a, &c, "and you").is_ok(), "another pair");
-        user_spoke(&b);
-        user_spoke(&c);
+        for x in [&b, &c] {
+            user_spoke(x);
+            sent(x.id, "hi");
+        }
         assert!(tell(&a, &d, "hi").is_err(), "another project");
         assert!(tell(&c, &c, "me").is_err(), "itself");
         assert!(tell(&b, &c, &"x".repeat(MAX_TELL + 1)).is_err(), "too long");
@@ -514,7 +526,13 @@ mod tests {
         assert!(tell(&bypass, &resting, "wake up").unwrap_err().contains("\"asleep\" is resting"));
         // The planner was told: it tells no other until the user writes to it.
         assert!(tell(&plan, &edits, "go").unwrap_err().contains("since the user last wrote"));
+        // The user's message only queued (the told turn runs): still none.
         user_spoke(&plan);
+        assert!(tell(&plan, &edits, "go").unwrap_err().contains("since the user last wrote"));
+        sent(plan.id, &format!("{TOLD_HEAD} \"x\"…\n\nmore"));
+        assert!(tell(&plan, &edits, "go").is_err(), "a told message went along: still none");
+        user_spoke(&plan);
+        sent(plan.id, "carry on");
         let editing = awake(9_505, p, "reader", "plan");
         assert!(tell(&plan, &editing, "go").is_ok());
         // pure rules: plan < default < acceptEdits < auto < bypassPermissions; "" is default

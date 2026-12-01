@@ -372,7 +372,6 @@ pub const RESOURCES: &[Resource] = &[
             ("project", "string", true, "its project's name"),
             ("project_id", "string", true, "its project's id (folder)"),
             ("cwd", "string", true, "the folder it works in (its project's, or a worktree of it)"),
-            ("session", "string", false, "its conversation's session id (none before it has one)"),
             ("status", "string", true, "idle, working, asking, suspended, …"),
             ("unseen", "boolean", true, "something new the user hasn't seen"),
             ("busy", "boolean", true, "a turn under way"),

@@ -116,10 +116,21 @@ struct File {
 }
 
 impl File {
-    /// Its text was left out: its (empty) diff's hash says nothing, so it is never recorded
-    /// as viewed or reviewed, nor compared with what was.
+    /// Its text was left out or cut short: its diff's hash says nothing of the whole, so it is
+    /// never recorded as viewed or reviewed, and counts as changed since a review (unknown).
     fn cut(&self) -> bool {
-        self.note.is_some() && self.hunks.is_empty()
+        self.note.is_some()
+    }
+}
+
+/// `files` marked as `seen` left them: viewed if the same, changed since the last review.
+fn mark_seen(files: &mut [File], seen: &Seen) {
+    for f in files {
+        if f.cut() {
+            f.changed = seen.reviewed.is_some();
+        } else {
+            (f.viewed, f.changed) = (seen.viewed.get(&f.path) == Some(&f.hash), seen.reviewed.as_ref().is_some_and(|r| r.get(&f.path) != Some(&f.hash)));
+        }
     }
 }
 
@@ -211,9 +222,8 @@ impl ReviewPage {
             });
             let mut files = parsed.await;
             SEEN.with_borrow(|seen| {
-                let Some(s) = seen.get(&agent) else { return };
-                for f in files.iter_mut().filter(|f| !f.cut()) {
-                    (f.viewed, f.changed) = (s.viewed.get(&f.path) == Some(&f.hash), s.reviewed.as_ref().is_some_and(|r| r.get(&f.path) != Some(&f.hash)));
+                if let Some(s) = seen.get(&agent) {
+                    mark_seen(&mut files, s);
                 }
             });
             this.update(cx, |p, cx| {
@@ -621,6 +631,16 @@ mod tests {
             assert_eq!(rows_of(&files, true), [File(1), File(2), Head(2, 0), Line(2, 0, 0), Line(2, 0, 1)]);
         }
         assert_eq!(hash_of(diff), hash_of(&diff.to_owned()), "the same diff, the same hash");
+        // left out or cut short: changed since a review whatever its hash, never viewed
+        let mut noted = [file("d.rs", "", false, false), file("e.rs", diff, false, false)];
+        for f in &mut noted {
+            f.note = Some("Not shown".into());
+        }
+        let seen = Seen { viewed: noted.iter().map(|f| (f.path.clone(), f.hash)).collect(), reviewed: Some(noted.iter().map(|f| (f.path.clone(), f.hash)).collect()) };
+        mark_seen(&mut noted, &seen);
+        assert!(noted.iter().all(|f| f.changed && !f.viewed));
+        mark_seen(&mut noted, &Seen { reviewed: None, ..Seen::default() });
+        assert!(noted.iter().all(|f| !f.changed), "no review yet: nothing is changed since one");
         assert_ne!(hash_of(diff), hash_of("@@ -1 +1,2 @@\n a\n+c\n"));
     }
 }

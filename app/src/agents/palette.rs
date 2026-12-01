@@ -131,10 +131,12 @@ impl Agents {
             items.push(Item::new(format!("act:{i}"), name).group("loom").key(key));
         }
         items.push(Item::new("quit", "Quit loom").group("loom").keywords("exit close").key(Some("Ctrl+Q".into())));
-        if !self.panes.is_empty() {
+        // (calm freezes the layout: no split saved or opened meanwhile)
+        let calm = self.calm();
+        if !self.panes.is_empty() && !calm {
             items.push(Item::new("split-save", "Save this split as a set…").group("loom").keywords("split panes layout name keep"));
         }
-        for name in self.sets.iter().filter_map(|s| s["name"].as_str()) {
+        for name in self.sets.iter().filter(|_| !calm).filter_map(|s| s["name"].as_str()) {
             items.push(Item::new(format!("split-set:{name}"), format!("Open set: {name}")).group("loom").keywords("split panes layout"));
         }
         if self.settings()["away_until"].as_u64().unwrap_or(0) > loom_core::state::now() {
@@ -359,9 +361,10 @@ impl Agents {
                     "unpair" => self.unpair(agent, cx),
                     "memory" => {
                         let home = loom_core::paths::home();
+                        let (asked_on, picker_id) = (picker.read(cx).page(), picker.entity_id());
                         let picker = picker.downgrade();
                         // (walked off the window's thread: rules folders can be big)
-                        cx.spawn(async move |this, cx| {
+                        cx.spawn_in(window, async move |this, cx| {
                             let walk_home = home.clone();
                             let files = cx.background_spawn(async move { loom_core::claude_md::files(std::path::Path::new(&folder), &walk_home) }).await;
                             let items = files
@@ -372,9 +375,16 @@ impl Agents {
                                 })
                                 .collect::<Vec<_>>();
                             if items.is_empty() {
-                                this.update(cx, |a, cx| a.show_toast("Claude reads no CLAUDE.md or rules for this folder: /init writes one.".into(), cx)).ok();
+                                this.update_in(cx, |a, window, cx| {
+                                    if a.overlay.as_ref().is_some_and(|o| o.entity_id() == picker_id) {
+                                        a.close_overlay(window, cx);
+                                    }
+                                    a.show_toast("Claude reads no CLAUDE.md or rules for this folder: /init writes one.".into(), cx);
+                                })
+                                .ok();
                             } else {
-                                picker.update(cx, |p, cx| p.push("Claude's memory files, nearest first", items, cx)).ok();
+                                // (only on the list that asked: not one the user went on to since)
+                                picker.update(cx, |p, cx| if p.page() == asked_on { p.push("Claude's memory files, nearest first", items, cx) }).ok();
                             }
                         })
                         .detach();
@@ -382,7 +392,7 @@ impl Agents {
                     }
                     "review" => self.review_agent(agent, window, cx),
                     "try" => {
-                        let Some(project) = self.agents().iter().find(|a| a.id == agent).map(|a| a.project.clone()) else { return true };
+                        let Some(project) = item["project_id"].as_str().map(PathBuf::from) else { return true };
                         self.close_overlay(window, cx);
                         self.try_prompt(project, window, cx);
                         return false;
@@ -716,10 +726,32 @@ impl Agents {
                 a.close_overlay(window, cx);
                 let Ok(n) = n.parse::<usize>() else { return };
                 let tried = project.clone();
-                conn::command_then("loom window", "board_add", json!({ "project": project, "title": title, "body": body }), move |answer| {
-                    let Some(card) = answer.and_then(|a| a["card"].as_u64()) else { return };
-                    conn::command("loom window", "board_tries", json!({ "project": tried, "card": card, "options": vec![json!({}); n] }));
+                // (the answers come with no view at hand: a refusal through a channel)
+                let (failed, failure) = async_channel::bounded::<String>(2);
+                conn::command_result("loom window", "board_add", json!({ "project": project, "title": title, "body": body }), move |answer| {
+                    let card = match answer.map(|a| a["card"].as_u64()) {
+                        Ok(Some(card)) => card,
+                        Ok(None) => {
+                            let _ = failed.try_send("The card was added, but loomd didn't say which: its tries didn't start".into());
+                            return;
+                        }
+                        Err(err) => {
+                            let _ = failed.try_send(format!("The card couldn't be added: {err}"));
+                            return;
+                        }
+                    };
+                    conn::command_result("loom window", "board_tries", json!({ "project": tried, "card": card, "options": vec![json!({}); n] }), move |answer| {
+                        if let Err(err) = answer {
+                            let _ = failed.try_send(format!("The tries couldn't start: {err}"));
+                        }
+                    });
                 });
+                cx.spawn(async move |this, cx| {
+                    if let Ok(why) = failure.recv().await {
+                        this.update(cx, |a, cx| a.show_error(why, cx)).ok();
+                    }
+                })
+                .detach();
                 // (read again every few seconds: the card and its tries show as they come)
                 a.open_board(project.clone(), window, cx);
             })

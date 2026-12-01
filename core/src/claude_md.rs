@@ -27,21 +27,23 @@ const RULES_DEPTH: usize = 8;
 /// Entries one rules/ walk looks at, at most (folders and files together).
 const MAX_ENTRIES: usize = 200;
 
-/// The .md files in `dir` and its folders (`depth` levels down), by name; a folder that is a
-/// link is not followed (it could loop, or lead anywhere), `dir` itself included.
+/// The .md files in `dir` and its folders (`depth` levels down), by name. `dir` may be a link
+/// (one's own dotfiles); a folder in it that is a link is not followed (it could loop).
 fn rules(dir: &Path, depth: usize, found: &mut Vec<PathBuf>) {
+    if !dir.is_dir() {
+        return;
+    }
     let mut left = MAX_ENTRIES;
     walk(dir, depth, found, &mut left);
 }
 
 fn walk(dir: &Path, depth: usize, found: &mut Vec<PathBuf>, left: &mut usize) {
-    if !std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
-        return;
-    }
     let Ok(entries) = std::fs::read_dir(dir) else { return };
-    let mut paths: Vec<(PathBuf, bool)> = entries.flatten().take(*left).map(|e| (e.path(), e.file_type().is_ok_and(|t| t.is_dir()))).collect();
-    *left -= paths.len();
+    // (sorted first: the same ones taken each time)
+    let mut paths: Vec<(PathBuf, bool)> = entries.flatten().map(|e| (e.path(), e.file_type().is_ok_and(|t| t.is_dir()))).collect();
     paths.sort();
+    paths.truncate(*left);
+    *left -= paths.len();
     for (path, is_dir) in paths {
         if is_dir {
             if depth > 0 && *left > 0 {
@@ -80,7 +82,7 @@ mod tests {
         std::fs::create_dir_all(repo.join(".git")).unwrap();
         // a linked folder in rules/ is not followed (this one loops)
         std::os::unix::fs::symlink(repo.join(".claude/rules"), repo.join(".claude/rules/a/loop")).unwrap();
-        // nor a rules/ folder that is itself a link (to anywhere)
+        // a rules/ folder that is itself a link is (one's dotfiles), but not the loop in it
         std::fs::create_dir_all(deep.join(".claude")).unwrap();
         std::os::unix::fs::symlink(repo.join(".claude/rules"), deep.join(".claude/rules")).unwrap();
         let rel: Vec<String> = files(&deep, &home).iter().map(|f| f.strip_prefix(&root).unwrap().display().to_string()).collect();
@@ -88,6 +90,8 @@ mod tests {
             rel,
             [
                 "above/repo/src/ui/CLAUDE.md",
+                "above/repo/src/ui/.claude/rules/a/c.md",
+                "above/repo/src/ui/.claude/rules/b.md",
                 "above/repo/CLAUDE.md",
                 "above/repo/CLAUDE.local.md",
                 "above/repo/.claude/rules/a/c.md",
@@ -103,7 +107,10 @@ mod tests {
         for n in 0..MAX_ENTRIES + 50 {
             std::fs::write(home.join(format!(".claude/rules/r{n:04}.md")), "").unwrap();
         }
-        assert!(files(&above, &home).len() <= MAX_ENTRIES + 3);
+        let many = files(&above, &home);
+        assert!(many.len() <= MAX_ENTRIES + 3);
+        assert!(many.contains(&home.join(".claude/rules/mine.md")) && many.contains(&home.join(".claude/rules/r0000.md")), "the first by name");
+        assert!(!many.contains(&home.join(".claude/rules/r0249.md")));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

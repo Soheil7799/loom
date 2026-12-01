@@ -59,7 +59,7 @@ pub struct Settings {
     /// A slim bar at the window's foot shows the keys that matter where the focus is.
     pub hint_bar: bool,
     /// Calm mode (Ctrl+B .): the window shows one agent, the rest only when they need the
-    /// user; loomd keeps finished turns off the desktop meanwhile.
+    /// user; the layout stays as it was (no split, panel or zoom changes) until it ends.
     pub calm: bool,
     /// After a turn, show Claude Code's suggestion of the next message.
     pub suggest_prompts: bool,

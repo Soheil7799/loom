@@ -92,7 +92,8 @@ impl Board {
                 cx.background_executor().timer(REREAD).await;
             }
         });
-        let board = Board { project, name, lanes: Vec::new(), past: Vec::new(), adding: None, card_focus: Default::default(), options, trying: None, tries: Vec::new(), compared: None, paired: false, _reread: reread };
+        let paired = loom_core::worktrees::paired_from(&project).is_some();
+        let board = Board { project, name, lanes: Vec::new(), past: Vec::new(), adding: None, card_focus: Default::default(), options, trying: None, tries: Vec::new(), compared: None, paired, _reread: reread };
         board.read_past(cx);
         board
     }
@@ -115,16 +116,17 @@ impl Board {
 
     fn read_lanes(&self, cx: &mut Context<Self>) {
         let this = cx.entity().downgrade();
-        // (None on a failure: the last good lanes stay)
-        let (done, answer) = async_channel::bounded::<Option<(Vec<Value>, bool)>>(1);
+        // (lanes None on a failure: the last good lanes stay; pairing read either way)
+        let (done, answer) = async_channel::bounded::<(Option<Vec<Value>>, bool)>(1);
         let project = self.project.clone();
         conn::command_result("loom window", "board", json!({ "project": self.project }), move |result| {
             let lanes = result.ok().and_then(|r| r["lanes"].as_array().cloned());
-            let _ = done.try_send(lanes.map(|lanes| (lanes, loom_core::worktrees::paired_from(&project).is_some())));
+            let _ = done.try_send((lanes, loom_core::worktrees::paired_from(&project).is_some()));
         });
         cx.spawn(async move |_, cx| {
-            if let Ok(Some((lanes, paired))) = answer.recv().await {
+            if let Ok((lanes, paired)) = answer.recv().await {
                 this.update(cx, |b, cx| {
+                    let lanes = lanes.unwrap_or_else(|| b.lanes.clone());
                     if b.lanes != lanes || b.paired != paired {
                         b.lanes = lanes;
                         b.paired = paired;
@@ -135,6 +137,12 @@ impl Board {
             }
         })
         .detach();
+    }
+
+    /// Pairing started or stopped: said at once, not at the next poll.
+    pub fn reread_paired(&mut self, cx: &mut Context<Self>) {
+        self.paired = loom_core::worktrees::paired_from(&self.project).is_some();
+        cx.notify();
     }
 
     /// The tries of its cards, compared again (git reads them in loomd).

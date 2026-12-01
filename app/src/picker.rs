@@ -352,6 +352,12 @@ impl Picker {
         &self.items
     }
 
+    /// Which list shows: how many are under it, and its title (an answer that comes later is
+    /// pushed only on the list that asked for it).
+    pub fn page(&self) -> (usize, SharedString) {
+        (self.below.len(), self.title.clone())
+    }
+
     /// A second list over this one (the choice an action asks for); Backspace in its empty
     /// filter, or Esc, goes back.
     pub fn push(&mut self, title: impl Into<SharedString>, items: Vec<Item>, cx: &mut Context<Self>) {

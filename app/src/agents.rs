@@ -144,10 +144,17 @@ fn relaunch(cx: &mut App) {
     .detach();
 }
 
-/// Ctrl+B .: calm mode on or off (a setting: loomd keeps finished turns quiet meanwhile).
+/// Ctrl+B .: calm mode on or off (a setting: the window drawn calmer, the layout kept).
 fn toggle_calm() {
-    // (this window's own copy: the feed's may lag a quick second press)
-    conn::command("loom window", "set_settings", json!({ "changes": { "calm": !loom_core::settings::get().calm } }));
+    conn::command("loom window", "set_settings", json!({ "changes": { "calm": flip_calm() } }));
+}
+
+/// This window's own copy of the settings with calm flipped at once (a quick second press
+/// flips it back, before loomd's answer comes): calm as it is now.
+fn flip_calm() -> bool {
+    let calm = !loom_core::settings::get().calm;
+    loom_core::settings::adopt(loom_core::settings::Settings { calm, ..loom_core::settings::get() });
+    calm
 }
 
 /// Ctrl+= / Ctrl+- / Ctrl+0: the text zoom one step up, down (70 % to 160 %), or back.
@@ -315,6 +322,8 @@ struct Feeds {
     /// For the palette only: drained as they change (nothing draws them).
     schedules: Option<Feed>,
     scribe: Option<Feed>,
+    /// People's own view of the agents (each one's `session`): split sets are kept by it.
+    overview: Option<Feed>,
 }
 
 pub struct Agents {
@@ -452,7 +461,7 @@ impl Agents {
                 let _ = wake.try_send(());
             })
         };
-        let feeds = Feeds { agents: feed("agents"), projects: feed("projects"), closed: feed("closed"), asks: feed("asks"), settings: feed("settings"), schedules: feed("schedules"), scribe: feed("scribe") };
+        let feeds = Feeds { agents: feed("agents"), projects: feed("projects"), closed: feed("closed"), asks: feed("asks"), settings: feed("settings"), schedules: feed("schedules"), scribe: feed("scribe"), overview: feed("overview") };
         let follow = cx.spawn(async move |this, cx| {
             while woken.recv().await.is_ok() {
                 if this.update(cx, |agents, cx| agents.update(cx)).is_err() {
@@ -616,7 +625,7 @@ impl Agents {
     /// Applies what loomd sent: the Running list follows the agents, closed agents' chats go.
     fn update(&mut self, cx: &mut Context<Self>) {
         use loom_core::window::feed::Changed;
-        for f in [&self.feeds.schedules, &self.feeds.scribe].into_iter().flatten() {
+        for f in [&self.feeds.schedules, &self.feeds.scribe, &self.feeds.overview].into_iter().flatten() {
             f.update();
         }
         let changed = |f: &Option<Feed>| f.as_ref().is_some_and(|f| f.update() != Changed::Nothing);
@@ -880,7 +889,7 @@ impl Agents {
         // The chat only when drawn: focus on one hidden behind a page takes the window's keys.
         match &self.shown {
             Some(chat) if self.page.is_none() && self.view == View::Workshop => chat.update(cx, |chat, cx| chat.focus(window, cx)),
-            _ => match self.notes.clone().filter(|_| self.view == View::Notes) {
+            _ => match self.notes.clone().filter(|_| self.view == View::Notes && self.page.is_none()) {
                 Some(notes) => notes.read(cx).focus_handle.clone().focus(window, cx),
                 None => self.focus_handle.focus(window, cx),
             },
@@ -1169,9 +1178,14 @@ impl Agents {
         let done = cx.background_spawn(async move { git() });
         cx.spawn(async move |this, cx| {
             let said = done.await;
-            this.update(cx, |a, cx| match said {
-                Ok(said) => a.show_toast(said, cx),
-                Err(why) => a.show_error(why, cx),
+            this.update(cx, |a, cx| {
+                if let Some(board) = a.page.clone().and_then(|p| p.downcast::<Board>().ok()) {
+                    board.update(cx, |b, cx| b.reread_paired(cx));
+                }
+                match said {
+                    Ok(said) => a.show_toast(said, cx),
+                    Err(why) => a.show_error(why, cx),
+                }
             })
             .ok();
         })
@@ -1299,16 +1313,24 @@ impl Agents {
 
     /// The widths saved, 300 ms after the last change (a drag moves many times a second).
     fn save_widths(&mut self, cx: &mut Context<Self>) {
-        let saved = json!({ "sidebar": self.sidebar_width, "workshop_panel": self.files.read(cx).width, "notes_panel": self.notes_width, "sets": self.sets });
+        let saved = self.saved_widths(cx);
         let executor = cx.background_executor().clone();
         self._save_widths = Some(cx.background_executor().spawn(async move {
             executor.timer(std::time::Duration::from_millis(300)).await;
-            let path = Agents::widths_path();
-            let written = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&path, saved.to_string()));
-            if let Err(why) = written {
-                loom_core::log::write("window", &format!("the sides' widths not saved to {}: {why}", path.display()));
+            if let Err(why) = Agents::write_widths(&saved) {
+                loom_core::log::write("window", &format!("the sides' widths not saved to {}: {why}", Agents::widths_path().display()));
             }
         }));
+    }
+
+    /// What `widths_path` keeps: the sides' widths and the split sets.
+    fn saved_widths(&self, cx: &App) -> Value {
+        json!({ "sidebar": self.sidebar_width, "workshop_panel": self.files.read(cx).width, "notes_panel": self.notes_width, "sets": self.sets })
+    }
+
+    fn write_widths(saved: &Value) -> std::io::Result<()> {
+        let path = Agents::widths_path();
+        path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&path, saved.to_string()))
     }
 
     /// The workshop: the agents' sidebar and the shown chat, which takes the keyboard.
@@ -1363,6 +1385,10 @@ impl Agents {
     /// Tool `n` (from 0) of the shown view's right strip shown; the shown one again hides the
     /// panel.
     fn pick_tool(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
+        // (calm freezes the layout: leaving calm, it is as it was)
+        if self.calm() {
+            return;
+        }
         // From the jobs, a tool shows (even the one under them).
         let from_jobs = std::mem::take(&mut self.jobs_open);
         match self.view {
@@ -1706,19 +1732,35 @@ impl Agents {
         }
     }
 
-    /// The split shown saved as set `name` (one of that name replaced).
+    /// The split shown saved as set `name` (one of that name replaced), written at once.
     fn save_set(&mut self, name: &str, cx: &mut Context<Self>) {
-        let agents = self.feeds.agents.as_ref().map(|f| f.items().clone()).unwrap_or_default();
+        if self.calm() {
+            return;
+        }
+        let agents = self.feeds.overview.as_ref().map(|f| f.items().clone()).unwrap_or_default();
         let panes = grid::to_set(&self.panes, &agents);
+        if panes.is_empty() {
+            return self.show_error("Not saved: none of these agents has a conversation yet".into(), cx);
+        }
+        let skipped = self.panes.len() - panes.len();
         self.sets.retain(|s| s["name"].as_str() != Some(name));
         self.sets.push(json!({ "name": name, "panes": panes }));
-        self.save_widths(cx);
-        self.show_toast(format!("Split saved: \"Open set: {name}\" in the palette brings it back"), cx);
+        // (now, not debounced: a save still waiting would write the sets as they were)
+        self._save_widths = None;
+        if let Err(err) = Agents::write_widths(&self.saved_widths(cx)) {
+            return self.show_error(format!("The set couldn't be saved: {err}"), cx);
+        }
+        let left = if skipped > 0 { format!(" ({skipped} left out: no conversation yet)") } else { String::new() };
+        self.show_toast(format!("Split saved{left}: \"Open set: {name}\" in the palette brings it back"), cx);
     }
 
     /// Set `name` shown side by side: those of its agents still open, the first focused.
     fn open_set(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let agents = self.feeds.agents.as_ref().map(|f| f.items().clone()).unwrap_or_default();
+        // (calm freezes the layout: leaving calm, it is as it was)
+        if self.calm() {
+            return;
+        }
+        let agents = self.feeds.overview.as_ref().map(|f| f.items().clone()).unwrap_or_default();
         let set = self.sets.iter().find(|s| s["name"].as_str() == Some(name)).and_then(|s| s["panes"].as_array().cloned()).unwrap_or_default();
         let panes = grid::from_set(&set, &agents);
         let Some(&first) = panes.first() else {
@@ -2467,6 +2509,13 @@ fn review_brief(title: &str, files: &[String]) -> String {
 #[cfg(test)]
 mod width_tests {
     #[test]
+    fn a_quick_second_calm_press_flips_it_back() {
+        let before = loom_core::settings::get().calm;
+        assert_eq!((super::flip_calm(), super::flip_calm()), (!before, before), "each press flips this window's copy at once");
+        assert_eq!(loom_core::settings::get().calm, before);
+    }
+
+    #[test]
     fn the_hint_bar_follows_the_innermost_pane() {
         use super::{Pane, pane_of};
         let stack = |names: &[&str]| names.iter().map(|n| gpui::KeyContext::parse(n).unwrap()).collect::<Vec<_>>();
@@ -2622,9 +2671,6 @@ impl Agents {
             .children(self.calm_line(cx))
     }
 
-    /// Calm mode's rail, in place of the left strip and the sidebar: a mark for each agent
-    /// that needs the user (calm.rs), its project's icon with its state on it; a click goes
-    /// to it.
     /// Calm mode is on (Settings' `calm`).
     fn calm(&self) -> bool {
         self.settings()["calm"] == true
@@ -2635,6 +2681,9 @@ impl Agents {
         self.focused().filter(|_| self.page.is_none() && self.view == View::Workshop)
     }
 
+    /// Calm mode's rail, in place of the left strip and the sidebar: a mark for each agent
+    /// that needs the user (calm.rs), its project's icon with its state on it; a click goes
+    /// to it.
     fn calm_rail(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let dark = theme.window.l < 0.5;
         let agents = self.agents();
@@ -3031,6 +3080,10 @@ impl Render for Agents {
             .on_action(cx.listener(|a, _: &AddPane, w, cx| if !a.calm() { a.add_pane(w, cx) }))
             .on_action(cx.listener(|a, _: &ClosePane, w, cx| if !a.calm() { a.close_pane(w, cx) }))
             .on_action(cx.listener(|a, _: &Zoom, _, cx| {
+                // (calm freezes the layout: leaving calm, it is as it was)
+                if a.calm() {
+                    return;
+                }
                 a.zoomed = !a.zoomed;
                 a.sidebar_hidden = false;
                 cx.notify();
