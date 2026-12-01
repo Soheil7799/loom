@@ -3,10 +3,11 @@
 //! while loom's is hidden: capture a note, start an agent, go to one, find code by meaning, or
 //! open loom. A Wayland layer-shell surface (top centre, holding the keyboard); where the
 //! compositor has none (GNOME, X11), a small window of its own. Esc closes it, the key again
-//! too, and so does it losing the focus. What needs loom's window brings that forward.
+//! too, and (the layer-shell one) another window taking the focus. A note it closes on is kept
+//! as a draft, offered the next time. What needs loom's window brings that forward.
 
 use gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
-use gpui::{App, AppContext as _, Bounds, Context, DismissEvent, Entity, TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, div, point, prelude::*, px, size};
+use gpui::{App, AppContext as _, Bounds, Context, DismissEvent, Entity, Global, TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, div, point, prelude::*, px, size};
 use loom_ui::theme::Theme;
 use serde_json::json;
 
@@ -23,6 +24,21 @@ enum Step {
     Board(String),
     /// Words to find code by.
     Meaning,
+}
+
+/// A note the launcher closed on, before it was kept: offered the next time it opens.
+#[derive(Default)]
+struct Draft(String);
+
+impl Global for Draft {}
+
+/// What closing at `step`, with `typed` in the box, leaves as the draft: the note's words.
+fn draft_of(step: &Step, typed: String) -> Option<String> {
+    match step {
+        Step::Note if !typed.trim().is_empty() => Some(typed),
+        Step::Board(note) => Some(note.clone()),
+        _ => None,
+    }
 }
 
 pub struct Launcher {
@@ -85,15 +101,34 @@ pub fn toggle(main: WindowHandle<Agents>, cx: &mut App) {
 
 impl Launcher {
     fn new(main: WindowHandle<Agents>, framed: bool, window: &mut Window, cx: &mut Context<Self>) -> Launcher {
-        // Another window taking the focus: gone, as Esc does.
-        cx.observe_window_activation(window, |_, window, _| {
-            if !window.is_window_active() {
-                window.remove_window();
+        // The layer-shell one: another window taking the focus closes it, as Esc does (once it
+        // had the focus: at a cold start loom's window opening takes it first). A window of its
+        // own stays, so a note isn't cut short by Alt+Tab.
+        if !framed {
+            let mut had_focus = false;
+            cx.observe_window_activation(window, move |_, window, _| {
+                if window.is_window_active() {
+                    had_focus = true;
+                } else if had_focus {
+                    window.remove_window();
+                }
+            })
+            .detach();
+        }
+        // However it closes, a note not yet kept stays as the draft.
+        cx.on_release(|launcher, cx| {
+            if let Some(note) = draft_of(&launcher.step, launcher.picker.read(cx).typed(cx)) {
+                cx.set_global(Draft(note));
             }
         })
         .detach();
+        let draft = cx.try_global::<Draft>().map(|d| d.0.trim()).filter(|d| !d.is_empty()).map(|d| d.lines().next().unwrap_or_default().chars().take(48).collect::<String>());
+        let capture = match draft {
+            Some(draft) => format!("Finish the note: {draft}…"),
+            None => "Capture a note…".to_owned(),
+        };
         let items = vec![
-            Item::new("capture", "Capture a note…").keywords("thought inbox board card"),
+            Item::new("capture", capture).keywords("thought inbox board card draft"),
             Item::new("new", "New agent…").keywords("start project"),
             Item::new("go", "Go to an agent…").keywords("switch"),
             Item::new("meaning", "Find code by meaning…").keywords("search"),
@@ -122,7 +157,16 @@ impl Launcher {
         let projects = || projects.iter().map(|p| (p.path.to_string_lossy().into_owned(), p.name.clone())).collect::<Vec<_>>();
         match std::mem::replace(&mut self.step, Step::Menu) {
             Step::Menu => match id.split_once(':').unwrap_or((&id, "")) {
-                ("capture", _) => self.show(Step::Note, cx.new(|cx| Picker::ask("Capture a note", "The thought, then Enter", window, cx)), window, cx),
+                ("capture", _) => {
+                    // The draft moves into the box: closing again keeps it again (on_release).
+                    let draft = cx.try_global::<Draft>().is_some().then(|| cx.remove_global::<Draft>().0).unwrap_or_default();
+                    let ask = cx.new(|cx| {
+                        let mut p = Picker::ask("Capture a note", "The thought, then Enter", window, cx);
+                        p.set_typed(&draft, cx);
+                        p
+                    });
+                    self.show(Step::Note, ask, window, cx);
+                }
                 ("meaning", _) => self.show(Step::Meaning, cx.new(|cx| Picker::ask("Find code by meaning", "Describe what you're looking for, then Enter", window, cx)), window, cx),
                 ("new", "") => {
                     let items = projects().into_iter().map(|(path, name)| Item::new(format!("new:{path}"), name)).collect();
@@ -147,7 +191,8 @@ impl Launcher {
             Step::Note => {
                 let settings = loom_core::settings::get();
                 if settings.notes_enabled && !settings.notes_vault.trim().is_empty() {
-                    return self.capture(id, None, window, cx);
+                    let vault = settings.notes_vault.clone();
+                    return self.capture(id, move |note| loom_core::capture::to_vault(note, &vault), window, cx);
                 }
                 let items: Vec<Item> = projects().into_iter().map(|(path, name)| Item::new(path, name)).collect();
                 if items.is_empty() {
@@ -161,26 +206,28 @@ impl Launcher {
                 });
                 self.show(Step::Board(id), boards, window, cx);
             }
-            Step::Board(note) => self.capture(note, Some(id), window, cx),
+            Step::Board(note) => self.capture(note, move |note| loom_core::capture::capture(note, Some(id)), window, cx),
         }
     }
 
-    /// `note` kept as `loom capture` keeps it, off the window's thread (it waits on loomd). A
-    /// refusal shows in loom's window with the note, so nothing typed is lost.
-    fn capture(&mut self, note: String, project: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    /// `note` kept by `keep`, off the window's thread (it may wait on loomd), said in loom's
+    /// window. A refusal shows there with the note, so nothing typed is lost.
+    fn capture(&mut self, note: String, keep: impl FnOnce(&str) -> Result<String, String> + Send + 'static, window: &mut Window, cx: &mut Context<Self>) {
         let main = self.main;
         let kept = cx.background_spawn({
             let note = note.clone();
-            async move { loom_core::capture::capture(&note, project) }
+            async move { keep(&note) }
         });
         cx.spawn(async move |_, cx| {
-            if let Err(err) = kept.await {
-                main.update(cx, |agents, window, cx| {
+            let kept = kept.await;
+            main.update(cx, |agents, window, cx| match kept {
+                Ok(said) => agents.show_toast(said, cx),
+                Err(err) => {
                     window.activate_window();
                     agents.show_error(format!("The note wasn't kept ({err}). The note: {note}"), cx);
-                })
-                .ok();
-            }
+                }
+            })
+            .ok();
         })
         .detach();
         window.remove_window();
@@ -201,5 +248,19 @@ impl Launcher {
 impl Render for Launcher {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div().size_full().flex().justify_center().when(self.framed, |d| d.bg(Theme::of(cx).window)).child(self.picker.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_note_closed_on_stays_as_the_draft() {
+        assert_eq!(draft_of(&Step::Note, "call the bank".into()).as_deref(), Some("call the bank"));
+        assert_eq!(draft_of(&Step::Note, "  \n".into()), None, "nothing typed: no draft");
+        assert_eq!(draft_of(&Step::Board("call the bank".into()), String::new()).as_deref(), Some("call the bank"), "closed while choosing the board");
+        assert_eq!(draft_of(&Step::Menu, "go".into()), None);
+        assert_eq!(draft_of(&Step::Meaning, "parser".into()), None);
     }
 }

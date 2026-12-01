@@ -351,6 +351,16 @@ impl Picker {
         self.input.update(cx, |input, cx| input.set_placeholder(text, cx));
     }
 
+    /// What is typed in the box.
+    pub fn typed(&self, cx: &App) -> String {
+        self.input.read(cx).text().to_string()
+    }
+
+    /// `text` put in the box, as if typed.
+    pub fn set_typed(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.input.update(cx, |input, cx| input.set_text(text, cx));
+    }
+
     /// More items, at the end (they arrived later: past conversations).
     pub fn extend<I: Into<Item>>(&mut self, more: Vec<I>, cx: &mut Context<Self>) {
         self.items.extend(more.into_iter().map(Into::into));
