@@ -88,13 +88,13 @@ fn handle() {
                         to_png(bytes).map(super::view::Png::from).map_err(|_| "That picture could not be read.".to_owned())
                     })
                     .collect::<Result<Vec<_>, String>>()?;
-                // A Notes chat's pictures are kept in the vault too, for its notes to link
-                // (from the vault's root, as Obsidian names pasted ones).
+                // A Notes chat's pictures wait in the vault too, for a note to link (named as
+                // Obsidian names pasted ones).
                 let mut saved = Vec::new();
                 if let Some(vault) = vault {
                     let name = format!("Pasted image {}.png", jiff::Zoned::now().strftime("%Y%m%d%H%M%S"));
                     for png in &pngs {
-                        saved.push(crate::vault::save_attachment(&vault, &name, png).map_err(|e| format!("Could not save the picture in the vault: {e}"))?);
+                        saved.push(crate::vault::stage(&vault, &name, png).map_err(|e| format!("Could not save the picture in the vault: {e}"))?);
                     }
                 }
                 Ok((pngs, saved))
@@ -109,7 +109,7 @@ fn handle() {
                         text
                     } else {
                         let links: Vec<String> = saved.iter().map(|p| format!("![[{p}]]")).collect();
-                        format!("{text}\n\n(Saved in the vault, to link from notes: {})", links.join(" ")).trim_start().to_owned()
+                        format!("{text}\n\n(Kept for now; a note that links it keeps it: {})", links.join(" ")).trim_start().to_owned()
                     };
                     agent.submit_with(text, pngs);
                     Ok(json!({}))

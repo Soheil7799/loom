@@ -180,13 +180,90 @@ pub fn of_chat(cwd: &Path) -> Option<PathBuf> {
     (crate::history::real(&vault) == crate::history::real(cwd)).then_some(vault)
 }
 
-/// `bytes` saved as a new file `name` in the vault's attachments folder (never over one):
-/// its path from the vault's root, as notes link it (`![[that]]`): nothing device-bound.
-pub fn save_attachment(vault: &Path, name: &str, bytes: &[u8]) -> std::io::Result<String> {
-    let folder = attachments(vault);
-    let saved = crate::files::save_new(&vault.join(&folder), name, bytes)?;
-    let name = saved.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    Ok(if folder.is_empty() { name } else { format!("{folder}/{name}") })
+/// Where files sent to a Notes chat wait (loom's own, hidden from Obsidian) until a note
+/// links one (`adopt_links`); unlinked ones go after `STAGED_DAYS`.
+pub const STAGED: &str = ".loom/files";
+const STAGED_DAYS: u64 = 30;
+
+/// `bytes` kept as a new file `name` among the waiting ones (never over one): its path from
+/// the vault's root, for a note to link.
+pub fn stage(vault: &Path, name: &str, bytes: &[u8]) -> std::io::Result<String> {
+    let dir = vault.join(STAGED);
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(STAGED_DAYS * 86_400);
+    for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        if entry.metadata().and_then(|m| m.modified()).is_ok_and(|t| t < old) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+    let saved = crate::files::save_new(&dir, name, bytes)?;
+    Ok(format!("{STAGED}/{}", saved.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()))
+}
+
+/// The file a link target names when it must be brought in: a waiting one (`STAGED`), or one
+/// named by an absolute path (`/…`, `~/…`, `file://…`) that exists.
+fn to_adopt(vault: &Path, target: &str) -> Option<PathBuf> {
+    let path = if target.starts_with(STAGED) {
+        vault.join(target)
+    } else if let Some(rest) = target.strip_prefix("file://") {
+        PathBuf::from(rest)
+    } else if target.starts_with('/') || target.starts_with("~/") {
+        crate::state::expand(Path::new(target))
+    } else {
+        return None;
+    };
+    // Nothing from a hidden folder (~/.ssh, ~/.config…): a vault may sync where others read.
+    let hidden = !target.starts_with(STAGED) && path.strip_prefix(vault).unwrap_or(&path).components().any(|c| c.as_os_str().to_string_lossy().starts_with('.'));
+    (path.is_file() && !hidden).then_some(path)
+}
+
+/// Whether a link target names a file by an absolute path that cannot be brought in.
+pub fn absolute_target(vault: &Path, target: &str) -> bool {
+    let b = target.as_bytes();
+    let absolute = target.starts_with('/') || target.starts_with('~') || target.starts_with("file:") || target.starts_with('\\') || (b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'/' | b'\\'));
+    absolute && to_adopt(vault, target).is_none()
+}
+
+/// The link targets of `text`: `[[…]]`, `![[…]]` and `[…](…)`.
+pub fn link_targets(text: &str) -> Vec<String> {
+    let markdown = text.split("](").skip(1).filter_map(|rest| rest.split(')').next()).map(|t| t.trim().trim_start_matches('<').trim_end_matches('>').to_owned());
+    crate::notes::wikilinks(text).into_iter().chain(markdown).collect()
+}
+
+/// `text` (a note's) with each link to a file outside the notes brought into the vault's
+/// attachments folder (`attachments`) and linked from the vault's root: a waiting file is
+/// moved there, a file elsewhere on the device copied (the user's own stays). A file already
+/// in the vault is only linked from the root. Links that need nothing stay as they are.
+/// shortcut: the files brought in are not committed with the note, add them once a vault's
+/// history should hold attachments too.
+pub fn adopt_links(vault: &Path, text: &str) -> String {
+    let root = crate::history::real(vault);
+    let mut text = text.to_owned();
+    let mut seen = std::collections::HashSet::new();
+    for target in link_targets(&text.clone()) {
+        if !seen.insert(target.clone()) {
+            continue;
+        }
+        let Some(source) = to_adopt(vault, &target) else { continue };
+        let real = crate::history::real(&source);
+        let staged = real.starts_with(root.join(STAGED));
+        let new = match real.strip_prefix(&root) {
+            Ok(inside) if !staged => inside.to_string_lossy().into_owned(),
+            _ => {
+                let folder = attachments(vault);
+                let name = source.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let Ok(bytes) = std::fs::read(&source) else { continue };
+                let Ok(saved) = crate::files::save_new(&vault.join(&folder), &name, &bytes) else { continue };
+                if staged {
+                    let _ = std::fs::remove_file(&source);
+                }
+                let name = saved.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                if folder.is_empty() { name } else { format!("{folder}/{name}") }
+            }
+        };
+        let wrapped = if new.contains(' ') { format!("<{new}>") } else { new.clone() };
+        text = text.replace(&format!("[[{target}"), &format!("[[{new}")).replace(&format!("](<{target}>"), &format!("]({wrapped}")).replace(&format!("]({target}"), &format!("]({wrapped}"));
+    }
+    text
 }
 
 /// The vault of the settings, when Notes is on and one is chosen.
@@ -490,11 +567,24 @@ mod tests {
             set(value);
             assert_eq!(attachments(&root), folder, "{value}");
         }
+        // Files wait unlinked; a note's link brings them in, from the vault's root.
         set("Files/Pics");
-        assert_eq!(save_attachment(&root, "a.png", b"1").unwrap(), "Files/Pics/a.png");
-        assert_eq!(save_attachment(&root, "a.png", b"2").unwrap(), "Files/Pics/a (2).png");
-        set("/");
-        assert_eq!(save_attachment(&root, "b.pdf", b"3").unwrap(), "b.pdf");
+        let staged = stage(&root, "shot.png", b"png").unwrap();
+        assert_eq!(staged, ".loom/files/shot.png");
+        let outside = root.with_extension("outside.pdf");
+        std::fs::write(&outside, b"pdf").unwrap();
+        let note = format!("![[{staged}]] and [scan]({}) and [[Plan]] and ![[{staged}]]", outside.display());
+        let adopted = adopt_links(&root, &note);
+        assert_eq!(adopted, "![[Files/Pics/shot.png]] and [scan](Files/Pics/Bad name.pdf) and [[Plan]] and ![[Files/Pics/shot.png]]".replace("Bad name", &outside.file_stem().unwrap().to_string_lossy()));
+        assert!(!root.join(&staged).exists() && root.join("Files/Pics/shot.png").is_file(), "moved");
+        assert!(outside.is_file(), "the user's own file stays");
+        assert_eq!(adopt_links(&root, &adopted), adopted, "nothing more to do");
+        let secret = root.join(".hidden/key");
+        std::fs::create_dir_all(secret.parent().unwrap()).unwrap();
+        std::fs::write(&secret, b"k").unwrap();
+        assert_eq!(adopt_links(&root, &format!("[[{}]]", secret.display())), format!("[[{}]]", secret.display()), "never from a hidden folder");
+        assert!(absolute_target(&root, "/nowhere/x.png") && !absolute_target(&root, &outside.to_string_lossy()) && !absolute_target(&root, "Files/x.png"));
+        let _ = std::fs::remove_file(&outside);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

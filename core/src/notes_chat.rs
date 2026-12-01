@@ -99,11 +99,6 @@ pub fn prepare(agent: &Agent, vault: &Path, scope: Option<&Scope>) -> Before {
         Some((name, folder)) => format!("{PROMPT} This chat is about the topic \"{name}\"; its notes are in the folder {folder}. Keep to it unless the user asks for more."),
         None => PROMPT.to_owned(),
     };
-    let folder = match crate::vault::attachments(vault) {
-        f if f.is_empty() => "the vault's root".to_owned(),
-        f => format!("the folder {f}"),
-    };
-    let prompt = format!("{prompt} Files for notes (pictures, documents) go in {folder}.");
     *agent.extra_options.borrow_mut() = json!({ "model": "sonnet", "appendSystemPrompt": prompt });
     let before: Before = Rc::default();
     let (map, root) = (before.clone(), crate::history::real(vault));
@@ -140,7 +135,12 @@ pub fn collect_edits(vault: &Path, before: &Before, done: impl FnOnce(Vec<(Strin
                     if !note.ends_with(".md") || note.starts_with(".loom/") || note.starts_with(".git/") {
                         return None;
                     }
-                    let after = std::fs::read_to_string(&path).ok()?;
+                    let mut after = std::fs::read_to_string(&path).ok()?;
+                    // Files it linked come into the vault's attachments, linked from its root.
+                    let adopted = crate::vault::adopt_links(&root, &after);
+                    if adopted != after && std::fs::write(&path, &adopted).is_ok() {
+                        after = adopted;
+                    }
                     (before.as_deref() != Some(after.as_str())).then_some((note, before, after))
                 })
                 .collect::<Vec<_>>()

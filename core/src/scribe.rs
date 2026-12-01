@@ -606,7 +606,7 @@ fn allowed(vault: &Path, topic: &Topic, change: &Change) -> Result<(), String> {
         Change::Replace { new, .. } => new,
         Change::Property { value, .. } => value,
     };
-    if let Some(link) = absolute_link(written) {
+    if let Some(link) = crate::vault::link_targets(written).into_iter().find(|t| crate::vault::absolute_target(vault, t)) {
         return Err(format!("{link} is a path on this device: notes link files from the vault's root."));
     }
     match change {
@@ -617,30 +617,20 @@ fn allowed(vault: &Path, topic: &Topic, change: &Change) -> Result<(), String> {
     }
 }
 
-/// The first link in `text` (`[[…]]`, `![[…]]`, `[…](…)`) to an absolute path, if one is:
-/// such a link names a file on one device, so it breaks on every other.
-fn absolute_link(text: &str) -> Option<String> {
-    let markdown = text.split("](").skip(1).filter_map(|rest| rest.split(')').next()).map(|t| t.trim().trim_start_matches('<').to_owned());
-    crate::notes::wikilinks(text).into_iter().chain(markdown).find(|t| {
-        let b = t.as_bytes();
-        t.starts_with('/') || t.starts_with('~') || t.starts_with("file:") || t.starts_with('\\') || (b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'/' | b'\\'))
-    })
-}
-
 /// Makes a change in the vault (after `allowed`): the note before and after, to undo it.
 pub fn apply(vault: &Path, change: &Change) -> Result<Written, String> {
     let path: PathBuf = vault.join(change.note());
     if let Change::Create { text, .. } = change {
         if path.exists() {
             let old = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", change.note()))?;
-            let after = merge(&old, text);
+            let after = crate::vault::adopt_links(vault, &merge(&old, text));
             std::fs::write(&path, &after).map_err(|e| e.to_string())?;
             return Ok(Written { before: Some(old), after });
         }
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        let after = ensure_newline(text);
+        let after = crate::vault::adopt_links(vault, &ensure_newline(text));
         std::fs::write(&path, &after).map_err(|e| e.to_string())?;
         return Ok(Written { before: None, after });
     }
@@ -651,6 +641,8 @@ pub fn apply(vault: &Path, change: &Change) -> Result<Written, String> {
         Change::Property { key, value, .. } => set_property(&text, key, value)?,
         Change::Create { .. } => unreachable!(),
     };
+    // (files it links come into the vault's attachments, linked from its root)
+    let changed = crate::vault::adopt_links(vault, &changed);
     std::fs::write(&path, &changed).map_err(|e| e.to_string())?;
     Ok(Written { before: Some(text), after: changed })
 }
@@ -1178,7 +1170,8 @@ mod tests {
         assert!(allowed(&vault, &topic, &create).is_ok());
         apply(&vault, &add("Finances/Overview.md")).unwrap();
         assert_eq!(std::fs::read_to_string(vault.join("Finances/Overview.md")).unwrap(), "## Recurring\n- Rent: 650\n");
-        // Files linked from the vault's root, never by a device's path.
+        // Files linked from the vault's root, never by a device's path (one that exists is
+        // brought in when written: `vault::adopt_links`).
         let with = |text: &str| Change::Add { note: "Finances/Overview.md".into(), under: "Recurring".into(), text: text.into() };
         for ok in ["- receipt ![[Attachments/r.png]]", "- see [scan](Attachments/scan.pdf) and [[Plan]]", "- at /home in prose is no link"] {
             assert!(allowed(&vault, &topic, &with(ok)).is_ok(), "{ok}");

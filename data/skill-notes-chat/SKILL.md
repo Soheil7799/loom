@@ -40,11 +40,9 @@ belongs in a topic (say what you will write, then write it).
 
 ## Files in notes
 
-Pictures and files the user sends here are saved in the vault's attachments folder (named in
-your instructions), and their message says where: link them as it says (`![[Attachments/x.png]]`).
-A file the user names elsewhere on their computer: copy it into that folder first, then link it.
-Every link to a file is a path from the vault's root, or just the file's name: never an
-absolute path (`/home/…`, `~/…`, `file://…`), which works on one device only.
-
-Every change shows in loom (its turn offers Undo), so tell the user in one line what you
-changed and where.
+Pictures and files the user sends here wait in `.loom/files/`, and their message says so.
+Link one from a note only when it belongs there, as the message gives it
+(`![[.loom/files/x.png]]`): loom then moves it into the vault's attachments folder and
+rewrites the link from the vault's root. A file elsewhere on the computer: link it by its full
+path, and loom copies it in the same way. Never link a file any other way: notes are opened
+on other devices too.
