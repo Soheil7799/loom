@@ -2246,7 +2246,6 @@ impl Agent {
             let (Some(agent), Some(launched)) = (weak.upgrade(), launched.as_ref().and_then(|c| c.upgrade())) else { return false };
             agent.conn.borrow().as_ref().is_some_and(|now| Rc::ptr_eq(now, &launched))
         });
-        let on_changed = Rc::new(|| {});
         // Its Stop reaches the card made just below.
         let weak = Rc::downgrade(self);
         let stop_slot: Rc<RefCell<Option<std::rc::Weak<dyn Workflow>>>> = Rc::default();
@@ -2256,7 +2255,7 @@ impl Agent {
                 agent.stop_workflow(&run);
             }
         });
-        let run = self.view.workflow(tool_id, launch, !self.replaying.get(), alive, on_changed, on_stop);
+        let run = self.view.workflow(tool_id, launch, !self.replaying.get(), alive, on_stop);
         *stop_slot.borrow_mut() = Some(Rc::downgrade(&run));
         self.workflows.borrow_mut().push(run);
     }

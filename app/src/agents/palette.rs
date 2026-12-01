@@ -131,6 +131,12 @@ impl Agents {
             items.push(Item::new(format!("act:{i}"), name).group("loom").key(key));
         }
         items.push(Item::new("quit", "Quit loom").group("loom").keywords("exit close").key(Some("Ctrl+Q".into())));
+        if !self.panes.is_empty() {
+            items.push(Item::new("split-save", "Save this split as a set…").group("loom").keywords("split panes layout name keep"));
+        }
+        for name in self.sets.iter().filter_map(|s| s["name"].as_str()) {
+            items.push(Item::new(format!("split-set:{name}"), format!("Open set: {name}")).group("loom").keywords("split panes layout"));
+        }
         if self.settings()["away_until"].as_u64().unwrap_or(0) > loom_core::state::now() {
             items.push(Item::new("away-end", "End away mode (agents ask you again)").group("loom"));
         }
@@ -208,6 +214,7 @@ impl Agents {
             out.push(Item::new(format!("a:recipe:{id}"), "Run a recipe…").group(group).keywords("steps prompts chain review fix"));
             // (with no conversation yet, loomd says there is nothing to copy)
             out.push(Item::new(format!("a:summary:{id}"), "New agent from a summary of this conversation").group(group).keywords("fresh compact handoff continue copy fork"));
+            out.push(Item::new(format!("a:try:{id}"), "Try this prompt with N agents…").group(group).keywords("tries worktrees compare board parallel best"));
         }
         if here {
             out.push(Item::new(format!("a:memory:{id}"), "Claude's memory files for this agent…").group(group).keywords("CLAUDE.md rules instructions edit"));
@@ -296,6 +303,21 @@ impl Agents {
                 return false;
             }
             "board" => self.open_board(PathBuf::from(rest), window, cx),
+            "split-set" => self.open_set(rest, window, cx),
+            "split-save" => {
+                self.close_overlay(window, cx);
+                let picker = cx.new(|cx| Picker::ask("Save this split as a set", "Its name, then Enter", window, cx));
+                cx.subscribe_in(&picker, window, |a, _, Picked(name): &Picked, window, cx| {
+                    a.close_overlay(window, cx);
+                    let name = name.trim();
+                    if !name.is_empty() {
+                        a.save_set(name, cx);
+                    }
+                })
+                .detach();
+                self.show_overlay(picker, window, cx);
+                return false;
+            }
             "edit" => {
                 self.close_overlay(window, cx);
                 self.open_editor(PathBuf::from(rest), window, cx);
@@ -351,6 +373,12 @@ impl Agents {
                         return push("Claude's memory files, nearest first".into(), items, cx);
                     }
                     "review" => self.review_agent(agent, window, cx),
+                    "try" => {
+                        let Some(project) = self.agents().iter().find(|a| a.id == agent).map(|a| a.project.clone()) else { return true };
+                        self.close_overlay(window, cx);
+                        self.try_prompt(project, window, cx);
+                        return false;
+                    }
                     "summary" => {
                         say("fork", json!({ "summary": true }));
                         self.show_toast("A copy starts and compacts itself: its context will be the summary alone.".into(), cx);
@@ -660,5 +688,65 @@ impl Agents {
             _ => {}
         }
         true
+    }
+
+    /// A prompt asked for, then how many agents try it: a card on `project`'s board made of
+    /// it, tried as the board's "Try with agents…" does (each agent in a worktree of its own),
+    /// and the board shown, where the tries are compared and one kept.
+    fn try_prompt(&mut self, project: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let picker = cx.new(|cx| Picker::ask("Try a prompt with agents", "What each of them does, then Enter", window, cx));
+        cx.subscribe_in(&picker, window, move |a, _, Picked(prompt): &Picked, window, cx| {
+            a.close_overlay(window, cx);
+            let (title, body) = prompt_card(prompt);
+            if title.is_empty() {
+                return;
+            }
+            let items = vec![Item::new("2", "2 agents"), Item::new("3", "3 agents")];
+            let count = cx.new(|cx| Picker::new("How many agents try it?", items, window, cx));
+            let project = project.clone();
+            cx.subscribe_in(&count, window, move |a, _, Picked(n): &Picked, window, cx| {
+                a.close_overlay(window, cx);
+                let Ok(n) = n.parse::<usize>() else { return };
+                let tried = project.clone();
+                conn::command_then("loom window", "board_add", json!({ "project": project, "title": title, "body": body }), move |answer| {
+                    let Some(card) = answer.and_then(|a| a["card"].as_u64()) else { return };
+                    conn::command("loom window", "board_tries", json!({ "project": tried, "card": card, "options": vec![json!({}); n] }));
+                });
+                // (read again every few seconds: the card and its tries show as they come)
+                a.open_board(project.clone(), window, cx);
+            })
+            .detach();
+            a.show_overlay(count, window, cx);
+        })
+        .detach();
+        self.show_overlay(picker, window, cx);
+    }
+}
+
+/// A prompt as a board card: its first line the title (cut to 60 characters), the whole
+/// prompt the body when the title doesn't already say all of it.
+fn prompt_card(prompt: &str) -> (String, String) {
+    let prompt = prompt.trim();
+    let first = prompt.lines().next().unwrap_or_default().trim();
+    let mut title: String = first.chars().take(60).collect();
+    if title.len() < first.len() {
+        title = format!("{}…", title.trim_end());
+    }
+    let body = if title == prompt { String::new() } else { prompt.to_owned() };
+    (title, body)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_prompt_becomes_a_card() {
+        assert_eq!(super::prompt_card("  Fix the login bug  "), ("Fix the login bug".to_owned(), String::new()));
+        assert_eq!(super::prompt_card("Fix it\nthe form, then the test"), ("Fix it".to_owned(), "Fix it\nthe form, then the test".to_owned()));
+        let long = "word ".repeat(20);
+        let (title, body) = super::prompt_card(&long);
+        assert_eq!(title.chars().count(), 60);
+        assert!(title.ends_with('…'));
+        assert_eq!(body, long.trim());
+        assert_eq!(super::prompt_card("  "), (String::new(), String::new()));
     }
 }

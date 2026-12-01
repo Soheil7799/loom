@@ -290,6 +290,7 @@ impl Workspace {
                     "used": crate::api::time(agent.used.get() as i64),
                     "project_id": agent.project.to_string_lossy(),
                     "cwd": agent.cwd.to_string_lossy(),
+                    "session": agent.session_id(),
                     "place": agent.place(),
                     "edited": agent.files().len(),
                     "awake": agent.awake.get(),

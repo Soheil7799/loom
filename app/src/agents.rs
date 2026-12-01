@@ -387,6 +387,9 @@ pub struct Agents {
     /// workshop's panel keeps its own); saved a moment after a drag.
     sidebar_width: f32,
     notes_width: f32,
+    /// Split views saved under a name (`{name, panes}`, panes as `grid::to_set` keeps them),
+    /// kept with the widths.
+    sets: Vec<Value>,
     _save_widths: Option<Task<()>>,
     /// A right-click menu open, and where (window pixels).
     menu: loom_ui::menu::Open,
@@ -554,6 +557,7 @@ impl Agents {
         projects_folded: false,
         sidebar_width: SIDEBAR_WIDTH,
         notes_width: crate::files::PANEL_WIDTH,
+        sets: Vec::new(),
         _save_widths: None,
         open_next_new: None,
         sidebar_hidden: false,
@@ -873,9 +877,13 @@ impl Agents {
 
     fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.overlay = None;
+        // The chat only when drawn: focus on one hidden behind a page takes the window's keys.
         match &self.shown {
-            Some(chat) => chat.update(cx, |chat, cx| chat.focus(window, cx)),
-            None => self.focus_handle.focus(window, cx),
+            Some(chat) if self.page.is_none() && self.view == View::Workshop => chat.update(cx, |chat, cx| chat.focus(window, cx)),
+            _ => match self.notes.clone().filter(|_| self.view == View::Notes) {
+                Some(notes) => notes.read(cx).focus_handle.clone().focus(window, cx),
+                None => self.focus_handle.focus(window, cx),
+            },
         }
         cx.notify();
     }
@@ -1280,11 +1288,12 @@ impl Agents {
         let (sidebar, panel, notes) = saved_widths(&saved);
         (self.sidebar_width, self.notes_width) = (sidebar, notes);
         self.files.update(cx, |f, _| f.width = panel);
+        self.sets = saved["sets"].as_array().cloned().unwrap_or_default();
     }
 
     /// The widths saved, 300 ms after the last change (a drag moves many times a second).
     fn save_widths(&mut self, cx: &mut Context<Self>) {
-        let saved = json!({ "sidebar": self.sidebar_width, "workshop_panel": self.files.read(cx).width, "notes_panel": self.notes_width });
+        let saved = json!({ "sidebar": self.sidebar_width, "workshop_panel": self.files.read(cx).width, "notes_panel": self.notes_width, "sets": self.sets });
         let executor = cx.background_executor().clone();
         self._save_widths = Some(cx.background_executor().spawn(async move {
             executor.timer(std::time::Duration::from_millis(300)).await;
@@ -1689,6 +1698,32 @@ impl Agents {
         if let Some(next) = grid::remove(&mut self.panes, focused) {
             self.focus(next, window, cx);
         }
+    }
+
+    /// The split shown saved as set `name` (one of that name replaced).
+    fn save_set(&mut self, name: &str, cx: &mut Context<Self>) {
+        let agents = self.feeds.agents.as_ref().map(|f| f.items().clone()).unwrap_or_default();
+        let panes = grid::to_set(&self.panes, &agents);
+        self.sets.retain(|s| s["name"].as_str() != Some(name));
+        self.sets.push(json!({ "name": name, "panes": panes }));
+        self.save_widths(cx);
+        self.show_toast(format!("Split saved: \"Open set: {name}\" in the palette brings it back"), cx);
+    }
+
+    /// Set `name` shown side by side: those of its agents still open, the first focused.
+    fn open_set(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let agents = self.feeds.agents.as_ref().map(|f| f.items().clone()).unwrap_or_default();
+        let set = self.sets.iter().find(|s| s["name"].as_str() == Some(name)).and_then(|s| s["panes"].as_array().cloned()).unwrap_or_default();
+        let panes = grid::from_set(&set, &agents);
+        let Some(&first) = panes.first() else {
+            return self.show_toast(format!("None of {name}'s agents is open now"), cx);
+        };
+        for &agent in &panes {
+            self.chat_of(agent, window, cx);
+        }
+        // (one left is no split: shown alone)
+        self.panes = if panes.len() < 2 { Vec::new() } else { panes };
+        self.focus(first, window, cx);
     }
 
     /// Alt+← / Alt+→: the focus to the pane `by` places on, round the grid.
@@ -2744,13 +2779,14 @@ fn appearance_dark(window: &Window) -> bool {
 }
 
 /// Keys with nothing focused: GPUI dispatches them from the window's root, above the `Window`
-/// and `Agents` key contexts, so their bindings match nothing there. As gpui-base's Root does
+/// and `Agents` key contexts, so their bindings match nothing there. The same with the focus on
+/// something not drawn (a chat hidden behind a page, the board, the overview): treated as none. As gpui-base's Root does
 /// for Tab: a key no binding took, with nothing focused, moves the focus (Tab, Shift+Tab), or
 /// gives it to the window's root and runs the key again there (Ctrl+Shift+P and the rest).
 fn unfocused_tab(window: &Window, cx: &mut Context<Agents>) -> gpui::Subscription {
     let handle = window.window_handle();
     cx.observe_keystrokes(move |agents, event, window, cx| {
-        if event.action.is_some() || window.window_handle() != handle || window.focused(cx).is_some() {
+        if event.action.is_some() || window.window_handle() != handle || agents.focus_handle.contains_focused(window, cx) {
             return;
         }
         let bound_to = |action: &dyn gpui::Action, cx: &App| {
