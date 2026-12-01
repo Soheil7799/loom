@@ -16,7 +16,6 @@
 //! still comes, a tool's `pending`, `streaming`, `done` or `failed`, a question's
 //! `awaiting_user` until answered (`done`) or dropped (`cancelled`); else `done`.
 
-use std::any::Any;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
@@ -656,10 +655,6 @@ pub fn account_limits() -> Value {
 }
 
 impl View for Recorded {
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-
     fn clear(&self) {
         self.transcript.borrow_mut().clear();
         // the notices are gone, their buttons with them

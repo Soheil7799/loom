@@ -1,8 +1,7 @@
 //! What an agent shows, and where: the seam between an agent (here) and the UI drawing it.
 //! transcript.rs (`Recorded`) keeps what an agent shows, for the core API's clients.
 
-use std::any::Any;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -73,9 +72,6 @@ pub trait Workflow {
 }
 
 pub trait View {
-    /// The UI's own type behind it (for the UI to get back its widgets).
-    fn as_any(&self) -> &dyn Any;
-
     // The conversation.
     fn clear(&self);
     fn has_messages(&self) -> bool;
@@ -97,18 +93,13 @@ pub trait View {
     fn tool(&self, update: &Value);
     fn tool_output(&self, id: &str, data: &str);
     fn tool_exit(&self, id: &str, code: Option<i64>);
-    fn tool_button(&self, _id: &str, _label: &str, _tip: &str, _action: Rc<dyn Fn()>) {}
     fn open_tool(&self, _id: &str) {}
-    fn go_to_tool(&self, _id: &str) {}
     fn set_plan(&self, entries: &Value);
     /// A turn ended: how long it took, and the files it changed (relative to its folder).
     fn turn_done(&self, seconds: u64, files: &[String]);
     /// The last turn's changed files, all known now (a shell's writes come after its end).
     fn turn_files(&self, _files: &[String]) {}
     fn turn_undo(&self, undo: Rc<dyn Fn()>);
-    /// The next question (`permission` or `form`) is entry `id` of the core API's
-    /// conversation: a UI that answers through the API answers it by that.
-    fn question_entry(&self, _id: &str) {}
     /// A permission question; `options`: (id, name, kind).
     fn permission(&self, question: &str, detail: Option<&str>, markdown: bool, options: &[(String, String, String)], choose: Rc<dyn Fn(String)>) -> Rc<dyn Card>;
     fn form(&self, message: &str, schema: &Value, answer: Rc<dyn Fn(Option<Value>)>) -> Rc<dyn Form>;
@@ -116,17 +107,8 @@ pub trait View {
     fn workflow(&self, tool_id: &str, launch: Launch, live: bool, alive: Box<dyn Fn() -> bool>, on_changed: Rc<dyn Fn()>, on_stop: Rc<dyn Fn()>) -> Rc<dyn Workflow>;
 
     // Around it: the header, the strip, the usage.
-    fn set_cwd(&self, _cwd: &Path) {}
-    fn set_title(&self, _title: &str, _place: &str, _full: &str) {}
-    fn set_state(&self, _text: &str, _class: &str) {}
-    fn set_mode(&self, _mode: &str) {}
-    fn set_starting(&self, _text: Option<&str>) {}
-    fn set_working(&self, _since: Option<Instant>) {}
-    fn set_options(&self, _options: &Value) {}
     fn set_commands(&self, commands: Vec<(String, String)>);
     fn set_suggestion(&self, text: Option<String>);
-    fn set_show_thinking(&self, _show: bool) {}
-    fn set_workflow_note(&self, _note: Option<String>) {}
     fn set_usage(&self, used: u64, size: u64);
     fn set_spend(&self, cost: Option<String>, limit: Option<(String, String)>);
     fn set_limits(&self, limits: Value);
@@ -144,8 +126,6 @@ pub trait View {
         Vec::new()
     }
     fn set_draft(&self, text: &str);
-    fn focus_input(&self) {}
-    fn show_queued(&self, _messages: &[String]) {}
     /// A message taken back from the queue, into the input.
     fn unqueue(&self, text: &str, images: Vec<Png>);
     fn restore_unsent(&self, messages: Vec<(String, Vec<Png>)>);
@@ -153,9 +133,6 @@ pub trait View {
     // Elsewhere.
     /// A view of subagent `id`'s conversation (read only).
     fn sub_view(&self, id: &str) -> Rc<dyn View>;
-    /// `view` shown in place of the conversation.
-    fn show_aside(&self, _view: &Rc<dyn View>, _title: &str) {}
-    fn show_main(&self) {}
     fn open_uri(&self, _uri: &str) {}
     /// Job `id` (of the agent's project) shown.
     fn show_job(&self, id: Id);

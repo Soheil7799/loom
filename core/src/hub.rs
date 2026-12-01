@@ -643,11 +643,6 @@ impl Hub {
         (store.questions.len(), store.pending.len())
     }
 
-    /// Scribe has a question about this conversation.
-    pub fn asks_about(&self, session: &str) -> bool {
-        self.store.borrow().questions.iter().any(|q| q["session"].as_str() == Some(session))
-    }
-
     /// A change said no to (or undone) waits for a word on why, if the user wants to give one.
     fn offer_teaching(&self, change: &Value, note_before: Option<String>) {
         let mut t = change.clone();
@@ -664,29 +659,6 @@ impl Hub {
         // A few at most: older ones nobody answered go.
         store.teach.truncate(3);
         store.save();
-    }
-
-    /// Test hooks: the newest correction answered with `said`, or its drafted rule kept.
-    pub fn teach_newest(self: &Rc<Self>, said: &str) {
-        let id = self.store.borrow().teach.first().and_then(|t| t["id"].as_u64());
-        if let Some(id) = id {
-            self.teach(id, said);
-        }
-    }
-
-    /// Test hook: a comment on the newest written change.
-    pub fn fix_newest(self: &Rc<Self>, comment: &str) {
-        let first = self.store.borrow().recent.first().cloned();
-        if let Some(v) = first {
-            self.fix(v, comment.to_owned());
-        }
-    }
-
-    pub fn keep_newest_rule(self: &Rc<Self>) {
-        let first = self.store.borrow().teach.first().cloned();
-        if let Some(t) = first.filter(|t| t["stage"].as_str() == Some("draft")) {
-            self.keep_rule(t["id"].as_u64().unwrap_or(0), t["draft"].as_str().unwrap_or(""));
-        }
     }
 
     pub fn forget_teaching(self: &Rc<Self>, id: u64) {

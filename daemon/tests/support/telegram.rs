@@ -93,16 +93,6 @@ pub fn user_says(state: &Shared, text: &str) {
     wake.notify_all();
 }
 
-/// The user taps an inline button whose data is `data`.
-pub fn user_taps(state: &Shared, data: &str) {
-    let (lock, wake) = &**state;
-    let mut fake = lock.lock().unwrap();
-    fake.next += 1;
-    let id = fake.next;
-    fake.updates.push_back(json!({ "update_id": id, "callback_query": { "id": format!("cb{id}"), "from": { "id": 42, "is_bot": false, "first_name": "Me" }, "message": { "message_id": 1, "chat": { "id": 42, "type": "private" }, "date": 0 }, "data": data } }));
-    wake.notify_all();
-}
-
 /// Waits for the bot's call `method` whose body satisfies `test`, from the `from`th call on
 /// (`what` says what, if it never comes); its body, and where the next search starts.
 pub fn bot_calls(state: &Shared, from: usize, method: &str, within: Duration, what: &str, test: impl Fn(&Value) -> bool) -> (Value, usize) {

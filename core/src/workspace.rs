@@ -219,7 +219,6 @@ impl Workspace {
         let host = self.host().expect("a workspace with a UI");
         let jobs = host.agent_jobs(&project);
         let agent = Agent::new(id, saved, project, jobs);
-        agent.view.set_show_thinking(settings::get().show_thinking);
         let weak = Rc::downgrade(&host);
         let ws = self.me.clone();
         agent.on_event(move |agent, event| {

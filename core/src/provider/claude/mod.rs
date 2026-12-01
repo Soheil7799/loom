@@ -34,10 +34,6 @@ use super::process::Process;
 use super::{Incoming, Reply};
 use tools::ToolUse;
 
-/// The Claude Code version this provider was built and tested against (its stream-json
-/// protocol is not documented; a newer Claude Code may change it).
-pub const BUILT_FOR: &str = "2.1.330";
-
 /// The tool servers (MCP) the user set for every project (`mcpServers` of Claude Code's
 /// `~/.claude.json`, or `$CLAUDE_CONFIG_DIR/.claude.json`): the ones loom starts off.
 pub fn user_mcp_servers() -> Vec<String> {
@@ -65,18 +61,7 @@ pub fn program() -> PathBuf {
 
 static VERSION: OnceLock<Option<String>> = OnceLock::new();
 
-/// The installed Claude Code's version (`claude --version`, run once: it takes a moment, so
-/// never on the main loop; Claude Code's own report fills it in when a session opens).
-pub fn installed_version() -> Option<String> {
-    VERSION
-        .get_or_init(|| {
-            let out = std::process::Command::new(program()).arg("--version").env_remove("CLAUDECODE").output().ok()?;
-            String::from_utf8_lossy(&out.stdout).split_whitespace().next().map(str::to_owned)
-        })
-        .clone()
-}
-
-/// The installed version if already known (never waits).
+/// The installed Claude Code's version, once a session has reported it (never waits).
 pub fn known_version() -> Option<String> {
     VERSION.get().cloned().flatten()
 }

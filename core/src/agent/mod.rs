@@ -532,29 +532,17 @@ impl Agent {
             focused: Cell::new(false),
             on_event: RefCell::default(),
         });
-        agent.view.set_cwd(&agent.cwd);
         agent.view.set_draft(&draft);
         // Started inside a repo: that is where it works until it touches another.
         if let Some(repo) = crate::repos::repo_of(&agent.cwd) {
             agent.repos.borrow_mut().push(repo);
         }
-        agent.refresh_header();
         commands::register(&agent);
         crate::aware::join(&agent);
         agent
     }
 
     // ---- what the UI asks ----------------------------------------------------------------
-
-    /// A row of the subagents strip opened: that subagent's conversation, or (a background
-    /// command's row) its tool call.
-    pub fn open_crew(self: &Rc<Self>, key: &str) {
-        if !self.open_sub(key) {
-            // "task:<id>:<call>".
-            let call = key.strip_prefix("task:").and_then(|rest| rest.split_once(':')).map_or(key, |(_, call)| call);
-            self.view.go_to_tool(call);
-        }
-    }
 
     /// A row's Stop: that subagent alone.
     pub fn stop_crew(&self, key: &str) {
@@ -709,7 +697,6 @@ impl Agent {
     pub fn rename(self: &Rc<Self>, title: &str) {
         *self.title.borrow_mut() = title.trim().to_owned();
         self.named.set(!title.trim().is_empty());
-        self.refresh_header();
         self.emit(Event::Session);
         self.emit(Event::Changed);
     }
@@ -971,7 +958,6 @@ impl Agent {
         let before = self.status.replace(status);
         if before != status {
             crate::log::debug!(format!("agent {}", self.id), "{before:?} → {status:?} ({})", self.title());
-            self.refresh_header();
             self.emit(Event::Changed);
         }
     }
@@ -994,23 +980,6 @@ impl Agent {
             Status::Idle
         };
         self.set_status(status);
-    }
-
-    fn refresh_header(&self) {
-        let full = self.cwd.to_string_lossy().into_owned();
-        // "project / subfolder", else the folder name: the full path is the tooltip.
-        let project = self.project.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let place = match self.cwd.strip_prefix(&self.project) {
-            Ok(rest) if !rest.as_os_str().is_empty() => format!("{project} / {}", rest.display()),
-            _ => project,
-        };
-        let status = self.status.get();
-        self.view.set_title(&self.title(), &place, &full.replace(&*crate::paths::home().to_string_lossy(), "~"));
-        let state = if status == Status::Suspended && self.session_id().is_none() { "" } else { status.describe() };
-        self.view.set_state(state, status.css());
-        self.view.set_mode(&self.mode.borrow());
-        let note = format!("Starting Claude in {place}…");
-        self.view.set_starting((status == Status::Starting).then_some(note.as_str()));
     }
 
     // ---- lifecycle ------------------------------------------------------------------------
@@ -1060,7 +1029,6 @@ impl Agent {
         *self.conn.borrow_mut() = Some(conn.clone());
         self.ready.set(false);
         self.status.set(Status::Starting);
-        self.refresh_header();
         self.emit(Event::Changed);
         let params = json!({
             "protocolVersion": 1,
@@ -1354,7 +1322,6 @@ impl Agent {
             return;
         }
         *self.config.borrow_mut() = options.clone();
-        self.view.set_options(options);
         self.emit(Event::Changed);
     }
 
@@ -1453,7 +1420,6 @@ impl Agent {
             }
         }
         self.ready.set(true);
-        self.refresh_header();
         self.refresh_status();
         // Every start (new, woken, retried): its own mode, else Settings' default (given at
         // launch too; asked again here should the session not have taken it).
@@ -1519,7 +1485,6 @@ impl Agent {
                     }
                     *agent.config.borrow_mut() = config;
                     *agent.mode.borrow_mut() = next.clone();
-                    agent.refresh_header();
                     // In `agents` too.
                     agent.emit(Event::Changed);
                 }
@@ -1552,7 +1517,6 @@ impl Agent {
         self.whole.set(false);
         self.forget_subs();
         self.workflows.borrow_mut().clear();
-        self.view.set_workflow_note(None);
         self.files.borrow_mut().clear();
     }
 
@@ -1586,7 +1550,6 @@ impl Agent {
         self.restore_unsent(unsent);
         self.drop_questions("The agent stopped");
         self.view.crew_clear();
-        self.view.set_working(None);
         self.set_status(Status::Failed);
         // Not logged in: a way to log in, in the tray (Claude Code's own login).
         let lower = text.to_lowercase();
@@ -1617,7 +1580,6 @@ impl Agent {
             }
             let now = Instant::now();
             self.autonomous.set(Some(now));
-            self.view.set_working(Some(now));
             self.refresh_status();
         }
         if let Some(timer) = self.quiet_timer.take() {
@@ -1644,7 +1606,6 @@ impl Agent {
             self.last_took.set(started.elapsed().as_secs());
             self.last_cancelled.set(false);
             self.last_error.borrow_mut().take();
-            self.view.set_working(None);
             self.view.turn_done(started.elapsed().as_secs(), &self.turn_files_shown());
             self.last_turn.set(Instant::now());
             self.note_shell_files();
@@ -1834,9 +1795,7 @@ impl Agent {
         self.restore_unsent(unsent);
         self.drop_questions("Stopped");
         self.view.crew_clear();
-        self.view.set_working(None);
         self.status.set(Status::Suspended);
-        self.refresh_header();
         self.emit(Event::Changed);
     }
 
@@ -1986,7 +1945,6 @@ impl Agent {
             let title = first_words(&text);
             if !title.is_empty() {
                 *self.title.borrow_mut() = title;
-                self.refresh_header();
                 self.emit(Event::Session);
                 self.emit(Event::Changed);
             }
@@ -2295,14 +2253,7 @@ impl Agent {
 
     /// What waits shown over the input.
     fn show_waiting(self: &Rc<Self>) {
-        let texts: Vec<String> = self.waiting.borrow().iter().map(|(t, _)| t.clone()).collect();
-        self.view.show_queued(&texts);
         self.emit(Event::Changed);
-    }
-
-    /// A message waits for the turn to end.
-    pub fn has_waiting(&self) -> bool {
-        !self.waiting.borrow().is_empty()
     }
 
     /// What waited for the turn, as one message: (text, images).
@@ -2371,7 +2322,6 @@ impl Agent {
         }
         crate::log::debug!(format!("agent {}", self.id), "turn starts: {} chars, {} images, {} command outputs", text.len(), images.len(), self.context.borrow().len());
         let started = Instant::now();
-        self.view.set_working(Some(started));
         self.refresh_status();
         let weak = Rc::downgrade(self);
         let prompt = self.prompt_blocks(&text, &images);
@@ -2395,7 +2345,6 @@ impl Agent {
                     Err(err) => format!("error {err}"),
                 });
                 agent.turn.set(false);
-                agent.view.set_working(None);
                 let reply = agent.reply.take();
                 if !quiet {
                     agent.journal("assistant", &reply);
@@ -2553,7 +2502,6 @@ impl Agent {
             }
             self.keep_mode(mode);
             *self.mode.borrow_mut() = mode.to_owned();
-            self.refresh_header();
             self.emit(Event::Changed);
             return Ok(());
         }
@@ -2581,14 +2529,6 @@ impl Agent {
         };
         self.choose(index, &id);
         true
-    }
-
-    /// Alt+Y / Alt+N: the oldest permission question's first option of that kind ("allow",
-    /// "reject").
-    pub fn answer_kind(self: &Rc<Self>, kind: &str) -> bool {
-        // The oldest question only: the one the keys are shown on.
-        let option = self.pending.borrow().first().and_then(|q| q.options.iter().position(|(_, _, k)| k.starts_with(kind)));
-        option.is_some_and(|option| self.answer(0, option))
     }
 
     /// Alt+Enter: sends the oldest question form as filled in (or shows what it lacks).
@@ -2715,7 +2655,6 @@ impl Agent {
         self.last_active.set(Instant::now());
         self.refresh_status();
         self.emit(Event::Changed);
-        self.view.focus_input();
     }
 
     /// Claude (or an MCP server) asks something: a form in the chat.
@@ -2806,7 +2745,6 @@ impl Agent {
         self.refresh_status();
         // Still blocked on another question: the status did not change, the inbox did.
         self.emit(Event::Changed);
-        self.view.focus_input();
     }
 
     fn ask(self: &Rc<Self>, rpc: Value, params: &Value) {
@@ -2896,7 +2834,6 @@ impl Agent {
             return sub.clone();
         }
         let view = self.view.sub_view(id);
-        view.set_show_thinking(crate::settings::get().show_thinking);
         let sub = Rc::new(Sub {
             id: id.to_owned(),
             title: RefCell::new("Subagent".to_owned()),
@@ -2925,12 +2862,7 @@ impl Agent {
             let (Some(agent), Some(launched)) = (weak.upgrade(), launched.as_ref().and_then(|c| c.upgrade())) else { return false };
             agent.conn.borrow().as_ref().is_some_and(|now| Rc::ptr_eq(now, &launched))
         });
-        let weak = Rc::downgrade(self);
-        let on_changed = Rc::new(move || {
-            if let Some(agent) = weak.upgrade() {
-                agent.workflow_note();
-            }
-        });
+        let on_changed = Rc::new(|| {});
         // Its Stop reaches the card made just below.
         let weak = Rc::downgrade(self);
         let stop_slot: Rc<RefCell<Option<std::rc::Weak<dyn Workflow>>>> = Rc::default();
@@ -2943,7 +2875,6 @@ impl Agent {
         let run = self.view.workflow(tool_id, launch, !self.replaying.get(), alive, on_changed, on_stop);
         *stop_slot.borrow_mut() = Some(Rc::downgrade(&run));
         self.workflows.borrow_mut().push(run);
-        self.workflow_note();
     }
 
     /// Stops one of its workflows (its card's Stop): Claude is asked to stop just that task
@@ -3208,39 +3139,6 @@ impl Agent {
         self.workflow_running() || !self.commands.borrow().is_empty()
     }
 
-    /// The strip under the conversation: what its running workflows are at.
-    fn workflow_note(&self) {
-        let workflows = self.workflows.borrow();
-        let running: Vec<_> = workflows.iter().filter(|w| !w.done()).collect();
-        let (done, all) = running.iter().map(|w| w.counts()).fold((0, 0), |(d, a), (dw, aw)| (d + dw, a + aw));
-        self.view.set_workflow_note(match running.as_slice() {
-            [] => None,
-            [one] => Some(format!("Workflow {}: {done} of {all} agents done", one.name())),
-            more => Some(format!("{} workflows: {done} of {all} agents done", more.len())),
-        });
-    }
-
-    /// Thinking shown or hidden, in its subagents' conversations too.
-    pub fn set_show_thinking(&self, show: bool) {
-        self.view.set_show_thinking(show);
-        for sub in self.subs.borrow().iter() {
-            sub.view.set_show_thinking(show);
-        }
-    }
-
-    /// Shows subagent `id`'s conversation in place of the main one; false if no such one.
-    fn open_sub(self: &Rc<Self>, id: &str) -> bool {
-        let Some(sub) = self.subs.borrow().iter().find(|s| s.id == id).cloned() else { return false };
-        let state = match sub.state.borrow().as_deref() {
-            Some("requires_action") => " · waiting for your answer",
-            Some("idle") => " · finished",
-            Some(_) => " · working",
-            None => "",
-        };
-        self.view.show_aside(&sub.view, &format!("Subagent · {}{state}", sub.title.borrow()));
-        true
-    }
-
     /// The strip's row for `sub`: live, while the turn runs or the subagent does (a replay
     /// shows none). One that ends outside a turn (a background one, while Claude goes on by
     /// itself) goes from the strip: it would spin on as running.
@@ -3291,7 +3189,6 @@ impl Agent {
         self.subs.borrow_mut().clear();
         self.commands.borrow_mut().clear();
         self.view.crew_clear();
-        self.view.show_main();
     }
 
     /// `subagent_update` on the main session: a subagent announced, or its state changed.
@@ -3345,15 +3242,6 @@ impl Agent {
                 "toolCallId": id, "title": format!("Subagent · {}", sub.title.borrow()), "kind": "think", "status": "in_progress", "subagent": sub.id,
                 "content": [{ "type": "content", "content": { "type": "text", "text": format!("**Asked:** {text}") } }]
             }));
-            if !known {
-                let weak = Rc::downgrade(self);
-                let key = sub.id.clone();
-                self.view.tool_button(&id, "open", "Read this subagent's conversation", Rc::new(move || {
-                    if let Some(agent) = weak.upgrade() {
-                        agent.open_sub(&key);
-                    }
-                }));
-            }
         } else if let Some(from) = from {
             let sub = self.sub(from);
             self.sub_card(&sub, Some(&text));
@@ -3479,7 +3367,6 @@ impl Agent {
                     // for this session only. A restart goes back to the agent's own mode, so a
                     // move to more (bypass after a plan) never outlives it.
                     *self.mode.borrow_mut() = mode.to_owned();
-                    self.refresh_header();
                 }
             }
             "config_option_update" => self.set_config(&update["configOptions"]),
@@ -3545,7 +3432,6 @@ impl Agent {
                 // A name given by hand stays.
                 if let Some(title) = update["title"].as_str().filter(|t| !t.is_empty() && !self.named.get()) {
                     *self.title.borrow_mut() = title.to_owned();
-                    self.refresh_header();
                     self.emit(Event::Session);
                     self.emit(Event::Changed);
                 }

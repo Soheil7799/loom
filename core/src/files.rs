@@ -69,17 +69,6 @@ pub fn copy_all(from: &Path, to: &Path) -> std::io::Result<()> {
     }
 }
 
-/// The files and folders git ignores in `project` (none if it is no repository).
-pub fn ignored_in(project: &Path) -> std::collections::HashSet<PathBuf> {
-    let Ok(out) = std::process::Command::new("git").arg("-C").arg(project).args(["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"]).output() else {
-        return Default::default();
-    };
-    if !out.status.success() {
-        return Default::default();
-    }
-    String::from_utf8_lossy(&out.stdout).split('\0').filter(|p| !p.is_empty()).map(|p| project.join(p.trim_end_matches('/'))).collect()
-}
-
 /// A commit's refs as badges: (name, kind) with kind head / branch / remote / tag.
 pub fn ref_badges(refs: &str, remotes: &[String]) -> Vec<(String, &'static str)> {
     let mut badges = Vec::new();
@@ -98,18 +87,6 @@ pub fn ref_badges(refs: &str, remotes: &[String]) -> Vec<(String, &'static str)>
         }
     }
     badges
-}
-
-/// Moves a file of the vault into its `.trash/` (where Obsidian puts what it deletes), under a
-/// name not taken there.
-pub fn to_trash(vault: &Path, file: &Path) -> std::io::Result<PathBuf> {
-    let trash = vault.join(".trash");
-    std::fs::create_dir_all(&trash)?;
-    let stem = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let extension = file.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
-    let place = (1..).map(|i| trash.join(if i == 1 { format!("{stem}{extension}") } else { format!("{stem} ({i}){extension}") })).find(|p| !p.exists()).unwrap_or_default();
-    std::fs::rename(file, &place)?;
-    Ok(place)
 }
 
 /// `file` (or a folder) moved to the desktop's trash in `trash` (`<data>/Trash`, the
