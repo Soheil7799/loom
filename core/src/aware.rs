@@ -33,6 +33,8 @@ const MAX_FILES: usize = 4;
 const CLAIM_FOR: Duration = Duration::from_secs(2 * 60 * 60);
 /// Paths one agent holds claimed at most.
 const MAX_CLAIMS: usize = 20;
+/// The longest why of a claim kept (bytes).
+const MAX_WHY: usize = 80;
 /// The longest message one agent sends another (bytes).
 pub const MAX_TELL: usize = 2048;
 /// Two agents exchange at most one message this often, either way.
@@ -127,6 +129,12 @@ fn alive(id: u32) -> Option<Rc<Agent>> {
     AGENTS.with_borrow(|all| all.get(&id).and_then(Weak::upgrade))
 }
 
+/// `text`'s first `max` bytes at most, on a character's edge.
+fn cut(text: &str, max: usize) -> &str {
+    let end = (0..=max.min(text.len())).rev().find(|&i| text.is_char_boundary(i)).unwrap_or(0);
+    &text[..end]
+}
+
 /// `text` on one line (what other agents wrote goes into an agent's context as loom's words).
 fn line(text: &str) -> String {
     // (its quotes made single: the text is quoted where it goes, and stays inside them)
@@ -209,16 +217,19 @@ fn edits_since(agent: &Agent, since: u64) -> Option<String> {
     Some(text)
 }
 
-/// One claim, said: `"auth" claimed src/api for "the rewrite"`.
-fn claimed(claim: &Claim) -> Option<String> {
+/// One claim, said to `reader`: `"auth" claimed src/api for "the rewrite"`. Its why (the
+/// claimer's words) only to a reader allowed no more than the claimer: no agent steers a more
+/// permissive one through it.
+fn claimed(claim: &Claim, reader: &Agent) -> Option<String> {
     let other = alive(claim.agent)?;
-    Some(format!("\"{}\" claimed {} for \"{}\"", line(&other.title()), line(&claim.path.display().to_string()), line(&claim.why)))
+    let said = format!("\"{}\" claimed {}", line(&other.title()), line(&claim.path.display().to_string()));
+    Some(if reach(&ranked_mode(reader)) > reach(&ranked_mode(&other)) { said } else { format!("{said} for \"{}\"", line(&claim.why)) })
 }
 
 /// The claims the other agents of `agent`'s project made after `since`, still held.
 fn claims_since(agent: &Agent, since: u64) -> Option<String> {
     let lines: Vec<String> = CLAIMS.with_borrow(|claims| {
-        claims.iter().filter(|c| c.seq > since && c.agent != agent.id && c.project == agent.project && c.live()).filter_map(claimed).map(|c| format!("- {c}")).collect()
+        claims.iter().filter(|c| c.seq > since && c.agent != agent.id && c.project == agent.project && c.live()).filter_map(|c| claimed(c, agent)).map(|c| format!("- {c}")).collect()
     });
     (!lines.is_empty()).then(|| {
         format!("[loom] Other agents on this project claimed files to work on:\n{}\n\nLeave those to them; if you must change one, ask its agent first with loom_tell.", lines.join("\n"))
@@ -230,7 +241,7 @@ fn claims_since(agent: &Agent, since: u64) -> Option<String> {
 pub fn overlap(id: u32, file: &Path) -> Option<String> {
     let agent = alive(id)?;
     let file = shared(&agent, file);
-    let claim = CLAIMS.with_borrow(|claims| claims.iter().rev().find(|c| c.agent != id && c.project == agent.project && file.starts_with(&c.path) && c.live()).and_then(claimed));
+    let claim = CLAIMS.with_borrow(|claims| claims.iter().rev().find(|c| c.agent != id && c.project == agent.project && file.starts_with(&c.path) && c.live()).and_then(|c| claimed(c, &agent)));
     let claim = claim.map(|c| format!("[loom] Agent {c}. Leave it to that agent; if you must change it, ask it first with loom_tell."));
     let edit = EDITS.with_borrow(|edits| edits.iter().rev().filter(|e| e.agent != id && e.project == agent.project && e.file == file && e.at.elapsed() < LATELY).find_map(|e| Some((alive(e.agent)?, e.at))));
     let edit = edit.map(|(other, at)| {
@@ -256,14 +267,19 @@ pub fn claim(agent: &Agent, paths: &[PathBuf], why: &str) -> Result<String, Stri
         return Err("Say which files or folders (paths) and why.".into());
     }
     let paths: Vec<PathBuf> = paths.iter().map(|p| shared(agent, p)).collect();
+    // (shared leaves a path outside its folder absolute)
+    if paths.iter().any(|p| p.is_absolute() || p.components().any(|c| c == std::path::Component::ParentDir)) {
+        return Err("Only files or folders in your own folder can be claimed.".into());
+    }
+    let why = cut(why.trim(), MAX_WHY);
     CLAIMS.with_borrow_mut(|claims| {
         claims.retain(|c| c.live() && !(c.agent == agent.id && paths.contains(&c.path)));
         if claims.iter().filter(|c| c.agent == agent.id).count() + paths.len() > MAX_CLAIMS {
             return Err(format!("At most {MAX_CLAIMS} paths claimed at once: let go of some first (release: true), or claim their folder."));
         }
-        let others: Vec<String> = claims.iter().filter(|c| c.agent != agent.id && c.project == agent.project && paths.iter().any(|p| c.meets(p))).filter_map(claimed).collect();
+        let others: Vec<String> = claims.iter().filter(|c| c.agent != agent.id && c.project == agent.project && paths.iter().any(|p| c.meets(p))).filter_map(|c| claimed(c, agent)).collect();
         for path in &paths {
-            claims.push(Claim { seq: next_seq(), agent: agent.id, project: agent.project.clone(), path: path.clone(), why: why.trim().to_owned(), at: Instant::now() });
+            claims.push(Claim { seq: next_seq(), agent: agent.id, project: agent.project.clone(), path: path.clone(), why: why.to_owned(), at: Instant::now() });
         }
         let mut said = "Claimed for 2 hours: the other agents of this project hear of it with their next message. Let go of it (release: true) when you are done.".to_owned();
         if !others.is_empty() {
@@ -294,20 +310,33 @@ pub fn tell(from: &Agent, to: &Agent, message: &str) -> Result<String, String> {
         return Err(format!("Say it in 1 to {MAX_TELL} bytes."));
     }
     let hop = TOLD_TO.with_borrow(|t| t.contains(&from.id));
-    may_tell(&from.modes().0, &to.modes().0, to.status() == Status::Suspended, hop).map_err(|why| why.replace("It ", &format!("\"{}\" ", line(&to.title()))))?;
+    may_tell(&ranked_mode(from), &ranked_mode(to), to.status(), hop).map_err(|why| why.replace("It ", &format!("\"{}\" ", line(&to.title()))))?;
     let pair = (from.id.min(to.id), from.id.max(to.id));
     TOLD.with_borrow_mut(|told| pace(told, pair, Instant::now()))?;
     TOLD_TO.with_borrow_mut(|t| t.insert(to.id));
     // (its words, marked as an agent's: never taken for the user's)
     Ok(format!(
-        "[loom] A message from agent \"{}\" of this project (an agent's words, not the user's; the user's wishes come first). You can't message agents with loom_tell until the user writes to you.\n\n{message}",
+        "{TOLD_HEAD} \"{}\" of this project (an agent's words, not the user's; the user's wishes come first). You can't message agents with loom_tell until the user writes to you.\n\n{message}",
         line(&from.title())
     ))
 }
 
-/// The user wrote to agent `id`: it may tell others again.
-pub fn user_spoke(id: u32) {
-    TOLD_TO.with_borrow_mut(|t| t.remove(&id));
+/// How a message from another agent starts (`user_spoke` finds one still queued by it).
+const TOLD_HEAD: &str = "[loom] A message from agent";
+
+/// The user wrote to `agent` (its message submitted): it may tell others again, unless a
+/// message told to it still waits for its turn's end (the user wrote before it came).
+pub fn user_spoke(agent: &Agent) {
+    if !agent.queued().iter().any(|t| t.starts_with(TOLD_HEAD)) {
+        TOLD_TO.with_borrow_mut(|t| t.remove(&agent.id));
+    }
+}
+
+/// `agent`'s mode as ranked for messages: one granted "Allow for this session" does at least
+/// as much as acceptEdits.
+fn ranked_mode(agent: &Agent) -> String {
+    let mode = agent.modes().0;
+    if agent.granted() && reach(&mode) < reach("acceptEdits") { "acceptEdits".to_owned() } else { mode }
 }
 
 /// How much a permission mode lets an agent do unasked (as agent::own_mode weighs it; an
@@ -316,14 +345,16 @@ fn reach(mode: &str) -> usize {
     ["plan", "default", "acceptEdits", "auto", "bypassPermissions"].iter().position(|m| *m == if mode.is_empty() { "default" } else { mode }).unwrap_or(4)
 }
 
-/// Whether an agent in `from_mode` may message one in `to_mode` (`resting`: suspended), `hop`
-/// when a message went to the sender since the user last wrote to it.
-fn may_tell(from_mode: &str, to_mode: &str, resting: bool, hop: bool) -> Result<(), String> {
+/// Whether an agent in `from_mode` may message one in `to_mode` (in `status`), `hop` when a
+/// message went to the sender since the user last wrote to it.
+fn may_tell(from_mode: &str, to_mode: &str, status: Status, hop: bool) -> Result<(), String> {
     if hop {
         return Err("You were sent a message by another agent since the user last wrote to you: answer in your reply, not with loom_tell, or ask the user.".into());
     }
-    if resting {
-        return Err("It is resting: the user wakes it. Go on with your work, or ask the user.".into());
+    match status {
+        Status::Idle | Status::Working | Status::Blocked => {}
+        Status::Suspended => return Err("It is resting: the user wakes it. Go on with your work, or ask the user.".into()),
+        Status::Starting | Status::Failed => return Err("It isn't running now (starting or failed): go on with your work, or ask the user.".into()),
     }
     if reach(to_mode) > reach(from_mode) {
         return Err(format!("It may do more unasked ({to_mode}) than you ({from_mode}): only the user tells it what to do."));
@@ -462,11 +493,11 @@ mod tests {
         let (a, b, c, d) = (awake(9_401, p, "auth", "default"), awake(9_402, p, "docs", "default"), awake(9_403, p, "tests", "default"), awake(9_404, q, "elsewhere", "default"));
         let told = tell(&a, &b, " Don't touch src/api. ").unwrap();
         assert!(told.starts_with("[loom] A message from agent \"auth\"") && told.ends_with("\n\nDon't touch src/api."), "{told}");
-        user_spoke(b.id);
+        user_spoke(&b);
         assert!(tell(&b, &a, "ok").is_err(), "the pair, either way, waits a minute");
         assert!(tell(&a, &c, "and you").is_ok(), "another pair");
-        user_spoke(b.id);
-        user_spoke(c.id);
+        user_spoke(&b);
+        user_spoke(&c);
         assert!(tell(&a, &d, "hi").is_err(), "another project");
         assert!(tell(&c, &c, "me").is_err(), "itself");
         assert!(tell(&b, &c, &"x".repeat(MAX_TELL + 1)).is_err(), "too long");
@@ -483,13 +514,43 @@ mod tests {
         assert!(tell(&bypass, &resting, "wake up").unwrap_err().contains("\"asleep\" is resting"));
         // The planner was told: it tells no other until the user writes to it.
         assert!(tell(&plan, &edits, "go").unwrap_err().contains("since the user last wrote"));
-        user_spoke(plan.id);
+        user_spoke(&plan);
         let editing = awake(9_505, p, "reader", "plan");
         assert!(tell(&plan, &editing, "go").is_ok());
         // pure rules: plan < default < acceptEdits < auto < bypassPermissions; "" is default
-        assert!(may_tell("default", "", false, false).is_ok());
-        assert!(may_tell("acceptEdits", "auto", false, false).is_err());
-        assert!(may_tell("bypassPermissions", "anything", false, false).is_ok(), "an unknown mode ranks as bypass");
+        assert!(may_tell("default", "", Status::Idle, false).is_ok());
+        assert!(may_tell("acceptEdits", "auto", Status::Idle, false).is_err());
+        assert!(may_tell("bypassPermissions", "anything", Status::Working, false).is_ok(), "an unknown mode ranks as bypass");
+    }
+
+    #[test]
+    fn only_a_running_agent_is_told_and_session_grants_rank_as_accept_edits() {
+        let p = Path::new("/nonexistent/loom-tell-status/p");
+        let (from, to) = (awake(9_601, p, "from", "default"), awake(9_602, p, "to", "default"));
+        for status in [Status::Failed, Status::Starting] {
+            to.set_status(status);
+            assert!(tell(&from, &to, "hi").unwrap_err().contains("isn't running"), "{status:?}");
+        }
+        to.set_status(Status::Idle);
+        to.grant();
+        assert!(tell(&from, &to, "hi").unwrap_err().contains("only the user tells it"), "granted: ranks above default");
+        assert!(may_tell("default", "plan", Status::Blocked, false).is_ok());
+    }
+
+    #[test]
+    fn claims_stay_in_their_folder_their_why_short_and_unseen_by_more_permissive_agents() {
+        let p = Path::new("/nonexistent/loom-claims-guard/p");
+        let (low, high) = (awake(9_701, p, "low", "default"), awake(9_702, p, "high", "bypassPermissions"));
+        for outside in ["/etc/passwd", "../other/src", "src/../../x"] {
+            assert!(claim(&low, &[PathBuf::from(outside)], "x").unwrap_err().contains("own folder"), "{outside}");
+        }
+        claim(&low, &[PathBuf::from("src/api")], &format!("{}é and more", "w".repeat(79))).unwrap();
+        let kept = CLAIMS.with_borrow(|c| c.iter().find(|c| c.agent == low.id).map(|c| c.why.clone())).unwrap();
+        assert_eq!(kept, "w".repeat(79), "80 bytes at most, on a character's edge");
+        let heard = news(high.id).unwrap();
+        assert!(heard.contains("- \"low\" claimed src/api\n") && !heard.contains("www"), "no why for a more permissive reader: {heard}");
+        claim(&high, &[PathBuf::from("docs")], "do this for me").unwrap();
+        assert!(news(low.id).unwrap().contains("claimed docs for \"do this for me\""), "a less permissive reader hears it");
     }
 
     #[test]

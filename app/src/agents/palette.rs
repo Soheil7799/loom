@@ -359,18 +359,26 @@ impl Agents {
                     "unpair" => self.unpair(agent, cx),
                     "memory" => {
                         let home = loom_core::paths::home();
-                        let items = loom_core::claude_md::files(std::path::Path::new(&folder), &home)
-                            .into_iter()
-                            .map(|path| {
-                                let shown = path.strip_prefix(&home).map_or_else(|_| path.display().to_string(), |rest| format!("~/{}", rest.display()));
-                                Item::new(format!("edit:{}", path.display()), shown)
-                            })
-                            .collect::<Vec<_>>();
-                        if items.is_empty() {
-                            self.show_toast("Claude reads no CLAUDE.md or rules for this folder: /init writes one.".into(), cx);
-                            return true;
-                        }
-                        return push("Claude's memory files, nearest first".into(), items, cx);
+                        let picker = picker.downgrade();
+                        // (walked off the window's thread: rules folders can be big)
+                        cx.spawn(async move |this, cx| {
+                            let walk_home = home.clone();
+                            let files = cx.background_spawn(async move { loom_core::claude_md::files(std::path::Path::new(&folder), &walk_home) }).await;
+                            let items = files
+                                .into_iter()
+                                .map(|path| {
+                                    let shown = path.strip_prefix(&home).map_or_else(|_| path.display().to_string(), |rest| format!("~/{}", rest.display()));
+                                    Item::new(format!("edit:{}", path.display()), shown)
+                                })
+                                .collect::<Vec<_>>();
+                            if items.is_empty() {
+                                this.update(cx, |a, cx| a.show_toast("Claude reads no CLAUDE.md or rules for this folder: /init writes one.".into(), cx)).ok();
+                            } else {
+                                picker.update(cx, |p, cx| p.push("Claude's memory files, nearest first", items, cx)).ok();
+                            }
+                        })
+                        .detach();
+                        return false;
                     }
                     "review" => self.review_agent(agent, window, cx),
                     "try" => {

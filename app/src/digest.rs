@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use gpui::{Context, EventEmitter, prelude::*};
+use gpui::{Context, EventEmitter};
 use loom_core::window::conn;
 use serde_json::{Value, json};
 
@@ -64,10 +64,11 @@ impl Digest {
         digest
     }
 
-    /// The window went to the back: when, kept (on a thread of its own: a file write).
-    pub fn left(&mut self, app_id: String, cx: &mut Context<Self>) {
+    /// The window went to the back: when, kept. Written here, not on a thread: a few bytes,
+    /// and a write left to a thread could land after came_back's remove.
+    pub fn left(&mut self, app_id: String, _cx: &mut Context<Self>) {
         self.left = Some(loom_core::state::now());
-        cx.background_spawn(async move { save_left(&app_id) }).detach();
+        save_left(&app_id);
     }
 
     /// The window is in front again: after `AWAY` or more, loomd is asked what happened since.
@@ -77,16 +78,14 @@ impl Digest {
 
     fn came_back(&mut self, at_start: bool, cx: &mut Context<Self>) {
         let Some(left) = self.left.take() else { return };
-        // The kept time goes: a crash later must not count the time since as away.
+        // The kept time goes: a crash later must not count the time since as away. (Here, not
+        // on a thread: it must not land after a later save.)
         let kept = path(&self.app_id);
-        cx.background_spawn(async move {
-            if let Err(err) = std::fs::remove_file(&kept)
-                && err.kind() != std::io::ErrorKind::NotFound
-            {
-                loom_core::log::debug!("digest", "{}: {err}", kept.display());
-            }
-        })
-        .detach();
+        if let Err(err) = std::fs::remove_file(&kept)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            loom_core::log::debug!("digest", "{}: {err}", kept.display());
+        }
         let away = loom_core::state::now().saturating_sub(left);
         if away < AWAY.as_secs() {
             return;

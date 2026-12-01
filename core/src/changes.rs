@@ -58,20 +58,15 @@ pub fn describe(path: &Path, mark: Mark, budget: &mut usize) -> Value {
     json!({ "path": path, "mark": mark, "repo": repo, "status": status, "diff": diff, "note": note })
 }
 
-/// A new file's diff (`added`) if `budget` still holds it (taken from it); else a note.
+/// A new file's diff (`added`) if `budget` still holds it (taken from it); else a note (only
+/// that file left out: smaller ones after it still fit). A longer file's start, noted.
 fn added_within(path: &Path, budget: &mut usize) -> (Option<String>, Option<String>) {
-    let cut = || (None, Some(format!("Not shown: the new files' text shown already reaches {} MiB.", NEW_FILES_BYTES >> 20)));
-    if *budget == 0 {
-        return cut();
-    }
     match added(path) {
-        Some(diff) if diff.len() > *budget => {
-            *budget = 0;
-            cut()
-        }
+        Some(diff) if diff.len() > *budget => (None, Some(format!("Not shown: its text is more than is left of the {} MiB of new files' text shown at once.", NEW_FILES_BYTES >> 20))),
         diff => {
             *budget -= diff.as_ref().map_or(0, String::len);
-            (diff, None)
+            let long = diff.is_some() && std::fs::symlink_metadata(path).is_ok_and(|m| m.len() > NEW_FILE_BYTES);
+            (diff, long.then(|| format!("Shown: its first {} MiB only.", NEW_FILE_BYTES >> 20)))
         }
     }
 }
@@ -81,12 +76,18 @@ pub fn added(path: &Path) -> Option<String> {
     read_text(path).map(|text| new_file_diff(&text)).filter(|diff| !diff.is_empty())
 }
 
-/// A text file's first NEW_FILE_BYTES (none: unreadable, or binary: not UTF-8, or a NUL in it).
-// shortcut: a longer file shows its start only, unmarked; say so on the page if it bites
+/// A text file's first NEW_FILE_BYTES (none: unreadable, or binary: not UTF-8, or a NUL in
+/// it). A regular file only: never what a link points at (an agent's link to ~/.ssh/… stays
+/// unread), nor a FIFO or a device (opened without blocking, checked once open).
 fn read_text(path: &Path) -> Option<String> {
     use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
     let mut bytes = Vec::new();
-    std::fs::File::open(path).ok()?.take(NEW_FILE_BYTES).read_to_end(&mut bytes).ok()?;
+    (&mut file).take(NEW_FILE_BYTES).read_to_end(&mut bytes).ok()?;
     // (cut at the cap inside a character: up to it)
     let text = match String::from_utf8(bytes) {
         Ok(text) => text,
@@ -297,11 +298,25 @@ mod tests {
         std::fs::write(dir.join(".gitignore"), "secret.env\n").unwrap();
         std::fs::write(dir.join("secret.env"), "KEY=1\n").unwrap();
         assert!(describe(&dir.join("secret.env"), Mark::Created, &mut budget)["diff"].is_null());
-        // past the answer's budget: none, and a note
-        let mut small = 5;
-        let cut = describe(&dir.join("new.txt"), Mark::Created, &mut small);
-        assert!(cut["diff"].is_null() && cut["note"].as_str().unwrap().contains("MiB"), "{cut}");
-        assert_eq!(small, 0);
+        // past the answer's budget: that file not shown, and a note; a smaller one still is
+        let mut small = 30;
+        std::fs::write(dir.join("big.txt"), "x".repeat(30)).unwrap();
+        let cut = describe(&dir.join("big.txt"), Mark::Created, &mut small);
+        assert!(cut["diff"].is_null() && cut["note"].as_str().unwrap().contains("is left of"), "{cut}");
+        assert_eq!(small, 30, "the budget kept for the files after it");
+        assert!(describe(&dir.join("new.txt"), Mark::Created, &mut small)["diff"].is_string());
+        assert_eq!(small, 30 - "@@ -0,0 +1,2 @@\n+x\n+y\n".len());
+        // a link (to a secret elsewhere) or a FIFO: never read
+        let secret = std::env::temp_dir().join(format!("loom-changes-secret-{}", std::process::id()));
+        std::fs::write(&secret, "KEY=1\n").unwrap();
+        std::os::unix::fs::symlink(&secret, dir.join("link.txt")).unwrap();
+        assert!(describe(&dir.join("link.txt"), Mark::Created, &mut budget)["diff"].is_null());
+        assert_eq!(added(&dir.join("link.txt")), None);
+        let fifo = std::ffi::CString::new(dir.join("pipe").to_string_lossy().as_bytes()).unwrap();
+        // SAFETY: a valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        assert_eq!(added(&dir.join("pipe")), None, "not waited on");
+        let _ = std::fs::remove_file(&secret);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1133,7 +1133,6 @@ impl Agents {
         let cwd = self.feeds.agents.as_ref().and_then(|f| f.items().iter().find(|a| a["id"].as_str() == Some(&id.to_string())).and_then(|a| a["cwd"].as_str().map(PathBuf::from)));
         let Some((dir, project)) = cwd.and_then(|dir| loom_core::worktrees::made_from(&dir).map(|project| (dir, project))) else { return };
         let name = project.file_name().map_or_else(|| project.display().to_string(), |n| n.to_string_lossy().into_owned());
-        let main_busy = self.feeds.agents.as_ref().is_some_and(|f| f.items().iter().any(|a| a["busy"] == true && a["cwd"].as_str().map(std::path::Path::new) == Some(project.as_path())));
         let this = cx.entity().downgrade();
         let dialog = cx.new(|cx| {
             loom_ui::dialog::Dialog::new(
@@ -1144,7 +1143,14 @@ impl Agents {
             .button("Not now", |_, _| {}, cx)
             .button("Pair", move |_, cx| {
                 let dir = dir.clone();
-                this.update(cx, |a, cx| a.git_toast(move || loom_core::worktrees::pair(&dir, main_busy), cx)).ok();
+                // (asked at the click: an agent may have started a turn while the dialog was up)
+                let canonical = |p: &std::path::Path| p.canonicalize().unwrap_or_else(|_| p.to_owned());
+                let project = canonical(&project);
+                this.update(cx, |a, cx| {
+                    let main_busy = a.feeds.agents.as_ref().is_some_and(|f| f.items().iter().any(|a| a["busy"] == true && a["cwd"].as_str().is_some_and(|cwd| canonical(std::path::Path::new(cwd)).starts_with(&project))));
+                    a.git_toast(move || loom_core::worktrees::pair(&dir, main_busy), cx)
+                })
+                .ok();
             }, cx)
         });
         self.show_dialog(dialog, window, cx);

@@ -24,16 +24,28 @@ pub fn files(dir: &Path, home: &Path) -> Vec<PathBuf> {
 /// How deep rules/ folders are looked into.
 const RULES_DEPTH: usize = 8;
 
+/// Entries one rules/ walk looks at, at most (folders and files together).
+const MAX_ENTRIES: usize = 200;
+
 /// The .md files in `dir` and its folders (`depth` levels down), by name; a folder that is a
-/// link is not followed (it could loop, or lead anywhere).
+/// link is not followed (it could loop, or lead anywhere), `dir` itself included.
 fn rules(dir: &Path, depth: usize, found: &mut Vec<PathBuf>) {
+    let mut left = MAX_ENTRIES;
+    walk(dir, depth, found, &mut left);
+}
+
+fn walk(dir: &Path, depth: usize, found: &mut Vec<PathBuf>, left: &mut usize) {
+    if !std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
+        return;
+    }
     let Ok(entries) = std::fs::read_dir(dir) else { return };
-    let mut paths: Vec<(PathBuf, bool)> = entries.flatten().map(|e| (e.path(), e.file_type().is_ok_and(|t| t.is_dir()))).collect();
+    let mut paths: Vec<(PathBuf, bool)> = entries.flatten().take(*left).map(|e| (e.path(), e.file_type().is_ok_and(|t| t.is_dir()))).collect();
+    *left -= paths.len();
     paths.sort();
     for (path, is_dir) in paths {
         if is_dir {
-            if depth > 0 {
-                rules(&path, depth - 1, found);
+            if depth > 0 && *left > 0 {
+                walk(&path, depth - 1, found, left);
             }
         } else if path.extension().is_some_and(|e| e == "md") {
             found.push(path);
@@ -68,6 +80,9 @@ mod tests {
         std::fs::create_dir_all(repo.join(".git")).unwrap();
         // a linked folder in rules/ is not followed (this one loops)
         std::os::unix::fs::symlink(repo.join(".claude/rules"), repo.join(".claude/rules/a/loop")).unwrap();
+        // nor a rules/ folder that is itself a link (to anywhere)
+        std::fs::create_dir_all(deep.join(".claude")).unwrap();
+        std::os::unix::fs::symlink(repo.join(".claude/rules"), deep.join(".claude/rules")).unwrap();
         let rel: Vec<String> = files(&deep, &home).iter().map(|f| f.strip_prefix(&root).unwrap().display().to_string()).collect();
         assert_eq!(
             rel,
@@ -84,6 +99,11 @@ mod tests {
         );
         // Outside a repository: the same.
         assert_eq!(files(&above, &home).len(), 3);
+        // A huge rules/ folder: looked into only so far.
+        for n in 0..MAX_ENTRIES + 50 {
+            std::fs::write(home.join(format!(".claude/rules/r{n:04}.md")), "").unwrap();
+        }
+        assert!(files(&above, &home).len() <= MAX_ENTRIES + 3);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

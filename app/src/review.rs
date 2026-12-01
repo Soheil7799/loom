@@ -115,6 +115,14 @@ struct File {
     note: Option<String>,
 }
 
+impl File {
+    /// Its text was left out: its (empty) diff's hash says nothing, so it is never recorded
+    /// as viewed or reviewed, nor compared with what was.
+    fn cut(&self) -> bool {
+        self.note.is_some() && self.hunks.is_empty()
+    }
+}
+
 /// The view's rows: each file's header, then (unless viewed) its hunks; `since`: only the
 /// files changed since the last review.
 fn rows_of(files: &[File], since: bool) -> Vec<Row> {
@@ -204,7 +212,7 @@ impl ReviewPage {
             let mut files = parsed.await;
             SEEN.with_borrow(|seen| {
                 let Some(s) = seen.get(&agent) else { return };
-                for f in &mut files {
+                for f in files.iter_mut().filter(|f| !f.cut()) {
                     (f.viewed, f.changed) = (s.viewed.get(&f.path) == Some(&f.hash), s.reviewed.as_ref().is_some_and(|r| r.get(&f.path) != Some(&f.hash)));
                 }
             });
@@ -252,8 +260,11 @@ impl ReviewPage {
     fn toggle_viewed_file(&mut self, fi: usize, cx: &mut Context<Self>) {
         let Some(f) = Rc::make_mut(&mut self.files).get_mut(fi) else { return };
         f.viewed = !f.viewed;
-        let (path, hash, viewed) = (f.path.clone(), f.hash, f.viewed);
+        let (path, hash, viewed, cut) = (f.path.clone(), f.hash, f.viewed, f.cut());
         SEEN.with_borrow_mut(|seen| {
+            if cut {
+                return;
+            }
             let marked = &mut seen.entry(self.agent).or_default().viewed;
             if viewed {
                 marked.insert(path, hash);
@@ -415,7 +426,7 @@ impl Drop for ReviewPage {
         }
         SEEN.with_borrow_mut(|seen| {
             let reviewed = seen.entry(self.agent).or_default().reviewed.get_or_insert_default();
-            reviewed.extend(self.files.iter().map(|f| (f.path.clone(), f.hash)));
+            reviewed.extend(self.files.iter().filter(|f| !f.cut()).map(|f| (f.path.clone(), f.hash)));
         });
     }
 }
