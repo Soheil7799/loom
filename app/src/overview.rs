@@ -1,4 +1,5 @@
 //! The overview: a calm home of what needs the user, always in this order, nothing to arrange.
+//! While you were away (what happened during a long absence, until dismissed: digest.rs),
 //! Waiting on you (questions and permission asks, answered on the card), Since you were away
 //! (agents that finished with a reply not seen yet, with its start, and those that failed),
 //! Running (working agents and running jobs), Today (the other agents' todos, how far each
@@ -43,6 +44,8 @@ pub struct Overview {
     wake: async_channel::Sender<()>,
     /// Schedule… asked (from the palette): for which agent, what and when.
     asking: Option<Asking>,
+    /// What happened while the user was away (the window's, kept across overviews).
+    digest: Entity<crate::digest::Digest>,
     _follow: Task<()>,
     _edits: Task<()>,
 }
@@ -123,7 +126,8 @@ fn status_color(status: Status, theme: &Theme) -> Hsla {
 }
 
 impl Overview {
-    pub fn new(cx: &mut Context<Self>) -> Overview {
+    pub fn new(digest: Entity<crate::digest::Digest>, cx: &mut Context<Self>) -> Overview {
+        cx.observe(&digest, |_, _, cx| cx.notify()).detach();
         let (wake, woken) = async_channel::bounded::<()>(1);
         let feed = |resource: &str| {
             let wake = wake.clone();
@@ -157,7 +161,7 @@ impl Overview {
                 cx.background_executor().timer(EDITS_EVERY).await;
             }
         });
-        let mut o = Overview { agents, overview, schedules, jobs, usage, todos: HashMap::new(), edits: Value::Null, wake, asking: None, _follow: follow, _edits: edits };
+        let mut o = Overview { agents, overview, schedules, jobs, usage, todos: HashMap::new(), edits: Value::Null, wake, asking: None, digest, _follow: follow, _edits: edits };
         o.follow_todos();
         o
     }
@@ -461,6 +465,68 @@ impl Overview {
         })))
     }
 
+    /// While you were away: per project, its commits and what each agent did, an agent going
+    /// to it on a click; Dismiss folds it away.
+    fn away_digest(&self, agents: &[SideAgent], theme: &Theme, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        use crate::digest::{Tone, agent_lines, away_for, commits_line};
+        let (away, projects) = self.digest.read(cx).shown.clone()?;
+        let digest = self.digest.downgrade();
+        let tone = |t: Tone| match t {
+            Tone::Plain => theme.fg,
+            Tone::Waiting => theme.wait,
+            Tone::Failed => theme.err,
+        };
+        let lines = |a: &Value| div().pl(px(16.)).flex().flex_col().gap(px(2.)).text_size(px(13.)).children(agent_lines(a).into_iter().map(|(text, t)| div().text_color(tone(t)).child(text)));
+        let title = format!("While you were away ({})", away_for(away));
+        let projects: Vec<gpui::AnyElement> = projects
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let id = p["project"].as_str().unwrap_or_default();
+                let name = agents.iter().find(|a| a.project.to_string_lossy() == id).map_or_else(|| id.rsplit('/').next().unwrap_or(id).to_owned(), |a| a.project_name.clone());
+                let rows = p["agents"].as_array().into_iter().flatten().map(|a| {
+                    let open = a["agent"].as_str().and_then(|id| id.parse::<u32>().ok()).and_then(|id| agents.iter().find(|s| s.id == id));
+                    match open {
+                        // (still open: its line goes to it)
+                        Some(agent) => self.agent_line(agent, None, theme.quiet, theme, cx).child(lines(a)).into_any_element(),
+                        None => div().flex().flex_col().gap(px(2.)).child(div().font_weight(FontWeight::SEMIBOLD).child(a["title"].as_str().unwrap_or_default().to_owned())).child(lines(a)).into_any_element(),
+                    }
+                });
+                div()
+                    .id(("digest-project", i))
+                    .role(Role::Group)
+                    .aria_label(format!("While you were away in {name}"))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(div().text_color(theme.quiet).child(name))
+                    .when_some(commits_line(p), |d, line| d.child(div().text_size(px(13.)).child(line)))
+                    .children(rows)
+                    .into_any_element()
+            })
+            .collect();
+        Some(
+            div()
+                .id("home-digest")
+                .role(Role::Region)
+                .aria_label(title.clone())
+                .flex()
+                .flex_col()
+                .gap(px(14.))
+                .p(px(14.))
+                .rounded(px(10.))
+                .border_1()
+                .border_color(theme.line)
+                .child(
+                    div().flex().items_center().gap(px(8.)).child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(title)).child(small("digest-dismiss", "Dismiss", theme, move |_, cx| {
+                        digest.update(cx, |d, cx| d.dismiss(cx)).ok();
+                    })),
+                )
+                .children(projects)
+                .into_any_element(),
+        )
+    }
+
     /// Who is on what: per shared project, each agent's files edited lately.
     fn who_is_on_what(&self, agents: &[SideAgent], theme: &Theme) -> Vec<gpui::AnyElement> {
         let projects = self.edits["projects"].as_array().map(Vec::as_slice).unwrap_or_default();
@@ -587,7 +653,8 @@ impl Render for Overview {
         .into_iter()
         .flatten()
         .collect();
-        let quiet = sections.is_empty().then(|| div().text_color(theme.quiet).child("All quiet: nothing waits for you, nothing runs."));
+        let digest = self.away_digest(&agents, &theme, cx);
+        let quiet = (sections.is_empty() && digest.is_none()).then(|| div().text_color(theme.quiet).child("All quiet: nothing waits for you, nothing runs."));
         let asking = self.asking_form(&theme, cx);
         let usage = self.usage_meter(&theme);
         div()
@@ -597,7 +664,7 @@ impl Render for Overview {
             .size_full()
             .overflow_y_scroll()
             .p(px(24.))
-            .child(div().max_w(px(720.)).mx_auto().flex().flex_col().gap(px(24.)).children(asking).children(quiet).children(sections).children(usage))
+            .child(div().max_w(px(720.)).mx_auto().flex().flex_col().gap(px(24.)).children(asking).children(digest).children(quiet).children(sections).children(usage))
     }
 }
 

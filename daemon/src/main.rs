@@ -388,6 +388,9 @@ async fn run() -> u8 {
     ws.publish_agents();
     ws.serve_schedules();
     ws.serve_conversations();
+    // What the agents did while the user was away (loom's home, when they come back).
+    let weak = Rc::downgrade(&ws);
+    loom_core::digest::serve(move || weak.upgrade().map(|ws| ws.agents_in_order()).unwrap_or_default());
     // Pictures sent in: any format phones send, as PNG.
     daemon.bridges.attach(&ws, std::sync::Arc::new(to_png));
     notes.refresh();

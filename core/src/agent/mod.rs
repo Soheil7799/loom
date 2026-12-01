@@ -608,10 +608,14 @@ impl Agent {
 
     fn emit(self: &Rc<Self>, event: Event) {
         match &event {
-            Event::TurnEnded => self.turns_ended.set(self.turns_ended.get() + 1),
+            Event::TurnEnded => {
+                self.turns_ended.set(self.turns_ended.get() + 1);
+                crate::digest::note(self.id, crate::digest::Noted::Turn(self.turn_files_shown()));
+            }
             Event::Failed(why) => {
                 let mut failures = self.failures.borrow_mut();
                 *failures = (failures.0 + 1, why.clone());
+                crate::digest::note(self.id, crate::digest::Noted::Failed(why.clone()));
             }
             Event::Unsent(count) => self.unsent.set((self.unsent.get().0 + 1, *count as u64)),
             // A new conversation (or a new title for one): the past ones are listed again.
@@ -1939,6 +1943,7 @@ impl Agent {
             self.checked.set(Some(checked.is_ok()));
         }
         self.view.notice(&outcome.text, if outcome.failed { "error" } else { "dim" });
+        crate::digest::note(self.id, crate::digest::Noted::Run { text: outcome.text.clone(), failed: outcome.failed });
         if let Some(session) = self.session_id()
             && let Err(err) = crate::board::note_run(&self.project, &session, self.card.get(), &outcome.text)
         {

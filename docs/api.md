@@ -894,6 +894,16 @@ Who is on what: for each project with two agents or more open, the files its age
 
 Who: window, cli. Result: `{projects: [{project_id, edits: [{agent, title, file, minutes}]}]}`.
 
+### `digest`
+
+What happened while the user was away, for each project where something did: the commits in its agents' folders since then (each once, newest first, 50 per folder at most), and each agent that did something: its turns, the files they changed (how many, the first 3 named), its failures (the last one's words), the todo steps it did, its unattended runs' outcomes, and the titles of its questions waiting now. Kept in loomd's memory only (the agents open now, since loomd started).
+
+Who: window, cli. Result: `{since, projects: [{project, commits: [{hash, subject}], agents: [{agent, title, turns, files, named, failures, failed, done, runs: [{outcome, failed}], waiting}]}]}`, once done.
+
+| Param | Type | |
+|---|---|---|
+| `since` | string | a time (as the API gives them): when the user left |
+
 ### `stop`
 
 Stops the agent's turn.
