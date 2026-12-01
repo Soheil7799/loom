@@ -561,7 +561,7 @@ Who: window, cli. Result: `{}`.
 
 The files an agent created or changed, with their diffs.
 
-Who: window, cli. Result: `{files: [{path, mark: created|changed, repo, status: git's two letters, diff: against the last commit (a new file: its text, every line added; none if binary)}]}`, once done.
+Who: window, cli. Result: `{files: [{path, mark: created|changed, repo, status: git's two letters, diff: against the last commit (a new file: its text, every line added; none if binary or ignored by git), note: why a new file's text is left out (4 MiB of new files' text per answer)}]}`, once done.
 
 | Param | Type | |
 |---|---|---|
@@ -989,7 +989,7 @@ Who: window, cli. Result: `{days: [{day, rows: [{project, model, turns, input, o
 
 ### `worktree_merge`
 
-Merges the branch of an agent's worktree into what its project has checked out (a merge commit). Refused while it has changes not committed; a conflict is undone.
+Merges the branch of an agent's worktree into what its project has checked out (a merge commit). Refused while it has changes not committed or its project is pairing; a conflict is undone.
 
 Who: window, cli. Result: `{said}`, once done.
 
@@ -999,7 +999,7 @@ Who: window, cli. Result: `{said}`, once done.
 
 ### `worktree_remove`
 
-Closes an agent and removes its worktree, and its branch once merged (an unmerged branch is kept). Refused while it works or has changes not committed.
+Closes an agent and removes its worktree, and its branch once merged (an unmerged branch is kept). Refused while it works, has changes not committed or its project is pairing.
 
 Who: window, cli. Result: `{said}`, once done.
 
