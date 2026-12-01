@@ -197,7 +197,11 @@ fn handle() {
             files.retain(|(path, _)| turn.contains(path));
         }
         crate::rt::spawn_local(async move {
-            let described = crate::rt::spawn_blocking(move || files.iter().map(|(path, mark)| crate::changes::describe(path, *mark)).collect::<Vec<Value>>()).await;
+            let described = crate::rt::spawn_blocking(move || {
+                let mut budget = crate::changes::NEW_FILES_BYTES;
+                files.iter().map(|(path, mark)| crate::changes::describe(path, *mark, &mut budget)).collect::<Vec<Value>>()
+            })
+            .await;
             reply(described.map(|files| json!({ "files": files })).map_err(|_| Error::Failed("reading the changes stopped unexpectedly".into())));
         });
     });
