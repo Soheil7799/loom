@@ -124,6 +124,11 @@ pub struct OpenFile(pub String);
 
 impl gpui::EventEmitter<OpenFile> for Chat {}
 
+/// Pressed somewhere in the chat (split view: its pane comes in front).
+pub struct Pressed;
+
+impl gpui::EventEmitter<Pressed> for Chat {}
+
 pub struct Chat {
     /// loomd's items, while the chat follows an agent (none for a fixture).
     feed: Option<Feed>,
@@ -209,6 +214,8 @@ pub struct Chat {
     /// On screen (the shown chat, or beside it): only then is a reply paced in; a hidden one
     /// takes each update whole.
     visible: bool,
+    /// The focused pane of split view: a line across its top says so.
+    marked: bool,
     _pacer: Option<Task<()>>,
     /// Messages that came while the chat was shown (index, when): they fade in, once.
     fresh: Rc<RefCell<std::collections::HashMap<usize, std::time::Instant>>>,
@@ -435,7 +442,7 @@ impl Chat {
                 .ok();
             });
         });
-        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, scale: 1.0, sel: SharedSel::default(), drag: Rc::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, hint_shown: gpui::SharedString::default(), agent: None, forms: Rc::default(), diagrams: Rc::default(), pictures: Rc::default(), form_boxes: Rc::default(), form_of: Default::default(), plan: None, crew: None, usage: None, draft_seen: String::new(), inputs: None, agents: None, history_at: None, history_draft: String::new(), ticking: false, completion: None, completing: None, completed_at: (String::new(), 0), send_focus: cx.focus_handle().tab_stop(true), jump_focus: cx.focus_handle().tab_stop(true), option_menu: None, images: Vec::new(), finding: None, found: Vec::new(), found_at: 0, found_query: String::new(), _follow: None, pace: None, stream_cache: Default::default(), visible: false, _pacer: None, fresh: Rc::default(), _copied: None, pressed: Default::default() }
+        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, scale: 1.0, sel: SharedSel::default(), drag: Rc::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, hint_shown: gpui::SharedString::default(), agent: None, forms: Rc::default(), diagrams: Rc::default(), pictures: Rc::default(), form_boxes: Rc::default(), form_of: Default::default(), plan: None, crew: None, usage: None, draft_seen: String::new(), inputs: None, agents: None, history_at: None, history_draft: String::new(), ticking: false, completion: None, completing: None, completed_at: (String::new(), 0), send_focus: cx.focus_handle().tab_stop(true), jump_focus: cx.focus_handle().tab_stop(true), option_menu: None, images: Vec::new(), finding: None, found: Vec::new(), found_at: 0, found_query: String::new(), _follow: None, pace: None, stream_cache: Default::default(), visible: false, marked: false, _pacer: None, fresh: Rc::default(), _copied: None, pressed: Default::default() }
     }
 
     /// Applies what loomd sent: compared from the first message it changed.
@@ -1844,6 +1851,23 @@ impl Chat {
         self.visible
     }
 
+    /// The focused pane of split view, or not.
+    pub fn set_marked(&mut self, marked: bool, cx: &mut Context<Self>) {
+        if self.marked != marked {
+            self.marked = marked;
+            cx.notify();
+        }
+    }
+
+    pub fn is_marked(&self) -> bool {
+        self.marked
+    }
+
+    /// Whether the keyboard focus is in the chat (its composer, a form's box, itself).
+    pub fn holds_focus(&self, window: &Window, cx: &App) -> bool {
+        self.focus_handle.contains_focused(window, cx)
+    }
+
     /// The list, to scroll it from outside (debug: the scroll test).
     pub fn list(&self) -> ListState {
         self.list.clone()
@@ -2087,6 +2111,8 @@ impl Render for Chat {
             .aria_label("Conversation")
             .key_context("Chat")
             .track_focus(&self.focus_handle)
+            // (in the capture phase: a button pressed stops it going further)
+            .capture_any_mouse_down(cx.listener(|_, _, _, cx| cx.emit(Pressed)))
             .on_drop(cx.listener(|c, paths: &gpui::ExternalPaths, window, cx| c.dropped(paths.paths(), window, cx)))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(|c, _: &libnevis::input::InputCopy, w, cx| c.copy(&CopySelection, w, cx)))
@@ -2153,6 +2179,7 @@ impl Render for Chat {
             .on_action(cx.listener(|c, _: &Older, window, cx| if c.composer_focused(window, cx) { c.recall(true, cx) } else { cx.propagate() }))
             .on_action(cx.listener(|c, _: &Newer, window, cx| if c.composer_focused(window, cx) { c.recall(false, cx) } else { cx.propagate() }))
             .size_full()
+            .relative()
             .flex()
             .flex_col()
             .font(fonts::font(fonts::SANS, gpui::FontWeight::NORMAL))
@@ -2306,6 +2333,8 @@ impl Render for Chat {
                 .absolute()
                 .size_0(),
             )
+            // Split view's focused pane: a quiet line across its top (nothing moves under it).
+            .when(self.marked, |d| d.child(div().absolute().top_0().left_0().right_0().h(px(2.)).bg(theme.accent.opacity(0.6))))
     }
 }
 

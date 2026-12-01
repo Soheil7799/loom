@@ -76,8 +76,10 @@ test app id, `test` a unit or end-to-end test.
 
 | Keys | What | Status | Ticket | Check |
 |---|---|---|---|---|
-| Ctrl+\\ | The previous agent beside this one | done | 18 | control (`key:`) |
-| Alt+← / Alt+→ | Swap the two sides | done | 18 | control (`key:`) |
+| Ctrl+\\ | The previous agent beside this one, or back to one | done | 18 | control (`key:`) |
+| Ctrl+B A | Another agent beside, up to four | done (a grid, two to a row) | | unit tests (`agents/grid.rs`) |
+| Ctrl+B Q | Close the focused pane | done | | unit tests (`agents/grid.rs`) |
+| Alt+← / Alt+→ | The pane before / after | done (was: swap the two sides) | 18 | unit tests (`agents/grid.rs`) |
 
 ### Tray and terminals
 
@@ -105,7 +107,8 @@ test app id, `test` a unit or end-to-end test.
 | Keys | What | Status | Ticket | Check |
 |---|---|---|---|---|
 | V | Split | done | 18 | control (`key`) |
-| H / L | Swap sides | done | 18 | control (`key`) |
+| H / L | Pane before / after | done | 18 | control (`key`) |
+| A / Q | Add a pane / close it | done | | unit tests (`agents/grid.rs`) |
 | J / K | Next / previous agent | done | 18 | control (`key`) |
 | C | New agent | done | 18 | control (`key`) |
 | X | Close the agent | done | 18 | control (`key`) |

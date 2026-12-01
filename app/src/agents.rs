@@ -32,6 +32,7 @@ use crate::overview::{Open, Overview};
 #[action(namespace = agents)]
 pub struct Tool(pub usize);
 
+mod grid;
 mod palette;
 
 actions!(
@@ -72,7 +73,14 @@ actions!(
         Palette,
         ShowOverview,
         ToggleSplit,
-        SwapSides,
+        /// Split view: the next agent in a pane of its own, up to four (Ctrl+B A).
+        AddPane,
+        /// Split view: the focused pane closed (its agent goes on) (Ctrl+B Q).
+        ClosePane,
+        /// Split view: the focus to the pane before (Alt+←).
+        PreviousPane,
+        /// Split view: the focus to the pane after (Alt+→).
+        NextPane,
         FindFile,
         ToggleNotes,
         /// The workshop view: the agents (Ctrl+Alt+1).
@@ -185,14 +193,16 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-2", Tool(1), Some("Agents")),
         KeyBinding::new("alt-3", Tool(2), Some("Agents")),
         KeyBinding::new("alt-4", Tool(3), Some("Agents")),
-        KeyBinding::new("alt-left", SwapSides, Some("Agents")),
-        KeyBinding::new("alt-right", SwapSides, Some("Agents")),
+        KeyBinding::new("alt-left", PreviousPane, Some("Agents")),
+        KeyBinding::new("alt-right", NextPane, Some("Agents")),
         // The Ctrl+B prefix, as the GTK window's.
         KeyBinding::new("ctrl-b z", Zoom, Some("Agents")),
         KeyBinding::new("ctrl-b b", ToggleSidebar, Some("Agents")),
         KeyBinding::new("ctrl-b v", ToggleSplit, Some("Agents")),
-        KeyBinding::new("ctrl-b h", SwapSides, Some("Agents")),
-        KeyBinding::new("ctrl-b l", SwapSides, Some("Agents")),
+        KeyBinding::new("ctrl-b h", PreviousPane, Some("Agents")),
+        KeyBinding::new("ctrl-b l", NextPane, Some("Agents")),
+        KeyBinding::new("ctrl-b a", AddPane, Some("Agents")),
+        KeyBinding::new("ctrl-b q", ClosePane, Some("Agents")),
         KeyBinding::new("ctrl-b j", NextAgent, Some("Agents")),
         KeyBinding::new("ctrl-b k", PreviousAgent, Some("Agents")),
         KeyBinding::new("ctrl-b c", NewAgent, Some("Agents")),
@@ -229,8 +239,8 @@ const PALETTE: &[(&str, Make)] = &[
     ("The right strip's second tool (Alt+2)", || Box::new(Tool(1))),
     ("The right strip's third tool (Alt+3)", || Box::new(Tool(2))),
     ("The right strip's fourth tool (Alt+4)", || Box::new(Tool(3))),
-    ("The previous agent beside this one (Ctrl+\\)", || Box::new(ToggleSplit)),
-    ("Swap the two sides (Alt+← / Alt+→)", || Box::new(SwapSides)),
+    ("The previous agent beside this one, or back to one (Ctrl+\\)", || Box::new(ToggleSplit)),
+    ("The pane before (Alt+←)", || Box::new(PreviousPane)),
     ("Next agent (Ctrl+Tab)", || Box::new(NextAgent)),
     ("Previous agent (Ctrl+Shift+Tab)", || Box::new(PreviousAgent)),
     ("Reopen the last closed agent (Ctrl+Shift+T)", || Box::new(ReopenClosed)),
@@ -264,6 +274,10 @@ const PALETTE: &[(&str, Make)] = &[
     ("Settings (Ctrl+,)", || Box::new(OpenSettings)),
     ("Keyboard shortcuts (Ctrl+/)", || Box::new(ShowCheatsheet)),
     ("Usage history: tokens and cost by day, project and model", || Box::new(ShowUsageHistory)),
+    // New ones go last: the palette remembers the recently used by place.
+    ("The pane after (Alt+→)", || Box::new(NextPane)),
+    ("Another agent beside, up to four (Ctrl+B A)", || Box::new(AddPane)),
+    ("Close the focused pane (Ctrl+B Q)", || Box::new(ClosePane)),
 ];
 
 /// loomd's agents became known while launches' folders waited for them.
@@ -301,9 +315,11 @@ pub struct Agents {
     /// The agent in focus (its id), and the one focused before it.
     focused: Option<u32>,
     previous: Option<u32>,
-    /// Split view (Ctrl+\\): the agent shown beside the focused one, and the two sides.
-    beside: Option<u32>,
-    split: Option<Entity<loom_ui::split::Split>>,
+    /// Split view (Ctrl+\\, Ctrl+B A): the agents shown side by side, in reading order (two
+    /// to four; none when not split), the focused one among them; and two panes' divider,
+    /// with the agents it was made for (made again only when they change: it keeps its place).
+    panes: Vec<u32>,
+    split: Option<([u32; 2], Entity<loom_ui::split::Split>)>,
     /// The Running list's order: agents as they started running, kept while they run.
     running: Vec<u32>,
     /// Each opened agent's conversation, kept while the agent lives (switching back is
@@ -463,7 +479,7 @@ impl Agents {
         let todo_panel = cx.new(|cx| crate::part::Part::new(&todos, |t, _, cx| t.panel(cx).into_any_element(), cx));
         let files = cx.new(Files::new);
         let file_reader = cx.new(|cx| crate::part::Part::new(&files, |f, _, cx| f.file_reader(&Theme::of(cx), cx).unwrap_or_else(|| div().into_any_element()), cx));
-        let mut agents = Agents { sidebar, jobs_panel, todo_panel, notes_panel: None, file_reader, side_agents: Default::default(), side_projects: Default::default(), previous: None, beside: None, split: None, focus_handle,
+        let mut agents = Agents { sidebar, jobs_panel, todo_panel, notes_panel: None, file_reader, side_agents: Default::default(), side_projects: Default::default(), previous: None, panes: Vec::new(), split: None, focus_handle,
         tray,
         todos,
         files: {
@@ -614,9 +630,13 @@ impl Agents {
         // Chats of agents gone go; the focused one stays (just made, it may not be listed yet).
         let focused = self.focused;
         self.chats.retain(|id, _| Some(*id) == focused || agents.iter().any(|a| a.id == *id));
-        if self.beside.is_some_and(|id| !agents.iter().any(|a| a.id == id)) {
-            self.beside = None;
-            self.split = None;
+        let shown = self.panes.len();
+        self.panes.retain(|id| Some(*id) == focused || agents.iter().any(|a| a.id == *id));
+        if self.panes.len() != shown {
+            if self.panes.len() < 2 {
+                self.panes.clear();
+            }
+            self.lay_out_split(cx);
         }
         // A rewind's copy, just made: opened.
         if let Some(known) = &self.open_next_new
@@ -687,7 +707,14 @@ impl Agents {
         // (made through chat_of: its events — files to open, subagents — reach the shell)
         let chat = self.chat_of(agent, window, cx);
         chat.update(cx, |chat, cx| chat.focus(window, cx));
-        self.shown = Some(chat);
+        self.bring_forward(agent, window, cx);
+    }
+
+    /// `agent` the one in front (the panels follow it, split view marks its pane), the
+    /// keyboard focus left where it is: a click in its pane goes on to what it pressed.
+    fn bring_forward(&mut self, agent: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.focused;
+        self.shown = Some(self.chat_of(agent, window, cx));
         if self.focused != Some(agent) {
             self.previous = self.focused;
         }
@@ -695,10 +722,8 @@ impl Agents {
         self.renaming = None;
         self.page = None;
         self.view = View::Workshop;
-        if self.beside == Some(agent) {
-            self.beside = self.previous;
-        }
-        self.lay_out_split(window, cx);
+        grid::focus(&mut self.panes, before, agent);
+        self.lay_out_split(cx);
         self.follow_project(agent, cx);
         conn::command("loom window", "mark_seen", json!({ "agent": agent.to_string() }));
         cx.notify();
@@ -1441,6 +1466,18 @@ impl Agents {
         let chat = cx.new(|cx| Chat::follow(agent, window, cx));
         // Edit from here, under one of the user's messages: how, asked.
         cx.subscribe_in(&chat, window, |a, _, crate::chat::Rewind(agent, entry): &crate::chat::Rewind, window, cx| a.ask_rewind(*agent, entry.clone(), window, cx)).detach();
+        // A press in a pane of split view: its agent in front. The keyboard follows (its
+        // composer) unless the press put it in the pane already (a form's box, the find box).
+        cx.subscribe_in(&chat, window, move |a, chat, _: &crate::chat::Pressed, window, cx| {
+            if a.panes.contains(&agent) && a.focused != Some(agent) {
+                if chat.read(cx).holds_focus(window, cx) {
+                    a.bring_forward(agent, window, cx);
+                } else {
+                    a.focus(agent, window, cx);
+                }
+            }
+        })
+        .detach();
         // Review all, above the composer: every change in one view.
         // A file a call worked on: shown in the files panel.
         cx.subscribe(&chat, |a, _, crate::chat::OpenFile(path): &crate::chat::OpenFile, cx| {
@@ -1465,29 +1502,90 @@ impl Agents {
         chat
     }
 
-    /// The two sides drawn again for the agents they show now (none when not split).
-    fn lay_out_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.split = match (self.focused, self.beside) {
-            (Some(focused), Some(beside)) if focused != beside && self.agents().iter().any(|a| a.id == beside) => {
-                let (left, right) = (self.chat_of(focused, window, cx), self.chat_of(beside, window, cx));
-                Some(cx.new(|cx| loom_ui::split::Split::new(left.into(), right.into(), cx)))
-            }
+    /// Two panes' divider made again if they show other agents now (none otherwise: three or
+    /// four are laid out in a grid as drawn). Every pane's chat is made already.
+    fn lay_out_split(&mut self, cx: &mut Context<Self>) {
+        let pair = match self.panes[..] {
+            [left, right] => Some([left, right]),
             _ => None,
         };
+        if self.split.as_ref().map(|(shown, _)| *shown) != pair {
+            self.split = pair.and_then(|[left, right]| {
+                let (left, right) = (self.chats.get(&left)?.clone(), self.chats.get(&right)?.clone());
+                Some((pair?, cx.new(|cx| loom_ui::split::Split::new(left.into(), right.into(), cx))))
+            });
+        }
         cx.notify();
+    }
+
+    /// Split view as drawn (none when not split): two panes with their divider, or three or
+    /// four in a grid, two to a row (a row of one is the width's).
+    fn panes_view(&self, theme: &Theme) -> Option<gpui::AnyElement> {
+        if let Some((_, split)) = &self.split {
+            return Some(split.clone().into_any_element());
+        }
+        if self.panes.len() < 3 {
+            return None;
+        }
+        let pane = |id: &u32| div().flex_1().min_w_0().h_full().children(self.chats.get(id).map(|c| c.clone().cached(full())));
+        let line = |d: gpui::Div| d.flex_shrink_0().bg(theme.line);
+        let rows = self.panes.chunks(2).enumerate().flat_map(|(i, row)| {
+            let mut cells = div().flex().flex_1().min_h_0().w_full();
+            for (j, id) in row.iter().enumerate() {
+                if j > 0 {
+                    cells = cells.child(line(div().w(px(1.)).h_full()));
+                }
+                cells = cells.child(pane(id));
+            }
+            [(i > 0).then(|| line(div().h(px(1.)).w_full())), Some(cells)]
+        });
+        Some(div().size_full().flex().flex_col().children(rows.flatten()).into_any_element())
     }
 
     /// Ctrl+\\: the previous agent beside this one, or back to one.
     fn toggle_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.beside = if self.split.is_some() { None } else { self.previous };
-        self.lay_out_split(window, cx);
+        let split = !self.panes.is_empty();
+        self.panes.clear();
+        if !split
+            && let (Some(focused), Some(previous)) = (self.focused, self.previous)
+            && focused != previous
+            && self.agents().iter().any(|a| a.id == previous)
+        {
+            self.chat_of(previous, window, cx);
+            self.panes = vec![focused, previous];
+        }
+        self.lay_out_split(cx);
     }
 
-    /// Alt+← / Alt+→: the two sides change places (the other one focused).
-    fn swap_sides(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let (Some(focused), Some(beside)) = (self.focused, self.beside) {
-            self.beside = Some(focused);
-            self.focus(beside, window, cx);
+    /// Ctrl+B A: the next agent in a pane of its own (up to four), focused.
+    fn add_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(focused) = self.focused() else { return };
+        if self.panes.len() >= grid::MOST {
+            return self.show_toast(format!("{} agents side by side at most: Ctrl+B Q closes a pane", grid::MOST), cx);
+        }
+        let mut panes = if self.panes.is_empty() { vec![focused] } else { self.panes.clone() };
+        let previous = self.previous.filter(|p| self.agents().iter().any(|a| a.id == *p));
+        let Some(agent) = grid::next_to_add(&panes, previous, &self.order()) else {
+            return self.show_toast("No other agent to show beside this one".into(), cx);
+        };
+        panes.push(agent);
+        self.panes = panes;
+        self.focus(agent, window, cx);
+    }
+
+    /// Ctrl+B Q: the focused pane closed (its agent goes on, in the sidebar); the one in its
+    /// place focused.
+    fn close_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(focused) = self.focused else { return };
+        if let Some(next) = grid::remove(&mut self.panes, focused) {
+            self.focus(next, window, cx);
+        }
+    }
+
+    /// Alt+← / Alt+→: the focus to the pane `by` places on, round the grid.
+    fn step_pane(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(agent) = grid::step(&self.panes, self.focused, by) {
+            self.focus(agent, window, cx);
         }
     }
 
@@ -2099,19 +2197,19 @@ impl Agents {
 
     fn close_agent(&mut self, agent: u32, window: &mut Window, cx: &mut Context<Self>) {
         conn::command("loom window", "close_agent", json!({ "agent": agent.to_string() }));
+        // Split view: its pane goes, the one in its place focused if it was.
+        let next = grid::remove(&mut self.panes, agent);
+        self.chats.remove(&agent);
+        self.lay_out_split(cx);
         if self.focused == Some(agent) {
-            self.chats.remove(&agent);
             self.shown = None;
             self.focused = None;
-            self.split = None;
-            // The chat's composer had the focus: the shell takes it back, so keys still work.
-            self.focus_handle.focus(window, cx);
+            match next {
+                Some(next) => self.focus(next, window, cx),
+                // The chat's composer had the focus: the shell takes it back, so keys still work.
+                None => self.focus_handle.focus(window, cx),
+            }
         }
-        if self.beside == Some(agent) {
-            self.beside = None;
-            self.split = None;
-        }
-        self.chats.remove(&agent);
         cx.notify();
     }
 
@@ -3235,12 +3333,17 @@ impl Render for Agents {
                 cx.notify();
             });
         }
-        // Only chats on screen pace their replies in (the shown one, the one beside it).
-        let on_screen = [self.shown.as_ref().map(|c| c.entity_id()), self.beside.and_then(|b| self.chats.get(&b)).map(|c| c.entity_id())];
-        for chat in self.chats.values() {
-            let visible = on_screen.contains(&Some(chat.entity_id())) && self.page.is_none() && self.view != View::Overview;
-            if chat.read(cx).is_visible() != visible {
-                chat.update(cx, |c, _| c.set_visible(visible));
+        // Only chats on screen pace their replies in (the shown one, the panes beside it); in
+        // split view the focused one is marked.
+        let shown = self.shown.as_ref().map(|c| c.entity_id());
+        for (id, chat) in &self.chats {
+            let visible = (shown == Some(chat.entity_id()) || self.panes.contains(id)) && self.page.is_none() && self.view != View::Overview;
+            let marked = visible && !self.panes.is_empty() && self.focused == Some(*id);
+            if chat.read(cx).is_visible() != visible || chat.read(cx).is_marked() != marked {
+                chat.update(cx, |c, cx| {
+                    c.set_visible(visible);
+                    c.set_marked(marked, cx);
+                });
             }
         }
         // A narrow window (half a tiling WM's screen): the chat keeps 400 px, and the files
@@ -3401,7 +3504,10 @@ impl Render for Agents {
             .on_action(cx.listener(|a, _: &ShowWorkshop, w, cx| a.show_workshop(w, cx)))
             .on_action(cx.listener(|a, _: &ShowNotes, w, cx| a.show_notes(w, cx)))
             .on_action(cx.listener(|a, Tool(n): &Tool, w, cx| a.pick_tool(*n, w, cx)))
-            .on_action(cx.listener(|a, _: &SwapSides, w, cx| a.swap_sides(w, cx)))
+            .on_action(cx.listener(|a, _: &PreviousPane, w, cx| a.step_pane(-1, w, cx)))
+            .on_action(cx.listener(|a, _: &NextPane, w, cx| a.step_pane(1, w, cx)))
+            .on_action(cx.listener(|a, _: &AddPane, w, cx| a.add_pane(w, cx)))
+            .on_action(cx.listener(|a, _: &ClosePane, w, cx| a.close_pane(w, cx)))
             .on_action(cx.listener(|a, _: &Zoom, _, cx| {
                 a.zoomed = !a.zoomed;
                 a.sidebar_hidden = false;
@@ -3530,7 +3636,7 @@ impl Render for Agents {
                                     .bg(theme.pane)
                                     .shadow_md()
                                     .overflow_hidden()
-                                    .map(|d| match (self.view, self.page.clone(), self.split.clone()) {
+                                    .map(|d| match (self.view, self.page.clone(), self.panes_view(&theme)) {
                                         // The sidebar hidden (narrow, zoomed): the Notes chats beside the chat.
                                         (View::Notes, ..) if !sidebar_drawn => match self.notes.clone() {
                                             Some(notes) => d.flex().child(div().w(px(240.)).flex_shrink_0().h_full().py(px(8.)).border_r_1().border_color(theme.line).overflow_hidden().child(notes.update(cx, |n, cx| n.side(cx)))).child(div().flex_1().min_w_0().h_full().child(notes)),
@@ -3545,7 +3651,7 @@ impl Render for Agents {
                                         (_, page, split) => {
                                             let main = match (page, split) {
                                                 (Some(page), _) => page.cached(full()).into_any_element(),
-                                                (None, Some(split)) => split.into_any_element(),
+                                                (None, Some(panes)) => panes,
                                                 (None, None) => match (self.shown.clone(), self.overview.clone()) {
                                                     (Some(chat), _) => chat.cached(full()).into_any_element(),
                                                     // No agent open: the overview is the workshop's empty state.

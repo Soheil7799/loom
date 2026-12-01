@@ -66,7 +66,12 @@ pub const SECTIONS: &[(&str, &[(&str, &str)])] = &[
     ),
     (
         "Split view",
-        &[("Ctrl+\\", "The previous agent beside this one"), ("Alt+← / Alt+→", "Swap the two sides")],
+        &[
+            ("Ctrl+\\", "The previous agent beside this one, or back to one"),
+            ("Ctrl+B A", "Another agent beside, up to four"),
+            ("Ctrl+B Q", "Close the focused pane"),
+            ("Alt+← / Alt+→", "The pane before / after"),
+        ],
     ),
     (
         "Tray and terminals",
@@ -93,7 +98,8 @@ pub const SECTIONS: &[(&str, &[(&str, &str)])] = &[
         "Ctrl+B, then (herdr's letters)",
         &[
             ("V", "Split"),
-            ("H / L", "Swap sides"),
+            ("H / L", "Pane before / after"),
+            ("A / Q", "Add a pane / close it"),
             ("J / K", "Next / previous agent"),
             ("C", "New agent"),
             ("X", "Close the agent"),
