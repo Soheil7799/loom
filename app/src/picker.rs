@@ -359,6 +359,11 @@ impl Picker {
 
     /// The first page's items, all new (its owner listed them again).
     pub fn set_items(&mut self, items: Vec<Item>, cx: &mut Context<Self>) {
+        // A page pushed over it keeps showing: the first one is changed under it.
+        if let Some(first) = self.below.first_mut() {
+            first.items = items;
+            return cx.notify();
+        }
         self.items = items;
         self.selected = self.selected.min(self.items.len().saturating_sub(1));
         self.armed = None;
@@ -394,6 +399,11 @@ impl Picker {
         self.selected = 0;
         self.armed = None;
         cx.notify();
+    }
+
+    /// Back to the first list, from however many pages over it.
+    pub fn to_first(&mut self, cx: &mut Context<Self>) {
+        while self.pop(cx) {}
     }
 
     /// Back to the list under this one (its filter as it was); false at the first.
