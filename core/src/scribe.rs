@@ -788,11 +788,35 @@ fn set_property(text: &str, key: &str, value: &str) -> Result<String, String> {
 }
 
 /// Commits the notes written, alone (other changes in the vault are the user's to commit).
+/// The files in the vault's attachments folder that the notes among `files` link (paths from
+/// the vault's root), each once.
+fn linked_attachments(vault: &Path, files: &[String]) -> Vec<String> {
+    let folder = crate::vault::attachments(vault);
+    let mut linked: Vec<String> = Vec::new();
+    for note in files.iter().filter(|f| f.ends_with(".md")) {
+        let Ok(text) = std::fs::read_to_string(vault.join(note)) else { continue };
+        for target in crate::vault::link_targets(&text) {
+            let inside = if folder.is_empty() { !target.contains('/') } else { target.starts_with(&format!("{folder}/")) };
+            if inside && !target.split('/').any(|p| p == "..") && vault.join(&target).is_file() && !linked.contains(&target) {
+                linked.push(target);
+            }
+        }
+    }
+    linked
+}
+
 pub fn commit(vault: &Path, files: &[String], message: &str) {
     let git = |args: &[&str]| Command::new("git").arg("-C").arg(vault).args(args).output();
     let in_repo = git(&["rev-parse", "--is-inside-work-tree"]).is_ok_and(|o| o.status.success());
     if !in_repo {
         return;
+    }
+    let mut files = files.to_vec();
+    // The attachments the notes link go with them (on their own: one the repository ignores
+    // must not keep the notes out).
+    let linked = linked_attachments(vault, &files);
+    if !linked.is_empty() && git(&[&["add", "--"][..], &linked.iter().map(String::as_str).collect::<Vec<_>>()].concat()).is_ok_and(|o| o.status.success()) {
+        files.extend(linked);
     }
     let mut add = vec!["add", "--"];
     add.extend(files.iter().map(String::as_str));
@@ -1203,6 +1227,23 @@ mod tests {
         add_rule(&vault, "Finances", "Amounts are net.").unwrap();
         let text = std::fs::read_to_string(vault.join("Topics/Finances.md")).unwrap();
         assert!(text.contains("## Rules learned\n- Only record costs the user has committed to.\n- Amounts are net."), "{text}");
+        let _ = std::fs::remove_dir_all(&vault);
+    }
+
+    #[test]
+    fn attachments_a_note_links_are_committed_with_it() {
+        let vault = std::env::temp_dir().join(format!("loom-scribe-attach-{}", crate::rt::uuid()));
+        std::fs::create_dir_all(vault.join("Attachments")).unwrap();
+        let git = |args: &[&str]| assert!(Command::new("git").arg("-C").arg(&vault).args(args).output().unwrap().status.success(), "{args:?}");
+        git(&["init", "-q"]);
+        git(&["config", "user.name", "loom test"]);
+        git(&["config", "user.email", "test@invalid"]);
+        std::fs::write(vault.join("Attachments/shot.png"), b"png").unwrap();
+        std::fs::write(vault.join("Attachments/other.png"), b"png").unwrap();
+        std::fs::write(vault.join("Note.md"), "![[Attachments/shot.png]] [[Attachments/missing.png]]\n").unwrap();
+        commit(&vault, &["Note.md".to_owned()], "test");
+        let out = Command::new("git").arg("-C").arg(&vault).args(["ls-files"]).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "Attachments/shot.png\nNote.md\n", "the linked one, not the other");
         let _ = std::fs::remove_dir_all(&vault);
     }
 

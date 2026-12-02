@@ -127,6 +127,7 @@ impl EditorPage {
     fn on_event(&mut self, editor: &Entity<Editor>, event: &Event, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             Event::SaveRequested => {
+                adopt_links(editor, &self.path, cx);
                 if editor.update(cx, |e, cx| e.save_now(window, cx)) {
                     cx.emit(Saved(self.path.clone()));
                 }
@@ -141,6 +142,7 @@ impl EditorPage {
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        adopt_links(&self.editor, &self.path, cx);
         if self.editor.update(cx, |e, cx| e.save_now(window, cx)) {
             cx.emit(Saved(self.path.clone()));
         }
@@ -209,6 +211,39 @@ fn read(path: PathBuf, cx: &App) -> gpui::Task<std::io::Result<(String, Option<l
     })
 }
 
+/// A note of the vault about to be saved: its links to files outside the notes (an absolute
+/// path, a waiting `.loom/files/` one) brought into the attachments folder and linked from the
+/// vault's root (`vault::adopt_links`), as Scribe and the Notes chat do. Only the changed span
+/// is replaced, so the rest (and undo) stays as it was.
+/// shortcut: files are copied on the window's thread, fine for documents and pictures; move
+/// it off the thread if notes link videos.
+fn adopt_links(editor: &Entity<Editor>, path: &Path, cx: &mut App) {
+    let Some(vault) = loom_core::vault::current() else { return };
+    if !loom_core::history::real(path.parent().unwrap_or(path)).starts_with(loom_core::history::real(&vault)) || path.extension().is_none_or(|e| e != "md") {
+        return;
+    }
+    let text = editor.read(cx).text();
+    let adopted = loom_core::vault::adopt_links(&vault, &text);
+    if let Some((range, with)) = changed_span(&text, &adopted) {
+        editor.update(cx, |e, cx| {
+            e.replace(range, with);
+            cx.notify();
+        });
+    }
+}
+
+/// The one span of `old` that differs from `new` (bytes, on char boundaries), and what
+/// replaces it.
+fn changed_span<'a>(old: &str, new: &'a str) -> Option<(std::ops::Range<usize>, &'a str)> {
+    if old == new {
+        return None;
+    }
+    let start = old.char_indices().zip(new.chars()).find(|((_, a), b)| a != b).map_or(old.len().min(new.len()), |((i, _), _)| i);
+    let start = (0..=start).rev().find(|&i| old.is_char_boundary(i) && new.is_char_boundary(i)).unwrap_or(0);
+    let tail = old[start..].chars().rev().zip(new[start..].chars().rev()).take_while(|(a, b)| a == b).map(|(a, _)| a.len_utf8()).sum::<usize>();
+    Some((start..old.len() - tail, &new[start..new.len() - tail]))
+}
+
 /// The folder links are found in: the nearest above `note` holding `.obsidian` (a vault) or
 /// `.git` (a repository), else the note's own.
 fn root_of(note: &Path) -> PathBuf {
@@ -268,6 +303,15 @@ fn resolve(target: &str, note: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_changed_span_is_replaced() {
+        let span = |a: &str, b: &str| changed_span(a, b).map(|(r, t)| (r, t.to_owned()));
+        assert_eq!(span("same", "same"), None);
+        assert_eq!(span("x ![[/h/a.png]] y", "x ![[Attachments/a.png]] y"), Some((5..7, "Attachments".to_owned())));
+        assert_eq!(span("ab", "b"), Some((0..1, String::new())));
+        assert_eq!(span("é [[/a]]", "é [[A/a]]"), Some((5..5, "A".to_owned())));
+    }
 
     #[test]
     fn a_link_finds_its_note_as_obsidian_does() {

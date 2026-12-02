@@ -233,8 +233,7 @@ pub fn link_targets(text: &str) -> Vec<String> {
 /// attachments folder (`attachments`) and linked from the vault's root: a waiting file is
 /// moved there, a file elsewhere on the device copied (the user's own stays). A file already
 /// in the vault is only linked from the root. Links that need nothing stay as they are.
-/// shortcut: the files brought in are not committed with the note, add them once a vault's
-/// history should hold attachments too.
+/// (`scribe::commit` commits the files brought in with the note.)
 pub fn adopt_links(vault: &Path, text: &str) -> String {
     let root = crate::history::real(vault);
     let mut text = text.to_owned();
