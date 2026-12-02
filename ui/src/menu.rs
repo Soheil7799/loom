@@ -208,7 +208,10 @@ impl Menu {
 }
 
 impl Render for Menu {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // As tall as the window allows (its 8 px margins kept, and the menu's own padding):
+        // only a menu longer than that scrolls.
+        let room = window.viewport_size().height - px(26.);
         // Opened on an item that can't run (the first one disabled): the first that can.
         if self.items.get(self.selected).is_some_and(|i| !i.enabled) {
             self.selected = self.items.iter().position(|i| i.enabled).unwrap_or(0);
@@ -243,8 +246,8 @@ impl Render for Menu {
             .border_color(theme.fg.opacity(0.12))
             .bg(theme.pane)
             .shadow_lg()
-            // A long one (fonts) scrolls, the selected item kept in view, its bar over it.
-            .child(div().id("menu-items").flex().flex_col().max_h(px(360.)).overflow_y_scroll().track_scroll(&self.scroll).children(self.items.iter().enumerate().map(|(i, item)| {
+            // One longer than the window (fonts) scrolls, the selected item kept in view, its bar over it.
+            .child(div().id("menu-items").flex().flex_col().max_h(room).overflow_y_scroll().track_scroll(&self.scroll).children(self.items.iter().enumerate().map(|(i, item)| {
                 let row = div()
                     .id(i)
                     .role(if item.chosen.is_some() { Role::MenuItemRadio } else { Role::MenuItem })

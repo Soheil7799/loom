@@ -6,15 +6,21 @@ use gpui::{Anchor, AnyElement, Bounds, Pixels, Point, anchored, deferred, point,
 /// `content` floating with its top left at `at` (a context menu at the pointer), moved in to
 /// stay inside the window.
 pub fn at(at: Point<Pixels>, content: impl IntoElement) -> AnyElement {
-    deferred(anchored().position(at).snap_to_window_with_margin(px(8.)).child(content)).with_priority(1).into_any_element()
+    deferred(anchored().position(at).snap_to_window_with_margin(px(8.)).child(opaque(content))).with_priority(1).into_any_element()
 }
 
 /// `content` dropping down from `trigger` (a dropdown under its button), 4 px below it; with
 /// no room below, it goes above instead of covering its button.
 pub fn below(trigger: Bounds<Pixels>, content: impl IntoElement) -> AnyElement {
-    deferred(anchored().anchor(Anchor::TopLeft).attach(trigger, Anchor::BottomLeft).offset(point(px(0.), px(4.))).child(content))
+    deferred(anchored().anchor(Anchor::TopLeft).attach(trigger, Anchor::BottomLeft).offset(point(px(0.), px(4.))).child(opaque(content)))
         .with_priority(1)
         .into_any_element()
+}
+
+/// `content` taking the pointer for itself: what lies under it is neither hovered nor clicked
+/// (a click on a menu item would also press the file row behind it).
+fn opaque(content: impl IntoElement) -> impl IntoElement {
+    gpui::div().id("popover").occlude().child(content)
 }
 
 /// Where a menu opens: at a point (the pointer), or dropping down from its button.
