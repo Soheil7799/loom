@@ -404,15 +404,47 @@ impl Chat {
     }
 
     /// Files dropped on the conversation: pictures go with the next message (Claude sees
-    /// them), anything else is mentioned in the composer (`@path`).
+    /// them), anything else is mentioned in the composer (`@path`; a Notes chat's kept in its
+    /// vault first).
     pub fn dropped(&mut self, paths: &[std::path::PathBuf], window: &mut Window, cx: &mut Context<Self>) {
         let Some(composer) = self.composer.clone() else { return };
         let (pictures, others): (Vec<_>, Vec<_>) = paths.iter().cloned().partition(|p| crate::files::picture_format(p).is_some());
-        let mentions: String = others.iter().map(|p| format!("@{} ", p.display())).collect();
-        composer.update(cx, |input, cx| {
-            let at = input.selection();
-            input.replace_range(at, &mentions, cx);
-        });
+        // A Notes chat's: kept in the vault first (`.loom/files/`), for a note to link: its
+        // agent never brings in a file by its path on this device.
+        if let Some(vault) = self.agent_cwd().and_then(|cwd| loom_core::vault::of_chat(&cwd))
+            && !others.is_empty()
+        {
+            let composer = composer.clone();
+            let staged = cx.background_executor().spawn(async move {
+                others
+                    .iter()
+                    .map(|p| {
+                        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        std::fs::read(p).and_then(|bytes| loom_core::vault::stage(&vault, &name, &bytes)).map_err(|e| format!("{}: {e}", p.display()))
+                    })
+                    .collect::<Vec<_>>()
+            });
+            cx.spawn(async move |_, cx| {
+                let mut mentions = String::new();
+                for result in staged.await {
+                    match result {
+                        Ok(path) => mentions.push_str(&format!("@{path} ")),
+                        Err(why) => conn::tell_error(&format!("Not kept in the vault: {why}")),
+                    }
+                }
+                composer.update(cx, |input, cx| {
+                    let at = input.selection();
+                    input.replace_range(at, &mentions, cx);
+                })
+            })
+            .detach();
+        } else {
+            let mentions: String = others.iter().map(|p| format!("@{} ", p.display())).collect();
+            composer.update(cx, |input, cx| {
+                let at = input.selection();
+                input.replace_range(at, &mentions, cx);
+            });
+        }
         composer.read(cx).focus_handle(cx).focus(window, cx);
         if pictures.is_empty() {
             return;

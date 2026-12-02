@@ -606,7 +606,7 @@ fn allowed(vault: &Path, topic: &Topic, change: &Change) -> Result<(), String> {
         Change::Replace { new, .. } => new,
         Change::Property { value, .. } => value,
     };
-    if let Some(link) = crate::vault::link_targets(written).into_iter().find(|t| crate::vault::absolute_target(vault, t)) {
+    if let Some(link) = crate::vault::link_targets(written).into_iter().find(|t| crate::vault::absolute_target(t)) {
         return Err(format!("{link} is a path on this device: notes link files from the vault's root."));
     }
     match change {
@@ -623,16 +623,12 @@ pub fn apply(vault: &Path, change: &Change) -> Result<Written, String> {
     if let Change::Create { text, .. } = change {
         if path.exists() {
             let old = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", change.note()))?;
-            let after = crate::vault::adopt_links(vault, &merge(&old, text));
-            std::fs::write(&path, &after).map_err(|e| e.to_string())?;
-            return Ok(Written { before: Some(old), after });
+            return write_adopted(vault, &path, &merge(&old, text)).map(|after| Written { before: Some(old), after });
         }
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        let after = crate::vault::adopt_links(vault, &ensure_newline(text));
-        std::fs::write(&path, &after).map_err(|e| e.to_string())?;
-        return Ok(Written { before: None, after });
+        return write_adopted(vault, &path, &ensure_newline(text)).map(|after| Written { before: None, after });
     }
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", change.note()))?;
     let changed = match change {
@@ -641,10 +637,18 @@ pub fn apply(vault: &Path, change: &Change) -> Result<Written, String> {
         Change::Property { key, value, .. } => set_property(&text, key, value)?,
         Change::Create { .. } => unreachable!(),
     };
-    // (files it links come into the vault's attachments, linked from its root)
-    let changed = crate::vault::adopt_links(vault, &changed);
-    std::fs::write(&path, &changed).map_err(|e| e.to_string())?;
-    Ok(Written { before: Some(text), after: changed })
+    write_adopted(vault, &path, &changed).map(|after| Written { before: Some(text), after })
+}
+
+/// Writes a note's `text`, the waiting files it links brought into the attachments folder
+/// first (`vault::adopt_links`; never an absolute path: `allowed` refuses those): what was
+/// written.
+fn write_adopted(vault: &Path, path: &Path, text: &str) -> Result<String, String> {
+    let adopted = crate::vault::adopt_links(vault, text, false);
+    std::fs::write(path, &adopted.text).map_err(|e| e.to_string())?;
+    let text = adopted.text.clone();
+    adopted.done();
+    Ok(text)
 }
 
 /// Undoes a written change. A note nothing else touched since goes back as it was (a note
@@ -787,9 +791,8 @@ fn set_property(text: &str, key: &str, value: &str) -> Result<String, String> {
     }))
 }
 
-/// Commits the notes written, alone (other changes in the vault are the user's to commit).
 /// The files in the vault's attachments folder that the notes among `files` link (paths from
-/// the vault's root), each once.
+/// the vault's root), each once; never a note (the folder may be the root itself).
 fn linked_attachments(vault: &Path, files: &[String]) -> Vec<String> {
     let folder = crate::vault::attachments(vault);
     let mut linked: Vec<String> = Vec::new();
@@ -797,7 +800,8 @@ fn linked_attachments(vault: &Path, files: &[String]) -> Vec<String> {
         let Ok(text) = std::fs::read_to_string(vault.join(note)) else { continue };
         for target in crate::vault::link_targets(&text) {
             let inside = if folder.is_empty() { !target.contains('/') } else { target.starts_with(&format!("{folder}/")) };
-            if inside && !target.split('/').any(|p| p == "..") && vault.join(&target).is_file() && !linked.contains(&target) {
+            let note = Path::new(&target).extension().is_some_and(|e| e.eq_ignore_ascii_case("md"));
+            if inside && !note && !target.split('/').any(|p| p == "..") && vault.join(&target).is_file() && !linked.contains(&target) {
                 linked.push(target);
             }
         }
@@ -805,8 +809,11 @@ fn linked_attachments(vault: &Path, files: &[String]) -> Vec<String> {
     linked
 }
 
+/// Commits the notes written, alone (other changes in the vault are the user's to commit),
+/// with the attachments they link.
 pub fn commit(vault: &Path, files: &[String], message: &str) {
-    let git = |args: &[&str]| Command::new("git").arg("-C").arg(vault).args(args).output();
+    // (paths as written: a file named `:(glob)…` is no pathspec magic)
+    let git = |args: &[&str]| Command::new("git").arg("--literal-pathspecs").arg("-C").arg(vault).args(args).output();
     let in_repo = git(&["rev-parse", "--is-inside-work-tree"]).is_ok_and(|o| o.status.success());
     if !in_repo {
         return;

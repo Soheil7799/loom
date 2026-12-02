@@ -136,8 +136,11 @@ impl EditorPage {
     fn on_event(&mut self, editor: &Entity<Editor>, event: &Event, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             Event::SaveRequested => {
-                adopt_links(editor, &self.path, cx);
+                let adopted = adopt_links(editor, &self.path, cx);
                 if editor.update(cx, |e, cx| e.save_now(window, cx)) {
+                    if let Some(adopted) = adopted {
+                        adopted.done();
+                    }
                     cx.emit(Saved(self.path.clone()));
                 }
             }
@@ -145,14 +148,17 @@ impl EditorPage {
             Event::Link { target, .. } => self.follow(target.clone(), window, cx),
             Event::Open { path, .. } => self.follow(path.to_string_lossy().into_owned(), window, cx),
             Event::CloseRequested => cx.emit(Close),
-            // shortcut: a link's #heading isn't scrolled to; Save as, tags and the Notes vault (libnevis's Vault: completion, backlinks) are not wired.
+            // shortcut: a link's #heading isn't scrolled to; Save as, tags, and the Notes vault's completion and backlinks (NotesVault's listing) are not wired.
             _ => {}
         }
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        adopt_links(&self.editor, &self.path, cx);
+        let adopted = adopt_links(&self.editor, &self.path, cx);
         if self.editor.update(cx, |e, cx| e.save_now(window, cx)) {
+            if let Some(adopted) = adopted {
+                adopted.done();
+            }
             cx.emit(Saved(self.path.clone()));
         }
         cx.notify();
@@ -238,7 +244,7 @@ impl libnevis::Vault for NotesVault {
         libnevis::vault::Listing::default()
     }
     fn resolve(&self, link: &str, note: Option<&Path>) -> Option<PathBuf> {
-        resolve(link, &note.map_or_else(|| self.0.join("note.md"), Path::to_path_buf))
+        resolve_in(link, &note.map_or_else(|| self.0.join("note.md"), Path::to_path_buf), self.0.clone())
     }
     fn read(&self, path: &Path) -> Option<String> {
         std::fs::read_to_string(path).ok()
@@ -251,22 +257,25 @@ impl libnevis::Vault for NotesVault {
 /// A note of the vault about to be saved: its links to files outside the notes (an absolute
 /// path, a waiting `.loom/files/` one) brought into the attachments folder and linked from the
 /// vault's root (`vault::adopt_links`), as Scribe and the Notes chat do. Only the changed span
-/// is replaced, so the rest (and undo) stays as it was.
+/// is replaced, so the rest (and undo) stays as it was. What it brought in, to finish once
+/// the note is saved (`Adopted::done`).
 /// shortcut: files are copied on the window's thread, fine for documents and pictures; move
 /// it off the thread if notes link videos.
-fn adopt_links(editor: &Entity<Editor>, path: &Path, cx: &mut App) {
-    let Some(vault) = loom_core::vault::current() else { return };
+fn adopt_links(editor: &Entity<Editor>, path: &Path, cx: &mut App) -> Option<loom_core::vault::Adopted> {
+    let vault = loom_core::vault::current()?;
     if !loom_core::history::real(path.parent().unwrap_or(path)).starts_with(loom_core::history::real(&vault)) || path.extension().is_none_or(|e| e != "md") {
-        return;
+        return None;
     }
     let text = editor.read(cx).text();
-    let adopted = loom_core::vault::adopt_links(&vault, &text);
-    if let Some((range, with)) = changed_span(&text, &adopted) {
+    // (the user's own typing: absolute paths in the home folder are brought in too)
+    let adopted = loom_core::vault::adopt_links(&vault, &text, true);
+    if let Some((range, with)) = changed_span(&text, &adopted.text) {
         editor.update(cx, |e, cx| {
             e.replace(range, with);
             cx.notify();
         });
     }
+    Some(adopted)
 }
 
 /// The one span of `old` that differs from `new` (bytes, on char boundaries), and what
@@ -292,6 +301,11 @@ fn root_of(note: &Path) -> PathBuf {
 /// file of that name under the root (the shallowest), as Obsidian resolves `[[Note]]`; each
 /// with `.md` added when the target has no extension.
 fn resolve(target: &str, note: &Path) -> Option<PathBuf> {
+    resolve_in(target, note, root_of(note))
+}
+
+/// `resolve`, from a root the caller knows (a vault's: it may have no `.obsidian` yet).
+fn resolve_in(target: &str, note: &Path, root: PathBuf) -> Option<PathBuf> {
     let target = target.trim().trim_start_matches("./");
     if target.is_empty() {
         return None;
@@ -301,7 +315,6 @@ fn resolve(target: &str, note: &Path) -> Option<PathBuf> {
         return target.is_file().then(|| target.to_path_buf());
     }
     let names: Vec<PathBuf> = if target.extension().is_some() { vec![target.to_path_buf()] } else { vec![target.with_extension("md"), target.to_path_buf()] };
-    let root = root_of(note);
     let dir = note.parent().unwrap_or(&root);
     for base in [dir, root.as_path()] {
         if let Some(found) = names.iter().map(|n| base.join(n)).find(|p| p.is_file()) {

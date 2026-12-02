@@ -679,20 +679,31 @@ impl Agent {
         let title = title.trim();
         *self.title.borrow_mut() = title.to_owned();
         self.named.set(!title.is_empty());
-        match (self.conn.borrow().clone(), self.session_id()) {
-            (Some(conn), Some(session)) => conn.request("_session/rename", json!({ "sessionId": session, "title": title }), |_| {}),
+        // (a name cleared in loom stays Claude Code's: it keeps no way to clear one)
+        let Some(session) = self.session_id().filter(|_| !title.is_empty()) else { return self.emit_renamed() };
+        match self.conn.borrow().clone() {
+            Some(conn) => {
+                let id = self.id;
+                conn.request("_session/rename", json!({ "sessionId": session, "title": title }), move |result| {
+                    if let Err(err) = result {
+                        crate::log::debug!(format!("agent {id}"), "rename not taken by the agent program: {err:?}");
+                    }
+                });
+            }
             // Not running: its transcript takes the name, as /rename writes it (read on resume).
             // shortcut: Claude Code's transcript only, a second provider needs its own way.
-            (None, Some(session)) if !title.is_empty() => {
-                if let Some(path) = crate::state::claude_file(&session) {
-                    let line = json!({ "type": "custom-title", "customTitle": title, "sessionId": session });
-                    if let Err(err) = std::fs::OpenOptions::new().append(true).open(&path).and_then(|mut f| std::io::Write::write_all(&mut f, format!("{line}\n").as_bytes())) {
-                        crate::log::debug!(format!("agent {}", self.id), "rename not written to {}: {err}", path.display());
-                    }
+            None => {
+                if let Some(path) = crate::state::claude_file(&session)
+                    && let Err(err) = append_line(&path, &json!({ "type": "custom-title", "customTitle": title, "sessionId": session }).to_string())
+                {
+                    crate::log::debug!(format!("agent {}", self.id), "rename not written to {}: {err}", path.display());
                 }
             }
-            _ => {}
         }
+        self.emit_renamed();
+    }
+
+    fn emit_renamed(self: &Rc<Self>) {
         self.emit(Event::Session);
         self.emit(Event::Changed);
     }
@@ -2188,7 +2199,7 @@ impl Agent {
         self.granted.get()
     }
 
-    #[cfg(test)]
+#[cfg(test)]
     pub(crate) fn grant(&self) {
         self.granted.set(true);
     }
@@ -2787,6 +2798,16 @@ fn own_mode(chosen: &Value, saved: &str, default: &str) -> Option<String> {
     }
 }
 
+/// `line` added to the JSON-lines file at `path` as a line of its own, even after a last line
+/// left without its newline (a program stopped mid-write).
+fn append_line(path: &Path, line: &str) -> std::io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    let mut file = std::fs::OpenOptions::new().read(true).append(true).open(path)?;
+    let mut last = [0u8; 1];
+    let ended = file.seek(SeekFrom::End(-1)).and_then(|_| file.read_exact(&mut last)).map_or(true, |()| last[0] == b'\n');
+    file.write_all(format!("{}{line}\n", if ended { "" } else { "\n" }).as_bytes())
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -2813,6 +2834,16 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_line_is_appended_on_its_own() {
+        let path = std::env::temp_dir().join(format!("loom-append-{}.jsonl", crate::rt::uuid()));
+        std::fs::write(&path, "{\"a\":1}").unwrap();
+        append_line(&path, "{\"b\":2}").unwrap();
+        append_line(&path, "{\"c\":3}").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\"a\":1}\n{\"b\":2}\n{\"c\":3}\n");
+        let _ = std::fs::remove_file(&path);
+    }
 
     #[test]
     fn shell_writes_are_what_git_shows_new_this_turn() {

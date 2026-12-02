@@ -807,6 +807,12 @@ impl Chat {
     }
 
     /// What a row asked for.
+    /// The folder this chat's agent works in.
+    pub(super) fn agent_cwd(&self) -> Option<std::path::PathBuf> {
+        let id = self.agent?.to_string();
+        self.agents.as_ref()?.items().iter().find(|a| a["id"].as_str() == Some(id.as_str())).and_then(|a| a["cwd"].as_str().map(std::path::PathBuf::from))
+    }
+
     /// A link in the chat clicked: a web address in the browser; a file (`loom-file:` a path,
     /// `file://`, or a relative link: from the agent's folder; `~/` from home) in the files
     /// panel, its `:line` dropped.
@@ -814,10 +820,7 @@ impl Chat {
         if link.starts_with("http://") || link.starts_with("https://") || link.starts_with("mailto:") {
             return cx.open_url(link);
         }
-        let cwd = self.agents.as_ref().and_then(|f| {
-            let id = self.agent?.to_string();
-            f.items().iter().find(|a| a["id"].as_str() == Some(id.as_str())).and_then(|a| a["cwd"].as_str().map(std::path::PathBuf::from))
-        });
+        let cwd = self.agent_cwd();
         if let Some(path) = file_link(link, cwd.as_deref()) {
             cx.emit(OpenFile(path.to_string_lossy().into_owned()));
         }

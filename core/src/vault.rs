@@ -184,52 +184,147 @@ pub fn stage(vault: &Path, name: &str, bytes: &[u8]) -> std::io::Result<String> 
     Ok(format!("{STAGED}/{}", saved.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()))
 }
 
-/// The file a link target names when it must be brought in: a waiting one (`STAGED`), or one
-/// named by an absolute path (`/…`, `~/…`, `file://…`) that exists.
-fn to_adopt(vault: &Path, target: &str) -> Option<PathBuf> {
-    let path = if target.starts_with(STAGED) {
-        vault.join(target)
+/// The file a link target names when it must be brought in: a waiting one (`STAGED`), or,
+/// when `absolute` (the user's own editing, never an agent's), one named by an absolute path
+/// (`/…`, `~/…`, `file://…`) in the home folder. Never through a link, never from a hidden
+/// folder (~/.ssh, ~/.config…), never out of `STAGED` by `..`: a vault may sync where others
+/// read, and agents write links from text anyone could have put in a conversation.
+fn to_adopt(vault: &Path, target: &str, absolute: bool) -> Option<PathBuf> {
+    let staged_dir = crate::history::real(&vault.join(STAGED));
+    let (path, allowed_under) = if let Some(rest) = target.strip_prefix(STAGED).and_then(|r| r.strip_prefix('/')) {
+        if Path::new(rest).components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+            return None;
+        }
+        (vault.join(STAGED).join(rest), staged_dir.clone())
+    } else if !absolute {
+        return None;
     } else if let Some(rest) = target.strip_prefix("file://") {
-        PathBuf::from(rest)
+        (PathBuf::from(rest), crate::history::real(&crate::paths::home()))
     } else if target.starts_with('/') || target.starts_with("~/") {
-        crate::state::expand(Path::new(target))
+        (crate::state::expand(Path::new(target)), crate::history::real(&crate::paths::home()))
     } else {
         return None;
     };
-    // Nothing from a hidden folder (~/.ssh, ~/.config…): a vault may sync where others read.
-    let hidden = !target.starts_with(STAGED) && path.strip_prefix(vault).unwrap_or(&path).components().any(|c| c.as_os_str().to_string_lossy().starts_with('.'));
-    (path.is_file() && !hidden).then_some(path)
+    let real = crate::history::real(&path);
+    // (an absolute path into the vault itself only gets linked from its root)
+    let inside = real.strip_prefix(&allowed_under).or_else(|_| if absolute { real.strip_prefix(crate::history::real(vault)) } else { real.strip_prefix(&staged_dir) }).ok()?;
+    let hidden = allowed_under != staged_dir && inside.components().any(|c| c.as_os_str().to_string_lossy().starts_with('.'));
+    let plain_file = std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_file());
+    (plain_file && !hidden).then_some(path)
 }
 
-/// Whether a link target names a file by an absolute path that cannot be brought in.
-pub fn absolute_target(vault: &Path, target: &str) -> bool {
+/// Whether a link target names a file by an absolute path (one device's: it breaks on others).
+pub fn absolute_target(target: &str) -> bool {
     let b = target.as_bytes();
-    let absolute = target.starts_with('/') || target.starts_with('~') || target.starts_with("file:") || target.starts_with('\\') || (b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'/' | b'\\'));
-    absolute && to_adopt(vault, target).is_none()
+    target.starts_with('/') || target.starts_with('~') || target.starts_with("file:") || target.starts_with('\\') || (b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'/' | b'\\'))
 }
 
-/// The link targets of `text`: `[[…]]`, `![[…]]` and `[…](…)`.
+/// The link targets of `text`: `[[…]]`, `![[…]]` and `[…](…)` (`<…>` or balanced
+/// parentheses), outside code blocks.
 pub fn link_targets(text: &str) -> Vec<String> {
-    let markdown = text.split("](").skip(1).filter_map(|rest| rest.split(')').next()).map(|t| t.trim().trim_start_matches('<').trim_end_matches('>').to_owned());
-    crate::notes::wikilinks(text).into_iter().chain(markdown).collect()
+    let mut out = crate::notes::wikilinks(text);
+    let mut fenced = false;
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~") {
+            fenced = !fenced;
+            continue;
+        }
+        if fenced {
+            continue;
+        }
+        let mut rest = line;
+        while let Some(at) = rest.find("](") {
+            rest = &rest[at + 2..];
+            if let Some((target, after)) = markdown_target(rest) {
+                if !target.is_empty() && !out.iter().any(|t| *t == target) {
+                    out.push(target.to_owned());
+                }
+                rest = after;
+            }
+        }
+    }
+    out
+}
+
+/// The target at the start of `rest` (just after `](`), and what follows the link.
+fn markdown_target(rest: &str) -> Option<(&str, &str)> {
+    if let Some(inner) = rest.strip_prefix('<') {
+        let end = inner.find('>')?;
+        return Some((&inner[..end], &inner[end + 1..]));
+    }
+    let mut depth = 0usize;
+    for (i, c) in rest.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' if depth == 0 => return Some((rest[..i].split(' ').next().unwrap_or(""), &rest[i + 1..])),
+            ')' => depth -= 1,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// `text` with each link to `old` (the whole target, as written) pointing at `new` instead.
+fn relink(text: &str, old: &str, new: &str) -> String {
+    let wrapped = if new.contains([' ', '(', ')']) { format!("<{new}>") } else { new.to_owned() };
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    loop {
+        let wiki = rest.find(&format!("[[{old}")).map(|i| (i, 2, true));
+        let angle = rest.find(&format!("](<{old}>")).map(|i| (i, 3, false));
+        let bare = rest.find(&format!("]({old}")).map(|i| (i, 2, false));
+        let Some((at, open, is_wiki)) = [wiki, angle, bare].into_iter().flatten().min_by_key(|(i, ..)| *i) else { break };
+        let end = at + open + old.len();
+        let next = rest[end..].chars().next();
+        let whole = if is_wiki { matches!(next, Some(']' | '|' | '#')) } else if open == 3 { next == Some('>') } else { matches!(next, Some(')' | ' ')) };
+        out.push_str(&rest[..at]);
+        if whole {
+            match (is_wiki, open) {
+                (true, _) => out.push_str(&format!("[[{new}")),
+                (false, 3) => out.push_str(&format!("]({wrapped}")),
+                _ => out.push_str(&format!("]({wrapped}")),
+            }
+            rest = &rest[if open == 3 { end + 1 } else { end }..];
+        } else {
+            out.push_str(&rest[at..end]);
+            rest = &rest[end..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// What `adopt_links` did: the note's new text, and the waiting files now copied into the
+/// attachments folder, to remove once the note is written (`done`): before, a failed write
+/// would leave the note linking a file that is gone.
+pub struct Adopted {
+    pub text: String,
+    moved: Vec<PathBuf>,
+}
+
+impl Adopted {
+    /// The note was written: the waiting copies go.
+    pub fn done(self) {
+        for path in self.moved {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 /// `text` (a note's) with each link to a file outside the notes brought into the vault's
-/// attachments folder (`attachments`) and linked from the vault's root: a waiting file is
-/// moved there, a file elsewhere on the device copied (the user's own stays). A file already
-/// in the vault is only linked from the root. Links that need nothing stay as they are.
-/// (`scribe::commit` commits the files brought in with the note.)
-pub fn adopt_links(vault: &Path, text: &str) -> String {
+/// attachments folder (`attachments`) and linked from the vault's root: a waiting file
+/// (`STAGED`), and, when `absolute` (the user's own editing), a file elsewhere in the home
+/// folder, copied (the user's own stays). A file already in the vault is only linked from the
+/// root. Links that need nothing stay as they are. (`scribe::commit` commits the files brought
+/// in with the note.)
+pub fn adopt_links(vault: &Path, text: &str, absolute: bool) -> Adopted {
     let root = crate::history::real(vault);
-    let mut text = text.to_owned();
-    let mut seen = std::collections::HashSet::new();
-    for target in link_targets(&text.clone()) {
-        if !seen.insert(target.clone()) {
-            continue;
-        }
-        let Some(source) = to_adopt(vault, &target) else { continue };
+    let staged_dir = crate::history::real(&vault.join(STAGED));
+    let mut out = Adopted { text: text.to_owned(), moved: Vec::new() };
+    for target in link_targets(text) {
+        let Some(source) = to_adopt(vault, &target, absolute) else { continue };
         let real = crate::history::real(&source);
-        let staged = real.starts_with(root.join(STAGED));
+        let staged = real.starts_with(&staged_dir);
         let new = match real.strip_prefix(&root) {
             Ok(inside) if !staged => inside.to_string_lossy().into_owned(),
             _ => {
@@ -238,16 +333,15 @@ pub fn adopt_links(vault: &Path, text: &str) -> String {
                 let Ok(bytes) = std::fs::read(&source) else { continue };
                 let Ok(saved) = crate::files::save_new(&vault.join(&folder), &name, &bytes) else { continue };
                 if staged {
-                    let _ = std::fs::remove_file(&source);
+                    out.moved.push(source);
                 }
                 let name = saved.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 if folder.is_empty() { name } else { format!("{folder}/{name}") }
             }
         };
-        let wrapped = if new.contains(' ') { format!("<{new}>") } else { new.clone() };
-        text = text.replace(&format!("[[{target}"), &format!("[[{new}")).replace(&format!("](<{target}>"), &format!("]({wrapped}")).replace(&format!("]({target}"), &format!("]({wrapped}"));
+        out.text = relink(&out.text, &target, &new);
     }
-    text
+    out
 }
 
 /// The vault of the settings, when Notes is on and one is chosen.
@@ -555,20 +649,42 @@ mod tests {
         set("Files/Pics");
         let staged = stage(&root, "shot.png", b"png").unwrap();
         assert_eq!(staged, ".loom/files/shot.png");
-        let outside = root.with_extension("outside.pdf");
-        std::fs::write(&outside, b"pdf").unwrap();
-        let note = format!("![[{staged}]] and [scan]({}) and [[Plan]] and ![[{staged}]]", outside.display());
-        let adopted = adopt_links(&root, &note);
-        assert_eq!(adopted, "![[Files/Pics/shot.png]] and [scan](Files/Pics/Bad name.pdf) and [[Plan]] and ![[Files/Pics/shot.png]]".replace("Bad name", &outside.file_stem().unwrap().to_string_lossy()));
+        let note = format!("![[{staged}]] and [[Plan]] and ![[{staged}|200]]");
+        let adopted = adopt_links(&root, &note, false);
+        assert_eq!(adopted.text, "![[Files/Pics/shot.png]] and [[Plan]] and ![[Files/Pics/shot.png|200]]");
+        assert!(root.join(&staged).exists(), "the waiting copy stays until the note is written");
+        adopted.done();
         assert!(!root.join(&staged).exists() && root.join("Files/Pics/shot.png").is_file(), "moved");
-        assert!(outside.is_file(), "the user's own file stays");
-        assert_eq!(adopt_links(&root, &adopted), adopted, "nothing more to do");
+        let again = adopt_links(&root, "![[Files/Pics/shot.png]]", true);
+        assert_eq!(again.text, "![[Files/Pics/shot.png]]", "nothing more to do");
+        // A name with parentheses (`save_new`'s "(2)"), and a link that only starts like another.
+        let two = stage(&root, "r (2).pdf", b"pdf").unwrap();
+        let three = stage(&root, "r (2).pdf.bak", b"bak").unwrap();
+        let adopted = adopt_links(&root, &format!("[a](<{two}>) [b]({}) [[{three}]]", two.replace(' ', "%20")), false);
+        assert_eq!(adopted.text, "[a](<Files/Pics/r (2).pdf>) [b](.loom/files/r%20(2).pdf) [[Files/Pics/r (2).pdf.bak]]");
+        // Agents: never a file by its device path, nor out of `.loom/files` by `..` or a link;
+        // the user's editor: one already in the vault, linked from the root.
+        let inside = root.join("Files/Pics/shot.png");
+        assert_eq!(adopt_links(&root, &format!("![[{}]]", inside.display()), false).text, format!("![[{}]]", inside.display()));
+        assert_eq!(adopt_links(&root, &format!("![[{}]]", inside.display()), true).text, "![[Files/Pics/shot.png]]");
         let secret = root.join(".hidden/key");
         std::fs::create_dir_all(secret.parent().unwrap()).unwrap();
         std::fs::write(&secret, b"k").unwrap();
-        assert_eq!(adopt_links(&root, &format!("[[{}]]", secret.display())), format!("[[{}]]", secret.display()), "never from a hidden folder");
-        assert!(absolute_target(&root, "/nowhere/x.png") && !absolute_target(&root, &outside.to_string_lossy()) && !absolute_target(&root, "Files/x.png"));
+        for sneaky in [".loom/files/../../.hidden/key", ".loom/filesX/key", ".loom/files/link"] {
+            if sneaky.ends_with("link") {
+                std::os::unix::fs::symlink(&secret, root.join(".loom/files/link")).unwrap();
+            }
+            let text = format!("[[{sneaky}]]");
+            assert_eq!(adopt_links(&root, &text, true).text, text, "{sneaky}");
+        }
+        let outside = std::env::temp_dir().join(format!("loom-outside-{}.pdf", std::process::id()));
+        std::fs::write(&outside, b"pdf").unwrap();
+        let text = format!("[[{}]]", outside.display());
+        assert_eq!(adopt_links(&root, &text, true).text, text, "outside the home folder and the vault");
         let _ = std::fs::remove_file(&outside);
+        // Code is no link.
+        assert_eq!(link_targets("```\n[x](/etc/hosts)\n```\n[y](a.png)"), ["a.png"]);
+        assert!(absolute_target("/nowhere/x.png") && absolute_target("C:\\x") && !absolute_target("Files/x.png"));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

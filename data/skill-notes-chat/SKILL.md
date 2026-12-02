@@ -43,6 +43,7 @@ belongs in a topic (say what you will write, then write it).
 Pictures and files the user sends here wait in `.loom/files/`, and their message says so.
 Link one from a note only when it belongs there, as the message gives it
 (`![[.loom/files/x.png]]`): loom then moves it into the vault's attachments folder and
-rewrites the link from the vault's root. A file elsewhere on the computer: link it by its full
-path, and loom copies it in the same way. Never link a file any other way: notes are opened
-on other devices too.
+rewrites the link from the vault's root. Never link a file by its path on this computer
+(`/home/…`, `~/…`, `file://…`): loom does not copy those in, and the link breaks on every
+other device. If the user wants a file kept that is not in `.loom/files/`, ask them to send or
+drop it here.

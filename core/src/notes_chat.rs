@@ -137,9 +137,11 @@ pub fn collect_edits(vault: &Path, before: &Before, done: impl FnOnce(Vec<(Strin
                     }
                     let mut after = std::fs::read_to_string(&path).ok()?;
                     // Files it linked come into the vault's attachments, linked from its root.
-                    let adopted = crate::vault::adopt_links(&root, &after);
-                    if adopted != after && std::fs::write(&path, &adopted).is_ok() {
-                        after = adopted;
+                    // (only the files sent to the chat: an agent's links never copy files in)
+                    let adopted = crate::vault::adopt_links(&root, &after, false);
+                    if adopted.text != after && std::fs::write(&path, &adopted.text).is_ok() {
+                        after = adopted.text.clone();
+                        adopted.done();
                     }
                     (before.as_deref() != Some(after.as_str())).then_some((note, before, after))
                 })
