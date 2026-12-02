@@ -82,7 +82,16 @@ impl EditorPage {
     /// followed by this page.
     fn editor(path: PathBuf, text: &str, stamp: Option<libnevis::file::Stamp>, window: &mut Window, cx: &mut Context<Self>) -> Entity<Editor> {
         let style = style(&Theme::of(cx));
-        let editor = cx.new(|cx| Editor::new(path, text, stamp, style, Options::default().with_open_rendered(false), window, cx));
+        // A vault's note finds its links (and draws its pictures) as Obsidian does: from the
+        // vault's root too, not only beside the note.
+        let vault = loom_core::vault::current().filter(|v| loom_core::history::real(path.parent().unwrap_or(&path)).starts_with(loom_core::history::real(v)));
+        let editor = cx.new(|cx| {
+            let mut editor = Editor::new(path, text, stamp, style, Options::default().with_open_rendered(false), window, cx);
+            if let Some(vault) = vault {
+                editor.set_vault(Some(std::sync::Arc::new(NotesVault(vault))), cx);
+            }
+            editor
+        });
         window.focus(&editor.focus_handle(cx), cx);
         // (no observe: the editor is this page's child view, so its redraws reach the page)
         cx.subscribe_in(&editor, window, Self::on_event).detach();
@@ -209,6 +218,29 @@ fn read(path: PathBuf, cx: &App) -> gpui::Task<std::io::Result<(String, Option<l
         let bytes = std::fs::read(&path)?;
         String::from_utf8(bytes).map(|t| (t, stamp)).map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "not text (UTF-8)"))
     })
+}
+
+/// The Notes vault, as libnevis asks about it: links resolved as `resolve` does (beside the
+/// note, the root, then by name), so `![[Attachments/x.png]]` is drawn.
+/// shortcut: no completion listing or backlinks, wire them to loom's notes index when wanted.
+struct NotesVault(PathBuf);
+
+impl libnevis::Vault for NotesVault {
+    fn root(&self, _note: Option<&Path>) -> Option<PathBuf> {
+        Some(self.0.clone())
+    }
+    fn listing(&self, _note: Option<&Path>) -> libnevis::vault::Listing {
+        libnevis::vault::Listing::default()
+    }
+    fn resolve(&self, link: &str, note: Option<&Path>) -> Option<PathBuf> {
+        resolve(link, &note.map_or_else(|| self.0.join("note.md"), Path::to_path_buf))
+    }
+    fn read(&self, path: &Path) -> Option<String> {
+        std::fs::read_to_string(path).ok()
+    }
+    fn backlinks(&self, _note: &Path, _text: &str) -> Vec<libnevis::vault::Linked> {
+        Vec::new()
+    }
 }
 
 /// A note of the vault about to be saved: its links to files outside the notes (an absolute
