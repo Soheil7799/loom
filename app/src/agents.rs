@@ -528,7 +528,7 @@ impl Agents {
         let jobs_panel = cx.new(|cx| crate::part::Part::new(&tray, |t, _, cx| t.panel(cx).into_any_element(), cx));
         let todo_panel = cx.new(|cx| crate::part::Part::new(&todos, |t, _, cx| t.panel(cx).into_any_element(), cx));
         let files = cx.new(Files::new);
-        let file_reader = cx.new(|cx| crate::part::Part::new(&files, |f, _, cx| f.file_reader(&Theme::of(cx), cx).unwrap_or_else(|| div().into_any_element()), cx));
+        let file_reader = cx.new(|cx| crate::part::Part::new(&files, |f, window, cx| f.file_reader(&Theme::of(cx), window, cx).unwrap_or_else(|| div().into_any_element()), cx));
         let app_id = Self::app_id();
         let digest = cx.new(|cx| crate::digest::Digest::new(&app_id, cx));
         // Something happened while the user was away: the home, where the digest is on top.
@@ -1745,9 +1745,15 @@ impl Agents {
         })
         .detach();
         // A subagent's conversation, opened from the crew strip: shown in place of the chat.
-        cx.subscribe(&chat, |a, _, crate::chat::OpenSubagent(agent, id, _name): &crate::chat::OpenSubagent, cx| {
-            let reading = cx.new(|cx| Chat::reading(&format!("subagent/{agent}/{id}"), cx));
-            a.page = Some(reading.into());
+        // Back (or Esc) returns to the agent's chat.
+        cx.subscribe_in(&chat, window, |a, _, crate::chat::OpenSubagent(agent, id, name): &crate::chat::OpenSubagent, window, cx| {
+            let page = cx.new(|cx| crate::subagent::SubagentPage::new(*agent, id, name, window, cx));
+            cx.subscribe_in(&page, window, |a, _, _: &crate::subagent::Close, window, cx| {
+                a.page = None;
+                a.close_overlay(window, cx);
+            })
+            .detach();
+            a.page = Some(page.into());
             a.view = View::Workshop;
             cx.notify();
         })

@@ -81,17 +81,7 @@ impl EditorPage {
     /// libnevis's editor for `path` (its `text`, read after `stamp`), focused, its events
     /// followed by this page.
     fn editor(path: PathBuf, text: &str, stamp: Option<libnevis::file::Stamp>, window: &mut Window, cx: &mut Context<Self>) -> Entity<Editor> {
-        let style = style(&Theme::of(cx));
-        // A vault's note finds its links (and draws its pictures) as Obsidian does: from the
-        // vault's root too, not only beside the note.
-        let vault = loom_core::vault::current().filter(|v| loom_core::history::real(path.parent().unwrap_or(&path)).starts_with(loom_core::history::real(v)));
-        let editor = cx.new(|cx| {
-            let mut editor = Editor::new(path, text, stamp, style, Options::default().with_open_rendered(false), window, cx);
-            if let Some(vault) = vault {
-                editor.set_vault(Some(std::sync::Arc::new(NotesVault(vault))), cx);
-            }
-            editor
-        });
+        let editor = note_editor(path, text, stamp, Options::default(), window, cx);
         window.focus(&editor.focus_handle(cx), cx);
         // (no observe: the editor is this page's child view, so its redraws reach the page)
         cx.subscribe_in(&editor, window, Self::on_event).detach();
@@ -185,7 +175,9 @@ impl Render for EditorPage {
         let dirty = self.editor.read(cx).is_modified();
         let name = self.path.display().to_string();
         let this = cx.entity().downgrade();
-        let (save_this, close_this) = (this.clone(), this);
+        let (save_this, close_this, view_this) = (this.clone(), this.clone(), this);
+        let reading = self.editor.read(cx).is_reading();
+        let markdown = self.path.extension().is_some_and(|e| e == "md" || e == "markdown");
         div()
             .id("editor-page")
             .role(Role::Region)
@@ -204,7 +196,18 @@ impl Render for EditorPage {
                     .border_b_1()
                     .border_color(theme.line)
                     .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(format!("{}{name}", if dirty { "● " } else { "" })))
-                    .child(div().text_size(px(12.)).text_color(theme.quiet).child("Ctrl+S saves · Ctrl+F finds"))
+                    .child(div().text_size(px(12.)).text_color(theme.quiet).child(if reading { "Double-click a line to edit it" } else { "Ctrl+S saves · Ctrl+F finds" }))
+                    // A note opens rendered: this goes to its source and back.
+                    .when(markdown, |d| {
+                        d.child(small("editor-view", if reading { "Edit" } else { "Read" }, &theme, move |_, cx| {
+                            view_this
+                                .update(cx, |p, cx| {
+                                    p.editor.update(cx, |e, cx| e.set_reading(!reading, cx));
+                                    cx.notify();
+                                })
+                                .ok();
+                        }))
+                    })
                     .child(small("editor-save", "Save", &theme, move |window, cx| {
                         save_this.update(cx, |p, cx| p.save(window, cx)).ok();
                     }))
@@ -214,6 +217,21 @@ impl Render for EditorPage {
             )
             .child(div().flex_1().min_h_0().child(self.editor.clone()))
     }
+}
+
+/// libnevis's editor for the file `path` (its `text`, read after `stamp`): a Markdown note opens
+/// rendered, and a vault's note finds its links (and draws its pictures) as Obsidian does,
+/// from the vault's root too, not only beside the note.
+pub fn note_editor(path: PathBuf, text: &str, stamp: Option<libnevis::file::Stamp>, options: Options, window: &mut Window, cx: &mut App) -> Entity<Editor> {
+    let style = style(&Theme::of(cx));
+    let vault = loom_core::vault::current().filter(|v| loom_core::history::real(path.parent().unwrap_or(&path)).starts_with(loom_core::history::real(v)));
+    cx.new(|cx| {
+        let mut editor = Editor::new(path, text, stamp, style, options, window, cx);
+        if let Some(vault) = vault {
+            editor.set_vault(Some(std::sync::Arc::new(NotesVault(vault))), cx);
+        }
+        editor
+    })
 }
 
 /// `path` read off the window's thread: its text, and its stamp taken first (a change made

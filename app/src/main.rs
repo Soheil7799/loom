@@ -29,6 +29,7 @@ mod pill;
 mod picker;
 mod review;
 mod scribe;
+mod subagent;
 mod settings;
 mod terminal;
 mod themes;
@@ -320,6 +321,7 @@ fn main() {
         jobs::bind_keys(cx);
         picker::bind_keys(cx);
         cheatsheet::bind_keys(cx);
+        subagent::bind_keys(cx);
         usage::bind_keys(cx);
         settings::bind_keys(cx);
         board::bind_keys(cx);

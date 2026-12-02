@@ -62,6 +62,8 @@ struct Shown {
     lines: std::rc::Rc<[Vec<Run>]>,
     cut: bool,
     picture: Option<std::sync::Arc<gpui::Image>>,
+    /// A Markdown file's text (and its stamp, taken before it was read), for the rendered view.
+    markdown: Option<(String, Option<libnevis::file::Stamp>)>,
 }
 
 /// The picture format of a file, by its extension (none: shown as text).
@@ -293,6 +295,10 @@ pub struct Files {
     /// The changed file whose diff is open.
     diff_of: Option<String>,
     shown: Option<Shown>,
+    /// The Markdown file read, rendered (libnevis's editor, made when first drawn): kept until
+    /// another one replaces it, so its autosave lands (and a change not saved yet is saved
+    /// first).
+    rendered: Option<(PathBuf, Entity<libnevis::editor::Editor>)>,
     /// The file read's lines (wrapping, so of any height).
     file_list: gpui::ListState,
     /// The line the file being read is shown at (from 1), once read.
@@ -306,7 +312,7 @@ pub struct Files {
 impl Files {
     pub fn new(cx: &mut Context<Self>) -> Files {
         PANEL.with(|p| *p.borrow_mut() = Some(cx.weak_entity()));
-        Files { width: PANEL_WIDTH, menu: None, tree_focus: cx.focus_handle(), pane_focus: cx.focus_handle(), scope_focus: cx.focus_handle(), tree_sel: None, status: Default::default(), naming: None, agent: None, project: None, open: std::collections::HashMap::new(), tree_cache: Default::default(), tab: Tab::Changes, repo_scope: false, focus: cx.focus_handle(), graph: None, diff_hunks: None, commit: None, changes: std::rc::Rc::default(), repo_changes: std::rc::Rc::default(), repo_more: 0, _status: None, _changes: None, diff_of: None, shown: None, file_list: gpui::ListState::new(0, gpui::ListAlignment::Top, px(400.)), go_to: None, reading: None, confirming: None, tree_scroll: gpui::UniformListScrollHandle::new(), listing: Default::default(), listed: 0, revealing: None, watch: None, read_sel: Default::default() }
+        Files { width: PANEL_WIDTH, menu: None, tree_focus: cx.focus_handle(), pane_focus: cx.focus_handle(), scope_focus: cx.focus_handle(), tree_sel: None, status: Default::default(), naming: None, agent: None, project: None, open: std::collections::HashMap::new(), tree_cache: Default::default(), tab: Tab::Changes, repo_scope: false, focus: cx.focus_handle(), graph: None, diff_hunks: None, commit: None, changes: std::rc::Rc::default(), repo_changes: std::rc::Rc::default(), repo_more: 0, _status: None, _changes: None, diff_of: None, shown: None, rendered: None, file_list: gpui::ListState::new(0, gpui::ListAlignment::Top, px(400.)), go_to: None, reading: None, confirming: None, tree_scroll: gpui::UniformListScrollHandle::new(), listing: Default::default(), listed: 0, revealing: None, watch: None, read_sel: Default::default() }
     }
 
     /// The panel follows `agent` from now on (its changes asked for again).
@@ -877,6 +883,7 @@ impl Files {
             let path = path.clone();
             async move {
                 use std::io::Read;
+                let stamp = libnevis::file::stamp(&path);
                 let mut bytes = Vec::new();
                 let picture = picture_format(&path);
                 let limit = if picture.is_some() { MAX_PICTURE_BYTES } else { MAX_BYTES };
@@ -886,7 +893,7 @@ impl Files {
                         if bytes.len() as u64 > limit {
                             return Err(std::io::Error::other("the picture is over 64 MB"));
                         }
-                        return Ok((Vec::new(), false, Some(std::sync::Arc::new(gpui::Image::from_bytes(format, bytes)))));
+                        return Ok((Vec::new(), false, Some(std::sync::Arc::new(gpui::Image::from_bytes(format, bytes))), None));
                     }
                     let mut cut = bytes.len() as u64 > MAX_BYTES;
                     bytes.truncate(MAX_BYTES as usize);
@@ -894,7 +901,9 @@ impl Files {
                     cut |= text.lines().count() > MAX_LINES;
                     let kept: String = text.lines().take(MAX_LINES).collect::<Vec<_>>().join("\n");
                     let lang = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_owned();
-                    Ok((highlight(&lang, &kept, fg), cut, None))
+                    // A Markdown file is read rendered (whole: a cut one shows its lines).
+                    let markdown = (matches!(lang.as_str(), "md" | "markdown") && !cut).then(|| (kept.clone(), stamp));
+                    Ok((highlight(&lang, &kept, fg), cut, None, markdown))
                 })
             }
         });
@@ -902,14 +911,14 @@ impl Files {
             let shown = work.await;
             this.update(cx, |f, cx| {
                 match shown {
-                    Ok((lines, cut, picture)) => {
+                    Ok((lines, cut, picture, markdown)) => {
                         f.file_list.reset(lines.len());
                         if let Some(line) = f.go_to.take() {
                             f.file_list.scroll_to_reveal_item(line.saturating_sub(1));
                         }
                         // Another file (or this one again, changed): what was selected goes.
                         f.read_sel.borrow_mut().set_selection(None);
-                        f.shown = Some(Shown { path, lines: lines.into(), cut, picture });
+                        f.shown = Some(Shown { path, lines: lines.into(), cut, picture, markdown });
                     }
                     Err(err) => conn::tell_error(&format!("{}: {err}", path.display())),
                 }
@@ -1265,9 +1274,31 @@ impl Files {
         }
     }
 
+    /// The rendered view of the Markdown file shown, made the first time it is drawn; the one
+    /// it replaces saved first if it has changes (its autosave may not have run yet).
+    fn rendered_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<libnevis::editor::Editor>> {
+        let shown = self.shown.as_ref()?;
+        let (text, stamp) = shown.markdown.as_ref()?;
+        if let Some((path, editor)) = &self.rendered
+            && *path == shown.path
+        {
+            return Some(editor.clone());
+        }
+        if let Some((_, old)) = self.rendered.take()
+            && old.read(cx).is_modified()
+        {
+            old.update(cx, |e, cx| e.save_now(window, cx));
+        }
+        let options = libnevis::Options::default().with_autosave(true);
+        let editor = crate::editor::note_editor(shown.path.clone(), text, *stamp, options, window, cx);
+        self.rendered = Some((shown.path.clone(), editor.clone()));
+        Some(editor)
+    }
+
     /// The file opened (text or a picture), read-only, with Edit and Close: the pane the
     /// window shows beside the chat.
-    pub fn file_reader(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+    pub fn file_reader(&mut self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let rendered = self.rendered_view(window, cx);
         let shown = self.shown.as_ref()?;
         let name = self.project.as_ref().and_then(|root| shown.path.strip_prefix(root).ok()).unwrap_or(&shown.path).display().to_string();
         let edit = (!shown.cut && shown.picture.is_none()).then(|| shown.path.clone());
@@ -1295,7 +1326,9 @@ impl Files {
                     .on_click(cx.listener(|f, _, window, cx| f.close_file(window, cx)))
                     .child(crate::icons::icon(crate::icons::CLOSE, theme.quiet, 14.)),
             );
-        let body = if let Some(picture) = shown.picture.clone() {
+        let body = if let Some(editor) = rendered {
+            div().flex_1().min_h_0().child(editor).into_any_element()
+        } else if let Some(picture) = shown.picture.clone() {
             div()
                 .id("picture")
                 .role(Role::Image)
