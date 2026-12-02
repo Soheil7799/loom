@@ -333,8 +333,11 @@ mod tests {
         std::fs::set_permissions(dir.join("locked.txt"), std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
         let mut none = 0;
         assert!(describe(&dir.join("new.txt"), Mark::Created, &mut none)["note"].as_str().unwrap().contains("is left of"));
-        for mut left in [0, NEW_FILES_BYTES] {
-            assert_eq!(describe(&dir.join("locked.txt"), Mark::Created, &mut left)["note"], "Not shown: it can't be read.");
+        // (root reads it all the same: GitHub's build runs the tests as root)
+        if std::fs::File::open(dir.join("locked.txt")).is_err() {
+            for mut left in [0, NEW_FILES_BYTES] {
+                assert_eq!(describe(&dir.join("locked.txt"), Mark::Created, &mut left)["note"], "Not shown: it can't be read.");
+            }
         }
         assert!(describe(&dir.join("new.txt"), Mark::Created, &mut small)["diff"].is_string());
         assert_eq!(small, 30 - "@@ -0,0 +1,2 @@\n+x\n+y\n".len());
