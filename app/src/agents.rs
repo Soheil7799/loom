@@ -271,7 +271,7 @@ const PALETTE: &[(&str, Make)] = &[
     ("Open a project folder (Ctrl+Shift+N)", || Box::new(OpenFolder)),
     ("Go to an agent (Ctrl+K)", || Box::new(GoToAgent)),
     ("Questions from every agent (Ctrl+I)", || Box::new(Inbox)),
-    ("The overview of every agent (Ctrl+Alt+3)", || Box::new(ShowOverview)),
+    ("Home: today, usage and who is on what (Ctrl+Alt+3)", || Box::new(ShowOverview)),
     ("The workshop: the agents (Ctrl+Alt+1)", || Box::new(ShowWorkshop)),
     ("The right strip's first tool, or hide it (Alt+1)", || Box::new(Tool(0))),
     ("The right strip's second tool (Alt+2)", || Box::new(Tool(1))),
@@ -1309,7 +1309,7 @@ impl Agents {
         cx.notify();
     }
 
-    /// The overview of every agent, in place of the chat.
+    /// Home (the overview: today, usage, who is on what), in place of the chat.
     pub fn open_overview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.overview = None;
         self.ensure_overview(window, cx);

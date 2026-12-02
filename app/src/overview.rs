@@ -1,12 +1,10 @@
-//! The overview: a calm home of what needs the user, always in this order, nothing to arrange.
-//! While you were away (what happened during a long absence, until dismissed: digest.rs),
-//! Waiting on you (questions and permission asks, answered on the card), Since you were away
-//! (agents that finished with a reply not seen yet, with its start, and those that failed),
-//! Running (working agents and running jobs), Today (the other agents' todos, how far each
-//! is, and the prompts scheduled for today; those for later after them), the plan's usage,
-//! and who is on what (the files each agent of a shared project edited lately). A section
-//! with nothing in it is left out; with nothing anywhere, one line says all is quiet. A click
-//! on an agent goes to it.
+//! Home: what only it shows, calm and in this order, nothing to arrange. While you were away
+//! (what happened during a long absence, until dismissed: digest.rs), Today (each agent's
+//! todo, how far it is, and the prompts scheduled for today; those for later after them), the
+//! plan's usage, and who is on what (the files each agent of a shared project edited lately).
+//! What waits for the user, runs or finished is the sidebar's and the needs-you pill's, not
+//! repeated here. A section with nothing in it is left out; with nothing anywhere, one line
+//! says so. A click on an agent goes to it. It is the workshop's empty state too.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -35,7 +33,6 @@ pub struct Overview {
     agents: Option<Feed>,
     overview: Option<Feed>,
     schedules: Option<Feed>,
-    jobs: Option<Feed>,
     usage: Option<Feed>,
     /// Each agent's todo (`todo/<agent>`), by its id.
     todos: HashMap<u32, Feed>,
@@ -63,29 +60,6 @@ struct Asking {
     verify: Entity<Input>,
     turns: Entity<Input>,
     quiet: bool,
-}
-
-/// The home's sections an agent can be in, in their order.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Section {
-    Waiting,
-    Away,
-    Running,
-    Today,
-}
-
-/// Where `agent` goes on the home (None: nowhere, nothing to say about it); `asks`: its
-/// questions waiting, `todo`: whether it keeps a todo.
-fn section(agent: &SideAgent, asks: usize, todo: bool) -> Option<Section> {
-    match agent.status {
-        _ if asks > 0 => Some(Section::Waiting),
-        Status::Blocked => Some(Section::Waiting),
-        Status::Failed => Some(Section::Away),
-        Status::Working | Status::Starting => Some(Section::Running),
-        _ if agent.unseen => Some(Section::Away),
-        _ if todo => Some(Section::Today),
-        _ => None,
-    }
 }
 
 /// The first paragraph, Markdown marks dropped, on one line.
@@ -135,7 +109,7 @@ impl Overview {
                 let _ = wake.try_send(());
             })
         };
-        let (agents, overview, schedules, jobs, usage) = (feed("agents"), feed("overview"), feed("schedules"), feed("jobs"), feed("usage"));
+        let (agents, overview, schedules, usage) = (feed("agents"), feed("overview"), feed("schedules"), feed("usage"));
         let follow = cx.spawn(async move |this, cx| {
             while woken.recv().await.is_ok() {
                 if this.update(cx, |o, cx| o.update(cx)).is_err() {
@@ -161,14 +135,14 @@ impl Overview {
                 cx.background_executor().timer(EDITS_EVERY).await;
             }
         });
-        let mut o = Overview { agents, overview, schedules, jobs, usage, todos: HashMap::new(), edits: Value::Null, wake, asking: None, digest, _follow: follow, _edits: edits };
+        let mut o = Overview { agents, overview, schedules, usage, todos: HashMap::new(), edits: Value::Null, wake, asking: None, digest, _follow: follow, _edits: edits };
         o.follow_todos();
         o
     }
 
     /// What came, taken in.
     fn update(&mut self, cx: &mut Context<Self>) {
-        for f in [&self.agents, &self.overview, &self.schedules, &self.jobs, &self.usage].into_iter().flatten() {
+        for f in [&self.agents, &self.overview, &self.schedules, &self.usage].into_iter().flatten() {
             f.update();
         }
         for f in self.todos.values() {
@@ -365,61 +339,6 @@ impl Overview {
             .when_some(detail.filter(|d| !d.is_empty()), |d, text| d.child(div().pl(px(16.)).text_size(px(13.)).text_color(detail_color).child(text)))
     }
 
-    /// A waiting agent's card: its line, and its questions answerable here.
-    fn waiting_card(&self, agent: &SideAgent, questions: Vec<Value>, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let id = agent.id;
-        let said = if questions.is_empty() { Some("Waits for you in its conversation".to_owned()) } else { None };
-        let this = cx.entity().downgrade();
-        self.agent_line(agent, said, theme.quiet, theme, cx)
-            .aria_label(format!("{} waits for you{}", agent.title, if questions.is_empty() { String::new() } else { format!(", {} questions", questions.len()) }))
-            .p(px(10.))
-            .gap(px(6.))
-            .rounded(px(10.))
-            .border_1()
-            .border_color(theme.wait)
-            .children(questions.into_iter().map(|q| {
-                let entry = q["entry"].as_str().unwrap_or_default().to_owned();
-                let options = q["options"].as_array().cloned().unwrap_or_default();
-                // A form (no options to pick here) is answered in the conversation.
-                let in_chat = options.is_empty().then(|| {
-                    let this = this.clone();
-                    small(SharedString::from(format!("answer-in-chat-{id}-{entry}")), "Answer in the conversation", theme, move |_, cx| {
-                        this.update(cx, |_, cx| cx.emit(Open(id))).ok();
-                    })
-                    // (its own width, not the column's)
-                    .self_start()
-                });
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .pl(px(16.))
-                    .child(div().text_size(px(13.)).child(q["title"].as_str().unwrap_or("A question").to_owned()))
-                    .child(div().flex().flex_wrap().gap(px(4.)).children(options.into_iter().enumerate().map(|(i, o)| {
-                        let option = o["id"].as_str().or(o["optionId"].as_str()).unwrap_or_default().to_owned();
-                        let name = o["name"].as_str().unwrap_or(&option).to_owned();
-                        let entry = entry.clone();
-                        div()
-                            .id(SharedString::from(format!("answer-{id}-{entry}-{i}")))
-                            .role(Role::Button)
-                            .aria_label(name.clone())
-                            .tab_index(0)
-                            .px(px(8.))
-                            .py(px(2.))
-                            .rounded(px(6.))
-                            .border_1()
-                            // (theme.line is under 3:1 against the pane: a control's edge needs it)
-                            .border_color(theme.fg.opacity(0.45))
-                            .text_size(px(12.))
-                            .cursor_pointer()
-                            .focus_visible(|d| d.border_color(theme.accent.opacity(0.7)))
-                            .on_click(move |_, _, _| conn::command("loom window", "answer", json!({ "agent": id.to_string(), "entry": entry, "option": option })))
-                            .child(name)
-                    })))
-                    .children(in_chat)
-            }))
-    }
-
     /// A scheduled prompt: its start, its agent and when, and its buttons.
     fn schedule_row(&self, i: usize, s: &Value, theme: &Theme) -> impl IntoElement + use<> {
         let id = s["id"].as_str().unwrap_or_default().to_owned();
@@ -578,57 +497,14 @@ fn block(id: &'static str, name: &'static str, rows: Vec<gpui::AnyElement>, them
 impl Render for Overview {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx);
-        let extra: Vec<Value> = self.overview.as_ref().map(|f| f.items().clone()).unwrap_or_default();
-        let more_of = |id: u32| extra.iter().find(|e| e["id"].as_str() == Some(id.to_string().as_str())).cloned().unwrap_or_default();
         let agents: Vec<SideAgent> = self.agents.as_ref().map(|f| f.items().iter().filter_map(SideAgent::from).collect()).unwrap_or_default();
-        let mut placed: Vec<(Section, SideAgent, Value, Option<Value>)> = agents
-            .iter()
-            .filter_map(|a| {
-                let (more, todo) = (more_of(a.id), self.todo_of(a.id));
-                let asks = more["questions"].as_array().map_or(0, Vec::len);
-                Some((section(a, asks, todo.is_some())?, a.clone(), more, todo))
-            })
-            .collect();
-        // Since you were away: the latest first.
-        placed.sort_by_key(|(s, a, ..)| (*s == Section::Away).then_some(std::cmp::Reverse(a.used)));
+        // Today: every agent's todo (what waits, runs or finished is the sidebar's and the
+        // needs-you pill's: not repeated here).
         let mut rows: HashMap<&'static str, Vec<gpui::AnyElement>> = HashMap::new();
-        for (s, agent, more, todo) in placed {
-            let row = match s {
-                Section::Waiting => self.waiting_card(&agent, more["questions"].as_array().cloned().unwrap_or_default(), &theme, cx).into_any_element(),
-                Section::Away if agent.status == Status::Failed => {
-                    let why = if agent.failed.is_empty() { "Its turn failed".to_owned() } else { format!("Failed: {}", one_paragraph(&agent.failed)) };
-                    self.agent_line(&agent, Some(why), theme.quiet, &theme, cx).into_any_element()
-                }
-                Section::Away => self.agent_line(&agent, Some(one_paragraph(more["reply"].as_str().unwrap_or_default())), theme.quiet, &theme, cx).into_any_element(),
-                Section::Running | Section::Today => self.agent_line(&agent, todo.as_ref().and_then(todo_line), theme.quiet, &theme, cx).into_any_element(),
-            };
-            let key = match s {
-                Section::Waiting => "waiting",
-                Section::Away => "away",
-                Section::Running => "running",
-                Section::Today => "today",
-            };
-            rows.entry(key).or_default().push(row);
-        }
-        // Running jobs, with the agents that work.
-        let jobs: Vec<Value> = self.jobs.as_ref().map(|f| f.items().iter().filter(|j| j["status"] != "exited").cloned().collect()).unwrap_or_default();
-        for (i, job) in jobs.iter().enumerate() {
-            let project = job["project_id"].as_str().unwrap_or_default();
-            let project = agents.iter().find(|a| a.project.to_string_lossy() == project).map_or_else(|| project.rsplit('/').next().unwrap_or(project).to_owned(), |a| a.project_name.clone());
-            let name = job["name"].as_str().filter(|n| !n.is_empty()).or(job["command"].as_str()).unwrap_or("A job").to_owned();
-            rows.entry("running").or_default().push(
-                div()
-                    .id(("home-job", i))
-                    .role(Role::ListItem)
-                    .aria_label(format!("Job {name}, {project}, {}", job["status"].as_str().unwrap_or_default()))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(div().size(px(8.)).flex_shrink_0().rounded(px(2.)).bg(theme.accent))
-                    .child(div().min_w_0().truncate().child(name))
-                    .child(div().min_w_0().max_w(px(180.)).truncate().text_size(px(12.)).text_color(theme.quiet).child(project))
-                    .into_any_element(),
-            );
+        for agent in &agents {
+            if let Some(todo) = self.todo_of(agent.id) {
+                rows.entry("today").or_default().push(self.agent_line(agent, todo_line(&todo), theme.quiet, &theme, cx).into_any_element());
+            }
         }
         // Today's scheduled prompts with the agents' todos; the later ones after them.
         let now = loom_core::schedule::now();
@@ -646,9 +522,6 @@ impl Render for Overview {
         let who = self.who_is_on_what(&agents, &theme);
         let mut take = |key: &str| rows.remove(key).unwrap_or_default();
         let sections: Vec<gpui::AnyElement> = [
-            block("home-waiting", "Waiting on you", take("waiting"), &theme),
-            block("home-away", "Since you were away", take("away"), &theme),
-            block("home-running", "Running", take("running"), &theme),
             block("home-today", "Today", take("today"), &theme),
             block("home-who", "Who's on what", who, &theme),
         ]
@@ -656,13 +529,13 @@ impl Render for Overview {
         .flatten()
         .collect();
         let digest = self.away_digest(&agents, &theme, cx);
-        let quiet = (sections.is_empty() && digest.is_none()).then(|| div().text_color(theme.quiet).child("All quiet: nothing waits for you, nothing runs."));
+        let quiet = (sections.is_empty() && digest.is_none()).then(|| div().text_color(theme.quiet).child("Nothing planned for today. What waits for you is in the sidebar."));
         let asking = self.asking_form(&theme, cx);
         let usage = self.usage_meter(&theme);
         div()
             .id("overview")
             .role(Role::Region)
-            .aria_label("Overview: what needs you")
+            .aria_label("Home: today, usage and who is on what")
             .size_full()
             .overflow_y_scroll()
             .p(px(24.))
@@ -673,21 +546,6 @@ impl Render for Overview {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn agent(status: Status, unseen: bool) -> SideAgent {
-        SideAgent { id: 1, title: "a".into(), project: "/p".into(), project_name: "p".into(), status, unseen, used: 0, place: String::new(), edited: 0, awake: false, failed: String::new() }
-    }
-
-    #[test]
-    fn each_agent_goes_where_it_needs_the_user_most() {
-        assert_eq!(section(&agent(Status::Working, false), 1, true), Some(Section::Waiting), "a question beats all");
-        assert_eq!(section(&agent(Status::Blocked, false), 0, false), Some(Section::Waiting), "a permission ask");
-        assert_eq!(section(&agent(Status::Failed, false), 0, true), Some(Section::Away));
-        assert_eq!(section(&agent(Status::Working, true), 0, true), Some(Section::Running), "unseen while working: running");
-        assert_eq!(section(&agent(Status::Idle, true), 0, true), Some(Section::Away), "finished, not seen");
-        assert_eq!(section(&agent(Status::Idle, false), 0, true), Some(Section::Today), "its todo");
-        assert_eq!(section(&agent(Status::Suspended, false), 0, false), None, "nothing to say");
-    }
 
     #[test]
     fn a_todo_says_how_far_and_what_now() {

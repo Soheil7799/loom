@@ -462,8 +462,8 @@ impl Agents {
         if agents.is_empty() && !synced {
             list = list.child(div().p(px(16.)).text_color(theme.quiet).child("Connecting to loomd…"));
         }
-        // The overview of every agent on top (the new agent and project rows sit at the foot).
-        list = list.child(side_row("overview-row", "Overview", "Ctrl+Alt+3", self.view == View::Overview, &theme).track_focus(&self.side_handle("side-overview", cx)).on_click(|_, window, cx| window.dispatch_action(Box::new(ShowOverview), cx)));
+        // Home on top (the new agent and project rows sit at the foot).
+        list = list.child(side_row("overview-row", "Home", "Ctrl+Alt+3", self.view == View::Overview, &theme).track_focus(&self.side_handle("side-overview", cx)).on_click(|_, window, cx| window.dispatch_action(Box::new(ShowOverview), cx)));
         // Open is always there (every live agent); its count says how many work or wait.
         list = list.child(self.section_head("running", "Open", open_count(&running), self.running_folded, &theme, cx));
         if !self.running_folded {
