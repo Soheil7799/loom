@@ -295,9 +295,7 @@ pub struct Files {
     /// The changed file whose diff is open.
     diff_of: Option<String>,
     shown: Option<Shown>,
-    /// The Markdown file read, rendered (libnevis's editor, made when first drawn): kept until
-    /// another one replaces it, so its autosave lands (and a change not saved yet is saved
-    /// first).
+    /// The Markdown file read, rendered (read only: `rendered_view`), made when first drawn.
     rendered: Option<(PathBuf, Entity<libnevis::editor::Editor>)>,
     /// The file read's lines (wrapping, so of any height).
     file_list: gpui::ListState,
@@ -1274,8 +1272,10 @@ impl Files {
         }
     }
 
-    /// The rendered view of the Markdown file shown, made the first time it is drawn; the one
-    /// it replaces saved first if it has changes (its autosave may not have run yet).
+    /// The rendered view of the Markdown file shown, made the first time it is drawn: libnevis's
+    /// mirror (the rendered half of its side-by-side view), which reads only, saves nothing and
+    /// watches nothing. A double-click on it, as Edit, opens the file in the editor; a web link
+    /// opens in the browser.
     fn rendered_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<libnevis::editor::Editor>> {
         let shown = self.shown.as_ref()?;
         let (text, stamp) = shown.markdown.as_ref()?;
@@ -1284,15 +1284,19 @@ impl Files {
         {
             return Some(editor.clone());
         }
-        if let Some((_, old)) = self.rendered.take()
-            && old.read(cx).is_modified()
-        {
-            old.update(cx, |e, cx| e.save_now(window, cx));
-        }
-        let options = libnevis::Options::default().with_autosave(true);
-        let editor = crate::editor::note_editor(shown.path.clone(), text, *stamp, options, window, cx);
-        self.rendered = Some((shown.path.clone(), editor.clone()));
-        Some(editor)
+        let path = shown.path.clone();
+        // (the source, never drawn, only gives the mirror its text, links and look)
+        let source = crate::editor::note_editor(path.clone(), text, *stamp, libnevis::Options::default(), window, cx);
+        let view = source.update(cx, |s, cx| s.new_mirror(window, cx));
+        let edit = path.clone();
+        cx.subscribe(&view, move |_, _, event: &libnevis::editor::Event, cx| match event {
+            libnevis::editor::Event::EditAt(_) => cx.emit(EditFile(edit.clone())),
+            libnevis::editor::Event::OpenUrl(url) => cx.open_url(url),
+            _ => {}
+        })
+        .detach();
+        self.rendered = Some((path, view.clone()));
+        Some(view)
     }
 
     /// The file opened (text or a picture), read-only, with Edit and Close: the pane the

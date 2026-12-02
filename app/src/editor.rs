@@ -177,7 +177,7 @@ impl Render for EditorPage {
         let this = cx.entity().downgrade();
         let (save_this, close_this, view_this) = (this.clone(), this.clone(), this);
         let reading = self.editor.read(cx).is_reading();
-        let markdown = self.path.extension().is_some_and(|e| e == "md" || e == "markdown");
+        let markdown = self.editor.read(cx).is_markdown();
         div()
             .id("editor-page")
             .role(Role::Region)

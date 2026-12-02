@@ -59,9 +59,12 @@ impl Render for SubagentPage {
                     .py(px(6.))
                     .border_b_1()
                     .border_color(theme.line)
-                    .child(small("subagent-back", "← Back to the agent", &theme, move |_, cx| {
-                        this.update(cx, |_, cx| cx.emit(Close)).ok();
-                    }))
+                    .child(
+                        small("subagent-back", "← Back to the agent", &theme, move |_, cx| {
+                            this.update(cx, |_, cx| cx.emit(Close)).ok();
+                        })
+                        .aria_label("Back to the agent"),
+                    )
                     .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(name))
                     .child(div().text_size(px(12.)).text_color(theme.quiet).child("Esc goes back")),
             )

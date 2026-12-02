@@ -211,7 +211,7 @@ impl Render for Menu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // As tall as the window allows (its 8 px margins kept, and the menu's own padding):
         // only a menu longer than that scrolls.
-        let room = window.viewport_size().height - px(26.);
+        let room = (window.viewport_size().height - px(26.)).max(px(120.));
         // Opened on an item that can't run (the first one disabled): the first that can.
         if self.items.get(self.selected).is_some_and(|i| !i.enabled) {
             self.selected = self.items.iter().position(|i| i.enabled).unwrap_or(0);

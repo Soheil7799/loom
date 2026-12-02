@@ -10,7 +10,7 @@ Agents are grouped by project, and a project may hold several git repos.
 
 | | |
 |---|---|
-| ![The overview: what needs you, what is done, what is quiet](docs/overview.png) | ![Claude asking a question, answered from the keyboard, with a file open beside it](docs/question.png) |
+| ![Home: the day's todos and schedule, plan usage, who is on what](docs/overview.png) | ![Claude asking a question, answered from the keyboard, with a file open beside it](docs/question.png) |
 
 ## Features
 

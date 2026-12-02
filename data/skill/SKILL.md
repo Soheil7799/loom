@@ -144,7 +144,7 @@ it better than prose (a flow, a state machine, how parts talk).
 
 When the user asks you to check back, follow up or repeat something, `loom_schedule(prompt,
 when)` has loom send you `prompt` then, in this conversation (`in 20m`, `09:00`, `weekdays
-9:30`, `every 2h`). Only when they ask; they see and stop it on the overview.
+9:30`, `every 2h`). Only when they ask; they see and stop it on Home (Ctrl+Alt+3).
 
 ## Your todo
 
