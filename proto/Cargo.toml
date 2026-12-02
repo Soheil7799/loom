@@ -1,6 +1,6 @@
 [package]
 name = "loom-proto"
-version = "0.8.1-rc.5"
+version = "0.8.1"
 edition = "2024"
 description = "What every loom window shares, with no toolkit or OS in it: markdown, blocks, the API's messages"
 license = "MIT"
