@@ -6,6 +6,7 @@ description = "What loom does, without a UI: jobs, agents, notes (the window and
 license = "MIT"
 
 [dependencies]
+nevis-core = { workspace = true }
 loom-proto = { path = "../proto" }
 async-channel = "2"
 serde = { version = "1", features = ["derive"] }

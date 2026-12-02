@@ -221,13 +221,18 @@ fn read(path: PathBuf, cx: &App) -> gpui::Task<std::io::Result<(String, Option<l
 }
 
 /// The Notes vault, as libnevis asks about it: links resolved as `resolve` does (beside the
-/// note, the root, then by name), so `![[Attachments/x.png]]` is drawn.
+/// note, the root, then by name), so `![[Attachments/x.png]]` is drawn; its pastes and drops
+/// saved in the vault's attachments folder.
 /// shortcut: no completion listing or backlinks, wire them to loom's notes index when wanted.
 struct NotesVault(PathBuf);
 
 impl libnevis::Vault for NotesVault {
     fn root(&self, _note: Option<&Path>) -> Option<PathBuf> {
         Some(self.0.clone())
+    }
+    // Pastes and drops go where Scribe and the Notes chat put files, linked from the root.
+    fn attachments(&self, _note: &Path) -> Option<libnevis::vault::Attachments> {
+        Some(libnevis::vault::Attachments::obsidian(&self.0))
     }
     fn listing(&self, _note: Option<&Path>) -> libnevis::vault::Listing {
         libnevis::vault::Listing::default()
