@@ -147,6 +147,8 @@ struct Bot {
     typing_timer: RefCell<Option<crate::rt::Timer>>,
     /// Stopped from here (and when): its turn's end is not told again.
     stopped_here: Cell<Option<(u32, std::time::Instant)>>,
+    /// Agents whose turn a guardrail stopped (and when): that turn's end isn't told again.
+    guarded: RefCell<HashMap<u32, std::time::Instant>>,
 }
 
 impl Bot {
@@ -173,6 +175,7 @@ impl Bot {
             typing: Cell::new(None),
             typing_timer: RefCell::default(),
             stopped_here: Cell::new(None),
+            guarded: RefCell::default(),
         })
     }
 
@@ -989,8 +992,9 @@ impl Bot {
                 }
                 // Stopped: from here it was said already; from loom, said now.
                 let here = self.stopped_here.take().is_some_and(|(id, at)| id == agent.id && at.elapsed().as_secs() < 120);
+                let guarded = self.guarded.borrow_mut().remove(&agent.id).is_some_and(|at| at.elapsed().as_secs() < 120);
                 if e["cancelled"].as_bool() == Some(true) {
-                    if !here {
+                    if !here && !guarded {
                         self.say(&format!("⏹ {} was stopped.", agent.title()), About::Agent(agent.id));
                     }
                     return;
@@ -1009,6 +1013,13 @@ impl Bot {
                 let count = e["count"].as_u64().unwrap_or(1);
                 let what = if count == 1 { "A queued message".to_owned() } else { format!("{count} queued messages") };
                 self.say(&format!("⚠️ {what} to {} never went out (the turn stopped first): back in loom's input.", agent.title()), About::Agent(agent.id));
+            }
+            // Even with it in view: the user may be away from loom when a run stops.
+            "guarded" => {
+                if e["stopped_turn"].as_bool() == Some(true) {
+                    self.guarded.borrow_mut().insert(agent.id, std::time::Instant::now());
+                }
+                self.say(&guarded_text(&agent, e["why"].as_str().unwrap_or("")), About::Agent(agent.id));
             }
             "failed" if !looking => self.say(&format!("⚠️ {} stopped: {}", agent.title(), e["why"].as_str().unwrap_or("")), About::Agent(agent.id)),
             "agent" => {
@@ -1060,6 +1071,11 @@ fn describe(agent: &View) -> (&'static str, &'static str) {
         Status::Idle => ("⚪", "idle"),
         Status::Suspended => ("⚫", "suspended"),
     }
+}
+
+/// A guardrail stop as told on Telegram: the run (its agent) and why.
+fn guarded_text(agent: &View, why: &str) -> String {
+    format!("🛑 {} · {}: {why}.", agent.project, agent.title())
 }
 
 fn question_text(agent: &str, asking: &Asking) -> String {
@@ -1571,6 +1587,12 @@ fn send(token: &str, generation: &AtomicU64, mine: u64, calls: &async_channel::R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_guardrail_stop_names_the_run_and_why() {
+        let agent = View::from(&json!({ "id": 4, "title": "Nightly review", "project": "loom" })).unwrap();
+        assert_eq!(guarded_text(&agent, "unattended run stopped at its time cap (30 minutes)"), "🛑 loom · Nightly review: unattended run stopped at its time cap (30 minutes).");
+    }
 
     #[test]
     fn long_text_goes_in_parts_cut_at_lines() {

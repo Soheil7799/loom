@@ -120,7 +120,7 @@ impl Chat {
         }
         let account = self.usage.as_ref().and_then(|f| f.items().iter().find(|i| i["id"] == "account").cloned());
         for w in account.as_ref().and_then(|a| a["windows"].as_array().cloned()).unwrap_or_default() {
-            let used = w["utilization"].as_f64().map(|u| if u <= 1.0 { u * 100.0 } else { u }).unwrap_or(0.0);
+            let used = w["utilization"].as_f64().map_or(0.0, loom_core::unattended::percent);
             tip.push(format!("Plan, {}: {used:.0} %", w["kind"].as_str().unwrap_or_default().replace('_', " ")));
         }
         let tip = tip.join("\n");

@@ -210,6 +210,9 @@ pub enum Event {
     Unsent(usize),
     /// The agent stopped on an error (what it said).
     Failed(String),
+    /// A guardrail (the usage brake, the time or turn cap) paused or stopped its unattended
+    /// run (why, and whether that stopped its turn under way).
+    Guarded(String, bool),
     /// A copy (rewind, fork) to open, and what to send it once open (in order).
     Forked(Box<Saved>, Vec<String>),
     /// The conversation is being compacted (what came before is about to be summarised).
@@ -364,6 +367,11 @@ pub struct Agent {
     /// The plan's usage limit stopped its last turn: when it goes on by itself (Unix seconds;
     /// the workspace's clock sends it, `continue_due`).
     continue_at: Cell<Option<i64>>,
+    /// Its unattended run waits for the plan's usage to fall under its brake: when it goes on
+    /// (Unix seconds; the workspace's clock sends it, `continue_due`).
+    held_until: Cell<Option<i64>>,
+    /// The recipe under way is the user's own (started by hand): the usage brake never holds it.
+    recipe_by_hand: Cell<bool>,
     /// Waiting for a login in the tray to end.
     login_watch: RefCell<Option<Timer>>,
     /// The `!command` running, if one is (its process group).
@@ -411,6 +419,8 @@ pub struct Agent {
     pub failures: RefCell<(u64, String)>,
     /// Times queued messages never went out, and how many the last time.
     pub unsent: Cell<(u64, u64)>,
+    /// Guardrail stops of its runs: how many, the last one's why, and whether it stopped a turn.
+    pub guarded: RefCell<(u64, String, bool)>,
     /// When it was last used (Unix seconds): the overview's order.
     pub used: Cell<u64>,
     /// Kept awake (the ☕ in the Running list): never suspended for being idle.
@@ -515,6 +525,8 @@ impl Agent {
             done_owed: Cell::new(false),
             owed_timer: RefCell::default(),
             continue_at: Cell::new(None),
+            held_until: Cell::new(None),
+            recipe_by_hand: Cell::new(false),
             login_watch: RefCell::default(),
             modes: RefCell::default(),
             // Shown while it rests (its own, else Settings'), and asked of its session as it
@@ -541,6 +553,7 @@ impl Agent {
             turns_ended: Cell::new(0),
             failures: RefCell::default(),
             unsent: Cell::new((0, 0)),
+            guarded: RefCell::default(),
             used: Cell::new(used),
             awake: Cell::new(saved.awake),
             quiet: Cell::new(saved.quiet),
@@ -773,5 +786,203 @@ mod tests {
         // Entries are numbered from e1, and none was cleared.
         assert!(agent.recorded.press(&format!("e{}", entries.len())));
         assert_eq!(agent.continue_at.get(), None, "called off");
+    }
+
+    #[test]
+    fn an_unattended_run_waits_while_the_plan_is_over_its_brake() {
+        let dir = std::env::temp_dir();
+        let saved = Saved { cwd: dir.clone(), session_id: None, title: "Nightly".into(), named: true, draft: String::new(), dirs: Vec::new(), used: 1, awake: false, quiet: false, options: Value::Null, chosen: json!({}), mode: String::new() };
+        let agent = Agent::new(9_003, saved, dir.clone(), crate::jobs::Jobs::new(dir).0);
+        let now = crate::state::now() as i64;
+        agent.recorded.set_limits(json!({ "windows": [{ "kind": "five_hour", "utilization": 0.85, "resetsAt": now + 3600 }] }));
+        agent.run_recipe(vec!["first".into(), "second".into()], Bounds::default(), false);
+        assert_eq!(agent.recipe.borrow().iter().map(String::as_str).collect::<Vec<_>>(), ["first", "second"], "not started");
+        assert_eq!(agent.held_until.get(), Some(now + 3660), "until a minute after the reset");
+        let shown = agent.recorded.transcript.borrow().since("", 0).to_string();
+        assert!(shown.contains("Paused: the 5-hour window is 85% used (brake 80%). Nightly's run resumes at"), "{shown}");
+        let (times, why, _) = agent.guarded.borrow().clone();
+        assert!(times == 1 && why.starts_with("unattended run paused by the usage brake: the 5-hour window is 85% used"), "told to the bridges: {why}");
+        assert!(agent.braked());
+        assert_eq!(agent.guarded.borrow().0, 1, "a pause is told once");
+        agent.continue_due(now);
+        assert_eq!((agent.held_until.get(), agent.recipe.borrow().len()), (Some(now + 3660), 2), "not before");
+        agent.cancel();
+        assert_eq!((agent.held_until.get(), agent.recipe.borrow().len()), (None, 0), "stopped: nothing waits");
+        assert!(agent.recorded.transcript.borrow().since("", 0).to_string().contains("Dropped: 2 steps held by the usage brake."));
+        // The user's own recipe is never held.
+        agent.recipe_by_hand.set(true);
+        assert!(!agent.braked());
+    }
+
+    fn test_agent(id: u32) -> Rc<Agent> {
+        let dir = std::env::temp_dir();
+        let saved = Saved { cwd: dir.clone(), session_id: None, title: "Nightly".into(), named: true, draft: String::new(), dirs: Vec::new(), used: 1, awake: false, quiet: false, options: Value::Null, chosen: json!({}), mode: String::new() };
+        Agent::new(id, saved, dir.clone(), crate::jobs::Jobs::new(dir).0)
+    }
+
+    fn users(agent: &Agent) -> Vec<String> {
+        let shown = agent.recorded.transcript.borrow().since("", 0);
+        shown["entries"].as_array().into_iter().flatten().filter(|e| e["kind"] == "user").map(|e| e["text"].as_str().unwrap_or_default().to_owned()).collect()
+    }
+
+    #[test]
+    fn a_held_run_goes_on_with_one_step_once_the_brake_lets_go_and_isnt_over_meanwhile() {
+        let agent = test_agent(9_004);
+        agent.ready.set(true);
+        let now = crate::state::now() as i64;
+        agent.recorded.set_limits(json!({ "windows": [{ "kind": "five_hour", "utilization": 0.9, "resetsAt": now + 3600 }] }));
+        agent.start_run(Bounds { max_turns: Some(5), ..Bounds::default() });
+        agent.recipe.borrow_mut().extend(["first".to_owned(), "second".to_owned()]);
+        agent.send_next();
+        assert!(agent.held_until.get().is_some() && users(&agent).is_empty(), "held");
+        // Its turn's end finds it idle: the run isn't over while steps wait.
+        agent.done_owed.set(true);
+        agent.settle_done(true);
+        assert!(agent.run.borrow().as_ref().is_some_and(|r| r.checking.is_none()) && agent.done_owed.get(), "not checked, not done");
+        // The usage limit's continue is pending: it sends the step when its turn ends.
+        agent.continue_at.set(Some(now + 999_999));
+        agent.recorded.set_limits(json!({ "windows": [{ "kind": "five_hour", "utilization": 0.2, "resetsAt": now + 3600 }] }));
+        agent.continue_due(now);
+        assert_eq!((agent.held_until.get(), users(&agent).len()), (None, 0), "let go, nothing sent past the continue");
+        agent.continue_at.set(None);
+        // Held again, then the brake turned off in Settings: let go at once, one step sent.
+        agent.recorded.set_limits(json!({ "windows": [{ "kind": "five_hour", "utilization": 0.95, "resetsAt": now + 3600 }] }));
+        agent.send_next();
+        assert!(agent.held_until.get().is_some());
+        crate::settings::adopt(crate::settings::Settings { brake_five_hour: 0, ..crate::settings::get() });
+        agent.continue_due(now);
+        crate::settings::adopt(crate::settings::Settings::default());
+        assert_eq!(users(&agent), ["first"], "exactly one step");
+        assert_eq!(agent.recipe.borrow().iter().map(String::as_str).collect::<Vec<_>>(), ["second"]);
+        let shown = agent.recorded.transcript.borrow().since("", 0).to_string();
+        assert!(shown.contains("The usage brake no longer holds the run: it goes on."));
+    }
+
+    #[test]
+    fn a_held_one_shot_is_owed_even_when_missed() {
+        let ws = crate::workspace::Workspace::new("loom-test-brake-once");
+        let told = Rc::new(Told::default());
+        let host: Rc<dyn crate::workspace::Host> = told.clone();
+        ws.set_host(Rc::downgrade(&host));
+        let agent = test_agent(9_010);
+        let now = crate::state::now() as i64;
+        agent.recorded.set_limits(json!({ "windows": [{ "kind": "five_hour", "utilization": 0.99, "resetsAt": now + 600 }] }));
+        ws.schedule(&agent, "check the build".into(), "in 20m".into(), false, Bounds::default()).unwrap();
+        ws.run_schedule(1, false);
+        assert_eq!(ws.schedules.borrow()[0].next, Some(now + 660));
+        assert_eq!(told.0.borrow().len(), 1, "no conversation to say it in: the desktop does");
+        // loom was closed past it: still owed (held again here, the brake still on).
+        ws.schedules.borrow_mut()[0].next = Some(now - 4000);
+        ws.send_due();
+        assert_eq!(ws.schedules.borrow()[0].next, Some(now + 660), "not dropped as missed");
+    }
+
+    #[test]
+    fn a_held_run_that_reaches_its_turn_cap_still_reports() {
+        crate::rt::set_host(|_| {}, |_, _| {});
+        let agent = test_agent(9_008);
+        agent.ready.set(true);
+        let now = crate::state::now() as i64;
+        agent.recorded.set_limits(json!({ "windows": [{ "kind": "five_hour", "utilization": 0.9, "resetsAt": now + 3600 }] }));
+        agent.start_run(Bounds { max_turns: Some(1), ..Bounds::default() });
+        agent.recipe.borrow_mut().push_back("next".into());
+        agent.send_next();
+        assert!(agent.held_until.get().is_some());
+        // A message of the user's own ends its turn at the cap: the held step goes with the hold.
+        agent.run_turn_ended();
+        assert!(agent.held_until.get().is_none() && agent.recipe.borrow().is_empty());
+        agent.done_owed.set(true);
+        agent.settle_done(true);
+        assert!(agent.run.borrow().as_ref().is_some_and(|r| r.checking.is_some()), "the run reports");
+    }
+
+    #[test]
+    fn a_run_sent_into_a_busy_agent_starts_its_clock() {
+        let agent = test_agent(9_009);
+        agent.ready.set(true);
+        agent.turn.set(true);
+        agent.run_recipe(vec!["one".into(), "two".into()], Bounds { max_minutes: Some(5), ..Bounds::default() }, true);
+        assert!(agent.has_pending(), "waits for the turn's end");
+        assert!(agent.run.borrow().as_ref().is_some_and(|r| r.started.is_some()));
+    }
+
+    /// A workspace's host that keeps its desktop notices.
+    #[derive(Default)]
+    struct Told(RefCell<Vec<String>>);
+
+    impl crate::workspace::Host for Told {
+        fn agent_jobs(&self, project: &Path) -> Jobs {
+            Jobs::new(project.to_owned()).0
+        }
+        fn agent_added(&self, _: &Rc<Agent>) {}
+        fn agent_event(&self, _: &Rc<Agent>, _: Event) {}
+        fn notify(&self, _: Option<&Rc<Agent>>, title: &str, body: &str) {
+            self.0.borrow_mut().push(format!("{title}: {body}"));
+        }
+        fn schedules_changed(&self) {}
+    }
+
+    #[test]
+    fn a_scheduled_prompt_waits_for_the_reset_but_run_now_never_does() {
+        let ws = crate::workspace::Workspace::new("loom-test-brake");
+        let told = Rc::new(Told::default());
+        let host: Rc<dyn crate::workspace::Host> = told.clone();
+        ws.set_host(Rc::downgrade(&host));
+        // Its conversation is open and working: what it is sent waits for the turn's end.
+        let agent = test_agent(9_007);
+        *agent.session_id.borrow_mut() = Some("s1".into());
+        agent.turn.set(true);
+        agent.ready.set(true);
+        ws.agents.borrow_mut().push(agent.clone());
+        let now = crate::state::now() as i64;
+        agent.recorded.set_limits(json!({ "windows": [{ "kind": "seven_day", "utilization": 0.93, "resetsAt": now + 7200 }] }));
+        ws.schedule(&agent, "status?".into(), "every 2h".into(), true, Bounds::default()).unwrap();
+        ws.run_schedule(1, false);
+        let s = ws.schedules.borrow()[0].clone();
+        assert_eq!((s.next, s.last_run), (Some(now + 7260), None), "fires again a minute after the reset");
+        assert!(!agent.has_pending(), "nothing sent");
+        assert_eq!(agent.guarded.borrow().0, 1, "said in its conversation (and so on Telegram)");
+        assert!(told.0.borrow().last().is_some_and(|n| n.contains("Scheduled prompt paused: the weekly window is 93% used (brake 90%)")), "{:?}", told.0.borrow());
+        // A quiet schedule's pause isn't on the desktop.
+        ws.schedules.borrow_mut()[0].bounds.quiet = true;
+        ws.run_schedule(1, false);
+        assert_eq!(told.0.borrow().len(), 1);
+        // Run now: the user's own doing, sent all the same.
+        ws.run_schedule(1, true);
+        assert!(agent.has_pending(), "sent (waiting for the turn's end)");
+        assert!(ws.schedules.borrow()[0].last_run.is_some());
+    }
+
+    #[test]
+    fn the_time_cap_stops_a_turn_under_way_and_ends_a_run_between_turns() {
+        crate::rt::set_host(|_| {}, |_, _| {});
+        let now = crate::state::now() as i64;
+        let capped = |id: u32, turn: bool| {
+            let agent = test_agent(id);
+            agent.start_run(Bounds { max_minutes: Some(1), ..Bounds::default() });
+            agent.run.borrow_mut().as_mut().unwrap().started = Some(now - 61);
+            agent.recipe.borrow_mut().extend(["next".to_owned(), "last".to_owned()]);
+            agent.turn.set(turn);
+            agent.continue_due(now);
+            agent
+        };
+        let during = capped(9_005, true);
+        assert!(during.recipe.borrow().is_empty());
+        assert_eq!(during.guarded.borrow().clone(), (1, "unattended run stopped at its time cap (1 minutes)".to_owned(), true), "its turn stopped too");
+        assert!(during.run.borrow().as_ref().is_some_and(|r| r.timed_out && r.checking.is_none()), "its turn's end checks it");
+        let shown = during.recorded.transcript.borrow().since("", 0).to_string();
+        assert!(shown.contains("The run reached its time cap (1 minutes): stopped, 2 steps left out."), "{shown}");
+        let between = test_agent(9_006);
+        between.start_run(Bounds { max_minutes: Some(1), ..Bounds::default() });
+        between.run.borrow_mut().as_mut().unwrap().started = Some(now - 61);
+        between.continue_at.set(Some(now + 3600));
+        between.queue.borrow_mut().push_back(("and this".into(), Vec::new()));
+        between.done_owed.set(true);
+        between.continue_due(now);
+        assert!(between.run.borrow().as_ref().is_some_and(|r| r.checking.is_some()), "checked now");
+        assert!(!between.guarded.borrow().2, "no turn stopped");
+        assert!(between.continue_at.get().is_none() && between.queue.borrow().is_empty() && !between.done_owed.get(), "nothing goes on past the cap, and \"done\" is its outcome's");
+        during.continue_due(now + 600);
+        assert_eq!(during.guarded.borrow().0, 1, "told once");
     }
 }

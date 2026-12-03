@@ -15,6 +15,7 @@ const EXAMPLE: &str = "---
 # Optional lines between the first two ---, for running it unattended (take the # off to use one):
 # verify: cargo test   (run in the agent's folder after the last step; exit 0 passes)
 # max-turns: 6         (stop after 6 turns: the steps still to go are dropped)
+# max-minutes: 30      (stop after 30 minutes: the turn under way too)
 # quiet: yes           (no notice when no file changed and verify passed)
 quiet: no
 ---
@@ -68,7 +69,7 @@ pub fn steps(text: &str) -> Vec<String> {
     steps.into_iter().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).collect()
 }
 
-/// A recipe file: its header (the first section, if it has one of `verify:`, `max-turns:`,
+/// A recipe file: its header (the first section, if it has one of `verify:`, `max-turns:`, `max-minutes:`,
 /// `quiet:` and nothing but those and `#` comments) and its steps.
 pub fn read(text: &str) -> (Bounds, Vec<String>) {
     let mut steps = steps(text);
@@ -96,6 +97,7 @@ fn header(section: &str) -> Option<Bounds> {
         match key.trim() {
             "verify" if !value.is_empty() => bounds.verify = Some(value.to_owned()),
             "max-turns" => bounds.max_turns = Some(value.parse().ok().filter(|n| (1..=crate::unattended::MOST_TURNS as u32).contains(n))?),
+            "max-minutes" => bounds.max_minutes = Some(value.parse().ok().filter(|n| (1..=crate::unattended::MOST_MINUTES as u32).contains(n))?),
             "quiet" => bounds.quiet = matches!(value, "yes" | "true" | "on"),
             _ => return None,
         }
@@ -118,8 +120,8 @@ mod tests {
 
     #[test]
     fn a_header_settles_the_run_and_prose_stays_a_step() {
-        let (bounds, steps) = read("---\nverify: cargo test\nmax-turns: 6\nquiet: yes\n---\nFix it\n");
-        assert_eq!(bounds, Bounds { verify: Some("cargo test".into()), max_turns: Some(6), quiet: true });
+        let (bounds, steps) = read("---\nverify: cargo test\nmax-turns: 6\nmax-minutes: 45\nquiet: yes\n---\nFix it\n");
+        assert_eq!(bounds, Bounds { verify: Some("cargo test".into()), max_turns: Some(6), max_minutes: Some(45), quiet: true });
         assert_eq!(steps, vec!["Fix it".to_owned()]);
         assert_eq!(read("---\nmax-turns: 2\n---\nGo\n").0.max_turns, Some(2), "front-matter style");
         assert_eq!(read("verify: the tests pass and nothing else broke\n---\nCommit it\n").0, Bounds::default(), "no front matter: a step");

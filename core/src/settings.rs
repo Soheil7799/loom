@@ -116,6 +116,10 @@ pub struct Settings {
     pub rest_compact_tokens: u64,
     /// A turn the plan's usage limit stopped goes on by itself once the limit resets.
     pub continue_after_limit: bool,
+    /// Unattended runs and scheduled prompts wait while the plan's 5-hour window, or its
+    /// weekly one, is used to at least this percent (0: no brake).
+    pub brake_five_hour: u64,
+    pub brake_weekly: u64,
     /// Agents of one project may send each other short messages (loom_tell).
     pub agent_messages: bool,
     /// Meaning search (embed.rs) for loom_find and for the note search, off by default; the
@@ -182,6 +186,8 @@ impl Default for Settings {
             rest_compact: true,
             rest_compact_tokens: 100_000,
             continue_after_limit: true,
+            brake_five_hour: 80,
+            brake_weekly: 90,
             agent_messages: true,
             embed_code: false,
             embed_notes: false,
@@ -351,6 +357,10 @@ pub fn with_changes(settings: &Settings, changes: &Value) -> Result<Settings, St
         }
         if std::mem::discriminant(&all[&key]) != std::mem::discriminant(value) && !(all[&key].is_number() && value.is_number()) {
             return Err(format!("{name}: not a {}", kind(&all[&key])));
+        }
+        // A brake is a percent: more than 100 would be read back as the default, unsaid.
+        if ["brakeFiveHour", "brakeWeekly"].contains(&key.as_str()) && !value.as_u64().is_some_and(|p| p <= 100) {
+            return Err(format!("{name}: a percent, 0 (off) to 100"));
         }
         all[&key] = value.clone();
     }
@@ -537,6 +547,8 @@ fn parse(text: &str) -> Settings {
         rest_compact: flag("restCompact", d.rest_compact),
         rest_compact_tokens: v["restCompactTokens"].as_u64().unwrap_or(d.rest_compact_tokens),
         continue_after_limit: flag("continueAfterLimit", d.continue_after_limit),
+        brake_five_hour: v["brakeFiveHour"].as_u64().filter(|p| *p <= 100).unwrap_or(d.brake_five_hour),
+        brake_weekly: v["brakeWeekly"].as_u64().filter(|p| *p <= 100).unwrap_or(d.brake_weekly),
         agent_messages: flag("agentMessages", d.agent_messages),
         embed_code: flag("embedCode", d.embed_code),
         embed_notes: flag("embedNotes", d.embed_notes),
@@ -600,6 +612,8 @@ fn render(s: &Settings) -> String {
         "restCompact": s.rest_compact,
         "restCompactTokens": s.rest_compact_tokens,
         "continueAfterLimit": s.continue_after_limit,
+        "brakeFiveHour": s.brake_five_hour,
+        "brakeWeekly": s.brake_weekly,
         "agentMessages": s.agent_messages,
         "embedCode": s.embed_code,
         "embedNotes": s.embed_notes,
@@ -655,6 +669,10 @@ mod tests {
         assert!(with_changes(&s, &json!({ "remote_key": "mine" })).is_err());
         assert!(with_changes(&s, &json!({ "idle_minutes": "soon" })).is_err());
         assert!(with_changes(&s, &json!({ "weather": 1 })).is_err());
+        assert_eq!(with_changes(&s, &json!({ "brake_five_hour": 0, "brake_weekly": 100 })).map(|c| (c.brake_five_hour, c.brake_weekly)), Ok((0, 100)));
+        assert!(with_changes(&s, &json!({ "brake_weekly": 101 })).is_err(), "a brake past 100% is refused");
+        assert!(with_changes(&s, &json!({ "brake_five_hour": -5 })).is_err());
+        assert!(with_changes(&s, &json!({ "brake_five_hour": 50.5 })).is_err());
         // Read back from the item (secrets from elsewhere), changed by name: the same settings.
         assert_eq!(from_item(&item, &s), s);
         let mut new = s.clone();

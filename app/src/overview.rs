@@ -55,10 +55,11 @@ struct Asking {
     prompt: Entity<Input>,
     when: Entity<Input>,
     same: bool,
-    /// Its runs' bounds (unattended.rs): the check, the turn cap, and quiet when there is
-    /// nothing to report.
+    /// Its runs' bounds (unattended.rs): the check, the turn cap, the time cap, and quiet
+    /// when there is nothing to report.
     verify: Entity<Input>,
     turns: Entity<Input>,
+    minutes: Entity<Input>,
     quiet: bool,
 }
 
@@ -85,7 +86,7 @@ fn todo_line(todo: &Value) -> Option<String> {
 /// The plan's limits from the `usage` feed's account item: (which, percent used).
 fn plan_used(account: &Value) -> Vec<(String, f64)> {
     let windows = account["windows"].as_array().map(Vec::as_slice).unwrap_or_default();
-    windows.iter().map(|w| (w["kind"].as_str().unwrap_or("limit").replace('_', " "), w["utilization"].as_f64().map_or(0.0, |u| if u <= 1.0 { u * 100.0 } else { u }))).collect()
+    windows.iter().map(|w| (w["kind"].as_str().unwrap_or("limit").replace('_', " "), w["utilization"].as_f64().map_or(0.0, loom_core::unattended::percent))).collect()
 }
 
 /// An agent's status as a colour (its dot).
@@ -185,7 +186,8 @@ impl Overview {
         .detach();
         let verify = crate::field::kept("Check with", "Optional: a command run in its folder after each run, e.g. cargo test (exit 0 passes)", cx);
         let turns = crate::field::kept("Turn cap", "Optional: at most this many turns a run", cx);
-        for field in [&verify, &turns] {
+        let minutes = crate::field::kept("Time cap", "Optional: stop a run after this many minutes", cx);
+        for field in [&verify, &turns, &minutes] {
             cx.subscribe(field, |o, _, e: &InputEvent, cx| {
                 if let InputEvent::Submit(_) = e {
                     o.schedule(None, cx);
@@ -194,7 +196,7 @@ impl Overview {
             .detach();
         }
         prompt.read(cx).focus_handle(cx).focus(window, cx);
-        self.asking = Some(Asking { agent, title, prompt, when, same: true, verify, turns, quiet: false });
+        self.asking = Some(Asking { agent, title, prompt, when, same: true, verify, turns, minutes, quiet: false });
         cx.notify();
     }
 
@@ -226,9 +228,18 @@ impl Overview {
                 return;
             }
         };
+        let minutes = a.minutes.read(cx).text().trim().to_owned();
+        let max_minutes = match minutes.parse::<u32>() {
+            _ if minutes.is_empty() => None,
+            Ok(n) if n > 0 => Some(n),
+            _ => {
+                conn::tell("The time cap is a number of minutes, such as 30 (or leave it empty).");
+                return;
+            }
+        };
         // Closed once loomd took it; refused ("when" unreadable), the form stays with what was typed.
         let (done, answer) = async_channel::bounded::<Result<(), String>>(1);
-        conn::command_result("loom window", "schedule_new", json!({ "agent": a.agent.to_string(), "prompt": prompt, "when": when, "same": a.same && self.has_conversation(a.agent), "verify": Some(verify).filter(|v| !v.is_empty()), "max_turns": max_turns, "quiet": a.quiet }), move |result| {
+        conn::command_result("loom window", "schedule_new", json!({ "agent": a.agent.to_string(), "prompt": prompt, "when": when, "same": a.same && self.has_conversation(a.agent), "verify": Some(verify).filter(|v| !v.is_empty()), "max_turns": max_turns, "max_minutes": max_minutes, "quiet": a.quiet }), move |result| {
             let _ = done.try_send(result.map(|_| ()).map_err(|e| e.to_string()));
         });
         cx.spawn(async move |this, cx| {
@@ -269,7 +280,7 @@ impl Overview {
                 .child(a.prompt.clone())
                 .child(a.when.clone())
                 .child(a.verify.clone())
-                .child(a.turns.clone())
+                .child(div().flex().gap(px(6.)).child(div().flex_1().child(a.turns.clone())).child(div().flex_1().child(a.minutes.clone())))
                 .child(small("schedule-quiet", if a.quiet { "Quiet when nothing changed and the check passed ✓" } else { "Tell me after every run" }, theme, move |_, cx| {
                     hush.update(cx, |o, cx| {
                         if let Some(a) = &mut o.asking {

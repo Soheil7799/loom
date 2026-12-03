@@ -219,6 +219,7 @@ impl Form for RecordedForm {
 
 thread_local! {
     /// The account's limits as Claude Code last told them (any agent): `{plan, windows}`.
+    // shortcut: kept in memory only, so after loomd starts the usage brake holds nothing until an agent's first answer brings them; persist them (with seenAt) if a run starting right after a restart should be held.
     static ACCOUNT: RefCell<Value> = const { RefCell::new(Value::Null) };
 }
 

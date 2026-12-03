@@ -184,7 +184,8 @@ fn handle() {
         if bounds.verify.is_some() && *who != Principal::Window {
             return Err(Error::Forbidden("a check command, but from loom's window".into()));
         }
-        agent.run_recipe(steps, bounds);
+        // From loom's window or the CLI: the user's own doing (never held by the usage brake).
+        agent.run_recipe(steps, bounds, matches!(who, Principal::Window | Principal::Cli));
         Ok(json!({}))
     });
     hub.handle("set_quiet", |who, params| {
