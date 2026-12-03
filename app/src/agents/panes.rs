@@ -1,0 +1,184 @@
+//! Split view: each agent's chat, the panes laid out, added, closed and saved as sets.
+
+use super::*;
+
+impl Agents {
+    /// The chat of `agent`, made if it isn't yet.
+    pub(super) fn chat_of(&mut self, agent: u32, window: &mut Window, cx: &mut Context<Self>) -> Entity<Chat> {
+        if let Some(chat) = self.chats.get(&agent) {
+            return chat.clone();
+        }
+        let chat = cx.new(|cx| Chat::follow(agent, window, cx));
+        // Edit from here, under one of the user's messages: how, asked.
+        cx.subscribe_in(&chat, window, |a, _, crate::chat::Rewind(agent, entry): &crate::chat::Rewind, window, cx| a.ask_rewind(*agent, entry.clone(), window, cx)).detach();
+        // A press in a pane of split view: its agent in front. The keyboard follows (its
+        // composer) unless the press put it in the pane already (a form's box, the find box).
+        cx.subscribe_in(&chat, window, move |a, chat, _: &crate::chat::Pressed, window, cx| {
+            if a.panes.contains(&agent) && a.focused != Some(agent) {
+                if chat.read(cx).holds_focus(window, cx) {
+                    a.bring_forward(agent, window, cx);
+                } else {
+                    a.focus(agent, window, cx);
+                }
+            }
+        })
+        .detach();
+        // Review all, above the composer: every change in one view.
+        // A file a call worked on: shown in the files panel.
+        cx.subscribe(&chat, |a, _, crate::chat::OpenFile(path): &crate::chat::OpenFile, cx| {
+            let fg = Theme::of(cx).fg.to_rgb();
+            let fg = [fg.r, fg.g, fg.b].map(|c| (c * 255.0).round() as u8);
+            let path = PathBuf::from(path);
+            a.files.update(cx, |f, cx| f.show(&path, fg, cx));
+            a.files_open = true;
+            a.jobs_open = false;
+            cx.notify();
+        })
+        .detach();
+        // A subagent's conversation, opened from the crew strip: shown in place of the chat.
+        // Back (or Esc) returns to the agent's chat.
+        cx.subscribe_in(&chat, window, |a, _, crate::chat::OpenSubagent(agent, id, name): &crate::chat::OpenSubagent, window, cx| {
+            let page = cx.new(|cx| crate::subagent::SubagentPage::new(*agent, id, name, window, cx));
+            cx.subscribe_in(&page, window, |a, _, _: &crate::subagent::Close, window, cx| {
+                a.page = None;
+                a.close_overlay(window, cx);
+            })
+            .detach();
+            a.page = Some(page.into());
+            a.view = View::Workshop;
+            cx.notify();
+        })
+        .detach();
+        self.chats.insert(agent, chat.clone());
+        chat
+    }
+
+    /// Two panes' divider made again if they show other agents now (none otherwise: three or
+    /// four are laid out in a grid as drawn). Every pane's chat is made already.
+    pub(super) fn lay_out_split(&mut self, cx: &mut Context<Self>) {
+        let pair = match self.panes[..] {
+            [left, right] => Some([left, right]),
+            _ => None,
+        };
+        if self.split.as_ref().map(|(shown, _)| *shown) != pair {
+            self.split = pair.and_then(|[left, right]| {
+                let (left, right) = (self.chats.get(&left)?.clone(), self.chats.get(&right)?.clone());
+                Some((pair?, cx.new(|cx| loom_ui::split::Split::new(left.into(), right.into(), cx))))
+            });
+        }
+        cx.notify();
+    }
+
+    /// Split view as drawn (none when not split): two panes with their divider, or three or
+    /// four in a grid, two to a row (a row of one is the width's).
+    pub(super) fn panes_view(&self, theme: &Theme) -> Option<gpui::AnyElement> {
+        if let Some((_, split)) = &self.split {
+            return Some(split.clone().into_any_element());
+        }
+        if self.panes.len() < 3 {
+            return None;
+        }
+        let pane = |id: &u32| div().flex_1().min_w_0().h_full().children(self.chats.get(id).map(|c| c.clone().cached(full())));
+        let line = |d: gpui::Div| d.flex_shrink_0().bg(theme.line);
+        let rows = self.panes.chunks(2).enumerate().flat_map(|(i, row)| {
+            let mut cells = div().flex().flex_1().min_h_0().w_full();
+            for (j, id) in row.iter().enumerate() {
+                if j > 0 {
+                    cells = cells.child(line(div().w(px(1.)).h_full()));
+                }
+                cells = cells.child(pane(id));
+            }
+            [(i > 0).then(|| line(div().h(px(1.)).w_full())), Some(cells)]
+        });
+        Some(div().size_full().flex().flex_col().children(rows.flatten()).into_any_element())
+    }
+
+    /// Ctrl+\\: the previous agent beside this one, or back to one.
+    pub(super) fn toggle_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let split = !self.panes.is_empty();
+        self.panes.clear();
+        if !split
+            && let (Some(focused), Some(previous)) = (self.focused, self.previous)
+            && focused != previous
+            && self.agents().iter().any(|a| a.id == previous)
+        {
+            self.chat_of(previous, window, cx);
+            self.panes = vec![focused, previous];
+        }
+        self.lay_out_split(cx);
+    }
+
+    /// Ctrl+B A: the next agent in a pane of its own (up to four), focused.
+    pub(super) fn add_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(focused) = self.focused() else { return };
+        if self.panes.len() >= grid::MOST {
+            return self.show_toast(format!("{} agents side by side at most: Ctrl+B Q closes a pane", grid::MOST), cx);
+        }
+        let mut panes = if self.panes.is_empty() { vec![focused] } else { self.panes.clone() };
+        let previous = self.previous.filter(|p| self.agents().iter().any(|a| a.id == *p));
+        let Some(agent) = grid::next_to_add(&panes, previous, &self.order()) else {
+            return self.show_toast("No other agent to show beside this one".into(), cx);
+        };
+        panes.push(agent);
+        self.panes = panes;
+        self.focus(agent, window, cx);
+    }
+
+    /// Ctrl+B Q: the focused pane closed (its agent goes on, in the sidebar); the one in its
+    /// place focused.
+    pub(super) fn close_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(focused) = self.focused else { return };
+        if let Some(next) = grid::remove(&mut self.panes, focused) {
+            self.focus(next, window, cx);
+        }
+    }
+
+    /// The split shown saved as set `name` (one of that name replaced), written at once.
+    pub(super) fn save_set(&mut self, name: &str, cx: &mut Context<Self>) {
+        if self.calm() {
+            return;
+        }
+        let agents = self.feeds.overview.as_ref().map(|f| f.items().clone()).unwrap_or_default();
+        let panes = grid::to_set(&self.panes, &agents);
+        if panes.is_empty() {
+            return self.show_error("Not saved: none of these agents has a conversation yet".into(), cx);
+        }
+        let skipped = self.panes.len() - panes.len();
+        self.sets.retain(|s| s["name"].as_str() != Some(name));
+        self.sets.push(json!({ "name": name, "panes": panes }));
+        // (now, not debounced: a save still waiting would write the sets as they were)
+        self._save_widths = None;
+        if let Err(err) = Agents::write_widths(&self.saved_widths(cx)) {
+            return self.show_error(format!("The set couldn't be saved: {err}"), cx);
+        }
+        let left = if skipped > 0 { format!(" ({skipped} left out: no conversation yet)") } else { String::new() };
+        self.show_toast(format!("Split saved{left}: \"Open set: {name}\" in the palette brings it back"), cx);
+    }
+
+    /// Set `name` shown side by side: those of its agents still open, the first focused.
+    pub(super) fn open_set(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // (calm freezes the layout: leaving calm, it is as it was)
+        if self.calm() {
+            return;
+        }
+        let agents = self.feeds.overview.as_ref().map(|f| f.items().clone()).unwrap_or_default();
+        let set = self.sets.iter().find(|s| s["name"].as_str() == Some(name)).and_then(|s| s["panes"].as_array().cloned()).unwrap_or_default();
+        let panes = grid::from_set(&set, &agents);
+        let Some(&first) = panes.first() else {
+            return self.show_toast(format!("None of {name}'s agents is open now"), cx);
+        };
+        for &agent in &panes {
+            self.chat_of(agent, window, cx);
+        }
+        // (one left is no split: shown alone)
+        self.panes = if panes.len() < 2 { Vec::new() } else { panes };
+        self.focus(first, window, cx);
+    }
+
+    /// Alt+← / Alt+→: the focus to the pane `by` places on, round the grid.
+    pub(super) fn step_pane(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(agent) = grid::step(&self.panes, self.focused, by) {
+            self.focus(agent, window, cx);
+        }
+    }
+}
