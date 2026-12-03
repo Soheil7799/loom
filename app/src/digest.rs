@@ -126,6 +126,14 @@ impl Digest {
         cx.notify();
     }
 
+    /// The agent that was in view is back: the card no longer points at it.
+    pub fn forget_in_view(&mut self, cx: &mut Context<Self>) {
+        if let Some(left) = &mut self.left_off {
+            left.in_view = None;
+            cx.notify();
+        }
+    }
+
     pub fn dismiss_left_off(&mut self, cx: &mut Context<Self>) {
         self.left_off = None;
         cx.notify();

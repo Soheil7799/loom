@@ -112,8 +112,9 @@ impl Agents {
                 .enabled(!busy)
                 .item("Rest (out of Open)", with(|a, id, w, cx| a.rest_agent(id, w, cx)))
                 .hint("Ctrl+W")
-                .enabled(in_open && !busy)
+                .enabled(in_open && super::working::refusal(&item, true).is_none())
                 .item("Remove", with(|a, id, w, cx| a.close_agent(id, w, cx)))
+                .enabled(!busy)
                 .hint("Ctrl+Shift+W")
                 .danger()
         });

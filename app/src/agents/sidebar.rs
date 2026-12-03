@@ -122,14 +122,18 @@ impl Agents {
     pub(super) fn running_row(&self, a: &SideAgent, number: Option<usize>, focused: bool, icon: Option<PathBuf>, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let id = a.id;
         let doing = Self::doing(a);
-        // Done and seen, or resting: nothing to do there now, so it steps back.
+        // (read once, by the row: its mark has no name of its own)
+        let state = match Mark::of(a) {
+            Mark::Failed if !a.failed.is_empty() => format!("failed: {}", a.failed),
+            mark => mark.name().to_owned(),
+        };
+        // Done and seen, or resting: nothing to do there now, so it steps back (resting ones
+        // stay in Open, dimmed so).
         let calm = !focused && (a.status == Status::Suspended || a.status == Status::Idle && !a.unseen);
-        // Resting, it stays in Open, dimmed (no process: what it said is still there).
-        let resting = !focused && a.status == Status::Suspended;
         loom_ui::focus::ring(div(), theme)
             .id(("running", a.id as usize))
             .role(Role::ListItem)
-            .aria_label(format!("{}, {}, {doing}{}{}", a.title, a.project_name, if a.awake { ", kept awake" } else { "" }, number.map(|n| format!(", Ctrl+{n}")).unwrap_or_default()))
+            .aria_label(format!("{}, {}, {state}{}{}", a.title, a.project_name, if a.awake { ", kept awake" } else { "" }, number.map(|n| format!(", Ctrl+{n}")).unwrap_or_default()))
             .aria_selected(focused)
             .track_focus(&self.side_handle(format!("side-run-{id}"), cx))
             .flex()
@@ -142,7 +146,6 @@ impl Agents {
             // (a tint only: the tree row's bar marks the selection)
             .when(focused, |d| d.bg(theme.fg.opacity(0.09)))
             .when(!focused, |d| d.hover(|d| d.bg(theme.fg.opacity(0.05))))
-            .when(resting, |d| d.opacity(0.6))
             .cursor_pointer()
             .on_click(cx.listener(move |agents, _, window, cx| agents.focus(id, window, cx)))
             .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |agents, e: &gpui::MouseDownEvent, window, cx| {

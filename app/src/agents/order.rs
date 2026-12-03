@@ -16,19 +16,20 @@ impl Agents {
         self.focus(order[next], window, cx);
     }
 
+    /// Ctrl+n: the nth agent of Open as the sidebar numbers it (those loomd lists).
     pub(super) fn running_nth(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(&id) = self.running.get(n) {
+        let agents = self.agents();
+        if let Some(&id) = self.running.iter().filter(|id| agents.iter().any(|a| a.id == **id)).nth(n) {
             self.focus(id, window, cx);
         }
     }
 
-    pub(super) fn close(&mut self, _: &CloseAgent, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(agent) = self.focused() {
-            self.close_agent(agent, window, cx);
-        }
-    }
-
+    /// Agent `agent` removed: stopped, out of its project, into the closed conversations.
+    /// Refused while it works (it would cut its turn).
     pub(super) fn close_agent(&mut self, agent: u32, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(why) = working::refusal(&self.agent_item(agent), false) {
+            return self.show_toast(why.into(), cx);
+        }
         conn::command("loom window", "close_agent", json!({ "agent": agent.to_string() }));
         // Split view: its pane goes, the one in its place focused if it was.
         let next = grid::remove(&mut self.panes, agent);

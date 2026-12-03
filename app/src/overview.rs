@@ -465,6 +465,7 @@ impl Overview {
                 let todo = self.todo_of(agent.id).and_then(|t| todo_line(&t));
                 let reply = Some(one_paragraph(&reply)).filter(|r| !r.is_empty());
                 self.agent_line(&agent, reply, theme.fg.opacity(0.8), theme, cx)
+                    .when(agent.status == Status::Suspended, |d| d.child(div().pl(px(16.)).text_size(px(12.)).text_color(theme.quiet).child("Resting: it starts when you open it or send to it")))
                     .when(in_view, |d| d.child(div().pl(px(16.)).text_size(px(12.)).text_color(theme.quiet).child("Was in view: Ctrl+Alt+1 brings it back")))
                     .when_some(todo, |d, todo| d.child(div().pl(px(16.)).text_size(px(12.)).text_color(theme.quiet).child(format!("Todo: {todo}"))))
                     .into_any_element()
@@ -487,7 +488,6 @@ impl Overview {
                         dismiss.update(cx, |d, cx| d.dismiss_left_off(cx)).ok();
                     })),
                 )
-                .child(div().text_size(px(12.)).text_color(theme.quiet).child("Resting: each starts when you open it or send to it."))
                 .children(rows)
                 .into_any_element(),
         )

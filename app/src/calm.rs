@@ -14,7 +14,7 @@ fn needs_you(a: &SideAgent) -> bool {
     match a.status {
         Status::Blocked | Status::Failed => true,
         Status::Working | Status::Starting => false,
-        Status::Idle | Status::Suspended => a.unseen,
+        Status::Idle | Status::Suspended => a.unseen || a.questions > 0,
     }
 }
 

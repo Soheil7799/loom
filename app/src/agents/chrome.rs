@@ -237,7 +237,7 @@ impl Agents {
 /// user ("3 · 1 working · 1 waiting"); done ones aren't counted apart (a resting one isn't
 /// in the section at all).
 pub(super) fn open_count(open: &[&SideAgent]) -> String {
-    let working = open.iter().filter(|a| matches!(a.status, Status::Working | Status::Starting)).count();
+    let working = open.iter().filter(|a| matches!(Mark::of(a), Mark::Working | Mark::Starting)).count();
     let waiting = open.iter().filter(|a| matches!(Mark::of(a), Mark::Blocked | Mark::Asked)).count();
     let mut said = open.len().to_string();
     if working > 0 {
@@ -378,19 +378,20 @@ impl Mark {
         match self {
             Mark::Working | Mark::Starting | Mark::Done => theme.accent,
             Mark::Idle => theme.ok,
-            Mark::Resting => theme.fg.opacity(0.5),
+            Mark::Resting => theme.quiet,
             Mark::Blocked | Mark::Asked => theme.wait,
             Mark::Failed => theme.err,
         }
     }
 }
 
-/// Agent `a`'s mark as the sidebar draws it (Mark), named for screen readers; what works
-/// breathes (every working agent in step, on the GPU), the rest stays still.
+/// Agent `a`'s mark as the sidebar draws it (Mark; its row says the state's name, so the mark
+/// itself is not read twice); what works breathes (every working agent in step, on the GPU),
+/// the rest stays still.
 pub(super) fn status_mark(a: &SideAgent, theme: &Theme, reduce: bool) -> gpui::AnyElement {
     let mark = Mark::of(a);
     let (path, colour) = (mark.icon(), mark.colour(theme));
-    let base = div().flex_shrink_0().size(px(9.)).flex().items_center().justify_center().id(("mark", a.id as usize)).role(Role::Image).aria_label(mark.name());
+    let base = div().flex_shrink_0().size(px(9.)).flex().items_center().justify_center();
     if mark == Mark::Working {
         return base.child(loom_ui::motion::breathing(path, colour, 9., reduce)).into_any_element();
     }
