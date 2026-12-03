@@ -118,7 +118,17 @@ pub(super) fn control_row(label: &'static str, note: &'static str, control: impl
 /// The usage brake for one plan window: unattended runs and schedules wait while it is used
 /// to `percent` or more; − and + in steps of 5, 0 is Off.
 pub(super) fn brake_row(name: &'static str, label: &'static str, percent: u64, theme: &Theme) -> Div {
-    let set = move |by: i64| move |_: &mut Window, _: &mut App| Settings::set(name, json!((percent as i64 + by).clamp(0, 100)));
+    // The value last asked for, read as each click lands: two clicks before loomd's answer
+    // redraws the row make two steps, not one.
+    let asked = std::rc::Rc::new(std::cell::Cell::new(percent));
+    let set = move |by: i64| {
+        let asked = asked.clone();
+        move |_: &mut Window, _: &mut App| {
+            let to = (asked.get() as i64 + by).clamp(0, 100) as u64;
+            asked.set(to);
+            Settings::set(name, json!(to));
+        }
+    };
     let said = if percent == 0 { "Off".to_owned() } else { format!("at {percent}%") };
     div()
         .flex()

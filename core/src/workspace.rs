@@ -310,7 +310,7 @@ impl Workspace {
                     // Each grows with its event: `times`, and what the last one was.
                     "failed": { "times": agent.failures.borrow().0, "why": agent.failures.borrow().1 },
                     "unsent": { "times": agent.unsent.get().0, "count": agent.unsent.get().1 },
-                    "guarded": { "times": agent.guarded.borrow().0, "why": agent.guarded.borrow().1 },
+                    "guarded": { "times": agent.guarded.borrow().0, "why": agent.guarded.borrow().1, "stopped_turn": agent.guarded.borrow().2 },
                 })
             })
             .collect();
@@ -612,6 +612,7 @@ impl Workspace {
             next: Some(next),
             paused: false,
             last_run: None,
+            held: false,
             bounds,
         });
         if let Some(host) = self.host() {
@@ -811,8 +812,9 @@ impl Workspace {
     pub fn send_due(&self) {
         let clock = schedule::now();
         let now = clock.timestamp().as_second();
-        // Missed by over an hour (the laptop slept): skipped, the next one comes as usual.
-        for s in self.schedules.borrow_mut().iter_mut().filter(|s| !s.paused && s.next.is_some_and(|t| t < now - 3600)) {
+        // Missed by over an hour (the laptop slept): skipped, the next one comes as usual. Not
+        // one the usage brake held: it is owed, and goes now.
+        for s in self.schedules.borrow_mut().iter_mut().filter(|s| !s.paused && !s.held && s.next.is_some_and(|t| t < now - 3600)) {
             s.next = schedule::next_run(&s.when, &clock).ok().filter(|(_, repeats)| *repeats).map(|(t, _)| t);
         }
         let due: Vec<u64> = self.schedules.borrow().iter().filter(|s| !s.paused && s.next.is_some_and(|t| t <= now)).map(|s| s.id).collect();
@@ -863,6 +865,7 @@ impl Workspace {
         if let Some(s) = self.schedules.borrow_mut().iter_mut().find(|s| s.id == id) {
             s.last_run = Some(now.timestamp().as_second());
             if !by_hand {
+                s.held = false;
                 s.next = match schedule::next_run(&s.when, &now) {
                     Ok((t, true)) => Some(t),
                     _ => None,
@@ -887,14 +890,17 @@ impl Workspace {
         let at = brake.resets + 60;
         if let Some(s) = self.schedules.borrow_mut().iter_mut().find(|s| s.id == schedule.id) {
             s.next = Some(at);
+            s.held = true;
         }
         let resumes = schedule::local(at, "%a %H:%M");
         let agent = schedule.session_id.as_deref().and_then(|s| self.agent_with_session(s));
         if let Some(agent) = &agent {
-            agent.guard_stop(&format!("Paused: {}. The scheduled prompt goes at {resumes}, once it resets.", brake.describe()), format!("scheduled prompt paused by the usage brake: {}; it goes at {resumes}", brake.describe()));
+            agent.guard_stop(&format!("Paused: {}. The scheduled prompt goes at {resumes}, once it resets.", brake.describe()), format!("scheduled prompt paused by the usage brake: {}; it goes at {resumes}", brake.describe()), false);
         }
         if let Some(host) = self.host() {
-            if settings::get().notify_done && !agent.as_ref().is_some_and(|a| a.quiet.get()) && !schedule.bounds.quiet {
+            // With no conversation open to say it in (nor Telegram), the desktop always does.
+            let told = |a: &Rc<Agent>| settings::get().notify_done && !a.quiet.get() && !schedule.bounds.quiet;
+            if agent.as_ref().is_none_or(told) {
                 let title = agent.as_ref().map_or_else(|| schedule.title.clone(), |a| a.title());
                 host.notify(agent.as_ref(), &title, &format!("Scheduled prompt paused: {}. It goes at {resumes}.", brake.describe()));
             }

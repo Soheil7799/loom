@@ -181,6 +181,10 @@ impl Link {
             if new {
                 self.emit(json!({ "event": "asked", "agent": view, "looking": looking }));
             }
+            // Before the turn's end it may have stopped (a bridge then tells that end once).
+            if grew("guarded", "times") {
+                self.emit(json!({ "event": "guarded", "agent": view, "looking": looking, "why": item["guarded"]["why"], "stopped_turn": item["guarded"]["stopped_turn"] }));
+            }
             if grew("last_turn", "turns") {
                 let turn = &item["last_turn"];
                 self.emit(json!({
@@ -198,9 +202,6 @@ impl Link {
             }
             if grew("unsent", "times") {
                 self.emit(json!({ "event": "unsent", "agent": view, "looking": looking, "count": item["unsent"]["count"] }));
-            }
-            if grew("guarded", "times") {
-                self.emit(json!({ "event": "guarded", "agent": view, "looking": looking, "why": item["guarded"]["why"] }));
             }
         }
     }

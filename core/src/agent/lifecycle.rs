@@ -148,7 +148,7 @@ impl Agent {
         let say = |agent: &Rc<Agent>| {
             // Steps still to go wait (held by the usage brake, or for the usage limit's
             // continue): the work isn't over, nor is its run.
-            if !agent.recipe.borrow().is_empty() || agent.held_until.get().is_some() {
+            if !agent.recipe.borrow().is_empty() {
                 return agent.refresh_status();
             }
             agent.done_owed.set(false);

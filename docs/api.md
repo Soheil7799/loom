@@ -51,7 +51,7 @@ Who: window, cli, bridge, agent.
 | `last_turn` | object? | {turns, seconds, error, cancelled}: `turns` grows as each ends |
 | `failed` | object? | {times, why}: its process failing |
 | `unsent` | object? | {times, count}: queued messages that never went out |
-| `guarded` | object? | {times, why}: a guardrail (usage brake, time or turn cap) paused or stopped its unattended run |
+| `guarded` | object? | {times, why, stopped_turn}: a guardrail (usage brake, time or turn cap) paused or stopped its unattended run (stopped_turn: its turn under way too) |
 
 ### `projects`
 
@@ -529,7 +529,7 @@ Who: window, cli. Result: `{}`.
 
 ### `run_recipe`
 
-Runs a recipe: its first step is sent as a message, each next one when the turn before it ends; `stop` ends it. Its outcome (checked, stopped at the cap, files changed) is a notice in the chat and a line on its board card.
+Runs a recipe: its first step is sent as a message, each next one when the turn before it ends; `stop` ends it. Its outcome (checked, stopped at the cap, files changed) is a notice in the chat and a line on its board card. Run by an agent, its steps wait while the plan's usage is over its brake (Settings: 80% of the 5-hour window, 90% of the weekly one) and go on once the window resets; from loom's window or the CLI it is the user's own and never waits.
 
 Who: window, cli. Result: `{}`.
 

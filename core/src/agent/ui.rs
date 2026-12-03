@@ -31,9 +31,9 @@ impl Agent {
                 crate::digest::note(self.id, crate::digest::Noted::Failed(why.clone()));
             }
             Event::Unsent(count) => self.unsent.set((self.unsent.get().0 + 1, *count as u64)),
-            Event::Guarded(why) => {
+            Event::Guarded(why, stops_turn) => {
                 let mut guarded = self.guarded.borrow_mut();
-                *guarded = (guarded.0 + 1, why.clone());
+                *guarded = (guarded.0 + 1, why.clone(), *stops_turn);
             }
             // A new conversation (or a new title for one): the past ones are listed again.
             Event::Session => {

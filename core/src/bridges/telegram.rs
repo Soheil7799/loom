@@ -147,8 +147,8 @@ struct Bot {
     typing_timer: RefCell<Option<crate::rt::Timer>>,
     /// Stopped from here (and when): its turn's end is not told again.
     stopped_here: Cell<Option<(u32, std::time::Instant)>>,
-    /// A guardrail stopped its run (and when): the turn it stopped isn't told again.
-    guarded: Cell<Option<(u32, std::time::Instant)>>,
+    /// Agents whose turn a guardrail stopped (and when): that turn's end isn't told again.
+    guarded: RefCell<HashMap<u32, std::time::Instant>>,
 }
 
 impl Bot {
@@ -175,7 +175,7 @@ impl Bot {
             typing: Cell::new(None),
             typing_timer: RefCell::default(),
             stopped_here: Cell::new(None),
-            guarded: Cell::new(None),
+            guarded: RefCell::default(),
         })
     }
 
@@ -992,7 +992,7 @@ impl Bot {
                 }
                 // Stopped: from here it was said already; from loom, said now.
                 let here = self.stopped_here.take().is_some_and(|(id, at)| id == agent.id && at.elapsed().as_secs() < 120);
-                let guarded = self.guarded.take().is_some_and(|(id, at)| id == agent.id && at.elapsed().as_secs() < 120);
+                let guarded = self.guarded.borrow_mut().remove(&agent.id).is_some_and(|at| at.elapsed().as_secs() < 120);
                 if e["cancelled"].as_bool() == Some(true) {
                     if !here && !guarded {
                         self.say(&format!("⏹ {} was stopped.", agent.title()), About::Agent(agent.id));
@@ -1016,7 +1016,9 @@ impl Bot {
             }
             // Even with it in view: the user may be away from loom when a run stops.
             "guarded" => {
-                self.guarded.set(Some((agent.id, std::time::Instant::now())));
+                if e["stopped_turn"].as_bool() == Some(true) {
+                    self.guarded.borrow_mut().insert(agent.id, std::time::Instant::now());
+                }
                 self.say(&guarded_text(&agent, e["why"].as_str().unwrap_or("")), About::Agent(agent.id));
             }
             "failed" if !looking => self.say(&format!("⚠️ {} stopped: {}", agent.title(), e["why"].as_str().unwrap_or("")), About::Agent(agent.id)),

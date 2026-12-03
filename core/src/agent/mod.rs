@@ -211,8 +211,8 @@ pub enum Event {
     /// The agent stopped on an error (what it said).
     Failed(String),
     /// A guardrail (the usage brake, the time or turn cap) paused or stopped its unattended
-    /// run (why).
-    Guarded(String),
+    /// run (why, and whether that stopped its turn under way).
+    Guarded(String, bool),
     /// A copy (rewind, fork) to open, and what to send it once open (in order).
     Forked(Box<Saved>, Vec<String>),
     /// The conversation is being compacted (what came before is about to be summarised).
@@ -419,8 +419,8 @@ pub struct Agent {
     pub failures: RefCell<(u64, String)>,
     /// Times queued messages never went out, and how many the last time.
     pub unsent: Cell<(u64, u64)>,
-    /// Guardrail stops of its runs: how many, and the last one's why.
-    pub guarded: RefCell<(u64, String)>,
+    /// Guardrail stops of its runs: how many, the last one's why, and whether it stopped a turn.
+    pub guarded: RefCell<(u64, String, bool)>,
     /// When it was last used (Unix seconds): the overview's order.
     pub used: Cell<u64>,
     /// Kept awake (the ☕ in the Running list): never suspended for being idle.
@@ -800,9 +800,9 @@ mod tests {
         assert_eq!(agent.held_until.get(), Some(now + 3660), "until a minute after the reset");
         let shown = agent.recorded.transcript.borrow().since("", 0).to_string();
         assert!(shown.contains("Paused: the 5-hour window is 85% used (brake 80%). Nightly's run resumes at"), "{shown}");
-        let (times, why) = agent.guarded.borrow().clone();
+        let (times, why, _) = agent.guarded.borrow().clone();
         assert!(times == 1 && why.starts_with("unattended run paused by the usage brake: the 5-hour window is 85% used"), "told to the bridges: {why}");
-        agent.run_recipe(vec!["first".into(), "second".into()], Bounds::default(), false);
+        assert!(agent.braked());
         assert_eq!(agent.guarded.borrow().0, 1, "a pause is told once");
         agent.continue_due(now);
         assert_eq!((agent.held_until.get(), agent.recipe.borrow().len()), (Some(now + 3660), 2), "not before");
@@ -856,6 +856,54 @@ mod tests {
         assert_eq!(agent.recipe.borrow().iter().map(String::as_str).collect::<Vec<_>>(), ["second"]);
         let shown = agent.recorded.transcript.borrow().since("", 0).to_string();
         assert!(shown.contains("The usage brake no longer holds the run: it goes on."));
+    }
+
+    #[test]
+    fn a_held_one_shot_is_owed_even_when_missed() {
+        let ws = crate::workspace::Workspace::new("loom-test-brake-once");
+        let told = Rc::new(Told::default());
+        let host: Rc<dyn crate::workspace::Host> = told.clone();
+        ws.set_host(Rc::downgrade(&host));
+        let agent = test_agent(9_010);
+        let now = crate::state::now() as i64;
+        agent.recorded.set_limits(json!({ "windows": [{ "kind": "five_hour", "utilization": 0.99, "resetsAt": now + 600 }] }));
+        ws.schedule(&agent, "check the build".into(), "in 20m".into(), false, Bounds::default()).unwrap();
+        ws.run_schedule(1, false);
+        assert_eq!(ws.schedules.borrow()[0].next, Some(now + 660));
+        assert_eq!(told.0.borrow().len(), 1, "no conversation to say it in: the desktop does");
+        // loom was closed past it: still owed (held again here, the brake still on).
+        ws.schedules.borrow_mut()[0].next = Some(now - 4000);
+        ws.send_due();
+        assert_eq!(ws.schedules.borrow()[0].next, Some(now + 660), "not dropped as missed");
+    }
+
+    #[test]
+    fn a_held_run_that_reaches_its_turn_cap_still_reports() {
+        crate::rt::set_host(|_| {}, |_, _| {});
+        let agent = test_agent(9_008);
+        agent.ready.set(true);
+        let now = crate::state::now() as i64;
+        agent.recorded.set_limits(json!({ "windows": [{ "kind": "five_hour", "utilization": 0.9, "resetsAt": now + 3600 }] }));
+        agent.start_run(Bounds { max_turns: Some(1), ..Bounds::default() });
+        agent.recipe.borrow_mut().push_back("next".into());
+        agent.send_next();
+        assert!(agent.held_until.get().is_some());
+        // A message of the user's own ends its turn at the cap: the held step goes with the hold.
+        agent.run_turn_ended();
+        assert!(agent.held_until.get().is_none() && agent.recipe.borrow().is_empty());
+        agent.done_owed.set(true);
+        agent.settle_done(true);
+        assert!(agent.run.borrow().as_ref().is_some_and(|r| r.checking.is_some()), "the run reports");
+    }
+
+    #[test]
+    fn a_run_sent_into_a_busy_agent_starts_its_clock() {
+        let agent = test_agent(9_009);
+        agent.ready.set(true);
+        agent.turn.set(true);
+        agent.run_recipe(vec!["one".into(), "two".into()], Bounds { max_minutes: Some(5), ..Bounds::default() }, true);
+        assert!(agent.has_pending(), "waits for the turn's end");
+        assert!(agent.run.borrow().as_ref().is_some_and(|r| r.started.is_some()));
     }
 
     /// A workspace's host that keeps its desktop notices.
@@ -912,7 +960,7 @@ mod tests {
         let capped = |id: u32, turn: bool| {
             let agent = test_agent(id);
             agent.start_run(Bounds { max_minutes: Some(1), ..Bounds::default() });
-            agent.run.borrow_mut().as_mut().unwrap().sent(now - 61);
+            agent.run.borrow_mut().as_mut().unwrap().started = Some(now - 61);
             agent.recipe.borrow_mut().extend(["next".to_owned(), "last".to_owned()]);
             agent.turn.set(turn);
             agent.continue_due(now);
@@ -920,12 +968,20 @@ mod tests {
         };
         let during = capped(9_005, true);
         assert!(during.recipe.borrow().is_empty());
-        assert_eq!(during.guarded.borrow().clone(), (1, "unattended run stopped at its time cap (1 minutes)".to_owned()));
+        assert_eq!(during.guarded.borrow().clone(), (1, "unattended run stopped at its time cap (1 minutes)".to_owned(), true), "its turn stopped too");
         assert!(during.run.borrow().as_ref().is_some_and(|r| r.timed_out && r.checking.is_none()), "its turn's end checks it");
         let shown = during.recorded.transcript.borrow().since("", 0).to_string();
         assert!(shown.contains("The run reached its time cap (1 minutes): stopped, 2 steps left out."), "{shown}");
-        let between = capped(9_006, false);
+        let between = test_agent(9_006);
+        between.start_run(Bounds { max_minutes: Some(1), ..Bounds::default() });
+        between.run.borrow_mut().as_mut().unwrap().started = Some(now - 61);
+        between.continue_at.set(Some(now + 3600));
+        between.queue.borrow_mut().push_back(("and this".into(), Vec::new()));
+        between.done_owed.set(true);
+        between.continue_due(now);
         assert!(between.run.borrow().as_ref().is_some_and(|r| r.checking.is_some()), "checked now");
+        assert!(!between.guarded.borrow().2, "no turn stopped");
+        assert!(between.continue_at.get().is_none() && between.queue.borrow().is_empty() && !between.done_owed.get(), "nothing goes on past the cap, and \"done\" is its outcome's");
         during.continue_due(now + 600);
         assert_eq!(during.guarded.borrow().0, 1, "told once");
     }

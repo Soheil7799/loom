@@ -24,6 +24,7 @@ impl Agent {
     pub fn run_recipe(self: &Rc<Self>, steps: Vec<String>, bounds: Bounds, by_hand: bool) {
         let mut steps: VecDeque<String> = steps.into_iter().filter(|s| !s.trim().is_empty()).collect();
         let Some(first) = steps.pop_front() else { return };
+        self.drop_steps();
         *self.recipe.borrow_mut() = steps;
         self.start_run(bounds);
         self.recipe_by_hand.set(by_hand);
@@ -55,7 +56,7 @@ impl Agent {
             }
             let resumes = crate::schedule::local(at, "%a %H:%M");
             let text = format!("Paused: {}. {}'s run resumes at {resumes}, once it resets.", brake.describe(), self.title());
-            self.guard_stop(&text, format!("unattended run paused by the usage brake: {}; it resumes at {resumes}", brake.describe()));
+            self.guard_stop(&text, format!("unattended run paused by the usage brake: {}; it resumes at {resumes}", brake.describe()), false);
         }
         true
     }
@@ -63,7 +64,12 @@ impl Agent {
     /// What comes next is an unattended run within `bounds` (none set: an ordinary one). It
     /// takes the place of one under way, as a new recipe takes the old one's steps.
     pub fn start_run(&self, bounds: Bounds) {
-        let new = bounds.is_set().then(|| Run::new(bounds));
+        // Its clock starts now: a first step sent into a running turn counts too.
+        let new = bounds.is_set().then(|| {
+            let mut run = Run::new(bounds);
+            run.sent(crate::state::now() as i64);
+            run
+        });
         if let Some(checking) = self.run.replace(new).and_then(|old| old.checking) {
             checking.remove();
         }
@@ -72,37 +78,59 @@ impl Agent {
     /// An unattended run's turn ended: counted, with the files it changed; at its cap, the
     /// recipe's steps still to go are dropped.
     pub(super) fn run_turn_ended(self: &Rc<Self>) {
-        let (turns, dropped) = {
+        let turns = {
             let mut run = self.run.borrow_mut();
             let Some(run) = run.as_mut().filter(|r| r.checking.is_none()) else { return };
             run.saw(&self.turn_files.borrow());
             if !run.turn_ended() {
                 return;
             }
-            (run.turns, self.recipe.borrow_mut().drain(..).count())
+            run.turns
         };
-        self.guard_stop(&format!("The run reached its turn cap: stopped{}.", left_out(dropped)), format!("unattended run stopped at its turn cap ({turns} turns)"));
+        let dropped = self.drop_steps();
+        self.guard_stop(&format!("The run reached its turn cap: stopped{}.", left_out(dropped)), format!("unattended run stopped at its turn cap ({turns} turns)"), false);
+    }
+
+    /// The recipe's steps still to go dropped (how many), and with them any hold of the usage
+    /// brake on them (the run's clock going again).
+    pub(super) fn drop_steps(&self) -> usize {
+        if self.held_until.take().is_some()
+            && let Some(run) = self.run.borrow_mut().as_mut()
+        {
+            run.hold(false, crate::state::now() as i64);
+        }
+        self.recipe.borrow_mut().drain(..).count()
     }
 
     /// A guardrail stopped or paused its unattended run: `notice` in the chat, `why` to the
     /// bridges (the Telegram bot says it, when on).
-    pub(crate) fn guard_stop(self: &Rc<Self>, notice: &str, why: String) {
+    /// `stops_turn`: it stops the turn under way too (its end isn't told again).
+    pub(crate) fn guard_stop(self: &Rc<Self>, notice: &str, why: String, stops_turn: bool) {
         self.view.notice(notice, "warning");
-        self.emit(Event::Guarded(why));
+        self.emit(Event::Guarded(why, stops_turn));
     }
 
     /// An unattended run past its time cap at `now` (Unix seconds) stops: its steps still to go
     /// dropped, its turn under way stopped (its end then checks and tells the run as ever).
     fn stop_if_time_up(self: &Rc<Self>, now: i64) {
         let Some(minutes) = self.run.borrow_mut().as_mut().and_then(|r| r.time_up(now).then_some(r.bounds.max_minutes).flatten()) else { return };
-        let dropped = self.recipe.borrow_mut().drain(..).count();
-        self.held_until.set(None);
-        self.guard_stop(&format!("The run reached its time cap ({minutes} minutes): stopped{}.", left_out(dropped)), format!("unattended run stopped at its time cap ({minutes} minutes)"));
-        if self.turn.get() || self.autonomous.get().is_some() {
+        let dropped = self.drop_steps();
+        let working = self.turn.get() || self.autonomous.get().is_some();
+        self.guard_stop(&format!("The run reached its time cap ({minutes} minutes): stopped{}.", left_out(dropped)), format!("unattended run stopped at its time cap ({minutes} minutes)"), working);
+        if working {
             return self.interrupt();
         }
-        // Work it left going, or a message waiting: their end settles the run (settle_done).
-        if !self.background_busy() && self.queue.borrow().is_empty() {
+        // Nothing goes on past the cap: not the usage limit's continue, nor messages queued
+        // for it (back in the input, as "Don't continue" does).
+        self.continue_at.set(None);
+        let queued: Vec<_> = self.queue.borrow_mut().drain(..).collect();
+        if !queued.is_empty() {
+            self.restore_unsent(queued);
+        }
+        // Work it left going: its end settles the run (settle_done). Else it ends now, "done"
+        // said by its outcome alone.
+        if !self.background_busy() {
+            self.done_owed.set(false);
             self.check_run();
         }
     }
@@ -261,7 +289,7 @@ impl Agent {
                 agent.continue_at.set(None);
                 // What waited for the reset doesn't wait on: a recipe's steps end, messages
                 // queued go back to the input (sent now, they would only fail on the limit).
-                agent.recipe.borrow_mut().clear();
+                agent.drop_steps();
                 let queued: Vec<_> = agent.queue.borrow_mut().drain(..).collect();
                 if !queued.is_empty() {
                     agent.restore_unsent(queued);
@@ -413,10 +441,6 @@ impl Agent {
         let Some(conn) = self.conn.borrow().clone() else { return };
         let Some(session) = self.session_id.borrow().clone() else { return };
         self.turn.set(true);
-        // An unattended run's clock starts with its first step.
-        if let Some(run) = self.run.borrow_mut().as_mut() {
-            run.sent(crate::state::now() as i64);
-        }
         self.read_turn_changes();
         self.last_heard.set(Instant::now());
         self.done_owed.set(false);
@@ -531,8 +555,9 @@ impl Agent {
         // A `!command` running stops too (Esc stops what is going on, whichever it is), and a
         // recipe's steps still to go.
         self.stop_shell();
-        let dropped = self.recipe.borrow_mut().drain(..).count();
-        if self.held_until.take().is_some() && dropped > 0 {
+        let held = self.held_until.get().is_some();
+        let dropped = self.drop_steps();
+        if held && dropped > 0 {
             self.view.notice(&format!("Dropped: {} held by the usage brake.", if dropped == 1 { "1 step".to_owned() } else { format!("{dropped} steps") }), "dim");
         }
         if let Some(run) = self.run.take() {
