@@ -842,6 +842,10 @@ impl Workspace {
             }
             return;
         }
+        // Held by the usage brake (Run now never is, being the user's own doing).
+        if !by_hand && let Some(brake) = crate::unattended::brake_now() {
+            return self.hold_schedule(&schedule, &brake);
+        }
         let cwd = schedule.cwd.clone();
         let agent = match &schedule.session_id {
             Some(session) => self.agent_with_session(session).unwrap_or_else(|| {
@@ -854,13 +858,7 @@ impl Workspace {
         if schedule.bounds.is_set() {
             agent.start_run(schedule.bounds.clone());
         }
-        // Run now is the user's own doing: never held by the usage brake.
-        let sent = if by_hand {
-            agent.submit_with(schedule.prompt.clone(), Vec::new());
-            true
-        } else {
-            agent.submit_unattended(schedule.prompt.clone())
-        };
+        agent.submit_with(schedule.prompt.clone(), Vec::new());
         let now = schedule::now();
         if let Some(s) = self.schedules.borrow_mut().iter_mut().find(|s| s.id == id) {
             s.last_run = Some(now.timestamp().as_second());
@@ -873,10 +871,32 @@ impl Workspace {
         }
         if let Some(host) = &host {
             // A quiet one speaks up only if its run has something to report.
-            if !sent {
-                host.notify(Some(&agent), &agent.title(), "Scheduled prompt paused by the usage brake: it goes once the plan's window resets");
-            } else if !by_hand && settings::get().notify_done && !agent.quiet.get() && !schedule.bounds.quiet {
+            if !by_hand && settings::get().notify_done && !agent.quiet.get() && !schedule.bounds.quiet {
                 host.notify(Some(&agent), &agent.title(), "Scheduled prompt sent");
+            }
+            host.schedules_changed();
+        }
+    }
+}
+
+impl Workspace {
+    /// A scheduled prompt the usage brake holds: it fires a minute after the window resets
+    /// (its next time moved there, so saved, and no copies pile up meanwhile), said in its
+    /// conversation if open (and so on Telegram) and on the desktop as a sent one would be.
+    fn hold_schedule(&self, schedule: &Schedule, brake: &crate::unattended::Brake) {
+        let at = brake.resets + 60;
+        if let Some(s) = self.schedules.borrow_mut().iter_mut().find(|s| s.id == schedule.id) {
+            s.next = Some(at);
+        }
+        let resumes = schedule::local(at, "%a %H:%M");
+        let agent = schedule.session_id.as_deref().and_then(|s| self.agent_with_session(s));
+        if let Some(agent) = &agent {
+            agent.guard_stop(&format!("Paused: {}. The scheduled prompt goes at {resumes}, once it resets.", brake.describe()), format!("scheduled prompt paused by the usage brake: {}; it goes at {resumes}", brake.describe()));
+        }
+        if let Some(host) = self.host() {
+            if settings::get().notify_done && !agent.as_ref().is_some_and(|a| a.quiet.get()) && !schedule.bounds.quiet {
+                let title = agent.as_ref().map_or_else(|| schedule.title.clone(), |a| a.title());
+                host.notify(agent.as_ref(), &title, &format!("Scheduled prompt paused: {}. It goes at {resumes}.", brake.describe()));
             }
             host.schedules_changed();
         }

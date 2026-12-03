@@ -109,12 +109,24 @@ pub fn brake(limits: &Value, five_hour: u64, weekly: u64, now: i64) -> Option<Br
                 "seven_day" => ("weekly", weekly),
                 _ => return None,
             };
-            let used = w["utilization"].as_f64()? * 100.0;
+            let used = percent(w["utilization"].as_f64()?);
             // shortcut: a window with no reset time ahead never brakes (nothing to resume on), fine while Claude Code always sends one.
             let resets = w["resetsAt"].as_i64().filter(|r| *r > now)?;
             (at > 0 && used >= at as f64).then_some(Brake { window, used: used.round() as u64, at, resets })
         })
         .max_by_key(|b| b.resets)
+}
+
+/// The brake holding unattended work now, as Settings and the account's limits say.
+pub fn brake_now() -> Option<Brake> {
+    let settings = crate::settings::get();
+    brake(&crate::agent::transcript::account_limits(), settings.brake_five_hour, settings.brake_weekly, crate::state::now() as i64)
+}
+
+/// A plan window's utilization as a percent: Claude Code gives a share (0.87), some reports
+/// a percent already (87.0).
+pub fn percent(utilization: f64) -> f64 {
+    if utilization <= 1.0 { utilization * 100.0 } else { utilization }
 }
 
 /// A run under way on an agent: its bounds and what it has done so far.
@@ -123,8 +135,10 @@ pub struct Run {
     pub turns: u32,
     /// Its cap was reached: what would have come next was dropped.
     pub capped: bool,
-    /// When it started (Unix seconds), and whether its time cap stopped it.
-    pub started: i64,
+    /// When its first step was sent (Unix seconds; None: not yet), and whether its time cap
+    /// stopped it. Its clock stands still while the usage brake holds it (`paused`: since).
+    pub started: Option<i64>,
+    pub paused: Option<i64>,
     pub timed_out: bool,
     /// Every file its turns created or changed, each once.
     pub files: Vec<PathBuf>,
@@ -134,14 +148,37 @@ pub struct Run {
 
 impl Run {
     pub fn new(bounds: Bounds) -> Run {
-        Run { bounds, turns: 0, capped: false, started: crate::state::now() as i64, timed_out: false, files: Vec::new(), checking: None }
+        Run { bounds, turns: 0, capped: false, started: None, paused: None, timed_out: false, files: Vec::new(), checking: None }
     }
 
     /// At `now` (Unix seconds) it is past its time cap, for the first time: it stops.
     pub fn time_up(&mut self, now: i64) -> bool {
-        let up = !self.timed_out && self.checking.is_none() && self.bounds.max_minutes.is_some_and(|m| now - self.started >= i64::from(m) * 60);
+        let up = !self.timed_out
+            && !self.capped
+            && self.paused.is_none()
+            && self.checking.is_none()
+            && self.started.zip(self.bounds.max_minutes).is_some_and(|(started, m)| now - started >= i64::from(m) * 60);
         self.timed_out |= up;
         up
+    }
+
+    /// Its first step went at `now`: its clock starts (once).
+    pub fn sent(&mut self, now: i64) {
+        self.started.get_or_insert(now);
+    }
+
+    /// The usage brake holds it (`on`) or lets it go at `now`: its clock stops meanwhile.
+    pub fn hold(&mut self, on: bool, now: i64) {
+        match (on, self.paused) {
+            (true, None) => self.paused = Some(now),
+            (false, Some(since)) => {
+                self.paused = None;
+                if let Some(started) = &mut self.started {
+                    *started += now - since;
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Files a turn changed, added to the run's (each once).
@@ -156,7 +193,7 @@ impl Run {
     /// A turn ended: counted. True if that reached the cap just now.
     pub fn turn_ended(&mut self) -> bool {
         self.turns += 1;
-        let reached = !self.capped && self.bounds.max_turns.is_some_and(|cap| self.turns >= cap);
+        let reached = !self.capped && !self.timed_out && self.bounds.max_turns.is_some_and(|cap| self.turns >= cap);
         self.capped |= reached;
         reached
     }
@@ -233,6 +270,9 @@ mod tests {
         assert_eq!(brake(&limits(0.99, 0.5), 80, 90, 1000), None, "a window already reset");
         assert_eq!(brake(&Value::Null, 80, 90, 0), None, "no limits heard yet");
         assert_eq!(brake(&limits(0.834, 0.0), 80, 90, 0).unwrap().describe(), "the 5-hour window is 83% used (brake 80%)");
+        assert_eq!(brake(&limits(87.0, 0.0), 80, 90, 0).map(|b| b.used), Some(87), "a percent given as such");
+        assert_eq!(brake(&limits(1.0, 0.0), 80, 90, 0).map(|b| b.used), Some(100), "a share of 1 is all of it");
+        assert_eq!((percent(0.5), percent(87.0)), (50.0, 87.0));
     }
 
     #[test]
@@ -247,14 +287,28 @@ mod tests {
 
     #[test]
     fn the_time_cap_stops_a_run_once_past_it() {
-        let mut run = Run::new(Bounds { max_minutes: Some(30), quiet: true, ..Bounds::default() });
-        let start = run.started;
+        let mut run = Run::new(Bounds { max_turns: Some(1), max_minutes: Some(30), quiet: true, ..Bounds::default() });
+        let start = 1_000_000;
+        assert!(!run.time_up(start + 1_000_000), "its clock starts with its first step");
+        run.sent(start);
+        run.sent(start + 99);
         assert!(!run.time_up(start + 30 * 60 - 1), "not before");
-        assert!(run.time_up(start + 30 * 60), "at the cap");
+        run.hold(true, start + 60);
+        assert!(!run.time_up(start + 5000), "held: its clock stands still");
+        run.hold(false, start + 660);
+        assert!(!run.time_up(start + 30 * 60 + 599), "the ten minutes held don't count");
+        assert!(run.time_up(start + 30 * 60 + 600), "at the cap");
         assert!(!run.time_up(start + 40 * 60) && run.timed_out, "said once, stays stopped");
         let stopped = run.outcome(None);
         assert!(!stopped.quiet && stopped.text.contains("stopped at its time cap (30 minutes)"), "{}", stopped.text);
-        assert!(!Run::new(Bounds::default()).time_up(start + 1_000_000), "no cap, no stop");
+        assert!(!run.turn_ended(), "the turn it stopped reaches no turn cap after it");
+        let mut free = Run::new(Bounds::default());
+        free.sent(start);
+        assert!(!free.time_up(start + 1_000_000), "no cap, no stop");
+        let mut capped = Run::new(Bounds { max_turns: Some(1), max_minutes: Some(1), ..Bounds::default() });
+        capped.sent(start);
+        capped.turn_ended();
+        assert!(!capped.time_up(start + 600), "stopped at its turn cap: no time cap after it");
     }
 
     #[test]

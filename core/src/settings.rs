@@ -358,6 +358,10 @@ pub fn with_changes(settings: &Settings, changes: &Value) -> Result<Settings, St
         if std::mem::discriminant(&all[&key]) != std::mem::discriminant(value) && !(all[&key].is_number() && value.is_number()) {
             return Err(format!("{name}: not a {}", kind(&all[&key])));
         }
+        // A brake is a percent: more than 100 would be read back as the default, unsaid.
+        if ["brakeFiveHour", "brakeWeekly"].contains(&key.as_str()) && !value.as_u64().is_some_and(|p| p <= 100) {
+            return Err(format!("{name}: a percent, 0 (off) to 100"));
+        }
         all[&key] = value.clone();
     }
     Ok(parse(&all.to_string()))
@@ -665,6 +669,10 @@ mod tests {
         assert!(with_changes(&s, &json!({ "remote_key": "mine" })).is_err());
         assert!(with_changes(&s, &json!({ "idle_minutes": "soon" })).is_err());
         assert!(with_changes(&s, &json!({ "weather": 1 })).is_err());
+        assert_eq!(with_changes(&s, &json!({ "brake_five_hour": 0, "brake_weekly": 100 })).map(|c| (c.brake_five_hour, c.brake_weekly)), Ok((0, 100)));
+        assert!(with_changes(&s, &json!({ "brake_weekly": 101 })).is_err(), "a brake past 100% is refused");
+        assert!(with_changes(&s, &json!({ "brake_five_hour": -5 })).is_err());
+        assert!(with_changes(&s, &json!({ "brake_five_hour": 50.5 })).is_err());
         // Read back from the item (secrets from elsewhere), changed by name: the same settings.
         assert_eq!(from_item(&item, &s), s);
         let mut new = s.clone();

@@ -86,7 +86,7 @@ fn todo_line(todo: &Value) -> Option<String> {
 /// The plan's limits from the `usage` feed's account item: (which, percent used).
 fn plan_used(account: &Value) -> Vec<(String, f64)> {
     let windows = account["windows"].as_array().map(Vec::as_slice).unwrap_or_default();
-    windows.iter().map(|w| (w["kind"].as_str().unwrap_or("limit").replace('_', " "), w["utilization"].as_f64().map_or(0.0, |u| if u <= 1.0 { u * 100.0 } else { u }))).collect()
+    windows.iter().map(|w| (w["kind"].as_str().unwrap_or("limit").replace('_', " "), w["utilization"].as_f64().map_or(0.0, loom_core::unattended::percent))).collect()
 }
 
 /// An agent's status as a colour (its dot).

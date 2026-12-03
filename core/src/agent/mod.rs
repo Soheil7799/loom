@@ -370,6 +370,8 @@ pub struct Agent {
     /// Its unattended run waits for the plan's usage to fall under its brake: when it goes on
     /// (Unix seconds; the workspace's clock sends it, `continue_due`).
     held_until: Cell<Option<i64>>,
+    /// The recipe under way is the user's own (started by hand): the usage brake never holds it.
+    recipe_by_hand: Cell<bool>,
     /// Waiting for a login in the tray to end.
     login_watch: RefCell<Option<Timer>>,
     /// The `!command` running, if one is (its process group).
@@ -524,6 +526,7 @@ impl Agent {
             owed_timer: RefCell::default(),
             continue_at: Cell::new(None),
             held_until: Cell::new(None),
+            recipe_by_hand: Cell::new(false),
             login_watch: RefCell::default(),
             modes: RefCell::default(),
             // Shown while it rests (its own, else Settings'), and asked of its session as it
@@ -792,18 +795,138 @@ mod tests {
         let agent = Agent::new(9_003, saved, dir.clone(), crate::jobs::Jobs::new(dir).0);
         let now = crate::state::now() as i64;
         agent.recorded.set_limits(json!({ "windows": [{ "kind": "five_hour", "utilization": 0.85, "resetsAt": now + 3600 }] }));
-        agent.run_recipe(vec!["first".into(), "second".into()], Bounds::default());
+        agent.run_recipe(vec!["first".into(), "second".into()], Bounds::default(), false);
         assert_eq!(agent.recipe.borrow().iter().map(String::as_str).collect::<Vec<_>>(), ["first", "second"], "not started");
         assert_eq!(agent.held_until.get(), Some(now + 3660), "until a minute after the reset");
         let shown = agent.recorded.transcript.borrow().since("", 0).to_string();
         assert!(shown.contains("Paused: the 5-hour window is 85% used (brake 80%). Nightly's run resumes at"), "{shown}");
         let (times, why) = agent.guarded.borrow().clone();
-        assert!(times == 1 && why.starts_with("paused by the usage brake: the 5-hour window is 85% used"), "told to the bridges: {why}");
-        agent.run_recipe(vec!["first".into(), "second".into()], Bounds::default());
+        assert!(times == 1 && why.starts_with("unattended run paused by the usage brake: the 5-hour window is 85% used"), "told to the bridges: {why}");
+        agent.run_recipe(vec!["first".into(), "second".into()], Bounds::default(), false);
         assert_eq!(agent.guarded.borrow().0, 1, "a pause is told once");
         agent.continue_due(now);
         assert_eq!((agent.held_until.get(), agent.recipe.borrow().len()), (Some(now + 3660), 2), "not before");
         agent.cancel();
         assert_eq!((agent.held_until.get(), agent.recipe.borrow().len()), (None, 0), "stopped: nothing waits");
+        assert!(agent.recorded.transcript.borrow().since("", 0).to_string().contains("Dropped: 2 steps held by the usage brake."));
+        // The user's own recipe is never held.
+        agent.recipe_by_hand.set(true);
+        assert!(!agent.braked());
+    }
+
+    fn test_agent(id: u32) -> Rc<Agent> {
+        let dir = std::env::temp_dir();
+        let saved = Saved { cwd: dir.clone(), session_id: None, title: "Nightly".into(), named: true, draft: String::new(), dirs: Vec::new(), used: 1, awake: false, quiet: false, options: Value::Null, chosen: json!({}), mode: String::new() };
+        Agent::new(id, saved, dir.clone(), crate::jobs::Jobs::new(dir).0)
+    }
+
+    fn users(agent: &Agent) -> Vec<String> {
+        let shown = agent.recorded.transcript.borrow().since("", 0);
+        shown["entries"].as_array().into_iter().flatten().filter(|e| e["kind"] == "user").map(|e| e["text"].as_str().unwrap_or_default().to_owned()).collect()
+    }
+
+    #[test]
+    fn a_held_run_goes_on_with_one_step_once_the_brake_lets_go_and_isnt_over_meanwhile() {
+        let agent = test_agent(9_004);
+        agent.ready.set(true);
+        let now = crate::state::now() as i64;
+        agent.recorded.set_limits(json!({ "windows": [{ "kind": "five_hour", "utilization": 0.9, "resetsAt": now + 3600 }] }));
+        agent.start_run(Bounds { max_turns: Some(5), ..Bounds::default() });
+        agent.recipe.borrow_mut().extend(["first".to_owned(), "second".to_owned()]);
+        agent.send_next();
+        assert!(agent.held_until.get().is_some() && users(&agent).is_empty(), "held");
+        // Its turn's end finds it idle: the run isn't over while steps wait.
+        agent.done_owed.set(true);
+        agent.settle_done(true);
+        assert!(agent.run.borrow().as_ref().is_some_and(|r| r.checking.is_none()) && agent.done_owed.get(), "not checked, not done");
+        // The usage limit's continue is pending: it sends the step when its turn ends.
+        agent.continue_at.set(Some(now + 999_999));
+        agent.recorded.set_limits(json!({ "windows": [{ "kind": "five_hour", "utilization": 0.2, "resetsAt": now + 3600 }] }));
+        agent.continue_due(now);
+        assert_eq!((agent.held_until.get(), users(&agent).len()), (None, 0), "let go, nothing sent past the continue");
+        agent.continue_at.set(None);
+        // Held again, then the brake turned off in Settings: let go at once, one step sent.
+        agent.recorded.set_limits(json!({ "windows": [{ "kind": "five_hour", "utilization": 0.95, "resetsAt": now + 3600 }] }));
+        agent.send_next();
+        assert!(agent.held_until.get().is_some());
+        crate::settings::adopt(crate::settings::Settings { brake_five_hour: 0, ..crate::settings::get() });
+        agent.continue_due(now);
+        crate::settings::adopt(crate::settings::Settings::default());
+        assert_eq!(users(&agent), ["first"], "exactly one step");
+        assert_eq!(agent.recipe.borrow().iter().map(String::as_str).collect::<Vec<_>>(), ["second"]);
+        let shown = agent.recorded.transcript.borrow().since("", 0).to_string();
+        assert!(shown.contains("The usage brake no longer holds the run: it goes on."));
+    }
+
+    /// A workspace's host that keeps its desktop notices.
+    #[derive(Default)]
+    struct Told(RefCell<Vec<String>>);
+
+    impl crate::workspace::Host for Told {
+        fn agent_jobs(&self, project: &Path) -> Jobs {
+            Jobs::new(project.to_owned()).0
+        }
+        fn agent_added(&self, _: &Rc<Agent>) {}
+        fn agent_event(&self, _: &Rc<Agent>, _: Event) {}
+        fn notify(&self, _: Option<&Rc<Agent>>, title: &str, body: &str) {
+            self.0.borrow_mut().push(format!("{title}: {body}"));
+        }
+        fn schedules_changed(&self) {}
+    }
+
+    #[test]
+    fn a_scheduled_prompt_waits_for_the_reset_but_run_now_never_does() {
+        let ws = crate::workspace::Workspace::new("loom-test-brake");
+        let told = Rc::new(Told::default());
+        let host: Rc<dyn crate::workspace::Host> = told.clone();
+        ws.set_host(Rc::downgrade(&host));
+        // Its conversation is open and working: what it is sent waits for the turn's end.
+        let agent = test_agent(9_007);
+        *agent.session_id.borrow_mut() = Some("s1".into());
+        agent.turn.set(true);
+        agent.ready.set(true);
+        ws.agents.borrow_mut().push(agent.clone());
+        let now = crate::state::now() as i64;
+        agent.recorded.set_limits(json!({ "windows": [{ "kind": "seven_day", "utilization": 0.93, "resetsAt": now + 7200 }] }));
+        ws.schedule(&agent, "status?".into(), "every 2h".into(), true, Bounds::default()).unwrap();
+        ws.run_schedule(1, false);
+        let s = ws.schedules.borrow()[0].clone();
+        assert_eq!((s.next, s.last_run), (Some(now + 7260), None), "fires again a minute after the reset");
+        assert!(!agent.has_pending(), "nothing sent");
+        assert_eq!(agent.guarded.borrow().0, 1, "said in its conversation (and so on Telegram)");
+        assert!(told.0.borrow().last().is_some_and(|n| n.contains("Scheduled prompt paused: the weekly window is 93% used (brake 90%)")), "{:?}", told.0.borrow());
+        // A quiet schedule's pause isn't on the desktop.
+        ws.schedules.borrow_mut()[0].bounds.quiet = true;
+        ws.run_schedule(1, false);
+        assert_eq!(told.0.borrow().len(), 1);
+        // Run now: the user's own doing, sent all the same.
+        ws.run_schedule(1, true);
+        assert!(agent.has_pending(), "sent (waiting for the turn's end)");
+        assert!(ws.schedules.borrow()[0].last_run.is_some());
+    }
+
+    #[test]
+    fn the_time_cap_stops_a_turn_under_way_and_ends_a_run_between_turns() {
+        crate::rt::set_host(|_| {}, |_, _| {});
+        let now = crate::state::now() as i64;
+        let capped = |id: u32, turn: bool| {
+            let agent = test_agent(id);
+            agent.start_run(Bounds { max_minutes: Some(1), ..Bounds::default() });
+            agent.run.borrow_mut().as_mut().unwrap().sent(now - 61);
+            agent.recipe.borrow_mut().extend(["next".to_owned(), "last".to_owned()]);
+            agent.turn.set(turn);
+            agent.continue_due(now);
+            agent
+        };
+        let during = capped(9_005, true);
+        assert!(during.recipe.borrow().is_empty());
+        assert_eq!(during.guarded.borrow().clone(), (1, "unattended run stopped at its time cap (1 minutes)".to_owned()));
+        assert!(during.run.borrow().as_ref().is_some_and(|r| r.timed_out && r.checking.is_none()), "its turn's end checks it");
+        let shown = during.recorded.transcript.borrow().since("", 0).to_string();
+        assert!(shown.contains("The run reached its time cap (1 minutes): stopped, 2 steps left out."), "{shown}");
+        let between = capped(9_006, false);
+        assert!(between.run.borrow().as_ref().is_some_and(|r| r.checking.is_some()), "checked now");
+        during.continue_due(now + 600);
+        assert_eq!(during.guarded.borrow().0, 1, "told once");
     }
 }
