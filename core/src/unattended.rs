@@ -123,10 +123,10 @@ pub fn brake_now() -> Option<Brake> {
     brake(&crate::agent::transcript::account_limits(), settings.brake_five_hour, settings.brake_weekly, crate::state::now() as i64)
 }
 
-/// A plan window's utilization as a percent: Claude Code gives a share (0.87), some reports
-/// a percent already (87.0).
+/// A plan window's utilization as a percent: Claude Code gives a share (0.87, and over 1 once
+/// past the limit: 1.05 is 105%); a value over 2 can only be a percent already (87.0).
 pub fn percent(utilization: f64) -> f64 {
-    if utilization <= 1.0 { utilization * 100.0 } else { utilization }
+    if utilization <= 2.0 { utilization * 100.0 } else { utilization }
 }
 
 /// A run under way on an agent: its bounds and what it has done so far.
@@ -273,6 +273,7 @@ mod tests {
         assert_eq!(brake(&limits(87.0, 0.0), 80, 90, 0).map(|b| b.used), Some(87), "a percent given as such");
         assert_eq!(brake(&limits(1.0, 0.0), 80, 90, 0).map(|b| b.used), Some(100), "a share of 1 is all of it");
         assert_eq!((percent(0.5), percent(87.0)), (50.0, 87.0));
+        assert_eq!(percent(1.05).round(), 105.0, "past the limit: a share over 1");
     }
 
     #[test]
