@@ -46,8 +46,8 @@ struct Screen {
     lines_at: u64,
 }
 
-/// The tray asks for the project's browser to be shown (a click on its chip, or an agent
-/// asking the user to look at it): the browser's port.
+/// The tray asks for the project's browser to be shown (an agent asking the user to look at
+/// it): the browser's port. (The user opens it from the globe on the right strip.)
 pub struct OpenBrowser(pub u16);
 
 impl gpui::EventEmitter<OpenBrowser> for Tray {}
@@ -349,33 +349,6 @@ fn draw(peek: &mut Screen) -> bool {
     came
 }
 
-impl Tray {
-    /// The project's browser, when one runs: a chip that shows it.
-    fn browser_chip(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let project = self.project.as_ref()?.to_string_lossy().into_owned();
-        let item = self.browsers.as_ref()?.items().iter().find(|b| b["id"].as_str() == Some(project.as_str())).cloned()?;
-        let port = item["port"].as_u64().unwrap_or(0) as u16;
-        let name = item["name"].as_str().unwrap_or("Browser").to_owned();
-        Some(
-            div()
-                .id("browser-chip")
-                .role(Role::Button)
-                .aria_label(format!("Show the project's browser ({name})"))
-                .tab_index(0)
-                .px(px(10.))
-                .py(px(3.))
-                .rounded_full()
-                .border_1()
-                .border_color(theme.accent)
-                .text_color(theme.accent)
-                .cursor_pointer()
-                .focus_visible(|s| s.border_color(theme.accent.opacity(0.7)))
-                .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenBrowser(port))))
-                .child(format!("Browser · {name}")),
-        )
-    }
-}
-
 /// loomd's `jobs`, waking the tray when it changes.
 fn follow_jobs(wake: &async_channel::Sender<()>) -> Option<Feed> {
     let wake = wake.clone();
@@ -455,9 +428,8 @@ impl Tray {
             // A job's card fades in as it joins.
             loom_ui::motion::fade_in(card, SharedString::from(format!("job-in-{id}")), 180)
         }).collect::<Vec<_>>();
-        let browser = self.browser_chip(&theme, cx);
         let command = self.command.clone().map(|input| div().key_context("Command").child(input));
-        let empty = jobs.is_empty() && browser.is_none() && command.is_none();
+        let empty = jobs.is_empty() && command.is_none();
         div()
             .id("jobs-panel")
             .role(Role::Region)
@@ -472,7 +444,6 @@ impl Tray {
             .child(div().flex().items_center().child(div().flex_1().font_weight(FontWeight::MEDIUM).child("Jobs")).child(div().text_size(px(12.)).text_color(theme.quiet).child("Ctrl+J runs a command")))
             .children(command)
             .when(empty, |d| d.child(div().text_size(px(13.)).text_color(theme.quiet).child("No jobs in this project yet.")))
-            .children(browser.map(|b| div().flex().child(b)))
             .children(cards)
             .children(self.menu.as_ref().map(|(menu, at)| loom_ui::popover::place(*at, menu.clone())))
     }

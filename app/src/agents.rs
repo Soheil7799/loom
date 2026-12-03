@@ -2203,12 +2203,36 @@ impl Agents {
         }
     }
 
-    /// The browser running on `port`, live, in place of the chat.
+    /// The browser running on `port`, live, in place of the chat (its Close goes back).
     pub fn show_browser(&mut self, port: u16, window: &mut Window, cx: &mut Context<Self>) {
         let view = cx.new(|cx| crate::browser::BrowserView::new(port, window, cx));
+        cx.subscribe_in(&view, window, |a, _, _: &crate::browser::Close, window, cx| {
+            a.page = None;
+            a.close_overlay(window, cx);
+        })
+        .detach();
         self.page = Some(view.into());
         self.view = View::Workshop;
         cx.notify();
+    }
+
+    /// The focused agent's project's browser: started if it isn't running, then shown.
+    fn open_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(project) = self.focused.and_then(|id| self.agents().iter().find(|a| a.id == id).map(|a| a.project.clone())) else {
+            return self.show_toast("Open an agent first: the browser is its project's".into(), cx);
+        };
+        // (started: loom waits for it to listen; its port is the project's, always the same)
+        let (done, answer) = async_channel::bounded::<bool>(1);
+        let started = project.clone();
+        conn::command_then("loom window", "browser_open", json!({ "project": started.to_string_lossy() }), move |result| {
+            let _ = done.try_send(result.is_some());
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(true) = answer.recv().await {
+                this.update_in(cx, |a, window, cx| a.show_browser(loom_core::browser::port_of(&project), window, cx)).ok();
+            }
+        })
+        .detach();
     }
 
     /// The folders that waited for loomd's agents, opened now.
@@ -2546,6 +2570,11 @@ impl Agents {
         };
         strip
             .child(div().flex_1())
+            .child(
+                strip_button("strip-browser".into(), crate::icons::GLOBE, "The project's browser".to_owned(), "", false, false, None, theme, cx)
+                    .role(Role::Button)
+                    .on_click(cx.listener(|a, _, window, cx| a.open_browser(window, cx))),
+            )
             .child(foot(cx, "strip-terminal", crate::icons::TERMINAL, "Scratch terminal", "Ctrl+`", || Box::new(ToggleTerminal)))
             .child(foot(cx, "strip-run", crate::icons::RUN, "Run a command", "Ctrl+J", || Box::new(jobs::RunCommand)))
             .child({

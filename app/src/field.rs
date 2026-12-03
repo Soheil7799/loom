@@ -14,6 +14,8 @@ pub struct Kind {
     pub kept: bool,
     /// Drawn without its own box (its owner draws one around it: the message box).
     pub bare: bool,
+    /// One line only (an address).
+    pub one_line: bool,
 }
 
 /// A box called `label` (for screen readers), saying `placeholder` while empty, owned by the
@@ -35,8 +37,8 @@ pub fn make<V: 'static>(label: impl Into<SharedString>, placeholder: impl Into<S
             .label(label)
             .placeholder(placeholder)
             .style(style)
-            .multi_line(true)
-            .auto_grow(1, 8)
+            .multi_line(!kind.one_line)
+            .auto_grow(1, if kind.one_line { 1 } else { 8 })
             .submit_on_enter(true)
             .keep_on_submit(kind.kept)
             .bare(kind.bare)

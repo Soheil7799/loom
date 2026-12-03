@@ -375,6 +375,8 @@ pub enum Shown {
     Frame { jpeg: Vec<u8>, width: f64, height: f64 },
     /// The page now shown: its title and address.
     Page { title: String, url: String },
+    /// The page started (true) or finished (false) loading.
+    Loading(bool),
     /// The connection ended (the browser stopped): why.
     Ended(String),
 }
@@ -391,6 +393,8 @@ impl Screencast {
     pub fn start(port: u16, shown: impl Fn(Shown) + Send + 'static) -> Screencast {
         let (send, outgoing) = mpsc::channel::<Value>();
         std::thread::spawn(move || {
+            // (just started from the window: it listens within moments)
+            wait_ready(port, Duration::from_secs(15));
             let why = follow(port, &outgoing, &shown).err().unwrap_or_else(|| "the view closed".into());
             shown(Shown::Ended(why));
         });
@@ -454,6 +458,20 @@ fn follow(port: u16, outgoing: &mpsc::Receiver<Value>, shown: &impl Fn(Shown)) -
                         Some("Page.frameNavigated") if message["params"]["frame"]["parentId"].is_null() => {
                             let frame = &message["params"]["frame"];
                             shown(Shown::Page { title: String::new(), url: frame["url"].as_str().unwrap_or_default().to_owned() });
+                        }
+                        // a link to a part of the page, or an app changing its address itself
+                        Some("Page.navigatedWithinDocument") => {
+                            shown(Shown::Page { title: String::new(), url: message["params"]["url"].as_str().unwrap_or_default().to_owned() });
+                        }
+                        Some("Page.frameStartedLoading") if message["params"]["frameId"] == id => shown(Shown::Loading(true)),
+                        Some("Page.frameStoppedLoading") if message["params"]["frameId"] == id => {
+                            shown(Shown::Loading(false));
+                            // loaded: its title is known now
+                            if let Ok((front, _, title, url)) = front_page(port)
+                                && front == id
+                            {
+                                shown(Shown::Page { title, url });
+                            }
                         }
                         _ => {}
                     }
