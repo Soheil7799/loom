@@ -336,7 +336,7 @@ impl Workspace {
     }
 
     /// The API's `schedules`: `{id, title, prompt, when, next, paused, last_run, folder,
-    /// session, verify, max_turns, quiet}` (times RFC 3339).
+    /// session, verify, max_turns, max_minutes, quiet}` (times RFC 3339).
     pub fn publish_schedules(&self) {
         let items = self
             .schedules
@@ -355,6 +355,7 @@ impl Workspace {
                     "session": s.session_id,
                     "verify": s.bounds.verify,
                     "max_turns": s.bounds.max_turns,
+                    "max_minutes": s.bounds.max_minutes,
                     "quiet": s.bounds.quiet,
                 })
             })

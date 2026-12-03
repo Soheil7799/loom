@@ -12,6 +12,8 @@ use serde_json::{Value, json};
 
 /// Turns a cap may allow at most (more is a typo, not a plan).
 pub const MOST_TURNS: u64 = 1000;
+/// Minutes a time cap may allow at most (a day).
+pub const MOST_MINUTES: u64 = 24 * 60;
 
 /// What a run settles up front. All unset: an ordinary run, told as ever.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -20,6 +22,8 @@ pub struct Bounds {
     pub verify: Option<String>,
     /// The run stops after this many turns: no more steps sent, no turn Claude starts by itself.
     pub max_turns: Option<u32>,
+    /// The run stops after this many minutes: no more steps sent, its turn under way stopped.
+    pub max_minutes: Option<u32>,
     /// A run that changed no files and passed its check is not announced (seen, no notice).
     pub quiet: bool,
 }
@@ -41,15 +45,20 @@ impl Bounds {
             Value::Null => None,
             n => Some(n.as_u64().filter(|n| (1..=MOST_TURNS).contains(n)).ok_or(format!("max_turns: a number of turns, 1 to {MOST_TURNS}"))? as u32),
         };
-        Ok(Bounds { verify, max_turns, quiet: v["quiet"].as_bool() == Some(true) })
+        let max_minutes = match &v["max_minutes"] {
+            Value::Null => None,
+            n => Some(n.as_u64().filter(|n| (1..=MOST_MINUTES).contains(n)).ok_or(format!("max_minutes: a number of minutes, 1 to {MOST_MINUTES}"))? as u32),
+        };
+        Ok(Bounds { verify, max_turns, max_minutes, quiet: v["quiet"].as_bool() == Some(true) })
     }
 
     /// As `from_params` reads it.
     pub fn to_params(&self) -> Value {
-        json!({ "verify": self.verify, "max_turns": self.max_turns, "quiet": self.quiet })
+        json!({ "verify": self.verify, "max_turns": self.max_turns, "max_minutes": self.max_minutes, "quiet": self.quiet })
     }
 
-    /// "checks `cargo test` · at most 6 turns · quiet if nothing to report", or nothing.
+    /// "checks `cargo test` · at most 6 turns · at most 30 minutes · quiet if nothing to
+    /// report", or nothing.
     pub fn describe(&self) -> String {
         let mut parts = Vec::new();
         if let Some(command) = &self.verify {
@@ -57,6 +66,9 @@ impl Bounds {
         }
         if let Some(n) = self.max_turns {
             parts.push(format!("at most {n} turns"));
+        }
+        if let Some(n) = self.max_minutes {
+            parts.push(format!("at most {n} minutes"));
         }
         if self.quiet {
             parts.push("quiet if nothing to report".to_owned());
@@ -111,6 +123,9 @@ pub struct Run {
     pub turns: u32,
     /// Its cap was reached: what would have come next was dropped.
     pub capped: bool,
+    /// When it started (Unix seconds), and whether its time cap stopped it.
+    pub started: i64,
+    pub timed_out: bool,
     /// Every file its turns created or changed, each once.
     pub files: Vec<PathBuf>,
     /// Its check is running (the run is over, its outcome waits for the check).
@@ -119,7 +134,14 @@ pub struct Run {
 
 impl Run {
     pub fn new(bounds: Bounds) -> Run {
-        Run { bounds, turns: 0, capped: false, files: Vec::new(), checking: None }
+        Run { bounds, turns: 0, capped: false, started: crate::state::now() as i64, timed_out: false, files: Vec::new(), checking: None }
+    }
+
+    /// At `now` (Unix seconds) it is past its time cap, for the first time: it stops.
+    pub fn time_up(&mut self, now: i64) -> bool {
+        let up = !self.timed_out && self.checking.is_none() && self.bounds.max_minutes.is_some_and(|m| now - self.started >= i64::from(m) * 60);
+        self.timed_out |= up;
+        up
     }
 
     /// Files a turn changed, added to the run's (each once).
@@ -149,10 +171,11 @@ impl Run {
             (Some(Err(why)), Some(command)) => parts.push(format!("`{command}` failed ({why})")),
             _ => {}
         }
-        parts.push(match (self.capped, self.turns) {
-            (true, n) => format!("stopped at its turn cap ({n})"),
-            (false, 1) => "1 turn".to_owned(),
-            (false, n) => format!("{n} turns"),
+        parts.push(match (self.timed_out, self.capped, self.turns) {
+            (true, _, _) => format!("stopped at its time cap ({} minutes)", self.bounds.max_minutes.unwrap_or_default()),
+            (_, true, n) => format!("stopped at its turn cap ({n})"),
+            (_, _, 1) => "1 turn".to_owned(),
+            (_, _, n) => format!("{n} turns"),
         });
         parts.push(match self.files.len() {
             0 => "no files changed".to_owned(),
@@ -160,7 +183,7 @@ impl Run {
             n => format!("{n} files changed"),
         });
         let head = if failed { "Unattended run failed" } else { "Unattended run done" };
-        Outcome { text: format!("{head}: {}", parts.join(" · ")), failed, quiet: self.bounds.quiet && !failed && !self.capped && self.files.is_empty() }
+        Outcome { text: format!("{head}: {}", parts.join(" · ")), failed, quiet: self.bounds.quiet && !failed && !self.capped && !self.timed_out && self.files.is_empty() }
     }
 }
 
@@ -187,15 +210,17 @@ mod tests {
 
     #[test]
     fn bounds_read_back_and_refuse_nonsense() {
-        let b = Bounds { verify: Some("cargo test".into()), max_turns: Some(6), quiet: true };
+        let b = Bounds { verify: Some("cargo test".into()), max_turns: Some(6), max_minutes: Some(30), quiet: true };
         assert_eq!(Bounds::from_params(&b.to_params()), Ok(b.clone()));
         assert_eq!(Bounds::from_params(&json!({})), Ok(Bounds::default()));
         assert_eq!(Bounds::from_params(&json!({ "verify": "  " })), Ok(Bounds::default()), "an empty command is none");
         assert!(Bounds::from_params(&json!({ "max_turns": 0 })).is_err());
         assert!(Bounds::from_params(&json!({ "max_turns": "six" })).is_err());
         assert!(Bounds::from_params(&json!({ "verify": 3 })).is_err());
+        assert!(Bounds::from_params(&json!({ "max_minutes": 0 })).is_err());
+        assert!(Bounds::from_params(&json!({ "max_minutes": MOST_MINUTES + 1 })).is_err());
         assert!(!Bounds::default().is_set() && b.is_set());
-        assert_eq!(b.describe(), "checks `cargo test` · at most 6 turns · quiet if nothing to report");
+        assert_eq!(b.describe(), "checks `cargo test` · at most 6 turns · at most 30 minutes · quiet if nothing to report");
     }
 
     #[test]
@@ -218,6 +243,18 @@ mod tests {
         assert!(!run.turn_ended() && run.capped, "said once, stays capped");
         let mut free = Run::new(Bounds::default());
         assert!(!free.turn_ended() && !free.capped);
+    }
+
+    #[test]
+    fn the_time_cap_stops_a_run_once_past_it() {
+        let mut run = Run::new(Bounds { max_minutes: Some(30), quiet: true, ..Bounds::default() });
+        let start = run.started;
+        assert!(!run.time_up(start + 30 * 60 - 1), "not before");
+        assert!(run.time_up(start + 30 * 60), "at the cap");
+        assert!(!run.time_up(start + 40 * 60) && run.timed_out, "said once, stays stopped");
+        let stopped = run.outcome(None);
+        assert!(!stopped.quiet && stopped.text.contains("stopped at its time cap (30 minutes)"), "{}", stopped.text);
+        assert!(!Run::new(Bounds::default()).time_up(start + 1_000_000), "no cap, no stop");
     }
 
     #[test]

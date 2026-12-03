@@ -213,11 +213,11 @@ mod tests {
         let s = Schedule {
             id: 3, cwd: "/p".into(), session_id: Some("s".into()), title: "ERP".into(), prompt: "status?".into(),
             when: "09:00".into(), next: Some(5), paused: true, last_run: None,
-            bounds: Bounds { verify: Some("cargo test".into()), max_turns: Some(3), quiet: true },
+            bounds: Bounds { verify: Some("cargo test".into()), max_turns: Some(3), max_minutes: Some(20), quiet: true },
         };
         assert_eq!(from_json(&to_json(&s)), Some(s.clone()));
         let older = json!({ "id": 1, "cwd": "/p", "prompt": "hi", "when": "09:00" });
         assert_eq!(from_json(&older).map(|s| s.bounds), Some(Bounds::default()), "saved before bounds: none");
-        assert!(s.describe().ends_with("· paused · checks `cargo test` · at most 3 turns · quiet if nothing to report"));
+        assert!(s.describe().ends_with("· paused · checks `cargo test` · at most 3 turns · at most 20 minutes · quiet if nothing to report"));
     }
 }

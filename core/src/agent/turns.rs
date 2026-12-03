@@ -83,6 +83,26 @@ impl Agent {
         self.view.notice(&format!("The run reached its turn cap{left}."), "warning");
     }
 
+    /// An unattended run past its time cap at `now` (Unix seconds) stops: its steps still to go
+    /// dropped, its turn under way stopped (its end then checks and tells the run as ever).
+    fn stop_if_time_up(self: &Rc<Self>, now: i64) {
+        let Some(minutes) = self.run.borrow_mut().as_mut().and_then(|r| r.time_up(now).then_some(r.bounds.max_minutes).flatten()) else { return };
+        let dropped = self.recipe.borrow_mut().drain(..).count();
+        self.held_until.set(None);
+        let left = match dropped {
+            0 => String::new(),
+            1 => ", 1 step left out".to_owned(),
+            n => format!(", {n} steps left out"),
+        };
+        self.view.notice(&format!("The run reached its time cap ({minutes} minutes): stopped{left}."), "warning");
+        if !self.turn.get() && self.autonomous.get().is_none() {
+            return self.check_run();
+        }
+        if let (Some(conn), Some(session)) = (self.conn.borrow().clone(), self.session_id.borrow().clone()) {
+            conn.notify("session/cancel", json!({ "sessionId": session }));
+        }
+    }
+
     /// An unattended run's last turn is over: its check runs in the tray (if it has one), then
     /// its outcome is told.
     pub(super) fn check_run(self: &Rc<Self>) {
@@ -222,6 +242,7 @@ impl Agent {
     /// Sends the message that continues a turn the usage limit stopped, once `now` (Unix
     /// seconds) is past its time; it wakes a suspended agent.
     pub fn continue_due(self: &Rc<Self>, now: i64) {
+        self.stop_if_time_up(now);
         // Held by the usage brake: the run's next step goes (a turn under way sends it as it ends).
         if self.held_until.get().is_some_and(|at| at <= now) {
             self.held_until.set(None);

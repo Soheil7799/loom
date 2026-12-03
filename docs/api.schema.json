@@ -1461,6 +1461,10 @@
             "type": "integer",
             "description": "its runs' turn cap"
           },
+          "max_minutes": {
+            "type": "integer",
+            "description": "its runs' time cap, in minutes"
+          },
           "quiet": {
             "type": "boolean",
             "description": "a run with nothing to report is not announced"
@@ -1701,6 +1705,10 @@
           "max_turns": {
             "type": "integer",
             "description": "the run stops after this many turns (1–1000)"
+          },
+          "max_minutes": {
+            "type": "integer",
+            "description": "the run stops after this many minutes (1–1440): no more steps, its turn under way stopped"
           },
           "quiet": {
             "type": "boolean",
@@ -2460,6 +2468,10 @@
           "max_turns": {
             "type": "integer",
             "description": "the run stops after this many turns (1–1000)"
+          },
+          "max_minutes": {
+            "type": "integer",
+            "description": "the run stops after this many minutes (1–1440): no more steps, its turn under way stopped"
           },
           "quiet": {
             "type": "boolean",
