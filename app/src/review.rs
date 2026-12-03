@@ -178,20 +178,64 @@ pub struct ReviewPage {
     warned: bool,
     /// Only the files changed since the last review (S).
     since: bool,
-    /// Other open agents' late edits of its files, as loomd said (`overlaps`).
+    /// Other open agents' late edits of its files, as loomd last said (`overlaps`), and whether
+    /// the agent works in a worktree (a merge may clash with them).
     overlaps: Rc<Vec<Value>>,
+    worktree: bool,
+    /// Reads the overlaps again now and then: their minutes and new edits don't freeze.
+    _overlaps_reread: gpui::Task<()>,
 }
 
-/// The files among `files` other agents edited lately (`overlaps`' items): each one's index in
-/// `files`, the other agent's title, and how many minutes ago; a file not shown now is left out.
-fn overlapping(overlaps: &[Value], files: &[File]) -> Vec<(usize, String, u64)> {
+/// How often the overlaps are read again while Review is open.
+const OVERLAPS_REREAD: std::time::Duration = std::time::Duration::from_secs(60);
+/// Overlaps listed at most (the rest: "N more"), so the diffs keep their room.
+const MAX_OVERLAPS: usize = 5;
+
+/// Another open agent's late edit of a shown file (`overlaps`' item).
+#[derive(Debug, PartialEq)]
+struct Overlap {
+    /// The file's index in `files`.
+    file: usize,
+    /// The other agent's id and title.
+    agent: String,
+    title: String,
+    minutes: u64,
+}
+
+/// The overlaps among `files` (`overlaps`' items); a file not shown now is left out.
+fn overlapping(overlaps: &[Value], files: &[File]) -> Vec<Overlap> {
     overlaps
         .iter()
         .filter_map(|o| {
-            let fi = files.iter().position(|f| o["path"].as_str() == Some(f.path.as_str()))?;
-            Some((fi, o["title"].as_str().unwrap_or_default().to_owned(), o["minutes"].as_u64().unwrap_or(0)))
+            let file = files.iter().position(|f| o["path"].as_str() == Some(f.path.as_str()))?;
+            let text = |key: &str| o[key].as_str().unwrap_or_default().to_owned();
+            Some(Overlap { file, agent: text("agent"), title: text("title"), minutes: o["minutes"].as_u64().unwrap_or(0) })
         })
         .collect()
+}
+
+/// What merging agent's worktree is asked with when other agents edited its files lately
+/// (`overlaps`' items): the first few files and who edited them; none: no overlap.
+pub(crate) fn merge_warning(overlaps: &[Value]) -> Option<String> {
+    const NAMED: usize = 4;
+    let named: Vec<String> = overlaps.iter().take(NAMED).map(|o| format!("{} (\"{}\")", o["file"].as_str().unwrap_or_default(), o["title"].as_str().unwrap_or_default())).collect();
+    if named.is_empty() {
+        return None;
+    }
+    let more = overlaps.len().saturating_sub(NAMED);
+    let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+    Some(format!("Other open agents edited files of this branch lately: {}{more}. Merging now may clash with their work.", named.join(", ")))
+}
+
+/// File `path` brought into view for an overlap clicked: S turned off if it hid the file, the
+/// file unfolded for this view only (its viewed mark is kept); the rows then, and its header's.
+fn reveal(files: &mut [File], since: &mut bool, path: &str) -> Option<(Vec<Row>, usize)> {
+    let fi = files.iter().position(|f| f.path == path)?;
+    *since &= files[fi].changed;
+    files[fi].viewed = false;
+    let rows = rows_of(files, *since);
+    let at = rows.iter().position(|r| *r == Row::File(fi))?;
+    Some((rows, at))
 }
 
 /// A hunk as git shows it, from its @@ line (what loomd's revert checks it against).
@@ -203,9 +247,39 @@ impl ReviewPage {
     pub fn new(agent: u32, window: &mut Window, cx: &mut Context<Self>) -> ReviewPage {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
-        let page = ReviewPage { agent, files: Rc::default(), rows: Rc::default(), scroll: UniformListScrollHandle::new(), at: 0, focus_handle, confirming: None, turn: false, comments: Vec::new(), commenting: None, warned: false, since: false, overlaps: Rc::default() };
+        let mut page = ReviewPage { agent, files: Rc::default(), rows: Rc::default(), scroll: UniformListScrollHandle::new(), at: 0, focus_handle, confirming: None, turn: false, comments: Vec::new(), commenting: None, warned: false, since: false, overlaps: Rc::default(), worktree: false, _overlaps_reread: gpui::Task::ready(()) };
         page.read(cx);
+        page._overlaps_reread = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(OVERLAPS_REREAD).await;
+                if this.update(cx, |p, cx| p.read_overlaps(cx)).is_err() {
+                    return;
+                }
+            }
+        });
         page
+    }
+
+    /// Which of its files other agents edited lately, asked for again (`overlaps`). A failed
+    /// read keeps what was shown: it is not "no overlap".
+    fn read_overlaps(&self, cx: &mut Context<Self>) {
+        let (told, answer) = async_channel::bounded::<Value>(1);
+        conn::command_result("loom window", "overlaps", json!({ "agent": self.agent.to_string() }), move |result| match result {
+            Ok(said) => {
+                let _ = told.try_send(said);
+            }
+            Err(err) => loom_core::log::debug!("review", "overlaps: {err}"),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(said) = answer.recv().await else { return };
+            this.update(cx, |p, cx| {
+                p.overlaps = Rc::new(said["overlaps"].as_array().cloned().unwrap_or_default());
+                p.worktree = said["worktree"].as_bool().unwrap_or(false);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// The agent's changes asked for again (loomd's `changes`), parsed and coloured.
@@ -217,19 +291,7 @@ impl ReviewPage {
         conn::command_then("loom window", "changes", json!({ "agent": self.agent.to_string(), "scope": scope }), move |result| {
             let _ = done.try_send(result.and_then(|r| r["files"].as_array().cloned()).unwrap_or_default());
         });
-        let (told, overlaps) = async_channel::bounded::<Vec<Value>>(1);
-        conn::command_then("loom window", "overlaps", json!({ "agent": self.agent.to_string() }), move |result| {
-            let _ = told.try_send(result.and_then(|r| r["overlaps"].as_array().cloned()).unwrap_or_default());
-        });
-        cx.spawn(async move |this, cx| {
-            let Ok(overlaps) = overlaps.recv().await else { return };
-            this.update(cx, |p, cx| {
-                p.overlaps = Rc::new(overlaps);
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+        self.read_overlaps(cx);
         cx.spawn(async move |this, cx| {
             let Ok(changes) = answer.recv().await else { return };
             // (parsed and coloured off the UI's thread: a big diff would stall it)
@@ -317,21 +379,13 @@ impl ReviewPage {
         cx.notify();
     }
 
-    /// File `fi`'s diff brought to the top (unfolded, and shown if S hid it): an overlap clicked.
-    fn go_to_file(&mut self, fi: usize, cx: &mut Context<Self>) {
-        let Some(f) = self.files.get(fi) else { return };
-        if self.since && !f.changed {
-            self.since = false;
-            self.rows = Rc::new(rows_of(&self.files, self.since));
-        }
-        if f.viewed {
-            return self.toggle_viewed_file(fi, cx);
-        }
-        if let Some(row) = self.rows.iter().position(|r| *r == Row::File(fi)) {
-            self.at = row;
-            self.scroll.scroll_to_item(row, gpui::ScrollStrategy::Top);
-            cx.notify();
-        }
+    /// File `path`'s diff brought to the top (`reveal`): an overlap clicked.
+    fn go_to_file(&mut self, path: &str, cx: &mut Context<Self>) {
+        let mut since = self.since;
+        let Some((rows, at)) = reveal(&mut Rc::make_mut(&mut self.files)[..], &mut since, path) else { return };
+        (self.rows, self.since, self.at) = (Rc::new(rows), since, at);
+        self.scroll.scroll_to_item(at, gpui::ScrollStrategy::Top);
+        cx.notify();
     }
 
     /// Every file, or only those changed since the last review (S).
@@ -571,21 +625,23 @@ impl Render for ReviewPage {
                         .py(px(6.))
                         .border_b_1()
                         .border_color(theme.line)
-                        .child(div().text_size(px(13.)).text_color(theme.wait).child("Other agents edited these files lately: a merge may clash with their work."))
-                        .children(overlapping.iter().map(|(fi, title, minutes)| {
-                            let (fi, this) = (*fi, me.clone());
-                            let name = files[fi].name.clone();
-                            let when = if *minutes == 0 { "just now".to_owned() } else { format!("{minutes} min ago") };
-                            let by = format!("edited by \"{title}\" {when}");
+                        .child(div().text_size(px(13.)).text_color(theme.wait).child(if self.worktree { "Other agents edited these files lately: a merge may clash with their work." } else { "Other agents edited these files lately." }))
+                        .children(overlapping.iter().take(MAX_OVERLAPS).map(|o| {
+                            let (this, f) = (me.clone(), &files[o.file]);
+                            let (path, name) = (f.path.clone(), f.name.clone());
+                            let when = if o.minutes == 0 { "just now".to_owned() } else { format!("{} min ago", o.minutes) };
+                            let by = format!("edited by \"{}\" {when}", o.title);
                             div()
                                 .flex()
                                 .items_center()
                                 .gap(px(8.))
-                                .child(small(SharedString::from(format!("overlap-{fi}")), name.clone(), &theme, move |_, cx| {
-                                    this.update(cx, |p, cx| p.go_to_file(fi, cx)).ok();
+                                // (one file edited by two agents: two rows, an id each)
+                                .child(small(SharedString::from(format!("overlap-{}-{}", o.agent, o.file)), name.clone(), &theme, move |_, cx| {
+                                    this.update(cx, |p, cx| p.go_to_file(&path, cx)).ok();
                                 }).text_size(px(12.)).aria_label(format!("Show {name}'s changes, {by}")))
                                 .child(div().text_size(px(12.)).text_color(theme.quiet).truncate().child(by))
-                        })),
+                        }))
+                        .when(n > MAX_OVERLAPS, |d| d.child(div().text_size(px(12.)).text_color(theme.quiet).child(format!("and {} more", n - MAX_OVERLAPS)))),
                 )
             })
             .when(self.since && changed == 0 && !files.is_empty(), |d| d.child(div().p(px(16.)).text_color(theme.quiet).child("Nothing changed since your last review: S shows every file.")))
@@ -730,7 +786,41 @@ mod tests {
             { "agent": "2", "title": "auth", "file": "src/b.rs", "path": "/w/src/b.rs", "minutes": 4 },
             { "agent": "3", "title": "docs", "file": "c.rs", "path": "/w/c.rs", "minutes": 0 },
         ]);
-        assert_eq!(overlapping(said.as_array().unwrap(), &files), [(1, "auth".to_owned(), 4)], "c.rs isn't shown (another turn's): left out");
+        let shown = overlapping(said.as_array().unwrap(), &files);
+        assert_eq!(shown, [Overlap { file: 1, agent: "2".into(), title: "auth".into(), minutes: 4 }], "c.rs isn't shown (another turn's): left out");
         assert!(overlapping(&[], &files).is_empty(), "no overlap: no section");
+    }
+
+    #[test]
+    fn a_clicked_overlap_shows_its_file_and_keeps_it_viewed() {
+        let diff = "@@ -1 +1,2 @@\n a\n+b\n";
+        let file = |path: &str, viewed, changed| File { path: path.into(), name: path.into(), hunks: loom_proto::diff::parse_unified(diff), hash: hash_of(diff), viewed, changed, note: None };
+        // b.rs folded as viewed, and hidden by S (not changed since the last review)
+        let mut files = [file("a.rs", false, true), file("b.rs", true, false)];
+        SEEN.with_borrow_mut(|seen| seen.entry(77).or_default().viewed.insert("b.rs".into(), hash_of(diff)));
+        let mut since = true;
+        let (rows, at) = reveal(&mut files, &mut since, "b.rs").unwrap();
+        assert!(!since, "S turned off: it hid the file");
+        assert!(!files[1].viewed, "unfolded here");
+        assert_eq!((rows[at], rows.len()), (Row::File(1), 8), "both files, each unfolded");
+        assert!(SEEN.with_borrow(|seen| seen[&77].viewed.contains_key("b.rs")), "its viewed mark stays");
+        // shown by S already: S stays on
+        let mut since = true;
+        assert_eq!(reveal(&mut files, &mut since, "a.rs").map(|(rows, at)| rows[at]), Some(Row::File(0)));
+        assert!(since);
+        assert_eq!(reveal(&mut files, &mut since, "gone.rs"), None);
+    }
+
+    #[test]
+    fn a_merge_with_overlaps_is_asked_naming_a_few() {
+        assert_eq!(merge_warning(&[]), None, "no overlap: merged without asking");
+        let o = |file: &str, title: &str| json!({ "file": file, "title": title });
+        assert_eq!(
+            merge_warning(&[o("src/a.rs", "auth")]).unwrap(),
+            "Other open agents edited files of this branch lately: src/a.rs (\"auth\"). Merging now may clash with their work."
+        );
+        let many: Vec<Value> = (0..6).map(|i| o(&format!("f{i}.rs"), "docs")).collect();
+        let said = merge_warning(&many).unwrap();
+        assert!(said.contains("f3.rs (\"docs\") and 2 more.") && !said.contains("f4.rs"), "{said}");
     }
 }

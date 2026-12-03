@@ -187,6 +187,30 @@ impl Agents {
             });
             return self.show_dialog(dialog, window, cx);
         }
+        // Merging files other agents edited lately: asked first, naming them (Review lists them).
+        if method == "worktree_merge" {
+            let (told, answer) = async_channel::bounded::<Vec<Value>>(1);
+            conn::command_result("loom window", "overlaps", json!({ "agent": id.to_string() }), move |result| {
+                // (not known: merged as asked; the merge itself still refuses a conflict)
+                let _ = told.try_send(result.map(|r| r["overlaps"].as_array().cloned().unwrap_or_default()).unwrap_or_default());
+            });
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(overlaps) = answer.recv().await else { return };
+                this.update_in(cx, |a, window, cx| {
+                    let Some(warning) = crate::review::merge_warning(&overlaps) else { return a.worktree_git_now(id, method, window, cx) };
+                    let this = cx.entity().downgrade();
+                    let dialog = cx.new(|cx| {
+                        loom_ui::dialog::Dialog::new("Merge anyway?", warning, cx).button("Not now", |_, _| {}, cx).button("Merge it", move |window, cx| {
+                            this.update(cx, |a, cx| a.worktree_git_now(id, method, window, cx)).ok();
+                        }, cx)
+                    });
+                    a.show_dialog(dialog, window, cx);
+                })
+                .ok();
+            })
+            .detach();
+            return;
+        }
         self.worktree_git_now(id, method, window, cx);
     }
 

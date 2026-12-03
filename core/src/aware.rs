@@ -343,8 +343,9 @@ fn edited_lately(id: u32, files: &[PathBuf]) -> Vec<Overlap> {
 }
 
 /// Which of `files` (agent `agent`'s, absolute or in its folder) other open agents of its
-/// repository edited lately: `{overlaps: [{agent, title, file, path, minutes}]}`, each agent's
-/// last edit of each file, newest first (`file` in its worktree, `path` as `files` name it).
+/// repository edited lately: `{worktree, overlaps: [{agent, title, file, path, minutes}]}`,
+/// each agent's last edit of each file, newest first (`file` in its worktree, `path` as `files`
+/// name it); `worktree`: it works in a worktree of its own (one to merge back).
 pub fn overlaps(agent: &Agent, files: &[PathBuf]) -> Value {
     let root = crate::trust::root(&agent.cwd);
     let found: Vec<Value> = edited_lately(agent.id, files)
@@ -354,14 +355,7 @@ pub fn overlaps(agent: &Agent, files: &[PathBuf]) -> Value {
             Some(json!({ "agent": o.agent.to_string(), "title": other.title(), "path": root.join(&o.file), "file": o.file, "minutes": o.at.elapsed().as_secs() / 60 }))
         })
         .collect();
-    json!({ "overlaps": found })
-}
-
-/// `overlaps` said in a line, for a merge's answer: none when there are none.
-pub fn overlaps_said(agent: &Agent, files: &[PathBuf]) -> Option<String> {
-    let found = overlaps(agent, files);
-    let named: Vec<String> = found["overlaps"].as_array()?.iter().map(|o| format!("{} (\"{}\")", line(o["file"].as_str().unwrap_or_default()), line(o["title"].as_str().unwrap_or_default()))).collect();
-    (!named.is_empty()).then(|| format!("Other open agents edited some of its files lately: {}. Check their work still fits.", named.join(", ")))
+    json!({ "worktree": crate::worktrees::made_from(&agent.cwd).is_some(), "overlaps": found })
 }
 
 /// `agent` claims `paths` (files or folders, absolute or in its folder) for `why`, for two
@@ -597,9 +591,7 @@ mod tests {
         let o = &listed["overlaps"][0];
         assert_eq!((o["agent"].as_str(), o["title"].as_str(), o["file"].as_str()), (Some("9901"), Some("on main"), Some("src/api.rs")));
         assert_eq!(o["path"].as_str().map(PathBuf::from), Some(tree.join("src/api.rs")), "as b's changes name it");
-        assert_eq!(overlaps_said(&b, &mine).as_deref(), Some("Other open agents edited some of its files lately: src/api.rs (\"on main\"). Check their work still fits."));
         assert_eq!(overlaps(&b, &[tree.join("README.md")])["overlaps"], json!([]), "no overlap: none");
-        assert_eq!(overlaps_said(&b, &[tree.join("README.md")]), None);
         assert!(news(b.id).unwrap().contains("edited src/api.rs"));
         assert_eq!(overlap(a.id, &main.join("src/api.rs")), None, "another repository's edit");
         assert_eq!(news(a.id), None, "nothing from another repository");

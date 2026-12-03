@@ -158,9 +158,9 @@ pub const COMMANDS: &[Command] = &[
         name: "overlaps",
         who: PEOPLE,
         params: &[("agent", "string", true, "the agent's id")],
-        result: "{overlaps: [{agent, title, file, path, minutes}]}",
+        result: "{worktree, overlaps: [{agent, title, file, path, minutes}]}",
         later: false,
-        about: "Which of the files an agent created or changed (its `changes`) other open agents of its repository (its folder or any worktree of it) edited in the last 30 minutes: each agent's last edit of each file, newest first (`file` in its worktree's folder, `path` as `changes` names it, `minutes` ago). Review shows them before a worktree is merged. Kept in loomd's memory only.",
+        about: "Which of the files an agent created or changed (its `changes`) other open agents of its repository (its folder or any worktree of it) edited in the last 30 minutes: each agent's last edit of each file, newest first (`file` in its worktree's folder, `path` as `changes` names it, `minutes` ago); `worktree`: it works in a worktree of its own. Review lists them, and the window asks before merging a worktree that has some. Kept in loomd's memory only.",
     },
     Command {
         name: "digest",
