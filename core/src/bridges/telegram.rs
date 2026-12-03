@@ -1010,6 +1010,8 @@ impl Bot {
                 let what = if count == 1 { "A queued message".to_owned() } else { format!("{count} queued messages") };
                 self.say(&format!("⚠️ {what} to {} never went out (the turn stopped first): back in loom's input.", agent.title()), About::Agent(agent.id));
             }
+            // Even with it in view: the user may be away from loom when a run stops.
+            "guarded" => self.say(&guarded_text(&agent, e["why"].as_str().unwrap_or("")), About::Agent(agent.id)),
             "failed" if !looking => self.say(&format!("⚠️ {} stopped: {}", agent.title(), e["why"].as_str().unwrap_or("")), About::Agent(agent.id)),
             "agent" => {
                 // Questions answered in loom: their buttons go.
@@ -1060,6 +1062,11 @@ fn describe(agent: &View) -> (&'static str, &'static str) {
         Status::Idle => ("⚪", "idle"),
         Status::Suspended => ("⚫", "suspended"),
     }
+}
+
+/// A guardrail stop as told on Telegram: the run (its agent) and why.
+fn guarded_text(agent: &View, why: &str) -> String {
+    format!("🛑 {} · {}: its unattended run {why}.", agent.project, agent.title())
 }
 
 fn question_text(agent: &str, asking: &Asking) -> String {
@@ -1571,6 +1578,12 @@ fn send(token: &str, generation: &AtomicU64, mine: u64, calls: &async_channel::R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_guardrail_stop_names_the_run_and_why() {
+        let agent = View::from(&json!({ "id": 4, "title": "Nightly review", "project": "loom" })).unwrap();
+        assert_eq!(guarded_text(&agent, "stopped at its time cap (30 minutes)"), "🛑 loom · Nightly review: its unattended run stopped at its time cap (30 minutes).");
+    }
 
     #[test]
     fn long_text_goes_in_parts_cut_at_lines() {

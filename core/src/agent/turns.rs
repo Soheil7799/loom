@@ -41,15 +41,16 @@ impl Agent {
 
     /// The plan's usage is over a brake (Settings): unattended work waits for the window's
     /// reset, said once when it starts to.
-    fn braked(&self) -> bool {
+    fn braked(self: &Rc<Self>) -> bool {
         let settings = crate::settings::get();
         let now = crate::state::now() as i64;
         let Some(brake) = crate::unattended::brake(&super::transcript::account_limits(), settings.brake_five_hour, settings.brake_weekly, now) else { return false };
         let at = brake.resets + 60;
         if self.held_until.replace(Some(at)).is_none() {
             crate::log::debug!(format!("agent {}", self.id), "held by the usage brake until {at}");
-            let text = format!("Paused: {}. {}'s run resumes at {}, once it resets.", brake.describe(), self.title(), crate::schedule::local(at, "%a %H:%M"));
-            self.view.notice(&text, "warning");
+            let resumes = crate::schedule::local(at, "%a %H:%M");
+            let text = format!("Paused: {}. {}'s run resumes at {resumes}, once it resets.", brake.describe(), self.title());
+            self.guard_stop(&text, format!("paused by the usage brake: {}; it resumes at {resumes}", brake.describe()));
         }
         true
     }
@@ -65,22 +66,29 @@ impl Agent {
 
     /// An unattended run's turn ended: counted, with the files it changed; at its cap, the
     /// recipe's steps still to go are dropped.
-    pub(super) fn run_turn_ended(&self) {
-        let dropped = {
+    pub(super) fn run_turn_ended(self: &Rc<Self>) {
+        let (turns, dropped) = {
             let mut run = self.run.borrow_mut();
             let Some(run) = run.as_mut().filter(|r| r.checking.is_none()) else { return };
             run.saw(&self.turn_files.borrow());
             if !run.turn_ended() {
                 return;
             }
-            self.recipe.borrow_mut().drain(..).count()
+            (run.turns, self.recipe.borrow_mut().drain(..).count())
         };
         let left = match dropped {
             0 => String::new(),
             1 => ": 1 step left out".to_owned(),
             n => format!(": {n} steps left out"),
         };
-        self.view.notice(&format!("The run reached its turn cap{left}."), "warning");
+        self.guard_stop(&format!("The run reached its turn cap{left}."), format!("stopped at its turn cap ({turns} turns)"));
+    }
+
+    /// A guardrail stopped or paused its unattended run: `notice` in the chat, `why` to the
+    /// bridges (the Telegram bot says it, when on).
+    fn guard_stop(self: &Rc<Self>, notice: &str, why: String) {
+        self.view.notice(notice, "warning");
+        self.emit(Event::Guarded(why));
     }
 
     /// An unattended run past its time cap at `now` (Unix seconds) stops: its steps still to go
@@ -94,7 +102,7 @@ impl Agent {
             1 => ", 1 step left out".to_owned(),
             n => format!(", {n} steps left out"),
         };
-        self.view.notice(&format!("The run reached its time cap ({minutes} minutes): stopped{left}."), "warning");
+        self.guard_stop(&format!("The run reached its time cap ({minutes} minutes): stopped{left}."), format!("stopped at its time cap ({minutes} minutes)"));
         if !self.turn.get() && self.autonomous.get().is_none() {
             return self.check_run();
         }

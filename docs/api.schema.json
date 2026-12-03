@@ -337,6 +337,10 @@
           "unsent": {
             "type": "object",
             "description": "{times, count}: queued messages that never went out"
+          },
+          "guarded": {
+            "type": "object",
+            "description": "{times, why}: a guardrail (usage brake, time or turn cap) paused or stopped its unattended run"
           }
         },
         "required": [

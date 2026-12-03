@@ -51,6 +51,7 @@ Who: window, cli, bridge, agent.
 | `last_turn` | object? | {turns, seconds, error, cancelled}: `turns` grows as each ends |
 | `failed` | object? | {times, why}: its process failing |
 | `unsent` | object? | {times, count}: queued messages that never went out |
+| `guarded` | object? | {times, why}: a guardrail (usage brake, time or turn cap) paused or stopped its unattended run |
 
 ### `projects`
 

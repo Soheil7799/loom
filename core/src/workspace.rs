@@ -310,6 +310,7 @@ impl Workspace {
                     // Each grows with its event: `times`, and what the last one was.
                     "failed": { "times": agent.failures.borrow().0, "why": agent.failures.borrow().1 },
                     "unsent": { "times": agent.unsent.get().0, "count": agent.unsent.get().1 },
+                    "guarded": { "times": agent.guarded.borrow().0, "why": agent.guarded.borrow().1 },
                 })
             })
             .collect();

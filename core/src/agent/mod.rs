@@ -210,6 +210,9 @@ pub enum Event {
     Unsent(usize),
     /// The agent stopped on an error (what it said).
     Failed(String),
+    /// A guardrail (the usage brake, the time or turn cap) paused or stopped its unattended
+    /// run (why).
+    Guarded(String),
     /// A copy (rewind, fork) to open, and what to send it once open (in order).
     Forked(Box<Saved>, Vec<String>),
     /// The conversation is being compacted (what came before is about to be summarised).
@@ -414,6 +417,8 @@ pub struct Agent {
     pub failures: RefCell<(u64, String)>,
     /// Times queued messages never went out, and how many the last time.
     pub unsent: Cell<(u64, u64)>,
+    /// Guardrail stops of its runs: how many, and the last one's why.
+    pub guarded: RefCell<(u64, String)>,
     /// When it was last used (Unix seconds): the overview's order.
     pub used: Cell<u64>,
     /// Kept awake (the ☕ in the Running list): never suspended for being idle.
@@ -545,6 +550,7 @@ impl Agent {
             turns_ended: Cell::new(0),
             failures: RefCell::default(),
             unsent: Cell::new((0, 0)),
+            guarded: RefCell::default(),
             used: Cell::new(used),
             awake: Cell::new(saved.awake),
             quiet: Cell::new(saved.quiet),
@@ -791,6 +797,10 @@ mod tests {
         assert_eq!(agent.held_until.get(), Some(now + 3660), "until a minute after the reset");
         let shown = agent.recorded.transcript.borrow().since("", 0).to_string();
         assert!(shown.contains("Paused: the 5-hour window is 85% used (brake 80%). Nightly's run resumes at"), "{shown}");
+        let (times, why) = agent.guarded.borrow().clone();
+        assert!(times == 1 && why.starts_with("paused by the usage brake: the 5-hour window is 85% used"), "told to the bridges: {why}");
+        agent.run_recipe(vec!["first".into(), "second".into()], Bounds::default());
+        assert_eq!(agent.guarded.borrow().0, 1, "a pause is told once");
         agent.continue_due(now);
         assert_eq!((agent.held_until.get(), agent.recipe.borrow().len()), (Some(now + 3660), 2), "not before");
         agent.cancel();

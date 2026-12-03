@@ -389,6 +389,7 @@ pub const RESOURCES: &[Resource] = &[
             ("last_turn", "object", false, "{turns, seconds, error, cancelled}: `turns` grows as each ends"),
             ("failed", "object", false, "{times, why}: its process failing"),
             ("unsent", "object", false, "{times, count}: queued messages that never went out"),
+            ("guarded", "object", false, "{times, why}: a guardrail (usage brake, time or turn cap) paused or stopped its unattended run"),
         ],
         about: "The open agents, in the sidebar's order (Notes chats not among them).",
     },

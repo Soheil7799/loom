@@ -7,7 +7,8 @@
 //!   from the `agents` items and the questions waiting in each conversation; a question's
 //!   `serial` is its entry's number (`e12` → 12).
 //! - Events are worked out from what changed: `agent` (any change), `asked` (a new
-//!   question), `done` (a turn ended: `last_turn` grew), `failed`, `unsent`, `closed`.
+//!   question), `done` (a turn ended: `last_turn` grew), `failed`, `unsent`,
+//!   `guarded` (a guardrail paused or stopped an unattended run), `closed`.
 //! - A form is filled in here (`agent::form`, as loom would), sent whole by `answer`.
 //!
 //! Runs on the bridge's core thread (`rt`).
@@ -197,6 +198,9 @@ impl Link {
             }
             if grew("unsent", "times") {
                 self.emit(json!({ "event": "unsent", "agent": view, "looking": looking, "count": item["unsent"]["count"] }));
+            }
+            if grew("guarded", "times") {
+                self.emit(json!({ "event": "guarded", "agent": view, "looking": looking, "why": item["guarded"]["why"] }));
             }
         }
     }
