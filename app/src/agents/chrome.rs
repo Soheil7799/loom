@@ -1,6 +1,7 @@
 //! The window's frame around the views: resize edges, a dragged agent, the dock, calm mode's rail, the hint bar and status marks.
 
 use super::*;
+use gpui::Hsla;
 
 /// A row of the sidebar's own (Overview, New agent…): its label, its keys at the right.
 pub(super) fn side_row(id: &'static str, label: &'static str, keys: &'static str, on: bool, theme: &Theme) -> gpui::Stateful<gpui::Div> {
@@ -146,7 +147,7 @@ impl Agents {
                     .cursor_pointer()
                     .hover(|d| d.bg(theme.fg.opacity(0.06)))
                     .on_click(cx.listener(move |agents, _, window, cx| agents.focus(id, window, cx)))
-                    .child(Self::project_icon(&a.project_name, icon, 28., Some(status_mark(a.status, theme, reduce)), theme))
+                    .child(Self::project_icon(&a.project_name, icon, 28., Some(status_mark(a, theme, reduce)), theme))
             }))
     }
 
@@ -237,7 +238,7 @@ impl Agents {
 /// in the section at all).
 pub(super) fn open_count(open: &[&SideAgent]) -> String {
     let working = open.iter().filter(|a| matches!(a.status, Status::Working | Status::Starting)).count();
-    let waiting = open.iter().filter(|a| a.status == Status::Blocked).count();
+    let waiting = open.iter().filter(|a| matches!(Mark::of(a), Mark::Blocked | Mark::Asked)).count();
     let mut said = open.len().to_string();
     if working > 0 {
         said.push_str(&format!(" · {working} working"));
@@ -270,7 +271,7 @@ pub(super) fn hints(pane: Option<Pane>, busy: bool) -> Vec<(&'static str, Box<dy
     match pane {
         Some(Pane::Chat) if busy => vec![("stop", Box::new(crate::chat::Stop)), ("send into the turn", Box::new(crate::chat::SendNow)), ("next mode", Box::new(crate::chat::NextMode)), ("find", Box::new(crate::chat::Find)), ("every action", Box::new(Palette))],
         Some(Pane::Chat) => vec![("next mode", Box::new(crate::chat::NextMode)), ("find", Box::new(crate::chat::Find)), ("every action", Box::new(Palette))],
-        Some(Pane::Sidebar) => vec![("next", Box::new(SideDown)), ("previous", Box::new(SideUp)), ("rename", Box::new(Rename)), ("its menu", Box::new(RowMenu)), ("close", Box::new(CloseAgent))],
+        Some(Pane::Sidebar) => vec![("next", Box::new(SideDown)), ("previous", Box::new(SideUp)), ("rename", Box::new(Rename)), ("its menu", Box::new(RowMenu)), ("rest", Box::new(RestAgent)), ("remove", Box::new(CloseAgent))],
         Some(Pane::Files) => vec![("open", Box::new(crate::files::TreeOpen)), ("unfold", Box::new(crate::files::TreeIn)), ("rename", Box::new(crate::files::TreeRename)), ("trash", Box::new(crate::files::TreeTrash)), ("find a file", Box::new(FindFile))],
         Some(Pane::Review) => vec![("next", Box::new(crate::review::NextHunk)), ("previous", Box::new(crate::review::PreviousHunk)), ("viewed", Box::new(crate::review::ViewedFile)), ("revert", Box::new(crate::review::RevertHunk)), ("comment", Box::new(crate::review::CommentHere)), ("send comments", Box::new(crate::review::SendComments)), ("close", Box::new(crate::review::CloseReview))],
         None => vec![("every action", Box::new(Palette)), ("go to an agent", Box::new(GoToAgent)), ("new agent", Box::new(NewAgent)), ("every key", Box::new(ShowCheatsheet))],
@@ -311,25 +312,88 @@ pub(super) fn unfocused_tab(window: &Window, cx: &mut Context<Agents>) -> gpui::
     })
 }
 
-/// `status` as the sidebar draws it: a ring while starting, working or resting (in the
-/// accent while it works), a small dot when done, a diamond while it waits for you, a square
-/// when it failed.
-pub(super) fn status_mark(status: Status, theme: &Theme, reduce: bool) -> gpui::AnyElement {
-    // What works breathes (every working agent in step, on the GPU); the rest stays still.
-    if matches!(status, Status::Working | Status::Starting) {
-        return div().flex_shrink_0().size(px(9.)).child(loom_ui::motion::breathing(crate::icons::MARK_RING, theme.accent, 9., reduce)).into_any_element();
-    }
-    status_shape(status, theme).into_any_element()
+/// An agent's state as its mark shows it: each its own shape, not only its own colour, and
+/// its own words for screen readers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Mark {
+    Working,
+    Idle,
+    /// A reply not seen yet.
+    Done,
+    /// Suspended: no process.
+    Resting,
+    Starting,
+    /// A permission asked.
+    Blocked,
+    /// A question waits.
+    Asked,
+    Failed,
 }
 
-pub(super) fn status_shape(status: Status, theme: &Theme) -> gpui::Div {
-    let base = div().flex_shrink_0().size(px(9.)).flex().items_center().justify_center();
-    match status {
-        Status::Working | Status::Starting => base.child(div().size(px(9.)).rounded_full().border_2().border_color(theme.accent)),
-        Status::Suspended => base.child(div().size(px(9.)).rounded_full().border_1().border_color(theme.fg.opacity(0.45))),
-        Status::Idle => base.child(div().size(px(6.)).rounded_full().bg(theme.ok)),
-        // shortcut: a square, not a 45° diamond (GPUI turns no boxes); the colour tells it.
-        Status::Blocked => base.child(div().size(px(8.)).rounded(px(2.)).bg(theme.wait)),
-        Status::Failed => base.child(div().size(px(8.)).rounded(px(1.)).bg(theme.err)),
+impl Mark {
+    /// What needs the user wins (failed, blocked, asked), then what goes on, then what is left.
+    pub(super) fn of(a: &SideAgent) -> Mark {
+        match a.status {
+            Status::Failed => Mark::Failed,
+            Status::Blocked => Mark::Blocked,
+            _ if a.questions > 0 => Mark::Asked,
+            Status::Starting => Mark::Starting,
+            Status::Working => Mark::Working,
+            _ if a.unseen => Mark::Done,
+            Status::Suspended => Mark::Resting,
+            Status::Idle => Mark::Idle,
+        }
     }
+
+    /// Its name, as screen readers say it.
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Mark::Working => "working",
+            Mark::Idle => "idle",
+            Mark::Done => "done, a reply not seen yet",
+            Mark::Resting => "resting",
+            Mark::Starting => "starting",
+            Mark::Blocked => "blocked, asks a permission",
+            Mark::Asked => "asked, a question waits",
+            Mark::Failed => "failed",
+        }
+    }
+
+    /// Its shape: an icon of icons.rs.
+    pub(super) fn icon(self) -> &'static str {
+        match self {
+            Mark::Working => crate::icons::MARK_RING,
+            Mark::Starting => crate::icons::MARK_DASHED,
+            Mark::Idle => crate::icons::MARK_DOT,
+            Mark::Done => crate::icons::MARK_CHECK,
+            Mark::Resting => crate::icons::MARK_MOON,
+            Mark::Blocked => crate::icons::MARK_DIAMOND,
+            Mark::Asked => crate::icons::MARK_ASK,
+            Mark::Failed => crate::icons::MARK_CROSS,
+        }
+    }
+
+    /// The theme's colour for it (on top of its shape).
+    fn colour(self, theme: &Theme) -> Hsla {
+        match self {
+            Mark::Working | Mark::Starting | Mark::Done => theme.accent,
+            Mark::Idle => theme.ok,
+            Mark::Resting => theme.fg.opacity(0.5),
+            Mark::Blocked | Mark::Asked => theme.wait,
+            Mark::Failed => theme.err,
+        }
+    }
+}
+
+/// Agent `a`'s mark as the sidebar draws it (Mark), named for screen readers; what works
+/// breathes (every working agent in step, on the GPU), the rest stays still.
+pub(super) fn status_mark(a: &SideAgent, theme: &Theme, reduce: bool) -> gpui::AnyElement {
+    let mark = Mark::of(a);
+    let (path, colour) = (mark.icon(), mark.colour(theme));
+    let base = div().flex_shrink_0().size(px(9.)).flex().items_center().justify_center().id(("mark", a.id as usize)).role(Role::Image).aria_label(mark.name());
+    if mark == Mark::Working {
+        return base.child(loom_ui::motion::breathing(path, colour, 9., reduce)).into_any_element();
+    }
+    // (the dot drawn smaller: a full 9 px disc would read as louder than the rest)
+    base.child(crate::icons::icon(path, colour, if mark == Mark::Idle { 6. } else { 9. })).into_any_element()
 }

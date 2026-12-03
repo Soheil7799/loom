@@ -1,6 +1,6 @@
 //! Tests of the window's helpers: calm mode, the hint bar, the inbox, reviews, merges and widths.
 
-use super::chrome::{Pane, hints, open_count, pane_of};
+use super::chrome::{Mark, Pane, hints, open_count, pane_of};
 use super::create::{conflict_base, likelihood, review_brief};
 use super::inbox::{INBOX_ALL, activity, drop_marked, inbox_items, inbox_tabs, keep_snoozed, with_asks};
 use super::views::saved_widths;
@@ -29,11 +29,36 @@ fn the_hint_bar_follows_the_innermost_pane() {
 #[test]
 fn the_open_count_says_how_many_work() {
     use loom_core::{agent::Status, window::feed::SideAgent};
-    let agent = |status| SideAgent { id: 0, title: String::new(), project: Default::default(), project_name: String::new(), status, unseen: false, used: 0, place: String::new(), edited: 0, awake: false, failed: String::new() };
+    let agent = |status| SideAgent { id: 0, title: String::new(), project: Default::default(), project_name: String::new(), status, unseen: false, used: 0, place: String::new(), edited: 0, awake: false, failed: String::new(), questions: 0 };
     let (done, working, waiting, resting) = (agent(Status::Idle), agent(Status::Working), agent(Status::Blocked), agent(Status::Suspended));
     assert_eq!(open_count(&[&done, &resting]), "2");
     assert_eq!(open_count(&[&done, &working, &waiting]), "3 · 1 working · 1 waiting", "waiting on the user isn't working");
     assert_eq!(open_count(&[]), "0");
+}
+
+#[test]
+fn each_state_has_its_own_mark_and_name() {
+    use loom_core::{agent::Status, window::feed::SideAgent};
+    let agent = |status, unseen, questions| SideAgent { id: 0, title: String::new(), project: Default::default(), project_name: String::new(), status, unseen, used: 0, place: String::new(), edited: 0, awake: false, failed: String::new(), questions };
+    let cases = [
+        (agent(Status::Working, false, 0), Mark::Working),
+        (agent(Status::Idle, false, 0), Mark::Idle),
+        (agent(Status::Idle, true, 0), Mark::Done),
+        (agent(Status::Suspended, false, 0), Mark::Resting),
+        (agent(Status::Starting, false, 0), Mark::Starting),
+        (agent(Status::Blocked, false, 1), Mark::Blocked),
+        (agent(Status::Idle, true, 2), Mark::Asked),
+        (agent(Status::Failed, true, 1), Mark::Failed),
+    ];
+    for (a, mark) in &cases {
+        assert_eq!(Mark::of(a), *mark);
+    }
+    let icons: std::collections::HashSet<_> = cases.iter().map(|(_, m)| m.icon()).collect();
+    let names: std::collections::HashSet<_> = cases.iter().map(|(_, m)| m.name()).collect();
+    assert_eq!((icons.len(), names.len()), (8, 8), "a shape and a name of its own each");
+    assert_eq!(Mark::of(&agent(Status::Suspended, true, 0)), Mark::Done, "a reply not seen outranks resting");
+    let asked = agent(Status::Idle, false, 1);
+    assert_eq!(open_count(&[&asked]), "1 · 1 waiting");
 }
 
 #[test]
@@ -120,7 +145,7 @@ fn a_conflicting_merge_names_its_base() {
 fn the_new_agents_project_is_the_one_in_front_then_the_last_used() {
     use loom_core::window::feed::SideAgent;
     use std::path::{Path, PathBuf};
-    let agent = |project: &str, used: u64| SideAgent { id: 0, title: String::new(), project: PathBuf::from(project), project_name: String::new(), status: loom_core::agent::Status::Idle, unseen: false, used, place: String::new(), edited: 0, awake: false, failed: String::new() };
+    let agent = |project: &str, used: u64| SideAgent { id: 0, title: String::new(), project: PathBuf::from(project), project_name: String::new(), status: loom_core::agent::Status::Idle, unseen: false, used, place: String::new(), edited: 0, awake: false, failed: String::new(), questions: 0 };
     let agents = [agent("/a", 10), agent("/b", 50), agent("/c", 30)];
     let mut projects = ["/a", "/b", "/c", "/d"].map(Path::new);
     projects.sort_by_key(|p| likelihood(p, None, &agents));

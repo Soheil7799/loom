@@ -103,15 +103,17 @@ impl Agents {
 
     /// What an agent is doing, in a few words (the Running list's second line).
     pub(super) fn doing(a: &SideAgent) -> String {
-        match a.status {
-            Status::Working => "Working…".into(),
-            Status::Starting => "Starting…".into(),
-            Status::Blocked => "Waiting for you".into(),
-            Status::Failed if !a.failed.is_empty() => a.failed.clone(),
-            Status::Failed => "Failed".into(),
-            Status::Suspended => "Resting".into(),
-            Status::Idle if a.used > 0 => format!("Done · {}", loom_core::vault::ago(a.used)),
-            Status::Idle => "Done".into(),
+        match Mark::of(a) {
+            Mark::Working => "Working…".into(),
+            Mark::Starting => "Starting…".into(),
+            Mark::Blocked => "Waiting for you".into(),
+            Mark::Asked => "Asks you a question".into(),
+            Mark::Failed if !a.failed.is_empty() => a.failed.clone(),
+            Mark::Failed => "Failed".into(),
+            Mark::Resting => "Resting".into(),
+            Mark::Done => "Done · new reply".into(),
+            Mark::Idle if a.used > 0 => format!("Idle · {}", loom_core::vault::ago(a.used)),
+            Mark::Idle => "Idle".into(),
         }
     }
 
@@ -122,6 +124,8 @@ impl Agents {
         let doing = Self::doing(a);
         // Done and seen, or resting: nothing to do there now, so it steps back.
         let calm = !focused && (a.status == Status::Suspended || a.status == Status::Idle && !a.unseen);
+        // Resting, it stays in Open, dimmed (no process: what it said is still there).
+        let resting = !focused && a.status == Status::Suspended;
         loom_ui::focus::ring(div(), theme)
             .id(("running", a.id as usize))
             .role(Role::ListItem)
@@ -138,13 +142,14 @@ impl Agents {
             // (a tint only: the tree row's bar marks the selection)
             .when(focused, |d| d.bg(theme.fg.opacity(0.09)))
             .when(!focused, |d| d.hover(|d| d.bg(theme.fg.opacity(0.05))))
+            .when(resting, |d| d.opacity(0.6))
             .cursor_pointer()
             .on_click(cx.listener(move |agents, _, window, cx| agents.focus(id, window, cx)))
             .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |agents, e: &gpui::MouseDownEvent, window, cx| {
                 cx.stop_propagation();
                 agents.agent_menu(id, e.position, window, cx);
             }))
-            .child(Self::project_icon(&a.project_name, icon, 28., Some(status_mark(a.status, theme, cx.reduce_motion())), theme))
+            .child(Self::project_icon(&a.project_name, icon, 28., Some(status_mark(a, theme, cx.reduce_motion())), theme))
             .child(
                 div()
                     .flex_1()
@@ -273,7 +278,7 @@ impl Agents {
     /// Agent `a`'s row, `at` its place among its project's agents.
     pub(super) fn row(&self, a: &SideAgent, at: usize, show_used: bool, focused: bool, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let id = a.id;
-        let label: SharedString = format!("{}, {}, {}{}{}", a.title, a.project_name, a.status.css(), if a.unseen { ", new" } else { "" }, if a.awake { ", kept awake" } else { "" }).into();
+        let label: SharedString = format!("{}, {}, {}{}{}", a.title, a.project_name, Mark::of(a).name(), if a.unseen && Mark::of(a) != Mark::Done { ", new" } else { "" }, if a.awake { ", kept awake" } else { "" }).into();
         let renaming = self.renaming.as_ref().filter(|(r, _)| *r == id).map(|(_, input)| input.clone());
         let resting = a.status == Status::Suspended;
         // Quiet: only the status mark takes the wait colour; on the focused row's tint the
@@ -340,7 +345,7 @@ impl Agents {
                 }
             })
             .on_drop(cx.listener(move |agents, dragged: &DraggedAgent, _, _| agents.drop_agent(dragged, id)))
-            .child(status_mark(a.status, theme, cx.reduce_motion()))
+            .child(status_mark(a, theme, cx.reduce_motion()))
             .child(match renaming {
                 Some(input) => div().flex_1().key_context("Rename").child(input).into_any_element(),
                 None => title.into_any_element(),
@@ -426,8 +431,7 @@ impl Agents {
             }
             icons.insert(p.clone(), icon);
         }
-        // Open: every live agent (not resting ones), numbered for Ctrl+1…9 (the calm ones
-        // dimmed, never moved).
+        // Open: the working set (resting ones too, dimmed), numbered for Ctrl+1…9 (never moved).
         let running: Vec<&SideAgent> = self.running.iter().filter_map(|id| agents.iter().find(|a| a.id == *id)).collect();
         // The rows ↑/↓ go through, in the order they are drawn (one tab stop among them).
         let mut order: Vec<SharedString> = vec!["side-overview".into(), "side-running".into()];
@@ -464,7 +468,7 @@ impl Agents {
         }
         // Home on top (the new agent and project rows sit at the foot).
         list = list.child(side_row("overview-row", "Home", "Ctrl+Alt+3", self.view == View::Overview, &theme).track_focus(&self.side_handle("side-overview", cx)).on_click(|_, window, cx| window.dispatch_action(Box::new(ShowOverview), cx)));
-        // Open is always there (every live agent); its count says how many work or wait.
+        // Open is always there (the working set); its count says how many work or wait.
         list = list.child(self.section_head("running", "Open", open_count(&running), self.running_folded, &theme, cx));
         if !self.running_folded {
             for (i, a) in running.iter().enumerate() {

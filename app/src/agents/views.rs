@@ -53,6 +53,8 @@ impl Agents {
         (self.sidebar_width, self.notes_width) = (sidebar, notes);
         self.files.update(cx, |f, _| f.width = panel);
         self.sets = saved["sets"].as_array().cloned().unwrap_or_default();
+        // (Open itself, once loomd's agents are known: working.rs)
+        self.open_saved = Some(saved);
     }
 
     /// The widths saved, 300 ms after the last change (a drag moves many times a second).
@@ -69,7 +71,13 @@ impl Agents {
 
     /// What `widths_path` keeps: the sides' widths and the split sets.
     pub(super) fn saved_widths(&self, cx: &App) -> Value {
-        json!({ "sidebar": self.sidebar_width, "workshop_panel": self.files.read(cx).width, "notes_panel": self.notes_width, "sets": self.sets })
+        let mut saved = json!({ "sidebar": self.sidebar_width, "workshop_panel": self.files.read(cx).width, "notes_panel": self.notes_width, "sets": self.sets });
+        // Open (working.rs): kept with them, as last written (as read, until it is restored).
+        let open = if self.open_restored { &self.open_kept } else { self.open_saved.as_ref().unwrap_or(&Value::Null) };
+        for key in ["open", "focused", "panes"] {
+            saved[key] = open[key].clone();
+        }
+        saved
     }
 
     pub(super) fn write_widths(saved: &Value) -> std::io::Result<()> {
@@ -80,6 +88,9 @@ impl Agents {
     /// The workshop: the agents' sidebar and the shown chat, which takes the keyboard.
     pub(super) fn show_workshop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.view = View::Workshop;
+        if self.resume_view(window, cx) {
+            return;
+        }
         self.ensure_overview(window, cx);
         match self.shown.clone() {
             Some(chat) if self.page.is_none() => chat.update(cx, |c, cx| c.focus(window, cx)),

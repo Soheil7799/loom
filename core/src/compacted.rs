@@ -31,6 +31,20 @@ pub fn earlier(session: &str, limit: usize) -> (Vec<Said>, usize) {
     earlier_in(&text, limit)
 }
 
+/// The agent's last reply in the conversation (its last text, Markdown kept), read from Claude
+/// Code's own file of it: what a resting agent said last, before its process replays it.
+pub fn last_reply(session: &str) -> Option<String> {
+    let text = crate::state::claude_file(session).and_then(|f| std::fs::read_to_string(f).ok())?;
+    last_reply_in(&text)
+}
+
+fn last_reply_in(text: &str) -> Option<String> {
+    text.lines().rev().filter_map(|line| serde_json::from_str::<Value>(line).ok()).filter(|v| v["isSidechain"].as_bool() != Some(true)).find_map(|v| match said(&v) {
+        Some(Said::Agent(text)) => Some(text),
+        _ => None,
+    })
+}
+
 fn earlier_in(text: &str, limit: usize) -> (Vec<Said>, usize) {
     if !text.contains("compact_boundary") {
         return (Vec::new(), 0);
@@ -137,5 +151,18 @@ mod tests {
         let (said, left_out) = earlier_in(&lines.join("\n"), 1);
         assert_eq!((said.len(), left_out), (1, 1));
         assert_eq!(earlier_in(lines[0], 10), (Vec::new(), 0));
+    }
+
+    #[test]
+    fn the_last_reply_is_the_last_text_of_the_agent() {
+        let lines = [
+            r#"{"type":"assistant","uuid":"b","message":{"content":[{"type":"text","text":"Looking."}]}}"#,
+            r#"{"type":"assistant","uuid":"c","message":{"content":[{"type":"text","text":"Found it."},{"type":"tool_use"}]}}"#,
+            r#"{"type":"assistant","uuid":"s","isSidechain":true,"message":{"content":[{"type":"text","text":"a subagent's"}]}}"#,
+            r#"{"type":"user","uuid":"d","message":{"content":[{"type":"tool_result","content":"x"}]}}"#,
+            "not json",
+        ];
+        assert_eq!(last_reply_in(&lines.join("\n")).as_deref(), Some("Found it."));
+        assert_eq!(last_reply_in(lines[3]), None);
     }
 }

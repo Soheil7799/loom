@@ -58,6 +58,7 @@ impl Agents {
             }
         };
         let busy = item["busy"] == true;
+        let in_open = self.running.contains(&id);
         let awake = item["awake"] == true;
         let quiet = item["quiet"] == true;
         let cwd = PathBuf::from(item["cwd"].as_str().or(item["project_id"].as_str()).unwrap_or_default());
@@ -109,8 +110,11 @@ impl Agents {
                 // shortcut: no "stop the turn first?" question; Restart waits until it is idle.
                 .item("Restart", say("restart", json!({})))
                 .enabled(!busy)
-                .item("Close", with(|a, id, w, cx| a.close_agent(id, w, cx)))
+                .item("Rest (out of Open)", with(|a, id, w, cx| a.rest_agent(id, w, cx)))
                 .hint("Ctrl+W")
+                .enabled(in_open && !busy)
+                .item("Remove", with(|a, id, w, cx| a.close_agent(id, w, cx)))
+                .hint("Ctrl+Shift+W")
                 .danger()
         });
         self.open_menu(menu, at.into(), window, cx);

@@ -7,7 +7,8 @@ pub fn bind_keys(cx: &mut App) {
     // In the shell's context, not none: a binding with none matches at the focused element
     // itself and would beat a view's own (the Notes view's Ctrl+N, a chat's keys).
     cx.bind_keys([
-        KeyBinding::new("ctrl-w", CloseAgent, Some("Agents")),
+        KeyBinding::new("ctrl-w", RestAgent, Some("Agents")),
+        KeyBinding::new("ctrl-shift-w", CloseAgent, Some("Agents")),
         KeyBinding::new("ctrl-shift-t", ReopenClosed, Some("Agents")),
         KeyBinding::new("f2", Rename, Some("Agents")),
         KeyBinding::new("shift-f10", RowMenu, Some("Agents")),
@@ -103,7 +104,7 @@ pub(super) const PALETTE: &[(&str, Make)] = &[
     ("Previous agent (Ctrl+Shift+Tab)", || Box::new(PreviousAgent)),
     ("Reopen the last closed agent (Ctrl+Shift+T)", || Box::new(ReopenClosed)),
     ("Rename the agent (F2)", || Box::new(Rename)),
-    ("Close the agent (Ctrl+W)", || Box::new(CloseAgent)),
+    ("Remove the agent: stopped, out of its project, reopenable from its page (Ctrl+Shift+W)", || Box::new(CloseAgent)),
     ("Move the agent up (Alt+Shift+↑)", || Box::new(MoveUp)),
     ("Move the agent down (Alt+Shift+↓)", || Box::new(MoveDown)),
     ("Files panel (Ctrl+E)", || Box::new(ToggleFiles)),
@@ -138,4 +139,5 @@ pub(super) const PALETTE: &[(&str, Make)] = &[
     ("Close the focused pane (Ctrl+B Q)", || Box::new(ClosePane)),
     ("Calm mode: one agent, the rest only when they need you, and back (Ctrl+B .)", || Box::new(ToggleCalm)),
     ("Key hints at the foot, shown or hidden", || Box::new(ToggleHints)),
+    ("Rest the agent: suspended, out of Open, still in its project (Ctrl+W)", || Box::new(RestAgent)),
 ];

@@ -29,6 +29,15 @@ pub struct Digest {
     left: Option<u64>,
     /// What loomd said, until dismissed: how long the user was away, and its projects.
     pub shown: Option<(u64, Vec<Value>)>,
+    /// Where you left off: the agents Open came back with after a start, each with the start
+    /// of its last reply, and the one that was in view; until dismissed (not kept: the next
+    /// start brings it again).
+    pub left_off: Option<LeftOff>,
+}
+
+pub struct LeftOff {
+    pub agents: Vec<(u32, String)>,
+    pub in_view: Option<u32>,
 }
 
 /// Where the window keeps when it was last left (a test instance's apart).
@@ -59,7 +68,7 @@ impl Digest {
     /// Made as the window opens: when it was last left, as kept (the user is back now).
     pub fn new(app_id: &str, cx: &mut Context<Self>) -> Digest {
         let left = std::fs::read_to_string(path(app_id)).ok().and_then(|t| t.trim().parse().ok());
-        let mut digest = Digest { app_id: app_id.to_owned(), left, shown: None };
+        let mut digest = Digest { app_id: app_id.to_owned(), left, shown: None, left_off: None };
         digest.came_back(true, cx);
         digest
     }
@@ -109,6 +118,17 @@ impl Digest {
             .ok();
         })
         .detach();
+    }
+
+    /// Open came back with `agents` (each with its last reply) after a start.
+    pub fn left_off(&mut self, agents: Vec<(u32, String)>, in_view: Option<u32>, cx: &mut Context<Self>) {
+        self.left_off = (!agents.is_empty()).then_some(LeftOff { agents, in_view });
+        cx.notify();
+    }
+
+    pub fn dismiss_left_off(&mut self, cx: &mut Context<Self>) {
+        self.left_off = None;
+        cx.notify();
     }
 
     pub fn dismiss(&mut self, cx: &mut Context<Self>) {

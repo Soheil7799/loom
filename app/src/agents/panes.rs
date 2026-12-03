@@ -66,6 +66,7 @@ impl Agents {
                 Some((pair?, cx.new(|cx| loom_ui::split::Split::new(left.into(), right.into(), cx))))
             });
         }
+        self.keep_open(cx);
         cx.notify();
     }
 
@@ -163,7 +164,7 @@ impl Agents {
         }
         let agents = self.feeds.overview.as_ref().map(|f| f.items().clone()).unwrap_or_default();
         let set = self.sets.iter().find(|s| s["name"].as_str() == Some(name)).and_then(|s| s["panes"].as_array().cloned()).unwrap_or_default();
-        let panes = grid::from_set(&set, &agents);
+        let panes = grid::from_set(&set, &agents, grid::MOST);
         let Some(&first) = panes.first() else {
             return self.show_toast(format!("None of {name}'s agents is open now"), cx);
         };

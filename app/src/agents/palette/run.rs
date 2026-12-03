@@ -151,6 +151,11 @@ impl Agents {
                     "restart" => say("restart", json!({})),
                     "copy" => cx.write_to_clipboard(gpui::ClipboardItem::new_string(folder)),
                     "files" => cx.open_with_system(std::path::Path::new(&folder)),
+                    "rest" => {
+                        self.close_overlay(window, cx);
+                        self.rest_agent(agent, window, cx);
+                        return false;
+                    }
                     "close" => {
                         self.close_overlay(window, cx);
                         self.close_agent(agent, window, cx);

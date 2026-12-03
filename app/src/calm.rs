@@ -55,7 +55,7 @@ mod tests {
     use super::*;
 
     fn agent(id: u32, status: Status, unseen: bool) -> SideAgent {
-        SideAgent { id, title: String::new(), project: Default::default(), project_name: String::new(), status, unseen, used: 0, place: String::new(), edited: 0, awake: false, failed: String::new() }
+        SideAgent { id, title: String::new(), project: Default::default(), project_name: String::new(), status, unseen, used: 0, place: String::new(), edited: 0, awake: false, failed: String::new(), questions: 0 }
     }
 
     #[test]

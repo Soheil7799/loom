@@ -58,6 +58,13 @@ icons! {
     MARK_RING = "mark-ring",
     MARK_DOT = "mark-dot",
     MARK_SQUARE = "mark-square",
+    // each agent state's own shape (agents/chrome.rs: Mark)
+    MARK_DASHED = "mark-dashed",
+    MARK_CHECK = "mark-check",
+    MARK_MOON = "mark-moon",
+    MARK_DIAMOND = "mark-diamond",
+    MARK_ASK = "mark-ask",
+    MARK_CROSS = "mark-cross",
 }
 
 const FILE_ICONS: &str = "file-icons/";
