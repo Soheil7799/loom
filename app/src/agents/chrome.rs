@@ -398,3 +398,46 @@ pub(super) fn status_mark(a: &SideAgent, theme: &Theme, reduce: bool) -> gpui::A
     // (the dot drawn smaller: a full 9 px disc would read as louder than the rest)
     base.child(crate::icons::icon(path, colour, if mark == Mark::Idle { 6. } else { 9. })).into_any_element()
 }
+
+/// Who else edited which of `a`'s files lately (`a.overlaps`), by agent: "docs also edited
+/// src/api.rs, README.md; tests also edited lib.rs"; None with no overlap.
+pub(super) fn overlap_words(a: &SideAgent, agents: &[SideAgent]) -> Option<String> {
+    let mut by: Vec<(u32, Vec<&str>)> = Vec::new();
+    for (other, file) in &a.overlaps {
+        match by.iter_mut().find(|(o, _)| o == other) {
+            Some((_, files)) => files.push(file),
+            None => by.push((*other, vec![file])),
+        }
+    }
+    let name = |id: u32| agents.iter().find(|x| x.id == id).map_or_else(|| format!("agent {id}"), |x| x.title.clone());
+    (!by.is_empty()).then(|| by.iter().map(|(other, files)| format!("{} also edited {}", name(*other), files.join(", "))).collect::<Vec<_>>().join("; "))
+}
+
+/// The files of `a`'s overlaps, each once.
+pub(super) fn overlap_files(a: &SideAgent) -> usize {
+    let mut files: Vec<&str> = a.overlaps.iter().map(|(_, f)| f.as_str()).collect();
+    files.sort_unstable();
+    files.dedup();
+    files.len()
+}
+
+/// The badge of a row whose agent and another open one both edited files lately: how many
+/// files, named with the other agents in its tooltip (the row's label says it to screen
+/// readers). Still, in the wait colour: unlike the state marks, a file icon and a count.
+pub(super) fn overlap_badge(a: &SideAgent, agents: &[SideAgent], theme: &Theme) -> Option<gpui::AnyElement> {
+    let words = overlap_words(a, agents)?;
+    let badge = div()
+        .id(("overlap", a.id as usize))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap(px(3.))
+        .px(px(4.))
+        .rounded(px(4.))
+        .bg(theme.wait.opacity(0.16))
+        .text_size(px(11.))
+        .text_color(theme.fg)
+        .child(crate::icons::icon(crate::icons::CHANGES, theme.wait, 11.))
+        .child(overlap_files(a).to_string());
+    Some(crate::tips::tip(badge, format!("Edits overlap: {words}"), None).into_any_element())
+}

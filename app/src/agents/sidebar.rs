@@ -2,6 +2,11 @@
 
 use super::*;
 
+/// The row's label's words of its overlapping edits (`overlap_words`), or nothing.
+fn overlap_said(a: &SideAgent, agents: &[SideAgent]) -> String {
+    overlap_words(a, agents).map(|w| format!(", edits overlap: {w}")).unwrap_or_default()
+}
+
 impl Agents {
     /// The focus handle of sidebar row `key`: a tab stop only if it is where Tab enters the
     /// list (the row last stepped to, else the first).
@@ -122,6 +127,7 @@ impl Agents {
     pub(super) fn running_row(&self, a: &SideAgent, number: Option<usize>, focused: bool, icon: Option<PathBuf>, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let id = a.id;
         let doing = Self::doing(a);
+        let agents = self.agents();
         // (read once, by the row: its mark has no name of its own)
         let state = match Mark::of(a) {
             Mark::Failed if !a.failed.is_empty() => format!("failed: {}", a.failed),
@@ -133,7 +139,7 @@ impl Agents {
         loom_ui::focus::ring(div(), theme)
             .id(("running", a.id as usize))
             .role(Role::ListItem)
-            .aria_label(format!("{}, {}, {state}{}{}", a.title, a.project_name, if a.awake { ", kept awake" } else { "" }, number.map(|n| format!(", Ctrl+{n}")).unwrap_or_default()))
+            .aria_label(format!("{}, {}, {state}{}{}{}", a.title, a.project_name, if a.awake { ", kept awake" } else { "" }, overlap_said(a, &agents), number.map(|n| format!(", Ctrl+{n}")).unwrap_or_default()))
             .aria_selected(focused)
             .track_focus(&self.side_handle(format!("side-run-{id}"), cx))
             .flex()
@@ -165,6 +171,7 @@ impl Agents {
                             .items_center()
                             .gap(px(6.))
                             .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).when(calm, |t| t.text_color(theme.quiet)).child(a.title.clone()))
+                            .children(overlap_badge(a, &agents, theme))
                             .child(div().flex_shrink_0().px(px(6.)).rounded(px(4.)).bg(theme.fg.opacity(0.08)).text_size(px(12.)).text_color(theme.fg.opacity(0.75)).child(a.project_name.clone())),
                     )
                     .child(
@@ -281,7 +288,8 @@ impl Agents {
     /// Agent `a`'s row, `at` its place among its project's agents.
     pub(super) fn row(&self, a: &SideAgent, at: usize, show_used: bool, focused: bool, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let id = a.id;
-        let label: SharedString = format!("{}, {}, {}{}{}", a.title, a.project_name, Mark::of(a).name(), if a.unseen && Mark::of(a) != Mark::Done { ", new" } else { "" }, if a.awake { ", kept awake" } else { "" }).into();
+        let agents = self.agents();
+        let label: SharedString = format!("{}, {}, {}{}{}{}", a.title, a.project_name, Mark::of(a).name(), if a.unseen && Mark::of(a) != Mark::Done { ", new" } else { "" }, if a.awake { ", kept awake" } else { "" }, overlap_said(a, &agents)).into();
         let renaming = self.renaming.as_ref().filter(|(r, _)| *r == id).map(|(_, input)| input.clone());
         let resting = a.status == Status::Suspended;
         // Quiet: only the status mark takes the wait colour; on the focused row's tint the
@@ -293,6 +301,7 @@ impl Agents {
             .gap(px(6.))
             .min_w_0()
             .child(div().min_w_0().truncate().text_size(px(13.)).font_weight(if a.unseen { FontWeight::SEMIBOLD } else { FontWeight::NORMAL }).when(resting && !focused, |t| t.text_color(theme.quiet)).child(a.title.clone()))
+            .children(overlap_badge(a, &agents, theme))
             .when(show_used && a.used > 0, |t| t.child(div().flex_shrink_0().text_size(px(12.)).text_color(meta).child(format!("· {}", loom_core::vault::ago(a.used)))));
         // (the usual branch alone says nothing: shown when it is another, or has changes)
         // shortcut: "main"/"master" by name; compare with the repo's default branch if a

@@ -313,7 +313,6 @@ pub fn overlap(id: u32, file: &Path) -> Option<String> {
 }
 
 /// Another open agent's edit of a file (`edited_lately`).
-// shortcut: private while its callers are here (`overlap`, `overlaps`); make it pub for T12's badge.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Overlap {
     /// The agent that edited it.
@@ -356,6 +355,14 @@ pub fn overlaps(agent: &Agent, files: &[PathBuf]) -> Value {
         })
         .collect();
     json!({ "worktree": crate::worktrees::made_from(&agent.cwd).is_some(), "overlaps": found })
+}
+
+/// The files agent `id` edited lately (absolute: its folder may be below its worktree's), for
+/// `overlaps`: those another agent edited lately too are its edits overlapping.
+pub fn edited_by(id: u32) -> Vec<PathBuf> {
+    let Some(agent) = alive(id) else { return Vec::new() };
+    let root = crate::trust::root(&agent.cwd);
+    EDITS.with_borrow(|edits| edits.iter().filter(|e| e.agent == id && e.at.elapsed() < LATELY).map(|e| root.join(&e.file)).collect())
 }
 
 /// `agent` claims `paths` (files or folders, absolute or in its folder) for `why`, for two
@@ -596,6 +603,17 @@ mod tests {
         assert_eq!(overlap(a.id, &main.join("src/api.rs")), None, "another repository's edit");
         assert_eq!(news(a.id), None, "nothing from another repository");
         assert_eq!(overlap(c.id, &other.join("src/api.rs")), None);
+        assert!(edited_lately(b.id, &edited_by(b.id)).is_empty() && edited_lately(a.id, &edited_by(a.id)).is_empty(), "only a's edit: no overlap yet");
+        // b (in src/ of its worktree) edits the same file, and one a didn't.
+        edited(&b, Path::new("api.rs"));
+        edited(&b, Path::new("lib.rs"));
+        edited(&c, &other.join("src/lib.rs"));
+        let pairs = |id: u32| edited_lately(id, &edited_by(id)).iter().map(|o| (o.agent, o.file.clone())).collect::<Vec<_>>();
+        assert_eq!(pairs(a.id), vec![(b.id, PathBuf::from("src/api.rs"))], "a sees b's edit of the same file");
+        assert_eq!(pairs(b.id), vec![(a.id, PathBuf::from("src/api.rs"))], "and b sees a's");
+        assert!(edited_lately(c.id, &edited_by(c.id)).is_empty(), "another repository's edits never overlap");
+        EDITS.with_borrow_mut(|edits| edits.iter_mut().filter(|e| e.agent == a.id).for_each(|e| e.at = Instant::now().checked_sub(LATELY).unwrap()));
+        assert!(edited_lately(a.id, &edited_by(a.id)).is_empty() && edited_lately(b.id, &edited_by(b.id)).is_empty(), "aged out");
 
         claim(&b, &[tree.join("docs")], "the guide").unwrap();
         assert!(overlap(a.id, &main.join("docs/guide.md")).unwrap().contains("\"on fix\" claimed docs"), "a claim reaches the other worktree");

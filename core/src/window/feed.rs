@@ -117,6 +117,9 @@ pub struct SideAgent {
     pub failed: String,
     /// How many of its questions wait for an answer.
     pub questions: usize,
+    /// The files it and another open agent both edited lately, with that agent's id
+    /// (`overview`'s `overlaps`: filled by `with_overlaps`, empty from `agents` alone).
+    pub overlaps: Vec<(u32, String)>,
 }
 
 impl SideAgent {
@@ -134,7 +137,17 @@ impl SideAgent {
             awake: item["awake"].as_bool().unwrap_or(false),
             failed: item["failed"]["why"].as_str().unwrap_or_default().to_owned(),
             questions: item["questions"].as_u64().unwrap_or(0) as usize,
+            overlaps: Vec::new(),
         })
+    }
+
+    /// With its overlapping edits as `cards` (the `overview` resource's items) say.
+    pub fn with_overlaps(mut self, cards: &[Value]) -> SideAgent {
+        let id = self.id.to_string();
+        let card = cards.iter().find(|c| c["id"].as_str() == Some(&id));
+        let overlaps = card.and_then(|c| c["overlaps"].as_array()).map(Vec::as_slice).unwrap_or_default();
+        self.overlaps = overlaps.iter().filter_map(|o| Some((o["agent"].as_str()?.parse().ok()?, o["file"].as_str()?.to_owned()))).collect();
+        self
     }
 }
 
@@ -172,5 +185,14 @@ mod tests {
         let mut c = Changed::Nothing;
         c.add(&Body::Synced);
         assert_eq!(c, Changed::All);
+    }
+
+    #[test]
+    fn an_agent_takes_its_overlaps_from_its_overview_card() {
+        let a = SideAgent::from(&json!({ "id": "7", "project_id": "/p" })).unwrap();
+        assert!(a.overlaps.is_empty());
+        let cards = [json!({ "id": "6", "overlaps": [{ "agent": "7", "file": "x" }] }), json!({ "id": "7", "overlaps": [{ "agent": "6", "file": "src/api.rs" }, { "agent": "?", "file": "y" }] })];
+        assert_eq!(a.clone().with_overlaps(&cards).overlaps, vec![(6, "src/api.rs".to_owned())], "its own card's, a bad id dropped");
+        assert!(a.with_overlaps(&[]).overlaps.is_empty(), "no card yet");
     }
 }

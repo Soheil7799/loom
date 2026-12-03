@@ -54,7 +54,7 @@ mod views;
 mod working;
 
 pub use keys::bind_keys;
-use chrome::{DraggedAgent, Mark, Resize, appearance_dark, open_count, side_row, status_mark, unfocused_tab};
+use chrome::{DraggedAgent, Mark, Resize, appearance_dark, open_count, overlap_badge, overlap_words, side_row, status_mark, unfocused_tab};
 use inbox::keep_snoozed;
 use render::{TAGLINE, full, wordmark};
 
@@ -557,13 +557,15 @@ impl Agents {
     /// Applies what loomd sent: the Running list follows the agents, closed agents' chats go.
     fn update(&mut self, cx: &mut Context<Self>) {
         use loom_core::window::feed::Changed;
-        for f in [&self.feeds.schedules, &self.feeds.scribe, &self.feeds.overview].into_iter().flatten() {
+        for f in [&self.feeds.schedules, &self.feeds.scribe].into_iter().flatten() {
             f.update();
         }
         let changed = |f: &Option<Feed>| f.as_ref().is_some_and(|f| f.update() != Changed::Nothing);
         let (agents_changed, projects_changed) = (changed(&self.feeds.agents), changed(&self.feeds.projects));
         let (closed_changed, asks_changed, settings_changed) = (changed(&self.feeds.closed), changed(&self.feeds.asks), changed(&self.feeds.settings));
-        if !(agents_changed || projects_changed || closed_changed || asks_changed || settings_changed) && !self.side_agents.is_empty() && self.open_restored {
+        // The rows' overlap badges come from it; a card's other changes (a reply) redraw nothing.
+        let overview_changed = changed(&self.feeds.overview) && *self.side_agents != self.read_side_agents();
+        if !(agents_changed || projects_changed || closed_changed || asks_changed || settings_changed || overview_changed) && !self.side_agents.is_empty() && self.open_restored {
             return;
         }
         if agents_changed {
@@ -572,8 +574,8 @@ impl Agents {
             let agents = self.inbox_agents();
             keep_snoozed(&mut self.snoozed, &agents);
         }
-        if agents_changed || self.side_agents.is_empty() {
-            self.side_agents = std::rc::Rc::new(self.feeds.agents.as_ref().map(|f| f.items().iter().filter_map(SideAgent::from).collect()).unwrap_or_default());
+        if agents_changed || overview_changed || self.side_agents.is_empty() {
+            self.side_agents = std::rc::Rc::new(self.read_side_agents());
         }
         if projects_changed || self.side_projects.is_empty() {
             self.side_projects = std::rc::Rc::new(self.feeds.projects.as_ref().map(|f| f.items().iter().filter_map(SideProject::from).collect()).unwrap_or_default());
@@ -631,6 +633,12 @@ impl Agents {
             cx.emit(FoldersReady);
         }
         cx.notify();
+    }
+
+    /// The sidebar's agents as the feeds say now, each with its overlaps.
+    fn read_side_agents(&self) -> Vec<SideAgent> {
+        let cards = self.feeds.overview.as_ref().map(|f| f.items().clone()).unwrap_or_default();
+        self.feeds.agents.as_ref().map(|f| f.items().iter().filter_map(SideAgent::from).map(|a| a.with_overlaps(&cards)).collect()).unwrap_or_default()
     }
 
     /// What quitting would stop, said for a question: the agents working or waiting on one,
