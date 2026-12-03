@@ -1,0 +1,52 @@
+# Build and tests on every push and pull request, as the release workflow (release.yml) runs
+# them, so a regression shows here before a version is tagged. ci-check.sh runs the same in a
+# local container. A debug build only (the end-to-end tests need it; the release build is
+# release.yml's), with the cargo registry and target cached between runs.
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+# A newer push to the same branch makes the older run moot.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install what GPUI builds against (Wayland, X11, xkbcommon, fonts)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev
+
+      - name: Install Zig 0.17.1 (libghostty-vt, loom's terminal, builds with it)
+        run: |
+          sudo ci/install-zig.sh /opt/zig
+          echo /opt/zig >> "$GITHUB_PATH"
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain*') }}
+          restore-keys: cargo-${{ runner.os }}-
+
+      - name: Build and test
+        run: |
+          rustup update stable --no-self-update
+          # Built first: the daemon's tests start loom-remote beside loomd.
+          cargo build --locked --workspace
+          cargo test --locked --workspace
