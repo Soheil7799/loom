@@ -1,0 +1,463 @@
+//! The chat's state from loomd: following an agent or reading a resource, and applying
+//! the feed's items to messages and rows, a streaming reply paced in.
+
+use super::*;
+
+impl Chat {
+    /// Agent `agent`'s conversation, kept up to date as loomd sends it.
+    pub fn follow(agent: u32, window: &mut Window, cx: &mut Context<Self>) -> Chat {
+        let composer = crate::field::make("Message", COMPOSER_HINT, crate::field::Kind { bare: true, ..Default::default() }, cx);
+        cx.observe(&composer, |chat, composer, cx| chat.complete(&composer, cx)).detach();
+        cx.subscribe(&composer, move |chat, _, e: &InputEvent, cx| {
+            // A picture pasted (the clipboard had no text): it goes with the next message.
+            if let InputEvent::PastePictures(pictures) = e {
+                chat.images.extend(pictures.iter().cloned().map(std::sync::Arc::new));
+                return cx.notify();
+            }
+            let InputEvent::Submit(text) = e else { return };
+            let pictures = std::mem::take(&mut chat.images);
+            let images: Vec<String> = pictures.iter().map(|image| loom_core::api::wire::base64(&image.bytes)).collect();
+            let mut message = serde_json::json!({ "agent": agent.to_string(), "text": text });
+            if !images.is_empty() {
+                message["images"] = images.into();
+            }
+            // Refused (loomd gone, the agent closed): what was typed comes back, not lost.
+            let (refused, back) = async_channel::bounded::<()>(1);
+            conn::command_then("loom window", "send", message, move |result| {
+                if result.is_none() {
+                    let _ = refused.try_send(());
+                }
+            });
+            let text = text.clone();
+            cx.spawn(async move |this, cx| {
+                if back.recv().await.is_ok() {
+                    this.update(cx, |chat, cx| {
+                        if let Some(composer) = chat.composer.clone() {
+                            composer.update(cx, |c, cx| if c.text().is_empty() { c.set_text(&text, cx) });
+                        }
+                        chat.images = pictures;
+                        cx.notify();
+                    })
+                    .ok();
+                }
+            })
+            .detach();
+            chat.history_at = None;
+            // Sending brings the end into view, as typing a message does.
+            chat.list.scroll_to_end();
+            cx.notify();
+        })
+        .detach();
+        let focus = composer.read(cx).focus_handle(cx);
+        focus.focus(window, cx);
+        let (wake, woken) = async_channel::bounded::<()>(1);
+        let plan_wake = wake.clone();
+        let feed = Feed::new(&format!("conversation/{agent}"), move || {
+            let _ = wake.try_send(());
+        });
+        let feed_of = |resource: String, wake: async_channel::Sender<()>| {
+            Feed::new(&resource, move || {
+                let _ = wake.try_send(());
+            })
+        };
+        let plan = feed_of(format!("plan/{agent}"), plan_wake.clone());
+        let crew = feed_of(format!("crew/{agent}"), plan_wake.clone());
+        let usage = feed_of("usage".into(), plan_wake.clone());
+        let inputs = feed_of("inputs".into(), plan_wake.clone());
+        let agents = feed_of("agents".into(), plan_wake);
+        let follow = cx.spawn(async move |this, cx| {
+            while woken.recv().await.is_ok() {
+                if this.update(cx, |chat, cx| chat.update(cx)).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut chat = Chat::empty(feed, cx);
+        chat.composer = Some(composer);
+        chat.agent = Some(agent);
+        chat.plan = plan;
+        chat.crew = crew;
+        chat.usage = usage;
+        chat.inputs = inputs;
+        chat.agents = agents;
+        chat._follow = Some(follow);
+        // What came with the feed (Feed::new took it in already): drawn whole.
+        if let Some(feed) = chat.feed.take() {
+            chat.apply(&feed.items(), 0, cx);
+            chat.feed = Some(feed);
+        }
+        chat
+    }
+
+    /// A conversation followed read-only, from loomd's `resource` (a subagent's,
+    /// `subagent/<agent>/<id>`): no composer.
+    pub fn reading(resource: &str, cx: &mut Context<Self>) -> Chat {
+        let (wake, woken) = async_channel::bounded::<()>(1);
+        let feed = Feed::new(resource, move || {
+            let _ = wake.try_send(());
+        });
+        let follow = cx.spawn(async move |this, cx| {
+            while woken.recv().await.is_ok() {
+                if this.update(cx, |chat, cx| chat.update(cx)).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut chat = Chat::empty(feed, cx);
+        chat._follow = Some(follow);
+        if let Some(feed) = chat.feed.take() {
+            chat.apply(&feed.items(), 0, cx);
+            chat.feed = Some(feed);
+        }
+        chat
+    }
+
+    /// A fixed conversation (debug: a chat fixture, `fixture:` in devhooks), of items as loomd
+    /// sends them.
+    pub fn fixed(items: Vec<Value>, cx: &mut Context<Self>) -> Chat {
+        let mut chat = Chat::empty(None, cx);
+        chat.apply(&items, 0, cx);
+        chat.fixed = items;
+        chat
+    }
+
+    /// A fixed view of one text, drawn as a reply (a note read in the Notes view).
+    pub fn show_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        let items = vec![serde_json::json!({ "id": "note", "kind": "agent", "text": text })];
+        self.apply(&items, 0, cx);
+        self.fixed = items;
+    }
+
+    /// Debug: the fixed conversation's last reply is now `text` (a new one at first), as a
+    /// streamed append from loomd would make it; still streaming until `done`.
+    pub fn stream_fake(&mut self, text: &str, done: bool, cx: &mut Context<Self>) {
+        let mut items = std::mem::take(&mut self.fixed);
+        let status = if done { "done" } else { "streaming" };
+        match items.last_mut() {
+            Some(last) if last["id"] == "fakestream" => {
+                last["text"] = text.into();
+                last["status"] = status.into();
+            }
+            _ => items.push(serde_json::json!({ "id": "fakestream", "kind": "agent", "text": text, "status": status })),
+        }
+        // Only the last item changed, as loomd's append says.
+        let from = self.sources.len().saturating_sub(usize::from(self.sources.last().is_some_and(|s| s.id == "fakestream")));
+        self.apply(&items, from, cx);
+        self.fixed = items;
+    }
+
+    pub(super) fn empty(feed: Option<Feed>, cx: &mut Context<Self>) -> Chat {
+        // Bottom alignment, following the end: the list opens there and stays there while a
+        // reply streams in, until the user scrolls up (and again once they scroll back down).
+        let list = ListState::new(0, ListAlignment::Bottom, px(1000.));
+        list.set_follow_mode(FollowMode::Tail);
+        // Scrolled up from the end or back: drawn again, for the jump-to-latest button (as
+        // gpui-kit's message scroller does; only when that changes).
+        // (read after the scroll: the list is borrowed while its handler runs)
+        // (the list reached through the chat, not held: the handler lives in the list)
+        let chat = cx.weak_entity();
+        let was_up = Rc::new(std::cell::Cell::new(false));
+        list.set_scroll_handler(move |_, _, cx| {
+            let (chat, was_up) = (chat.clone(), was_up.clone());
+            cx.defer(move |cx| {
+                chat.update(cx, |c, cx| {
+                    let up = scrolled_up(&c.list);
+                    if was_up.replace(up) != up {
+                        cx.notify();
+                    }
+                })
+                .ok();
+            });
+        });
+        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, scale: 1.0, sel: SharedSel::default(), drag: Rc::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, hint_shown: gpui::SharedString::default(), agent: None, forms: Rc::default(), diagrams: Rc::default(), pictures: Rc::default(), form_boxes: Rc::default(), form_of: Default::default(), plan: None, crew: None, usage: None, draft_seen: String::new(), inputs: None, agents: None, history_at: None, history_draft: String::new(), ticking: false, completion: None, completing: None, completed_at: (String::new(), 0), send_focus: cx.focus_handle().tab_stop(true), jump_focus: cx.focus_handle().tab_stop(true), option_menu: None, images: Vec::new(), finding: None, found: Vec::new(), found_at: 0, found_query: String::new(), _follow: None, pace: None, stream_cache: Default::default(), visible: false, marked: false, _pacer: None, fresh: Rc::default(), _copied: None, pressed: Default::default() }
+    }
+
+    /// Applies what loomd sent: compared from the first message it changed.
+    pub(super) fn update(&mut self, cx: &mut Context<Self>) {
+        for side in [&self.plan, &self.crew, &self.usage].into_iter().flatten() {
+            if side.update() != Changed::Nothing {
+                cx.notify();
+            }
+        }
+        for side in [&self.inputs, &self.agents].into_iter().flatten() {
+            if side.update() != Changed::Nothing {
+                // What completion offers may have come (Claude's commands, this agent): the word
+                // at the caret is looked at again.
+                self.completed_at = (String::new(), usize::MAX);
+                cx.notify();
+            }
+        }
+        // A draft given (a rewind's message, a queued one taken back) goes into an empty input.
+        // shortcut: its pictures (draft_images) are not attached again.
+        let draft = self.mine(&self.inputs).and_then(|i| i["draft"].as_str().map(str::to_owned)).unwrap_or_default();
+        if draft != self.draft_seen {
+            if !draft.is_empty()
+                && let Some(composer) = &self.composer
+                && composer.read(cx).text().is_empty()
+            {
+                composer.update(cx, |c, cx| c.set_text(&draft.clone(), cx));
+            }
+            self.draft_seen = draft;
+        }
+        // Claude's suggested next prompt: written in the empty composer, Tab takes it.
+        let suggestion = self.mine(&self.inputs).and_then(|i| i["suggestion"].as_str().filter(|s| !s.is_empty()).map(str::to_owned));
+        if let Some(composer) = &self.composer {
+            let placeholder: gpui::SharedString = match suggestion {
+                Some(s) => format!("{s}   · Tab takes it").into(),
+                // Asleep: what sending does (its settings show as it will start).
+                None if self.mine(&self.agents).is_some_and(|me| me["status"] == "suspended") => ASLEEP_HINT.into(),
+                None => COMPOSER_HINT.into(),
+            };
+            if self.hint_shown != placeholder {
+                self.hint_shown = placeholder.clone();
+                composer.update(cx, |c, cx| c.set_placeholder(placeholder, cx));
+            }
+        }
+        let Some(feed) = self.feed.take() else { return };
+        let from = match feed.update() {
+            Changed::Nothing => None,
+            Changed::All => Some(0),
+            // Changes come near the end (a streaming reply): the earliest changed item, looked
+            // for from the end, and the message covering it.
+            Changed::Items(mut ids) => {
+                let items = feed.items();
+                let mut first = items.len();
+                for (ix, item) in items.iter().enumerate().rev() {
+                    if ids.is_empty() {
+                        break;
+                    }
+                    let before = ids.len();
+                    ids.retain(|id| item["id"].as_str() != Some(id.as_str()));
+                    if ids.len() < before {
+                        first = ix;
+                    }
+                }
+                Some(model::first_changed(&self.item_ix, &self.sources, first))
+            }
+        };
+        if let Some(from) = from {
+            self.apply(&feed.items(), from, cx);
+        }
+        self.feed = Some(feed);
+    }
+
+    /// The conversation's items are now `items`, the same as before up to message `from`:
+    /// messages from the first changed one on are made again, and only rows that changed are
+    /// laid out again (a streaming reply: the rows from its first changed block).
+    pub fn apply(&mut self, items: &[Value], from: usize, cx: &mut Context<Self>) {
+        let from = from.min(self.sources.len());
+        let old_count = self.sources.len();
+        // The messages from `from` on, made again from their items (compared, then kept where
+        // they are the same).
+        let (same, mut tail) = model::tail_from(&self.item_ix, &self.sources, items, from);
+        self.pace_tail(&mut tail, cx);
+        let new_count = from + tail.len();
+        // The items each message covers may have moved (thinking taken away): kept current.
+        self.item_ix.truncate(from);
+        self.item_ix.extend(tail.iter().map(|(range, _)| range.clone()));
+        if same == new_count && same == old_count {
+            return;
+        }
+        let tail = &tail[same - from..];
+        let sources: Vec<Source> = tail.iter().map(|(_, s)| s.clone()).collect();
+        let fg = Theme::of(cx).fg.to_rgb();
+        let fg = [fg.r, fg.g, fg.b].map(|c| (c * 255.0).round() as u8);
+        let mut messages = self.messages.borrow_mut();
+        let mut index = self.index.borrow_mut();
+        let old_rows = index.len();
+        let streamed = same + 1 == old_count && new_count == old_count;
+        if streamed {
+            // The last message changed (a reply streaming): its rows from the first change.
+            let new = sources[0].message_cached(fg, &self.toggled, &mut self.stream_cache);
+            let (rows, added) = index.replace_last(&messages[same], &new);
+            messages[same] = new;
+            self.list.splice(rows, added);
+        } else if same == old_count {
+            // Messages added at the end; the old last row loses its bottom padding. New ones
+            // (not the conversation loading) fade in.
+            if old_count > 0 {
+                let now = std::time::Instant::now();
+                let mut fresh = self.fresh.borrow_mut();
+                fresh.retain(|_, at| now.duration_since(*at).as_millis() < 1000);
+                fresh.extend((old_count..old_count + sources.len()).map(|m| (m, now)));
+            }
+            for source in &sources {
+                let message = source.message(fg, &self.toggled);
+                index.push(&message);
+                messages.push(message);
+            }
+            self.list.splice(old_rows..old_rows, index.len() - old_rows);
+            if old_rows > 0 {
+                self.list.remeasure_items(old_rows - 1..old_rows);
+            }
+        } else {
+            // Anything else: made again from the first change (and the row before it, whose
+            // bottom gap may change).
+            messages.truncate(same);
+            messages.extend(sources.iter().map(|s| s.message(fg, &self.toggled)));
+            let from = if same == 0 { 0 } else { index.first.get(same - 1).copied().unwrap_or(old_rows) };
+            *index = RowIndex::new(&messages);
+            self.list.splice(from..old_rows, index.len() - from);
+        }
+        // A form question waiting: its form, to fill in (kept while it waits), and a box for
+        // each answer in words.
+        let mut wanted_boxes = Vec::new();
+        {
+            let mut forms = self.forms.borrow_mut();
+            forms.retain(|entry, _| messages.iter().any(|m| m.question.as_ref().is_some_and(|q| q.waiting && q.entry == *entry)));
+            self.form_of.retain(|entry, _| forms.contains_key(entry));
+            // Every waiting one (not only those changed: a question kept from before a restart
+            // is checked too).
+            for q in messages.iter().filter_map(|m| m.question.as_ref()).filter(|q| q.waiting) {
+                if let Some(schema) = &q.form {
+                    // A form kept for this entry id but of another question (loomd restarted:
+                    // its ids begin again; AskUserQuestion's fields are always question_N) gives
+                    // way, with its boxes; the same question keeps what was filled in.
+                    let asked = json!({ "text": q.title, "schema": schema });
+                    if self.form_of.get(&q.entry).is_some_and(|before| *before != asked) {
+                        forms.remove(&q.entry);
+                        self.form_boxes.borrow_mut().retain(|(entry, _), _| *entry != q.entry);
+                    }
+                    self.form_of.insert(q.entry.clone(), asked);
+                    let model = forms.entry(q.entry.clone()).or_insert_with(|| loom_core::agent::form::FormModel::from_schema(schema));
+                    for (f, field) in model.fields.iter().enumerate() {
+                        if let loom_core::agent::form::Kind::Text { text, .. } = &field.kind
+                            && !self.form_boxes.borrow().contains_key(&(q.entry.clone(), f))
+                        {
+                            let optional = !model.requires(&field.key);
+                            // Claude Code's per-question "Other" (question_N_custom): named by its question.
+                            let other = field.key.strip_suffix("_custom").map(|question| model.fields.iter().find(|q| q.key == question).map_or_else(String::new, |q| q.title.clone()));
+                            wanted_boxes.push((q.entry.clone(), f, field.title.clone(), text.clone(), optional, other, field.description.clone()));
+                        }
+                    }
+                }
+            }
+            self.form_boxes.borrow_mut().retain(|(entry, _), _| forms.contains_key(entry));
+        }
+        let fresh: Vec<(String, String)> = messages[same..]
+            .iter()
+            .filter(|m| !m.streaming)
+            .flat_map(|m| m.blocks.iter())
+            .filter_map(|b| match b {
+                loom_proto::blocks::Block::Code { lang, code, .. } if loom_core::diagram::is_diagram(lang) => Some((lang.clone(), code.clone())),
+                _ => None,
+            })
+            .collect();
+        let wanted: std::collections::BTreeSet<String> = messages[same..].iter().flat_map(|m| m.images.iter()).filter(|id| !self.pictures.borrow().contains_key(*id)).cloned().collect();
+        drop((messages, index));
+        for (entry, field, title, text, optional, other, hint) in wanted_boxes {
+            // Claude Code's own hint ("Type your own answer, or add a note to the option you
+            // chose above"), else ours.
+            let placeholder = match (&other, optional) {
+                (Some(_), _) if !hint.is_empty() => format!("Other: {hint}"),
+                (Some(_), true) => "Other: your own answer (optional)".to_owned(),
+                (Some(_), false) => "Other: your own answer".to_owned(),
+                (None, _) => title.clone(),
+            };
+            let label = match other {
+                Some(question) if !question.is_empty() => format!("Your own answer to {question}"),
+                Some(_) => "Your own answer".to_owned(),
+                None => title,
+            };
+            let input = crate::field::kept(label, placeholder, cx);
+            // Its default shown (it is what would be sent).
+            if !text.is_empty() {
+                input.update(cx, |i, cx| i.set_text(&text, cx));
+            }
+            let at = entry.clone();
+            // (Enter keeps the text: the form goes with Alt+Enter, once every question has its
+            // answer)
+            cx.subscribe(&input, move |chat, input, e: &InputEvent, cx| {
+                if let InputEvent::Changed = e {
+                    let text = input.read(cx).text().to_string();
+                    if let Some(model) = chat.forms.borrow_mut().get_mut(&at) {
+                        model.set_text(field, &text);
+                    }
+                }
+            })
+            .detach();
+            self.form_boxes.borrow_mut().insert((entry, field), input);
+        }
+        for id in wanted {
+            self.fetch_picture(id, cx);
+        }
+        // A search open: its matches follow the conversation (one may be gone).
+        if self.finding.is_some() && !self.found_query.is_empty() {
+            self.search(false, cx);
+        }
+        for (lang, code) in fresh {
+            self.draw_diagram(lang, code, cx);
+        }
+        self.sources.truncate(same);
+        self.sources.extend(sources);
+
+        // A selection in a message that changed may point past its text: let it go. A reply
+        // streaming only grows, so one reaching into it stays (its ends are clamped as drawn).
+        let mut sel = self.sel.borrow_mut();
+        if !streamed && sel.selection().is_some_and(|s| s.anchor.seg.0 >= same || s.head.seg.0 >= same) {
+            sel.set_selection(None);
+        }
+        cx.notify();
+    }
+
+    /// A streaming reply at the end shows only what has been revealed of it so far (deltas
+    /// glide in rather than jump); the pacer reveals the rest frame by frame. A finished
+    /// reply shows whole.
+    pub(super) fn pace_tail(&mut self, tail: &mut [(Range<usize>, Source)], cx: &mut Context<Self>) {
+        let Some((_, last)) = tail.last_mut().filter(|(_, s)| s.kind == "agent" && s.streaming && self.visible) else {
+            self.pace = None;
+            return;
+        };
+        let shown = match &self.pace {
+            Some(p) if p.id == last.id => p.shown,
+            // A reply already on screen (the window opened mid-stream) starts from all of it.
+            _ => self.sources.iter().rfind(|s| s.id == last.id).map_or(0, |s| s.text.len()),
+        };
+        // A new reply opens with its first frame's worth, never empty.
+        let shown = if shown == 0 { model::pace_step(last.text.len()) } else { shown };
+        let shown = last.text.floor_char_boundary(shown.min(last.text.len()));
+        self.pace = Some(Pace { id: last.id.clone(), shown, came: last.text.len() });
+        if shown >= last.text.len() {
+            return;
+        }
+        last.text.truncate(shown);
+        if self._pacer.is_none() {
+            self._pacer = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(std::time::Duration::from_millis(16)).await;
+                    let more = this.update(cx, |c, cx| c.pace_frame(cx)).unwrap_or(false);
+                    if !more {
+                        this.update(cx, |c, _| c._pacer = None).ok();
+                        return;
+                    }
+                }
+            }));
+        }
+    }
+
+    /// One frame of the pacer: more of the reply shown; false once all that came shows.
+    pub(super) fn pace_frame(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(p) = &mut self.pace else { return false };
+        if p.shown >= p.came {
+            return false;
+        }
+        p.shown += model::pace_step(p.came - p.shown);
+        let from = self.sources.len().saturating_sub(1);
+        if let Some(feed) = self.feed.take() {
+            self.apply(&feed.items(), from, cx);
+            self.feed = Some(feed);
+        } else {
+            let items = std::mem::take(&mut self.fixed);
+            self.apply(&items, from, cx);
+            self.fixed = items;
+        }
+        self.pace.as_ref().is_some_and(|p| p.shown < p.came)
+    }
+}
+
+/// See `Chat::pace`.
+pub(super) struct Pace {
+    pub(super) id: String,
+    pub(super) shown: usize,
+    pub(super) came: usize,
+}
