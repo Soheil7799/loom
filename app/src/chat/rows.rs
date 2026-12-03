@@ -72,8 +72,8 @@ pub fn parts(m: &Message) -> Vec<Part> {
     for (block, b) in m.blocks.iter().enumerate() {
         let len = block_len(b);
         // A diagram is one picture: one row, never cut.
-        if let Block::Code { lang, .. } = b
-            && loom_core::diagram::is_diagram(lang)
+        if let Block::Code { lang, code, .. } = b
+            && super::diagram::drawable(lang, code)
         {
             out.push(Part { block, chunk: 0, chunks: 1, range: 0..len, seg0: seg });
             seg += 1;

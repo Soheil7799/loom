@@ -12,7 +12,7 @@ use loom_proto::blocks::{Block, Line, LineKind, Span};
 use loom_ui::fonts::{MONO, PERSIAN, SANS, by_script};
 use loom_ui::theme::Theme;
 
-use super::diagram::{Diagrams, diagram_key, diagram_row};
+use super::diagram::{Diagrams, diagram_key, diagram_row, drawable};
 use super::model::{Detail, Message, Question, Role, Tool, question_line, tool_line};
 use super::rows::{self, Part};
 use super::select::{Links, SelText, SharedSel};
@@ -871,7 +871,7 @@ pub fn row_body(m: &Message, part: &Part, first: bool, last: bool, segs: &mut Se
                             .collect::<Vec<_>>(),
                     )
                     .into_any_element(),
-                Some(Block::Code { lang, code, lines }) if loom_core::diagram::is_diagram(lang) => {
+                Some(Block::Code { lang, code, lines }) if drawable(lang, code) => {
                     let key = format!("diagram-{:x}", diagram_key(lang, code));
                     // Not while the reply is still being written: a half diagram is nothing.
                     let show_code = m.streaming || ctx.toggled.contains(&key);
