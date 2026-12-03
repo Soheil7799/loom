@@ -595,6 +595,22 @@
           "exit_code": {
             "type": "integer",
             "description": ""
+          },
+          "agent": {
+            "type": "integer",
+            "description": "the agent that started it (none: the user)"
+          },
+          "runs": {
+            "type": "integer",
+            "description": "runs started"
+          },
+          "started": {
+            "type": "string",
+            "description": "when its last run started"
+          },
+          "ended": {
+            "type": "string",
+            "description": "when its last run ended (none while it runs)"
           }
         },
         "required": [
@@ -602,7 +618,8 @@
           "project_id",
           "name",
           "command",
-          "status"
+          "status",
+          "runs"
         ]
       }
     },

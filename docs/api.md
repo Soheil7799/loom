@@ -131,6 +131,10 @@ Who: window, cli, bridge.
 | `command` | string |  |
 | `status` | string | running, restarting, exited |
 | `exit_code` | integer? |  |
+| `agent` | integer? | the agent that started it (none: the user) |
+| `runs` | integer | runs started |
+| `started` | string? | when its last run started |
+| `ended` | string? | when its last run ended (none while it runs) |
 
 ### `job/<id>`
 
