@@ -448,6 +448,51 @@ impl Overview {
         )
     }
 
+    /// Where you left off (after a start, until dismissed): the agents Open came back with,
+    /// each with the start of its last reply and its todo's progress; a click opens it (and
+    /// wakes it).
+    fn left_off(&self, agents: &[SideAgent], theme: &Theme, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let digest = self.digest.read(cx);
+        let left = digest.left_off.as_ref()?;
+        let rows: Vec<(SideAgent, String, bool)> = left.agents.iter().filter_map(|(id, reply)| Some((agents.iter().find(|a| a.id == *id)?.clone(), reply.clone(), left.in_view == Some(*id)))).collect();
+        if rows.is_empty() {
+            return None;
+        }
+        let dismiss = self.digest.downgrade();
+        let rows: Vec<gpui::AnyElement> = rows
+            .into_iter()
+            .map(|(agent, reply, in_view)| {
+                let todo = self.todo_of(agent.id).and_then(|t| todo_line(&t));
+                let reply = Some(one_paragraph(&reply)).filter(|r| !r.is_empty());
+                self.agent_line(&agent, reply, theme.fg.opacity(0.8), theme, cx)
+                    .when(agent.status == Status::Suspended, |d| d.child(div().pl(px(16.)).text_size(px(12.)).text_color(theme.quiet).child("Resting: it starts when you open it or send to it")))
+                    .when(in_view, |d| d.child(div().pl(px(16.)).text_size(px(12.)).text_color(theme.quiet).child("Was in view: Ctrl+Alt+1 brings it back")))
+                    .when_some(todo, |d, todo| d.child(div().pl(px(16.)).text_size(px(12.)).text_color(theme.quiet).child(format!("Todo: {todo}"))))
+                    .into_any_element()
+            })
+            .collect();
+        Some(
+            div()
+                .id("home-left-off")
+                .role(Role::Region)
+                .aria_label("Where you left off")
+                .flex()
+                .flex_col()
+                .gap(px(12.))
+                .p(px(14.))
+                .rounded(px(10.))
+                .border_1()
+                .border_color(theme.line)
+                .child(
+                    div().flex().items_center().gap(px(8.)).child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child("Where you left off")).child(small("left-off-dismiss", "Dismiss", theme, move |_, cx| {
+                        dismiss.update(cx, |d, cx| d.dismiss_left_off(cx)).ok();
+                    })),
+                )
+                .children(rows)
+                .into_any_element(),
+        )
+    }
+
     /// Who is on what: per shared project, each agent's files edited lately.
     fn who_is_on_what(&self, agents: &[SideAgent], theme: &Theme) -> Vec<gpui::AnyElement> {
         let projects = self.edits["projects"].as_array().map(Vec::as_slice).unwrap_or_default();
@@ -529,7 +574,8 @@ impl Render for Overview {
         .flatten()
         .collect();
         let digest = self.away_digest(&agents, &theme, cx);
-        let quiet = (sections.is_empty() && digest.is_none()).then(|| div().text_color(theme.quiet).child("Nothing planned for today. What waits for you is in the sidebar."));
+        let left_off = self.left_off(&agents, &theme, cx);
+        let quiet = (sections.is_empty() && digest.is_none() && left_off.is_none()).then(|| div().text_color(theme.quiet).child("Nothing planned for today. What waits for you is in the sidebar."));
         let asking = self.asking_form(&theme, cx);
         let usage = self.usage_meter(&theme);
         div()
@@ -539,7 +585,7 @@ impl Render for Overview {
             .size_full()
             .overflow_y_scroll()
             .p(px(24.))
-            .child(div().max_w(px(720.)).mx_auto().flex().flex_col().gap(px(24.)).children(asking).children(digest).children(quiet).children(sections).children(usage))
+            .child(div().max_w(px(720.)).mx_auto().flex().flex_col().gap(px(24.)).children(asking).children(left_off).children(digest).children(quiet).children(sections).children(usage))
     }
 }
 

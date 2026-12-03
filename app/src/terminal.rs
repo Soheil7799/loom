@@ -31,8 +31,8 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([KeyBinding::new("ctrl-shift-v", Paste, c), KeyBinding::new("ctrl-shift-c", Copy, c)]);
     // A shell reads these itself (Ctrl+W deletes a word, Tab completes…): the window's own
     // bindings for them are switched off inside the terminal.
-    let shells: [&'static str; 30] = [
-        "tab", "shift-tab", "escape", "ctrl-w", "ctrl-n", "ctrl-k", "ctrl-e", "ctrl-p", "ctrl-i", "ctrl-o", "ctrl-b", "ctrl-l", "ctrl-f", "ctrl-a", "ctrl-c", "ctrl-v", "ctrl-z", "ctrl-1",
+    let shells: [&'static str; 31] = [
+        "tab", "shift-tab", "escape", "ctrl-w", "ctrl-shift-w", "ctrl-n", "ctrl-k", "ctrl-e", "ctrl-p", "ctrl-i", "ctrl-o", "ctrl-b", "ctrl-l", "ctrl-f", "ctrl-a", "ctrl-c", "ctrl-v", "ctrl-z", "ctrl-1",
         "ctrl-2", "ctrl-3", "ctrl-4", "ctrl-5", "ctrl-6", "ctrl-7", "ctrl-8", "ctrl-9", "alt-up", "alt-down", "ctrl-/", "ctrl-tab",
     ];
     cx.bind_keys(shells.iter().map(|k| KeyBinding::new(k, NoAction, c)));

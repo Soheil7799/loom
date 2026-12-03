@@ -14,7 +14,7 @@ fn needs_you(a: &SideAgent) -> bool {
     match a.status {
         Status::Blocked | Status::Failed => true,
         Status::Working | Status::Starting => false,
-        Status::Idle | Status::Suspended => a.unseen,
+        Status::Idle | Status::Suspended => a.unseen || a.questions > 0,
     }
 }
 
@@ -55,7 +55,7 @@ mod tests {
     use super::*;
 
     fn agent(id: u32, status: Status, unseen: bool) -> SideAgent {
-        SideAgent { id, title: String::new(), project: Default::default(), project_name: String::new(), status, unseen, used: 0, place: String::new(), edited: 0, awake: false, failed: String::new() }
+        SideAgent { id, title: String::new(), project: Default::default(), project_name: String::new(), status, unseen, used: 0, place: String::new(), edited: 0, awake: false, failed: String::new(), questions: 0 }
     }
 
     #[test]

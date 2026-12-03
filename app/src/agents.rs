@@ -51,16 +51,22 @@ mod sidebar;
 #[cfg(test)]
 mod tests;
 mod views;
+mod working;
 
 pub use keys::bind_keys;
-use chrome::{DraggedAgent, Resize, appearance_dark, open_count, side_row, status_mark, unfocused_tab};
+use chrome::{DraggedAgent, Mark, Resize, appearance_dark, open_count, side_row, status_mark, unfocused_tab};
 use inbox::keep_snoozed;
 use render::{TAGLINE, full, wordmark};
 
 actions!(
     agents,
     [
+        /// The agent stopped and removed: out of its project's list, into the closed
+        /// conversations (Ctrl+Shift+W).
         CloseAgent,
+        /// The agent rests (its process stopped) and leaves Open; it stays in its project's
+        /// list (Ctrl+W).
+        RestAgent,
         ReopenClosed,
         RowMenu,
         Rename,
@@ -243,8 +249,20 @@ pub struct Agents {
     /// with the agents it was made for (made again only when they change: it keeps its place).
     panes: Vec<u32>,
     split: Option<([u32; 2], Entity<loom_ui::split::Split>)>,
-    /// The Running list's order: agents as they started running, kept while they run.
+    /// The Open list (working.rs): the user's working set, in order; resting agents too.
     running: Vec<u32>,
+    /// The agents that had a process when loomd last said (one that wakes joins Open), and
+    /// each Open agent's session as last seen (a loomd restart numbers agents again).
+    awake_seen: Vec<u32>,
+    open_sessions: HashMap<u32, String>,
+    /// Open was restored (from `open_saved`, what the window's file kept), and Open as last
+    /// written there.
+    open_restored: bool,
+    open_saved: Option<Value>,
+    open_kept: Value,
+    /// After a start: the agent that was in view, and the split it was in (brought back when
+    /// the workshop shows or the first agent opens).
+    resume: Option<(u32, Vec<u32>)>,
     /// Each opened agent's conversation, kept while the agent lives (switching back is
     /// instant); `shown` is the one in view.
     chats: HashMap<u32, Entity<Chat>>,
@@ -351,7 +369,7 @@ pub struct Agents {
     /// Tab with nothing focused, and the desktop turning dark or light.
     /// What happened while the user was away (the home's top, when they come back).
     digest: Entity<crate::digest::Digest>,
-    _window_subs: [gpui::Subscription; 3],
+    _window_subs: [gpui::Subscription; 4],
 }
 
 impl Agents {
@@ -482,6 +500,14 @@ impl Agents {
         toast: None,
         drawn: false,
         _window_subs: [
+            // Open's last change written before the window goes (the save waits 300 ms).
+            cx.on_app_quit(|a, cx| {
+                a._save_widths = None;
+                if let Err(why) = Agents::write_widths(&a.saved_widths(cx)) {
+                    loom_core::log::write("window", &format!("Open not saved to {}: {why}", Agents::widths_path().display()));
+                }
+                async {}
+            }),
             unfocused_tab(window, cx),
             cx.observe_window_appearance(window, |a, window, cx| {
                 cx.set_global(crate::themes::SystemDark(appearance_dark(window)));
@@ -494,14 +520,15 @@ impl Agents {
             }),
         ],
         digest,
-        feeds, focused: None, running: Vec::new(), chats: HashMap::new(), shown: None, renaming: None, _follow: follow };
+        feeds, focused: None, running: Vec::new(), awake_seen: Vec::new(), open_sessions: HashMap::new(), open_restored: false, open_saved: None, open_kept: Value::Null, resume: None, chats: HashMap::new(), shown: None, renaming: None, _follow: follow };
         cx.set_global(crate::themes::SystemDark(appearance_dark(window)));
         // The tooltips in the theme's colours, as it changes.
         cx.observe_global::<Theme>(|_, cx| crate::tips::restyle(cx)).detach();
         // The feeds took their first snapshots when made: settings applied from them now.
         agents.apply_settings(cx);
-        agents.update(cx);
+        // (before the first update: Open is restored from it)
         agents.load_widths(cx);
+        agents.update(cx);
         agents.ensure_overview(window, cx);
         cx.spawn(async move |this, cx| {
             loop {
@@ -536,7 +563,7 @@ impl Agents {
         let changed = |f: &Option<Feed>| f.as_ref().is_some_and(|f| f.update() != Changed::Nothing);
         let (agents_changed, projects_changed) = (changed(&self.feeds.agents), changed(&self.feeds.projects));
         let (closed_changed, asks_changed, settings_changed) = (changed(&self.feeds.closed), changed(&self.feeds.asks), changed(&self.feeds.settings));
-        if !(agents_changed || projects_changed || closed_changed || asks_changed || settings_changed) && !self.side_agents.is_empty() {
+        if !(agents_changed || projects_changed || closed_changed || asks_changed || settings_changed) && !self.side_agents.is_empty() && self.open_restored {
             return;
         }
         if agents_changed {
@@ -570,13 +597,7 @@ impl Agents {
             self.edited = edited;
             self.files.update(cx, |f, cx| f.refresh(cx));
         }
-        let live: Vec<u32> = agents.iter().filter(|a| a.status != Status::Suspended).map(|a| a.id).collect();
-        self.running.retain(|id| live.contains(id));
-        for id in live {
-            if !self.running.contains(&id) {
-                self.running.push(id);
-            }
-        }
+        self.follow_open(cx);
         // A project taken out of the sidebar: its scratch shell ends with it (once the project
         // list is known, never on an empty first answer).
         if self.feeds.projects.as_ref().is_some_and(Feed::synced) {
@@ -604,6 +625,7 @@ impl Agents {
             self.open_next_new = None;
             cx.emit(OpenAgent(new));
         }
+        self.keep_open(cx);
         // Folders a launch asked for before the agents were known.
         if !self.pending_folders.is_empty() && self.feeds.agents.as_ref().is_some_and(Feed::synced) {
             cx.emit(FoldersReady);
@@ -681,6 +703,11 @@ impl Agents {
         self.renaming = None;
         self.page = None;
         self.view = View::Workshop;
+        // Opened: in Open (the working set), at its end.
+        if !self.running.contains(&agent) {
+            self.running.push(agent);
+        }
+        self.resume_split(agent, window, cx);
         grid::focus(&mut self.panes, before, agent);
         self.lay_out_split(cx);
         self.follow_project(agent, cx);

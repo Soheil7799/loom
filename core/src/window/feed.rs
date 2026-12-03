@@ -115,6 +115,8 @@ pub struct SideAgent {
     pub awake: bool,
     /// Why its last turn failed (empty: it didn't).
     pub failed: String,
+    /// How many of its questions wait for an answer.
+    pub questions: usize,
 }
 
 impl SideAgent {
@@ -131,6 +133,7 @@ impl SideAgent {
             edited: item["edited"].as_u64().unwrap_or(0) as usize,
             awake: item["awake"].as_bool().unwrap_or(false),
             failed: item["failed"]["why"].as_str().unwrap_or_default().to_owned(),
+            questions: item["questions"].as_u64().unwrap_or(0) as usize,
         })
     }
 }

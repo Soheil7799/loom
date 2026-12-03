@@ -52,15 +52,15 @@ pub fn to_set(panes: &[u32], agents: &[Value]) -> Vec<Value> {
         .collect()
 }
 
-/// A set's panes among the agents open now: the gone skipped, none twice, four at most.
-pub fn from_set(set: &[Value], agents: &[Value]) -> Vec<u32> {
+/// A set's agents among those open now: the gone skipped, none twice, `most` at most.
+pub fn from_set(set: &[Value], agents: &[Value], most: usize) -> Vec<u32> {
     let mut panes = Vec::new();
     for pane in set {
         // (an id-only pane, kept by an older loom, may name another agent now: skipped)
         let found = pane["session"].as_str().and_then(|session| agents.iter().find(|a| a["session"].as_str() == Some(session)));
         if let Some(id) = found.and_then(|a| a["id"].as_str()?.parse::<u32>().ok())
             && !panes.contains(&id)
-            && panes.len() < MOST
+            && panes.len() < most
         {
             panes.push(id);
         }
@@ -77,12 +77,12 @@ mod tests {
         let agents = [json!({ "id": "1", "session": "s1" }), json!({ "id": "2", "session": null }), json!({ "id": "3", "session": "s3" })];
         let set = to_set(&[3, 2, 1], &agents);
         assert_eq!(set, [json!({ "session": "s3" }), json!({ "session": "s1" })], "agent 2 (no session yet) left out");
-        assert_eq!(from_set(&set, &agents), [3, 1]);
+        assert_eq!(from_set(&set, &agents, MOST), [3, 1]);
         // loomd restarted: new ids, the same sessions
         let now = [json!({ "id": "7", "session": "s1" }), json!({ "id": "8", "session": "s3" })];
-        assert_eq!(from_set(&set, &now), [8, 7]);
-        assert!(from_set(&[json!({ "agent": 2 })], &agents).is_empty(), "an older set's id-only pane");
-        assert_eq!(from_set(&[json!({ "session": "s1" }), json!({ "session": "s1" }), json!("junk")], &agents), [1]);
+        assert_eq!(from_set(&set, &now, MOST), [8, 7]);
+        assert!(from_set(&[json!({ "agent": 2 })], &agents, MOST).is_empty(), "an older set's id-only pane");
+        assert_eq!(from_set(&[json!({ "session": "s1" }), json!({ "session": "s1" }), json!("junk")], &agents, MOST), [1]);
     }
 
     #[test]

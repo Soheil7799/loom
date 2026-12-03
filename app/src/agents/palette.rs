@@ -241,7 +241,10 @@ impl Agents {
         }
         out.push(Item::new(format!("a:copy:{id}"), "Copy its folder's path").group(group));
         out.push(Item::new(format!("a:files:{id}"), "Open its folder in the file manager").group(group));
-        out.push(Item::new(format!("a:close:{id}"), "Close it").group(group).key(Some("Ctrl+W".into())).danger());
+        if self.running.contains(&id) && super::working::refusal(&item, true).is_none() {
+            out.push(Item::new(format!("a:rest:{id}"), "Rest: suspended, out of Open").group(group).keywords("close suspend sleep").key(Some("Ctrl+W".into())));
+        }
+        out.push(Item::new(format!("a:close:{id}"), "Remove: stopped, out of its project").group(group).keywords("close delete").key(Some("Ctrl+Shift+W".into())).danger());
         out
     }
 

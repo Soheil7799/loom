@@ -229,6 +229,8 @@ impl Workspace {
                 host.agent_event(agent, event);
             }
         });
+        // Its todo shown at once (one restored rests until opened: its todo is still news).
+        crate::todo::show(agent.id, agent.session_id().as_deref());
         self.agents.borrow_mut().push(agent.clone());
         self.publish_agents();
         // Reopened from `closed` (by the window, or `reopen`): not closed any more.

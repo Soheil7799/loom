@@ -31,6 +31,46 @@ pub fn earlier(session: &str, limit: usize) -> (Vec<Said>, usize) {
     earlier_in(&text, limit)
 }
 
+/// How much of the end of a conversation's file `last_reply` reads (a long one is megabytes).
+const TAIL: u64 = 256 * 1024;
+
+/// The agent's last reply in the conversation (its last text, Markdown kept), read from the
+/// end of Claude Code's own file of it: what a resting agent said last, before its process
+/// replays it.
+pub fn last_reply(session: &str) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(crate::state::claude_file(session)?).ok()?;
+    let length = file.metadata().ok()?.len();
+    let from = length.saturating_sub(TAIL);
+    file.seek(SeekFrom::Start(from)).ok()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    // (a cut first line is no record)
+    let text = if from > 0 { text.split_once('\n').map_or("", |(_, rest)| rest) } else { &text };
+    last_reply_in(text)
+}
+
+/// Back along the chain from the conversation's last record (what a rewind left behind is not
+/// on it): the first text of the agent's, API errors and Claude Code's own stand-ins skipped.
+fn last_reply_in(text: &str) -> Option<String> {
+    let records: Vec<Value> = text.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()).filter(|v| v["uuid"].is_string() && v["isSidechain"].as_bool() != Some(true)).collect();
+    let by_uuid: HashMap<&str, &Value> = records.iter().filter_map(|v| Some((v["uuid"].as_str()?, v))).collect();
+    let mut at = records.last();
+    let mut seen = HashSet::new();
+    while let Some(v) = at {
+        if !seen.insert(v["uuid"].as_str()?) {
+            return None;
+        }
+        let stand_in = v["isApiErrorMessage"].as_bool() == Some(true) || v["message"]["model"] == "<synthetic>";
+        if !stand_in && let Some(Said::Agent(text)) = said(v) {
+            return Some(text);
+        }
+        at = v["parentUuid"].as_str().and_then(|p| by_uuid.get(p).copied());
+    }
+    None
+}
+
 fn earlier_in(text: &str, limit: usize) -> (Vec<Said>, usize) {
     if !text.contains("compact_boundary") {
         return (Vec::new(), 0);
@@ -137,5 +177,20 @@ mod tests {
         let (said, left_out) = earlier_in(&lines.join("\n"), 1);
         assert_eq!((said.len(), left_out), (1, 1));
         assert_eq!(earlier_in(lines[0], 10), (Vec::new(), 0));
+    }
+
+    #[test]
+    fn the_last_reply_is_the_last_text_of_the_agent() {
+        let lines = [
+            r#"{"type":"assistant","uuid":"b","parentUuid":null,"message":{"content":[{"type":"text","text":"Looking."}]}}"#,
+            r#"{"type":"assistant","uuid":"c","parentUuid":"b","message":{"content":[{"type":"text","text":"Found it."},{"type":"tool_use"}]}}"#,
+            r#"{"type":"assistant","uuid":"r","parentUuid":"b","message":{"content":[{"type":"text","text":"a rewound branch"}]}}"#,
+            r#"{"type":"assistant","uuid":"s","parentUuid":"c","isSidechain":true,"message":{"content":[{"type":"text","text":"a subagent's"}]}}"#,
+            r#"{"type":"user","uuid":"d","parentUuid":"c","message":{"content":[{"type":"tool_result","content":"x"}]}}"#,
+            r#"{"type":"assistant","uuid":"e","parentUuid":"d","isApiErrorMessage":true,"message":{"model":"<synthetic>","content":[{"type":"text","text":"API Error: 529"}]}}"#,
+            "not json",
+        ];
+        assert_eq!(last_reply_in(&lines.join("\n")).as_deref(), Some("Found it."), "back along the chain, past an API error");
+        assert_eq!(last_reply_in(lines[4]), None);
     }
 }

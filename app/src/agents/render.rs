@@ -116,6 +116,7 @@ impl Render for Agents {
             .on_action(loom_ui::focus::next)
             .on_action(loom_ui::focus::previous)
             .on_action(cx.listener(Self::close))
+            .on_action(cx.listener(Self::rest))
             .on_action(cx.listener(Self::reopen))
             .on_action(cx.listener(Self::rename))
             // Shift+F10: the focused agent's menu (the sidebar's, with none), near the sidebar's top.
