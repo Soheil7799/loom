@@ -21,6 +21,9 @@ use crate::settings::Settings;
 /// One bridge as loom's core sees it: all the host, the API and Settings need of it. A new
 /// bridge implements this and is added to [`ALL`]; nothing else in loom's core changes.
 /// What it may ask of loom is the bridge protocol (docs/bridges.md), the same for every one.
+///
+/// A bridge is off by default: [`Bridge::settings`] is None until the user switches it on in
+/// loom's Settings, and loom's settings are all it is configured from (never env vars).
 pub trait Bridge: Sync {
     /// `loom bridge <name>`, its API principal, its events' resource `bridge/<name>` and its
     /// item in the API's `bridges`.
@@ -30,8 +33,9 @@ pub trait Bridge: Sync {
     /// Done on every change of loom's settings, before [`Bridge::settings`] is read (the
     /// remote bridge makes its key here the first time it is switched on).
     fn prepare(&self, _s: &Settings) {}
-    /// What it is started with (the `settings` of its stdin line, secrets included); None: it
-    /// is off and stays stopped.
+    /// What it is started with (the `settings` of its stdin line, secrets included), made from
+    /// loom's settings only; None: it is off and stays stopped. None for
+    /// `Settings::default()`: off until the user switches it on.
     fn settings(&self, s: &Settings) -> Option<Value>;
     /// Its state in Settings while [`Bridge::settings`] is None: off, or why it can't start.
     fn off_state(&self, s: &Settings) -> Value;
@@ -42,8 +46,13 @@ pub trait Bridge: Sync {
     fn reads_notes(&self) -> bool {
         false
     }
+    /// Whether `loom bridge <name>` runs it in loom, on the core's async loop; false: [`Bridge::run`]
+    /// execs a program of its own and gets no loop.
+    fn runs_in_loom(&self) -> bool {
+        true
+    }
     /// The process `loom bridge <name>` is: its exit code. `main_loop` runs the core's async
-    /// loop (tokio's, set up by the caller) until the process ends.
+    /// loop (tokio's, set up by the caller if [`Bridge::runs_in_loom`]) until the process ends.
     fn run(&self, main_loop: Box<dyn FnOnce() + '_>) -> i32;
 }
 
@@ -181,5 +190,10 @@ mod tests {
         }
         assert!(super::find("other").is_none());
         assert!(super::reads_notes("remote") && !super::reads_notes("telegram") && !super::reads_notes("other"));
+    }
+
+    #[test]
+    fn every_bridge_is_off_by_default() {
+        assert!(super::ALL.iter().all(|b| b.settings(&crate::settings::Settings::default()).is_none()));
     }
 }

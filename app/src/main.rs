@@ -78,7 +78,16 @@ fn bridge(name: Option<&str>) -> i32 {
         eprintln!("loom bridge: no such bridge");
         return 2;
     };
-    let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return 1 };
+    if !bridge.runs_in_loom() {
+        return bridge.run(Box::new(|| {}));
+    }
+    let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+        Ok(runtime) => runtime,
+        Err(err) => {
+            eprintln!("loom bridge {}: no async runtime: {err}", bridge.name());
+            return 1;
+        }
+    };
     let local = tokio::task::LocalSet::new();
     // Entered, so the core's spawns (as the bridge starts) land in this set; its loop runs them.
     let _local = local.enter();

@@ -3,7 +3,6 @@
 
 use std::cell::RefCell;
 use std::path::PathBuf;
-use std::rc::Rc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -35,7 +34,14 @@ impl Bridge for Remote {
         if s.remote_enabled && s.remote_key.is_empty()
             && let Some(key) = random_hex(32)
         {
-            crate::rt::idle_once(move || crate::settings::update(|s| s.remote_key = key));
+            // Only if still keyless: two applies before idle must not make two keys (a new node id).
+            crate::rt::idle_once(move || {
+                crate::settings::update(|s| {
+                    if s.remote_key.is_empty() {
+                        s.remote_key = key;
+                    }
+                })
+            });
         }
         if !s.remote_enabled {
             CODE.with(|c| *c.borrow_mut() = None);
@@ -59,10 +65,9 @@ impl Bridge for Remote {
             json!({ "state": "off" })
         } else if remote_program().is_none() {
             json!({ "state": "failed", "why": "loom-remote is not installed beside loom." })
-        } else if s.remote_key.is_empty() {
-            json!({ "state": "failed", "why": "No key could be made (/dev/urandom can't be read)." })
         } else {
-            json!({ "state": "off" })
+            // On, installed, yet off: only its key can be missing.
+            json!({ "state": "failed", "why": "No key could be made (/dev/urandom can't be read)." })
         }
     }
 
@@ -74,6 +79,10 @@ impl Bridge for Remote {
     /// The phone's Vault tab.
     fn reads_notes(&self) -> bool {
         true
+    }
+
+    fn runs_in_loom(&self) -> bool {
+        false
     }
 
     fn run(&self, _main_loop: Box<dyn FnOnce() + '_>) -> i32 {
@@ -106,19 +115,66 @@ pub fn accept_device(id: &str, name: &str) {
 
 /// Opens pairing (a new code for Settings to show) or closes it.
 pub fn pair(open: bool) {
-    let Some(host) = super::host::current() else { return };
     let code = if open { random(12) } else { None };
     if open && code.is_none() {
         eprintln!("loom: no randomness for a pairing code; pairing stays closed");
     }
     CODE.with(|c| *c.borrow_mut() = code.clone());
-    host.apply(&crate::settings::get());
+    if let Some(host) = super::host::current() {
+        host.apply(&crate::settings::get());
+    }
     if let Some(code) = code {
-        let weak = Rc::downgrade(&host);
+        // Closed when it expires, whichever host is attached by then (the code outlives a host).
         let _ = crate::rt::timeout_once(PAIRING, move || {
-            if weak.upgrade().is_some() && CODE.with(|c| c.borrow().as_deref() == Some(code.as_str())) {
+            if CODE.with(|c| c.borrow().as_deref() == Some(code.as_str())) {
                 pair(false);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use super::{Bridge, CODE, Remote};
+
+    type Timer = Box<dyn FnOnce()>;
+
+    fn pairing() -> bool {
+        CODE.with(|c| c.borrow().is_some())
+    }
+
+    #[test]
+    fn pairing_closes_when_it_expires_or_a_device_is_accepted() {
+        let timers: Rc<RefCell<Vec<Timer>>> = Rc::default();
+        let kept = timers.clone();
+        crate::rt::set_host(|_| {}, move |_, f| kept.borrow_mut().push(f));
+        super::pair(true);
+        assert!(pairing());
+        let expire = timers.borrow_mut().pop().unwrap();
+        expire();
+        assert!(!pairing(), "closed when it expires");
+
+        super::pair(true);
+        let old = timers.borrow_mut().pop().unwrap();
+        super::pair(false);
+        super::pair(true);
+        let current = CODE.with(|c| c.borrow().clone());
+        old();
+        assert_eq!(CODE.with(|c| c.borrow().clone()), current, "an older code's expiry leaves a newer one open");
+
+        super::accept_device("node1", "phone");
+        assert!(!pairing(), "closed when a device is let in");
+        assert_eq!(crate::settings::get().remote_devices, [("node1".to_owned(), "phone".to_owned())]);
+    }
+
+    #[test]
+    fn off_states_say_why() {
+        let mut s = crate::settings::Settings::default();
+        assert_eq!(Remote.off_state(&s)["state"], "off");
+        s.remote_enabled = true;
+        assert_eq!(Remote.off_state(&s)["state"], "failed");
     }
 }
