@@ -221,6 +221,12 @@ fn handle() {
             reply(described.map(|files| json!({ "files": files })).map_err(|_| Error::Failed("reading the changes stopped unexpectedly".into())));
         });
     });
+    // Before a worktree is merged (Review, the merge's confirm): its files the others edited lately.
+    hub.handle("overlaps", |who, params| {
+        let agent = person(who, params, "read agents' overlaps")?;
+        let files: Vec<std::path::PathBuf> = agent.files().into_iter().map(|(path, _)| path).collect();
+        Ok(crate::aware::overlaps(&agent, &files))
+    });
     hub.handle_later("revert", |who, params, reply| {
         let checked = (|| {
             let agent = person(who, params, "revert agents' changes")?;
@@ -486,6 +492,16 @@ mod tests {
             let set = bot.command(mode, "set_option", json!({ "agent": "99", "option": "mode", "value": mode }));
             assert!(matches!(set, Err(Error::Forbidden(_))), "{mode} as an option: {set:?}");
         }
+    }
+
+    #[test]
+    fn only_people_read_an_agents_overlaps() {
+        serve();
+        let agent = crate::api::hub().connect(Principal::Agent("7".into()));
+        assert!(matches!(agent.command("o", "overlaps", json!({ "agent": "7" })), Err(Error::Forbidden(_))));
+        let window = crate::api::hub().connect(Principal::Window);
+        assert!(matches!(window.command("o", "overlaps", json!({ "agent": "99" })), Err(Error::NotFound(_))));
+        assert!(matches!(window.command("o", "overlaps", json!({})), Err(Error::Invalid(_))));
     }
 
     #[test]

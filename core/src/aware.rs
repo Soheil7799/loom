@@ -313,7 +313,7 @@ pub fn overlap(id: u32, file: &Path) -> Option<String> {
 }
 
 /// Another open agent's edit of a file (`edited_lately`).
-// shortcut: private until a caller lands (T12's badge, T13's Review list); make it pub then.
+// shortcut: private while its callers are here (`overlap`, `overlaps`); make it pub for T12's badge.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Overlap {
     /// The agent that edited it.
@@ -340,6 +340,22 @@ fn edited_lately(id: u32, files: &[PathBuf]) -> Vec<Overlap> {
         }
     });
     found
+}
+
+/// Which of `files` (agent `agent`'s, absolute or in its folder) other open agents of its
+/// repository edited lately: `{worktree, overlaps: [{agent, title, file, path, minutes}]}`,
+/// each agent's last edit of each file, newest first (`file` in its worktree, `path` as `files`
+/// name it); `worktree`: it works in a worktree of its own (one to merge back).
+pub fn overlaps(agent: &Agent, files: &[PathBuf]) -> Value {
+    let root = crate::trust::root(&agent.cwd);
+    let found: Vec<Value> = edited_lately(agent.id, files)
+        .into_iter()
+        .filter_map(|o| {
+            let other = alive(o.agent)?;
+            Some(json!({ "agent": o.agent.to_string(), "title": other.title(), "path": root.join(&o.file), "file": o.file, "minutes": o.at.elapsed().as_secs() / 60 }))
+        })
+        .collect();
+    json!({ "worktree": crate::worktrees::made_from(&agent.cwd).is_some(), "overlaps": found })
 }
 
 /// `agent` claims `paths` (files or folders, absolute or in its folder) for `why`, for two
@@ -568,6 +584,14 @@ mod tests {
         assert!(warned.contains("\"on main\"") && warned.contains("edited src/api.rs"), "warned in the other worktree: {warned}");
         let lately = edited_lately(b.id, &[tree.join("src/api.rs"), tree.join("README.md")]);
         assert_eq!(lately.iter().map(|o| (o.agent, o.file.clone())).collect::<Vec<_>>(), vec![(a.id, PathBuf::from("src/api.rs"))]);
+        // What Review and a merge show: the file as b's worktree has it, and who edited it.
+        let mine = [tree.join("src/api.rs"), tree.join("README.md")];
+        let listed = overlaps(&b, &mine);
+        assert_eq!(listed["overlaps"].as_array().map(Vec::len), Some(1), "{listed}");
+        let o = &listed["overlaps"][0];
+        assert_eq!((o["agent"].as_str(), o["title"].as_str(), o["file"].as_str()), (Some("9901"), Some("on main"), Some("src/api.rs")));
+        assert_eq!(o["path"].as_str().map(PathBuf::from), Some(tree.join("src/api.rs")), "as b's changes name it");
+        assert_eq!(overlaps(&b, &[tree.join("README.md")])["overlaps"], json!([]), "no overlap: none");
         assert!(news(b.id).unwrap().contains("edited src/api.rs"));
         assert_eq!(overlap(a.id, &main.join("src/api.rs")), None, "another repository's edit");
         assert_eq!(news(a.id), None, "nothing from another repository");
