@@ -72,8 +72,8 @@ pub fn parts(m: &Message) -> Vec<Part> {
     for (block, b) in m.blocks.iter().enumerate() {
         let len = block_len(b);
         // A diagram is one picture: one row, never cut.
-        if let Block::Code { lang, .. } = b
-            && loom_core::diagram::is_diagram(lang)
+        if let Block::Code { lang, code, .. } = b
+            && super::diagram::drawable(lang, code)
         {
             out.push(Part { block, chunk: 0, chunks: 1, range: 0..len, seg0: seg });
             seg += 1;
@@ -352,5 +352,20 @@ mod tests {
         // Same text again: only the last row is redone.
         let (old, added) = index.replace_last(&longer, &longer);
         assert_eq!((old, added), (n - 1..n, 1));
+    }
+
+    #[test]
+    fn a_streaming_mermaid_block_that_becomes_a_diagram_is_one_row() {
+        let lines = |n: usize| (0..n).map(|i| vec![Run { text: format!("l{i}"), rgb: [0; 3], bold: false, italic: false }]).collect::<Vec<_>>();
+        let block = |code: &str| Message::new(Role::Agent, vec![Block::Code { lang: "mermaid".into(), code: code.into(), lines: lines(25) }]);
+        // Half written: not a diagram yet, cut like any code.
+        let half = block("grap");
+        assert_eq!(parts(&half).len(), 3);
+        let whole = block("graph TD\n  A --> B");
+        let mut index = RowIndex::new(std::slice::from_ref(&half));
+        let (old, added) = index.replace_last(&half, &whole);
+        assert_eq!((old, added), (0..3, 1));
+        assert_eq!(index.rows_of(0), 0..1);
+        assert_eq!(index.rows[0].1.range, 0..25);
     }
 }

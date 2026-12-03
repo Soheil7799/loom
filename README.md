@@ -67,7 +67,7 @@ switches them on and off, and opens them in loom's editor.
 loom runs on Linux and needs:
 
 - A Wayland or X11 desktop with a Vulkan driver (Mesa's on most machines), fontconfig and
-  xkbcommon (for Mermaid diagrams also a Chromium-based browser)
+  xkbcommon
 - Claude Code, logged in (loom uses your login)
 - git, for the Notes add-on
 

@@ -334,15 +334,6 @@ impl Chat {
             }
             self.form_boxes.borrow_mut().retain(|(entry, _), _| forms.contains_key(entry));
         }
-        let fresh: Vec<(String, String)> = messages[same..]
-            .iter()
-            .filter(|m| !m.streaming)
-            .flat_map(|m| m.blocks.iter())
-            .filter_map(|b| match b {
-                loom_proto::blocks::Block::Code { lang, code, .. } if loom_core::diagram::is_diagram(lang) => Some((lang.clone(), code.clone())),
-                _ => None,
-            })
-            .collect();
         let wanted: std::collections::BTreeSet<String> = messages[same..].iter().flat_map(|m| m.images.iter()).filter(|id| !self.pictures.borrow().contains_key(*id)).cloned().collect();
         drop((messages, index));
         for (entry, field, title, text, optional, other, hint) in wanted_boxes {
@@ -384,9 +375,6 @@ impl Chat {
         // A search open: its matches follow the conversation (one may be gone).
         if self.finding.is_some() && !self.found_query.is_empty() {
             self.search(false, cx);
-        }
-        for (lang, code) in fresh {
-            self.draw_diagram(lang, code, cx);
         }
         self.sources.truncate(same);
         self.sources.extend(sources);

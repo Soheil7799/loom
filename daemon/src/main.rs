@@ -317,6 +317,8 @@ async fn run() -> u8 {
     loom_core::usage_history::init(&app_id);
     // Sessions' settings files (env values) a crash left behind: none of them runs now.
     loom_core::provider::clean_flag_files();
+    // Mermaid drawings an older loom cached (it drew them with a headless browser); best effort.
+    std::fs::remove_dir_all(loom_core::paths::cache_dir().join("loom").join("diagrams")).ok();
     if let Some(vault) = loom_core::vault::current()
         && let Err(err) = loom_core::vault::prepare(&vault)
     {

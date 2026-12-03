@@ -21,7 +21,6 @@ pub mod compacted;
 pub mod file_icons;
 pub mod files;
 pub mod control;
-pub mod diagram;
 pub mod digest;
 pub mod embed;
 pub mod history;

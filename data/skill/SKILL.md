@@ -137,8 +137,9 @@ is logged on the board by loom anyway.
 Every file you name for the user, write as an absolute path in backticks, with its line if it
 helps: `/path/to/project/src/app.rs:42`. loom opens it beside the chat when they click it.
 
-loom draws ```mermaid and ```svg blocks in the chat as pictures: use one when a diagram says
-it better than prose (a flow, a state machine, how parts talk).
+loom draws ```svg blocks and ```mermaid flowcharts, state, class, sequence and Gantt diagrams
+in the chat as pictures (other Mermaid kinds show as code): use one when a diagram says it
+better than prose (a flow, a state machine, how parts talk).
 
 ## Later: schedules
 
