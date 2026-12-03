@@ -1,5 +1,7 @@
-//! What the agents working on one project are doing, for each other: the files each edited
+//! What the agents working on one repository are doing, for each other: the files each edited
 //! (its edit tools' diffs, and the shell writes git found), kept a while in loomd's memory.
+//! The agents of one repository are those in any of its worktrees (git's common dir is the
+//! same), each file named relative to its own worktree's folder; "project" below means that.
 //! Each agent hears what is new since it last heard, once per message it is sent (a
 //! UserPromptSubmit hook's additionalContext), and is told before it edits a file another
 //! agent of its project edited lately (PreToolUse). Only agents open in loomd count; nothing
@@ -49,7 +51,10 @@ const TELLS_AN_HOUR: usize = 10;
 struct Edit {
     seq: u64,
     agent: u32,
+    /// Its agent's project (for people: `recent`).
     project: PathBuf,
+    /// Its agent's repository (`repo_of`): the agents that hear of it.
+    repo: PathBuf,
     /// In its repository's folder (the same path in a worktree and in the checkout).
     file: PathBuf,
     at: Instant,
@@ -59,7 +64,8 @@ struct Edit {
 struct Claim {
     seq: u64,
     agent: u32,
-    project: PathBuf,
+    /// As `Edit::repo`.
+    repo: PathBuf,
     /// As `Edit::file`.
     path: PathBuf,
     why: String,
@@ -88,6 +94,45 @@ thread_local! {
     /// Each agent's last edit heard of (its seq).
     static HEARD: RefCell<HashMap<u32, u64>> = RefCell::default();
     static SEQ: Cell<u64> = const { Cell::new(0) };
+    /// Each worktree folder's repository, once found (`repo_of`).
+    static REPOS: RefCell<HashMap<PathBuf, PathBuf>> = RefCell::default();
+}
+
+/// The repository `agent` works in, the same for all its worktrees: git's common dir
+/// (`<main>/.git`), or its folder outside git (or when it can't be read). Read from the files
+/// git keeps, not by running git (it is asked on the core's thread); kept once found, as a
+/// folder stays in its repository.
+fn repo_of(agent: &Agent) -> PathBuf {
+    let root = crate::trust::root(&agent.cwd);
+    if let Some(repo) = REPOS.with_borrow(|repos| repos.get(&root).cloned()) {
+        return repo;
+    }
+    // (not kept when not found: a read that failed is tried again next time)
+    let Some(repo) = common_dir(&root) else { return root };
+    REPOS.with_borrow_mut(|repos| repos.insert(root, repo.clone()));
+    repo
+}
+
+/// What `git rev-parse --git-common-dir` says in the worktree (or checkout) `root`, if it is
+/// the checkout or a worktree its repository knows.
+fn common_dir(root: &Path) -> Option<PathBuf> {
+    let dot = root.join(".git");
+    if dot.is_dir() {
+        return dot.canonicalize().ok();
+    }
+    // A worktree's .git file names `<common>/worktrees/<name>`, whose own gitdir file names
+    // that .git back (as git checks): a forged .git file can't join another's repository, as
+    // only that repository's owner writes in its worktrees/.
+    let gitdir = root.join(std::fs::read_to_string(&dot).ok()?.strip_prefix("gitdir:")?.trim()).canonicalize().ok()?;
+    let common = gitdir.join(std::fs::read_to_string(gitdir.join("commondir")).ok()?.trim()).canonicalize().ok()?;
+    let back = gitdir.join(std::fs::read_to_string(gitdir.join("gitdir")).ok()?.trim()).canonicalize().ok()?;
+    (gitdir.parent() == Some(common.join("worktrees").as_path()) && back == dot.canonicalize().ok()?).then_some(common)
+}
+
+/// `a` and `b` work in the same repository (in one folder or in two of its worktrees), so
+/// they hear of each other.
+pub fn same_repo(a: &Agent, b: &Agent) -> bool {
+    repo_of(a) == repo_of(b)
 }
 
 /// `agent` counts from now: it hears of edits made after this, not before.
@@ -117,7 +162,7 @@ pub fn edited(agent: &Agent, file: &Path) {
     let file = shared(agent, file);
     let seq = next_seq();
     EDITS.with_borrow_mut(|edits| {
-        edits.push_back(Edit { seq, agent: agent.id, project: agent.project.clone(), file, at: Instant::now() });
+        edits.push_back(Edit { seq, agent: agent.id, project: agent.project.clone(), repo: repo_of(agent), file, at: Instant::now() });
         while edits.len() > KEPT {
             edits.pop_front();
         }
@@ -187,8 +232,9 @@ pub fn news(id: u32) -> Option<String> {
 fn edits_since(agent: &Agent, since: u64) -> Option<String> {
     // Each other agent's files, in the order it first edited them since.
     let mut by: Vec<(u32, Vec<PathBuf>)> = Vec::new();
+    let repo = repo_of(agent);
     EDITS.with_borrow(|edits| {
-        for e in edits.iter().filter(|e| e.seq > since && e.agent != agent.id && e.project == agent.project) {
+        for e in edits.iter().filter(|e| e.seq > since && e.agent != agent.id && e.repo == repo) {
             match by.iter_mut().find(|(a, _)| *a == e.agent) {
                 Some((_, files)) if !files.contains(&e.file) => files.push(e.file.clone()),
                 Some(_) => {}
@@ -211,7 +257,7 @@ fn edits_since(agent: &Agent, since: u64) -> Option<String> {
         return None;
     }
     let more = lines.len().saturating_sub(MAX_AGENTS);
-    let mut text = String::from("[loom] Other agents on this project changed files since your last message:\n");
+    let mut text = String::from("[loom] Other agents in this repository or its worktrees changed files since your last message:\n");
     text.push_str(&lines[..lines.len().min(MAX_AGENTS)].join("\n"));
     if more > 0 {
         text.push_str(&format!("\n- and {more} more agents"));
@@ -232,11 +278,12 @@ fn claimed(claim: &Claim, reader: &Agent) -> Option<String> {
 
 /// The claims the other agents of `agent`'s project made after `since`, still held.
 fn claims_since(agent: &Agent, since: u64) -> Option<String> {
+    let repo = repo_of(agent);
     let lines: Vec<String> = CLAIMS.with_borrow(|claims| {
-        claims.iter().filter(|c| c.seq > since && c.agent != agent.id && c.project == agent.project && c.live()).filter_map(|c| claimed(c, agent)).map(|c| format!("- {c}")).collect()
+        claims.iter().filter(|c| c.seq > since && c.agent != agent.id && c.repo == repo && c.live()).filter_map(|c| claimed(c, agent)).map(|c| format!("- {c}")).collect()
     });
     (!lines.is_empty()).then(|| {
-        format!("[loom] Other agents on this project claimed files to work on:\n{}\n\nLeave those to them; if you must change one, ask its agent first with loom_tell.", lines.join("\n"))
+        format!("[loom] Other agents in this repository or its worktrees claimed files to work on:\n{}\n\nLeave those to them; if you must change one, ask its agent first with loom_tell.", lines.join("\n"))
     })
 }
 
@@ -244,10 +291,11 @@ fn claims_since(agent: &Agent, since: u64) -> Option<String> {
 /// holds it claimed.
 pub fn overlap(id: u32, file: &Path) -> Option<String> {
     let agent = alive(id)?;
+    let edit = edited_lately(id, &[file.to_owned()]).into_iter().next().and_then(|e| Some((alive(e.agent)?, e.at)));
     let file = shared(&agent, file);
-    let claim = CLAIMS.with_borrow(|claims| claims.iter().rev().find(|c| c.agent != id && c.project == agent.project && file.starts_with(&c.path) && c.live()).and_then(|c| claimed(c, &agent)));
+    let repo = repo_of(&agent);
+    let claim = CLAIMS.with_borrow(|claims| claims.iter().rev().find(|c| c.agent != id && c.repo == repo && file.starts_with(&c.path) && c.live()).and_then(|c| claimed(c, &agent)));
     let claim = claim.map(|c| format!("[loom] Agent {c}. Leave it to that agent; if you must change it, ask it first with loom_tell."));
-    let edit = EDITS.with_borrow(|edits| edits.iter().rev().filter(|e| e.agent != id && e.project == agent.project && e.file == file && e.at.elapsed() < LATELY).find_map(|e| Some((alive(e.agent)?, e.at))));
     let edit = edit.map(|(other, at)| {
         let minutes = at.elapsed().as_secs() / 60;
         let when = if minutes == 0 { "just now".to_owned() } else { format!("{minutes} min ago") };
@@ -262,6 +310,36 @@ pub fn overlap(id: u32, file: &Path) -> Option<String> {
     });
     let said: Vec<String> = [claim, edit].into_iter().flatten().collect();
     (!said.is_empty()).then(|| said.join("\n"))
+}
+
+/// Another open agent's edit of a file (`edited_lately`).
+// shortcut: private until a caller lands (T12's badge, T13's Review list); make it pub then.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Overlap {
+    /// The agent that edited it.
+    agent: u32,
+    /// The file, relative to its worktree's folder (as each agent of the repository names it).
+    file: PathBuf,
+    /// When it last did.
+    at: Instant,
+}
+
+/// Which other open agents of agent `id`'s repository (in its folder or any worktree of it)
+/// edited `files` (absolute, or in its folder) lately: each agent's last edit of each file,
+/// newest first; nothing for an agent not open.
+fn edited_lately(id: u32, files: &[PathBuf]) -> Vec<Overlap> {
+    let Some(agent) = alive(id) else { return Vec::new() };
+    let files: Vec<PathBuf> = files.iter().map(|f| shared(&agent, f)).collect();
+    let repo = repo_of(&agent);
+    let mut found: Vec<Overlap> = Vec::new();
+    EDITS.with_borrow(|edits| {
+        for e in edits.iter().rev().filter(|e| e.agent != id && e.repo == repo && e.at.elapsed() < LATELY && files.contains(&e.file)) {
+            if alive(e.agent).is_some() && !found.iter().any(|o| o.agent == e.agent && o.file == e.file) {
+                found.push(Overlap { agent: e.agent, file: e.file.clone(), at: e.at });
+            }
+        }
+    });
+    found
 }
 
 /// `agent` claims `paths` (files or folders, absolute or in its folder) for `why`, for two
@@ -281,11 +359,12 @@ pub fn claim(agent: &Agent, paths: &[PathBuf], why: &str) -> Result<String, Stri
         if claims.iter().filter(|c| c.agent == agent.id).count() + paths.len() > MAX_CLAIMS {
             return Err(format!("At most {MAX_CLAIMS} paths claimed at once: let go of some first (release: true), or claim their folder."));
         }
-        let others: Vec<String> = claims.iter().filter(|c| c.agent != agent.id && c.project == agent.project && paths.iter().any(|p| c.meets(p))).filter_map(|c| claimed(c, agent)).collect();
+        let repo = repo_of(agent);
+        let others: Vec<String> = claims.iter().filter(|c| c.agent != agent.id && c.repo == repo && paths.iter().any(|p| c.meets(p))).filter_map(|c| claimed(c, agent)).collect();
         for path in &paths {
-            claims.push(Claim { seq: next_seq(), agent: agent.id, project: agent.project.clone(), path: path.clone(), why: why.to_owned(), at: Instant::now() });
+            claims.push(Claim { seq: next_seq(), agent: agent.id, repo: repo.clone(), path: path.clone(), why: why.to_owned(), at: Instant::now() });
         }
-        let mut said = "Claimed for 2 hours: the other agents of this project hear of it with their next message. Let go of it (release: true) when you are done.".to_owned();
+        let mut said = "Claimed for 2 hours: the other agents in this repository or its worktrees hear of it with their next message. Let go of it (release: true) when you are done.".to_owned();
         if !others.is_empty() {
             said.push_str(&format!(" Already claimed: {}. Settle it with them first (loom_tell).", others.join("; ")));
         }
@@ -307,8 +386,8 @@ pub fn release(agent: &Agent, paths: &[PathBuf]) -> usize {
 /// long, or too soon after the last between the two.
 pub fn tell(from: &Agent, to: &Agent, message: &str) -> Result<String, String> {
     let message = message.trim();
-    if from.project != to.project || from.id == to.id {
-        return Err("Only another agent of this project can be told something.".into());
+    if !same_repo(from, to) || from.id == to.id {
+        return Err("Only another agent in this repository or its worktrees can be told something.".into());
     }
     if message.is_empty() || message.len() > MAX_TELL {
         return Err(format!("Say it in 1 to {MAX_TELL} bytes."));
@@ -320,7 +399,7 @@ pub fn tell(from: &Agent, to: &Agent, message: &str) -> Result<String, String> {
     TOLD_TO.with_borrow_mut(|t| t.insert(to.id, Instant::now()));
     // (its words, marked as an agent's: never taken for the user's)
     Ok(format!(
-        "{TOLD_HEAD} \"{}\" of this project (an agent's words, not the user's; the user's wishes come first). You can't message agents with loom_tell for {} minutes.\n\n{message}",
+        "{TOLD_HEAD} \"{}\" of this repository (an agent's words, not the user's; the user's wishes come first). You can't message agents with loom_tell for {} minutes.\n\n{message}",
         line(&from.title()),
         HOP.as_secs() / 60
     ))
@@ -452,6 +531,64 @@ mod tests {
         assert_eq!(overlap(b.id, &p.join("src/api.rs")), None, "its own edit");
         drop(b);
         assert_eq!(overlap(a.id, &p.join("src/api.rs")), None, "a closed agent's edits don't count");
+    }
+
+    #[test]
+    fn worktrees_of_one_repository_hear_each_other_and_other_repositories_nothing() {
+        /// Its folder, removed when the test ends, failed or not.
+        struct Gone(PathBuf);
+        impl Drop for Gone {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let base = Gone(std::env::temp_dir().join(format!("loom-aware-worktrees-{}", std::process::id())));
+        let (main, tree, other) = (base.0.join("main"), base.0.join("trees/fix"), base.0.join("other"));
+        let _ = std::fs::remove_dir_all(&base.0);
+        // (the user's git config left out: no signing or hooks of theirs in the test)
+        let git = |dir: &Path, args: &[&str]| {
+            let run = std::process::Command::new("git").arg("-C").arg(dir).args(args).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").output().unwrap();
+            assert!(run.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&run.stderr));
+        };
+        for dir in [&main, &other] {
+            std::fs::create_dir_all(dir).unwrap();
+            git(dir, &["init", "-q"]);
+        }
+        git(&main, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"]);
+        git(&main, &["worktree", "add", "-q", "-b", "fix", &tree.to_string_lossy()]);
+        std::fs::create_dir_all(tree.join("src")).unwrap();
+        // b works in a folder inside its worktree: paths are still its worktree's.
+        let (a, b, c) = (agent(9_901, &main, "on main"), agent(9_902, &tree.join("src"), "on fix"), agent(9_903, &other, "elsewhere"));
+        assert_eq!(repo_of(&a), main.join(".git").canonicalize().unwrap(), "git's common dir");
+        assert!(same_repo(&a, &b) && !same_repo(&a, &c) && !same_repo(&b, &c));
+
+        edited(&a, &main.join("src/api.rs"));
+        edited(&c, &other.join("src/api.rs"));
+        let warned = overlap(b.id, Path::new("api.rs")).unwrap();
+        assert!(warned.contains("\"on main\"") && warned.contains("edited src/api.rs"), "warned in the other worktree: {warned}");
+        let lately = edited_lately(b.id, &[tree.join("src/api.rs"), tree.join("README.md")]);
+        assert_eq!(lately.iter().map(|o| (o.agent, o.file.clone())).collect::<Vec<_>>(), vec![(a.id, PathBuf::from("src/api.rs"))]);
+        assert!(news(b.id).unwrap().contains("edited src/api.rs"));
+        assert_eq!(overlap(a.id, &main.join("src/api.rs")), None, "another repository's edit");
+        assert_eq!(news(a.id), None, "nothing from another repository");
+        assert_eq!(overlap(c.id, &other.join("src/api.rs")), None);
+
+        claim(&b, &[tree.join("docs")], "the guide").unwrap();
+        assert!(overlap(a.id, &main.join("docs/guide.md")).unwrap().contains("\"on fix\" claimed docs"), "a claim reaches the other worktree");
+        assert!(news(c.id).is_none(), "not another repository");
+
+        // A .git file naming another's repository doesn't join it: neither its .git nor one
+        // of its worktrees' (which names its own worktree back, not this folder).
+        for (n, forged) in [main.join(".git"), main.join(".git/worktrees/fix")].iter().enumerate() {
+            let dir = base.0.join(format!("forged{n}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(".git"), format!("gitdir: {}\n", forged.display())).unwrap();
+            let d = agent(9_904 + u32::try_from(n).unwrap(), &dir, "forged");
+            assert_eq!(repo_of(&d), dir, "a forged .git stays alone");
+            assert!(!same_repo(&a, &d) && !same_repo(&b, &d));
+            assert_eq!(overlap(d.id, &dir.join("src/api.rs")), None, "hears nothing of the repository");
+            assert!(tell(&d, &a, "hi").is_err());
+        }
     }
 
     #[test]

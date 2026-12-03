@@ -489,24 +489,28 @@ impl Workspace {
                 }
                 crate::board::act(&agent.project, m, params, &agent.title()).expect("a board command")
             })(),
-            // Its todo (todo.rs), or another agent's in its project (`agent`: its title).
+            // Its todo (todo.rs), or another agent's in its repository (`agent`: its title or id).
             "todo" => (|| {
                 let me = agent.as_ref().ok_or_else(gone)?;
                 let Some(title) = params["agent"].as_str().filter(|t| !t.is_empty()) else { return Ok(crate::todo::get(id)) };
-                let other = self.agents_in_order().into_iter().find(|a| a.project == me.project && a.title() == title).ok_or_else(|| format!("no agent named {title} in this project"))?;
-                Ok(crate::todo::get(other.id))
+                let named: Vec<Rc<Agent>> = self.agents_in_order().into_iter().filter(|a| a.id != id && crate::aware::same_repo(a, me) && (a.title() == title || a.id.to_string() == title)).collect();
+                match named.as_slice() {
+                    [one] => Ok(crate::todo::get(one.id)),
+                    [] => Err(format!("no other agent named {title} in this repository or its worktrees")),
+                    _ => Err(format!("{} agents are named {title}: give its id, from loom_agents", named.len())),
+                }
             })(),
-            // A short message to another agent of its project (aware.rs keeps the pace), sent
+            // A short message to another agent of its repository (aware.rs keeps the pace), sent
             // as a message would be: after its turn if it is working.
             "tell" => agent.as_ref().ok_or_else(gone).and_then(|me| {
                 if !settings::get().agent_messages {
                     return Err("The user turned messages between agents off in loom's Settings.".into());
                 }
                 let to = params["agent"].as_str().map(str::trim).filter(|t| !t.is_empty()).ok_or("which agent? its title or id, from loom_agents")?;
-                let named: Vec<Rc<Agent>> = self.agents_in_order().into_iter().filter(|a| a.id != id && a.project == me.project && (a.title() == to || a.id.to_string() == to)).collect();
+                let named: Vec<Rc<Agent>> = self.agents_in_order().into_iter().filter(|a| a.id != id && crate::aware::same_repo(a, me) && (a.title() == to || a.id.to_string() == to)).collect();
                 let other = match named.as_slice() {
                     [one] => one.clone(),
-                    [] => return Err(format!("no other agent named {to} in this project")),
+                    [] => return Err(format!("no other agent named {to} in this repository or its worktrees")),
                     _ => return Err(format!("{} agents are named {to}: give its id, from loom_agents", named.len())),
                 };
                 let text = crate::aware::tell(me, &other, params["message"].as_str().unwrap_or_default())?;

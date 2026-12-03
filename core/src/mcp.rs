@@ -276,7 +276,7 @@ fn tools(notes: Option<&std::path::Path>) -> Value {
         },
         {
             "name": "loom_tell",
-            "description": "Send a short message to another agent of this project (from loom_agents): it arrives in its chat as a message from you, after its turn if it is working, and the user sees it. For what it must know to work beside you (\"I'm changing the API's error type; don't touch src/api/\"), not for chat. At most one message a minute between two agents, 10 an hour. Refused to an agent resting (the user wakes it) or allowed more than you (its permission mode); an agent a message went to can't send one on for 10 minutes.",
+            "description": "Send a short message to another agent in this repository or its worktrees (from loom_agents): it arrives in its chat as a message from you, after its turn if it is working, and the user sees it. For what it must know to work beside you (\"I'm changing the API's error type; don't touch src/api/\"), not for chat. At most one message a minute between two agents, 10 an hour. Refused to an agent resting (the user wakes it) or allowed more than you (its permission mode); an agent a message went to can't send one on for 10 minutes.",
             "inputSchema": { "type": "object", "properties": {
                 "agent": { "type": "string", "description": "Its title, or its id when two share a title" },
                 "message": { "type": "string", "description": "What to tell it, at most 2 KB" }
@@ -284,7 +284,7 @@ fn tools(notes: Option<&std::path::Path>) -> Value {
         },
         {
             "name": "loom_claim",
-            "description": "Claim files or folders you are about to rework, so the other agents of this project keep off them: they hear of it with their next message, and are warned before editing one. A claim holds 2 hours, until you release it, or until you close. Release them when you are done.",
+            "description": "Claim files or folders you are about to rework, so the other agents in this repository or its worktrees keep off them: they hear of it with their next message, and are warned before editing one. A claim holds 2 hours, until you release it, or until you close. Release them when you are done.",
             "inputSchema": { "type": "object", "properties": {
                 "paths": { "type": "array", "items": { "type": "string" }, "description": "Files or folders, absolute or relative to your folder (src/api/)" },
                 "why": { "type": "string", "description": "What you are doing there, a few words (\"auth rewrite\")" },
@@ -293,7 +293,7 @@ fn tools(notes: Option<&std::path::Path>) -> Value {
         },
         {
             "name": "loom_todo",
-            "description": "A todo: yours, or another agent's in this project (by its title, from loom_agents), to see how far it is before working beside it.",
+            "description": "A todo: yours, or another agent's in this repository or its worktrees (by its title or id, from loom_agents), to see how far it is before working beside it.",
             "inputSchema": { "type": "object", "properties": {
                 "agent": { "type": "string", "description": "The agent's title; none: yours" }
             } }
