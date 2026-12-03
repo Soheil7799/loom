@@ -322,6 +322,7 @@ fn main() {
         picker::bind_keys(cx);
         cheatsheet::bind_keys(cx);
         subagent::bind_keys(cx);
+        browser::bind_keys(cx);
         usage::bind_keys(cx);
         settings::bind_keys(cx);
         board::bind_keys(cx);

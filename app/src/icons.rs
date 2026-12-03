@@ -42,6 +42,7 @@ icons! {
     BACK = "arrow-left",
     FORWARD = "arrow-right",
     RELOAD = "rotate-cw",
+    EXTERNAL = "external-link",
     PALETTE = "palette",
     TAIL = "tail",
     SLIDERS = "sliders-horizontal",

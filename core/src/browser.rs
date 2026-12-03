@@ -377,6 +377,8 @@ pub enum Shown {
     Page { title: String, url: String },
     /// The page started (true) or finished (false) loading.
     Loading(bool),
+    /// Whether the page's history has a page before (back) and after (forward) this one.
+    History { back: bool, forward: bool },
     /// The connection ended (the browser stopped): why.
     Ended(String),
 }
@@ -405,6 +407,33 @@ impl Screencast {
     pub fn send(&self, method: &str, params: Value) {
         let _ = self.send.send(json!({ "method": method, "params": params }));
     }
+
+    /// The page laid out for a view this big (CSS pixels): its width and height, and its frames
+    /// at that size (kept for the pages that come in front after).
+    pub fn fit(&self, width: u32, height: u32) {
+        self.send(FIT, json!({ "width": width, "height": height }));
+    }
+}
+
+/// `Screencast::fit`'s request, handled by `follow` (no CDP method has this name).
+const FIT: &str = "loom.fit";
+
+/// The page laid out at `size` and screencast at it (the browser's own screen size without one).
+fn apply_size(call: &mut impl FnMut(&str, Value) -> Result<u64, String>, size: Option<(u32, u32)>) -> Result<(), String> {
+    let (w, h) = size.unwrap_or(SCREEN);
+    if size.is_some() {
+        call("Emulation.setDeviceMetricsOverride", json!({ "width": w, "height": h, "deviceScaleFactor": 0, "mobile": false }))?;
+    }
+    call("Page.stopScreencast", json!({}))?;
+    call("Page.startScreencast", json!({ "format": "jpeg", "quality": 70, "maxWidth": w, "maxHeight": h, "everyNthFrame": 1 }))?;
+    Ok(())
+}
+
+/// Back and forward, from `Page.getNavigationHistory`'s answer.
+fn history_of(result: &Value) -> Shown {
+    let at = result["currentIndex"].as_u64().unwrap_or(0);
+    let len = result["entries"].as_array().map_or(0, Vec::len) as u64;
+    Shown::History { back: at > 0, forward: at + 1 < len }
 }
 
 /// The page in front: the first page target the browser lists (the one used last).
@@ -420,6 +449,8 @@ fn front_page(port: u16) -> Result<(String, String, String, String), String> {
 /// comes in front.
 fn follow(port: u16, outgoing: &mpsc::Receiver<Value>, shown: &impl Fn(Shown)) -> Result<(), String> {
     let mut checked = Instant::now();
+    // the view's size, once it said it: every page in front gets it
+    let mut size: Option<(u32, u32)> = None;
     loop {
         let (id, url, title, address) = front_page(port)?;
         shown(Shown::Page { title, url: address });
@@ -428,17 +459,29 @@ fn follow(port: u16, outgoing: &mpsc::Receiver<Value>, shown: &impl Fn(Shown)) -
             let _ = stream.set_read_timeout(Some(Duration::from_millis(15)));
         }
         let mut next = 1u64;
-        let mut call = |socket: &mut tungstenite::WebSocket<_>, method: &str, params: Value| {
+        let mut call = |socket: &mut tungstenite::WebSocket<_>, method: &str, params: Value| -> Result<u64, String> {
             next += 1;
-            socket.send(tungstenite::Message::text(json!({ "id": next, "method": method, "params": params }).to_string())).map_err(|e| e.to_string())
+            socket.send(tungstenite::Message::text(json!({ "id": next, "method": method, "params": params }).to_string())).map_err(|e| e.to_string())?;
+            Ok(next)
         };
         call(&mut socket, "Page.enable", json!({}))?;
-        call(&mut socket, "Page.startScreencast", json!({ "format": "jpeg", "quality": 70, "maxWidth": SCREEN.0, "maxHeight": SCREEN.1, "everyNthFrame": 1 }))?;
+        apply_size(&mut |m, p| call(&mut socket, m, p), size)?;
+        // the answer awaited to Page.getNavigationHistory (back and forward)
+        let mut asked = Some(call(&mut socket, "Page.getNavigationHistory", json!({}))?);
         loop {
             // what the user did, to the page
             loop {
                 match outgoing.try_recv() {
-                    Ok(command) => call(&mut socket, command["method"].as_str().unwrap_or_default(), command["params"].clone())?,
+                    Ok(command) if command["method"] == FIT => {
+                        let wanted = (command["params"]["width"].as_u64().unwrap_or(0) as u32, command["params"]["height"].as_u64().unwrap_or(0) as u32);
+                        if wanted.0 >= 200 && wanted.1 >= 150 && size != Some(wanted) {
+                            size = Some(wanted);
+                            apply_size(&mut |m, p| call(&mut socket, m, p), size)?;
+                        }
+                    }
+                    Ok(command) => {
+                        call(&mut socket, command["method"].as_str().unwrap_or_default(), command["params"].clone())?;
+                    }
                     Err(mpsc::TryRecvError::Empty) => break,
                     Err(mpsc::TryRecvError::Disconnected) => return Ok(()),
                 }
@@ -446,6 +489,11 @@ fn follow(port: u16, outgoing: &mpsc::Receiver<Value>, shown: &impl Fn(Shown)) -
             match socket.read() {
                 Ok(tungstenite::Message::Text(text)) => {
                     let message: Value = serde_json::from_str(&text).unwrap_or_default();
+                    if asked.is_some() && message["id"].as_u64() == asked {
+                        asked = None;
+                        shown(history_of(&message["result"]));
+                        continue;
+                    }
                     match message["method"].as_str() {
                         Some("Page.screencastFrame") => {
                             let p = &message["params"];
@@ -458,10 +506,12 @@ fn follow(port: u16, outgoing: &mpsc::Receiver<Value>, shown: &impl Fn(Shown)) -
                         Some("Page.frameNavigated") if message["params"]["frame"]["parentId"].is_null() => {
                             let frame = &message["params"]["frame"];
                             shown(Shown::Page { title: String::new(), url: frame["url"].as_str().unwrap_or_default().to_owned() });
+                            asked = Some(call(&mut socket, "Page.getNavigationHistory", json!({}))?);
                         }
                         // a link to a part of the page, or an app changing its address itself
                         Some("Page.navigatedWithinDocument") => {
                             shown(Shown::Page { title: String::new(), url: message["params"]["url"].as_str().unwrap_or_default().to_owned() });
+                            asked = Some(call(&mut socket, "Page.getNavigationHistory", json!({}))?);
                         }
                         Some("Page.frameStartedLoading") if message["params"]["frameId"] == id => shown(Shown::Loading(true)),
                         Some("Page.frameStoppedLoading") if message["params"]["frameId"] == id => {
@@ -508,6 +558,19 @@ mod tests {
         assert!(!headed.iter().any(|a| a.starts_with("--headless")));
         assert!(arguments(Path::new("/p"), 9333, None).contains(&"--headless=new".to_owned()));
         assert!(headed.contains(&"--user-data-dir=/p".to_owned()), "a profile of loom's, never the user's own");
+    }
+
+    #[test]
+    fn back_and_forward_follow_the_history() {
+        let entries = json!([{}, {}, {}]);
+        let at = |i: u64| match history_of(&json!({ "currentIndex": i, "entries": entries })) {
+            Shown::History { back, forward } => (back, forward),
+            _ => unreachable!(),
+        };
+        assert_eq!(at(0), (false, true));
+        assert_eq!(at(1), (true, true));
+        assert_eq!(at(2), (true, false));
+        assert!(matches!(history_of(&json!({})), Shown::History { back: false, forward: false }));
     }
 
     #[test]

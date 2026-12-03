@@ -14,6 +14,21 @@ use loom_core::browser::{Screencast, Shown};
 use loom_ui::theme::Theme;
 use serde_json::{Value, json};
 
+gpui::actions!(browser, [Back, Forward, Reload, ToAddress, Paste]);
+
+/// The browser's keys over its page (the address box keeps its own).
+pub fn bind_keys(cx: &mut gpui::App) {
+    let page = Some("Browser && !Input");
+    cx.bind_keys([
+        gpui::KeyBinding::new("alt-left", Back, page),
+        gpui::KeyBinding::new("alt-right", Forward, page),
+        gpui::KeyBinding::new("f5", Reload, page),
+        gpui::KeyBinding::new("ctrl-r", Reload, page),
+        gpui::KeyBinding::new("ctrl-l", ToAddress, Some("Browser")),
+        gpui::KeyBinding::new("ctrl-v", Paste, page),
+    ]);
+}
+
 /// Back to the chat.
 pub struct Close;
 
@@ -26,6 +41,10 @@ pub struct BrowserView {
     /// What loom last put in the address box.
     address_shown: String,
     loading: bool,
+    /// Whether the page's history has a page before and after this one (Back, Forward).
+    can_go: (bool, bool),
+    /// The size the page was last laid out for (`Screencast::fit`).
+    fitted: (u32, u32),
     frame: Option<Arc<Image>>,
     /// The page's size in CSS pixels, as the last frame showed it.
     page: (f64, f64),
@@ -59,6 +78,7 @@ impl BrowserView {
                             b.address_follows(cx);
                         }
                         Shown::Loading(on) => b.loading = on,
+                        Shown::History { back, forward } => b.can_go = (back, forward),
                         Shown::Ended(why) => b.ended = Some(why),
                     }
                     cx.notify();
@@ -83,7 +103,7 @@ impl BrowserView {
             }
         })
         .detach();
-        BrowserView { cast: Some(cast), address, address_shown: String::new(), loading: false, frame: None, page: (0., 0.), title: String::new(), url: String::new(), ended: None, bounds: Bounds::default(), focus_handle, _follow: follow }
+        BrowserView { cast: Some(cast), address, address_shown: String::new(), loading: false, can_go: (false, false), fitted: (0, 0), frame: None, page: (0., 0.), title: String::new(), url: String::new(), ended: None, bounds: Bounds::default(), focus_handle, _follow: follow }
     }
 
     /// A point of the window as the page's CSS pixels (the frame is drawn whole, to scale, in
@@ -118,29 +138,21 @@ impl BrowserView {
     }
 
     fn reload_or_stop(&self) {
+        // (Alt+Left/Right with nothing there: the page itself ignores it)
         if self.loading { self.send("Page.stopLoading", json!({})) } else { self.send("Page.reload", json!({})) }
     }
 
-    /// A key loom handles itself over the page (true: done).
-    fn own_key(&mut self, key: &str, m: &gpui::Modifiers, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        match (key, m.control, m.alt, m.shift) {
-            ("l", true, false, false) => {
-                let focus = self.address.focus_handle(cx);
-                focus.focus(window, cx);
-                self.address.update(cx, |a, cx| a.select_all(cx));
-            }
-            ("left", false, true, false) => self.go(-1),
-            ("right", false, true, false) => self.go(1),
-            ("f5", false, false, false) | ("r", true, false, false) => self.reload_or_stop(),
-            // loom's clipboard into the page (the browser's own screen has another one)
-            ("v", true, false, _) => {
-                if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
-                    self.send("Input.insertText", json!({ "text": text }));
-                }
-            }
-            _ => return false,
+    /// The address box, its text selected to type over (Ctrl+L).
+    fn focus_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.address.focus_handle(cx).focus(window, cx);
+        self.address.update(cx, |a, cx| a.select_all(cx));
+    }
+
+    /// loom's clipboard into the page (the browser's own screen has another one).
+    fn paste(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
+            self.send("Input.insertText", json!({ "text": text }));
         }
-        true
     }
 
     fn send(&self, method: &str, params: Value) {
@@ -149,9 +161,21 @@ impl BrowserView {
         }
     }
 
-    fn mouse(&self, kind: &str, p: Point<Pixels>, clicks: usize) {
+    fn mouse(&self, kind: &str, button: &str, p: Point<Pixels>, clicks: usize) {
         if let Some((x, y)) = self.page_point(p) {
-            self.send("Input.dispatchMouseEvent", json!({ "type": kind, "x": x, "y": y, "button": if kind == "mouseMoved" { "none" } else { "left" }, "clickCount": clicks }));
+            self.send("Input.dispatchMouseEvent", json!({ "type": kind, "x": x, "y": y, "button": button, "clickCount": clicks }));
+        }
+    }
+
+    /// The page laid out for the view's size, once it settles (a few pixels' change is not worth
+    /// a new layout).
+    fn fit_to(&mut self, bounds: Bounds<Pixels>) {
+        let (w, h) = (f32::from(bounds.size.width) as u32, f32::from(bounds.size.height) as u32);
+        if w.abs_diff(self.fitted.0) > 8 || h.abs_diff(self.fitted.1) > 8 {
+            self.fitted = (w, h);
+            if let Some(cast) = &self.cast {
+                cast.fit(w, h);
+            }
         }
     }
 }
@@ -194,12 +218,14 @@ impl BrowserView {
     /// The bar: Back, Forward, Reload (Stop while loading), the address, Close.
     fn bar(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let this = cx.entity().downgrade();
-        let button = move |id: &'static str, icon: &'static str, label: &'static str, run: fn(&mut BrowserView, &mut Window, &mut Context<BrowserView>), theme: &Theme| {
+        let button = move |id: &'static str, icon: &'static str, label: &'static str, on: bool, run: fn(&mut BrowserView, &mut Window, &mut Context<BrowserView>), theme: &Theme| {
             let this = this.clone();
             loom_ui::focus::ring(div(), theme)
                 .id(id)
                 .role(Role::Button)
                 .aria_label(label)
+                .when(!on, |d| d.aria_description("not available now"))
+                .when(!on, |d| d.opacity(0.35))
                 .tab_index(0)
                 .size(px(28.))
                 .flex_shrink_0()
@@ -211,7 +237,9 @@ impl BrowserView {
                 .hover(|d| d.bg(theme.fg.opacity(0.08)))
                 .active(|d| d.bg(theme.fg.opacity(0.14)))
                 .on_click(move |_, window, cx| {
-                    this.update(cx, |b, cx| run(b, window, cx)).ok();
+                    if on {
+                        this.update(cx, |b, cx| run(b, window, cx)).ok();
+                    }
                 })
                 .map(|d| crate::tips::tip(d, label, None))
                 .child(crate::icons::icon(icon, theme.quiet, 16.))
@@ -227,12 +255,12 @@ impl BrowserView {
             .relative()
             .border_b_1()
             .border_color(theme.line)
-            .child(button("browser-back", crate::icons::BACK, "Back (Alt+Left)", |b, _, _| b.go(-1), theme))
-            .child(button("browser-forward", crate::icons::FORWARD, "Forward (Alt+Right)", |b, _, _| b.go(1), theme))
+            .child(button("browser-back", crate::icons::BACK, "Back (Alt+Left)", self.can_go.0, |b, _, _| b.go(-1), theme))
+            .child(button("browser-forward", crate::icons::FORWARD, "Forward (Alt+Right)", self.can_go.1, |b, _, _| b.go(1), theme))
             .child(if self.loading {
-                button("browser-stop", crate::icons::CLOSE, "Stop loading", |b, _, _| b.reload_or_stop(), theme)
+                button("browser-stop", crate::icons::CLOSE, "Stop loading", true, |b, _, _| b.reload_or_stop(), theme)
             } else {
-                button("browser-reload", crate::icons::RELOAD, "Reload (F5)", |b, _, _| b.reload_or_stop(), theme)
+                button("browser-reload", crate::icons::RELOAD, "Reload (F5)", true, |b, _, _| b.reload_or_stop(), theme)
             })
             .child(
                 div()
@@ -246,7 +274,9 @@ impl BrowserView {
                     .map(|d| crate::tips::tip(d, title, None))
                     .child(self.address.clone()),
             )
-            .child(button("browser-close", crate::icons::CLOSE, "Close the browser (back to the chat)", |_, _, cx| cx.emit(Close), theme))
+            // the page in the user's own browser (loom's logins stay in loom's)
+            .child(button("browser-outside", crate::icons::EXTERNAL, "Open in your own browser", web(&self.url), |b, _, cx| cx.open_url(&b.url), theme))
+            .child(button("browser-close", crate::icons::CLOSE, "Close the browser (back to the chat)", true, |_, _, cx| cx.emit(Close), theme))
             // loading: a thin line under the bar
             .when(self.loading, |d| d.child(div().absolute().left_0().right_0().bottom_0().h(px(2.)).bg(theme.accent)))
     }
@@ -266,10 +296,16 @@ fn empty(theme: &Theme, head: &str, says: String) -> impl IntoElement + use<> {
         .when(!says.is_empty(), |d| d.child(div().text_size(px(13.)).text_color(theme.quiet).child(says)))
 }
 
+/// Whether `url` is a web page (one the user's own browser can open).
+fn web(url: &str) -> bool {
+    url.starts_with("https://") || url.starts_with("http://")
+}
+
 /// Whether a key pressed over the page goes to it: typing and editing keys (Ctrl+A, C, X, Z,
 /// Y), not loom's shortcuts (Alt+…, Ctrl+K…), which stay loom's.
 fn to_page(key: &str, m: &gpui::Modifiers) -> bool {
-    if m.alt || m.platform {
+    // (F1-F12 are loom's: F2 renames, F5 reloads through loom)
+    if m.alt || m.platform || (key.len() > 1 && key.starts_with('f') && key[1..].chars().all(|c| c.is_ascii_digit())) {
         return false;
     }
     !m.control || matches!(key, "a" | "c" | "x" | "z" | "y" | "backspace" | "delete" | "left" | "right" | "home" | "end")
@@ -299,15 +335,19 @@ impl Render for BrowserView {
             .role(Role::Region)
             .aria_label(format!("The project's browser: {}", if self.title.is_empty() { &self.url } else { &self.title }))
             .track_focus(&self.focus_handle)
+            // (a context of its own: Alt+Left is the page's Back here, not loom's other pane)
+            .key_context("Browser")
+            .on_action(cx.listener(|b, _: &Back, _, _| b.go(-1)))
+            .on_action(cx.listener(|b, _: &Forward, _, _| b.go(1)))
+            .on_action(cx.listener(|b, _: &Reload, _, _| b.reload_or_stop()))
+            .on_action(cx.listener(|b, _: &ToAddress, window, cx| b.focus_address(window, cx)))
+            .on_action(cx.listener(|b, _: &Paste, _, cx| b.paste(cx)))
             .on_key_down(cx.listener(|b, e: &KeyDownEvent, window, cx| {
                 // (the address box has its own keys)
                 if !b.focus_handle.is_focused(window) {
                     return;
                 }
                 let m = e.keystroke.modifiers;
-                if b.own_key(&e.keystroke.key, &m, window, cx) {
-                    return cx.stop_propagation();
-                }
                 // loom's shortcuts (Alt+1, Ctrl+K…) stay loom's; the page gets typing and editing
                 if !to_page(&e.keystroke.key, &m) {
                     return;
@@ -331,10 +371,15 @@ impl Render for BrowserView {
                     .bg(theme.sidebar)
                     .on_mouse_down(MouseButton::Left, cx.listener(|b, e: &MouseDownEvent, window, cx| {
                         b.focus_handle.focus(window, cx);
-                        b.mouse("mousePressed", e.position, e.click_count);
+                        b.mouse("mousePressed", "left", e.position, e.click_count);
                     }))
-                    .on_mouse_up(MouseButton::Left, cx.listener(|b, e: &MouseUpEvent, _, _| b.mouse("mouseReleased", e.position, e.click_count)))
-                    .on_mouse_move(cx.listener(|b, e: &MouseMoveEvent, _, _| b.mouse("mouseMoved", e.position, 0)))
+                    .on_mouse_up(MouseButton::Left, cx.listener(|b, e: &MouseUpEvent, _, _| b.mouse("mouseReleased", "left", e.position, e.click_count)))
+                    // the page's own menus and middle clicks (a link in a new tab)
+                    .on_mouse_down(MouseButton::Right, cx.listener(|b, e: &MouseDownEvent, _, _| b.mouse("mousePressed", "right", e.position, e.click_count)))
+                    .on_mouse_up(MouseButton::Right, cx.listener(|b, e: &MouseUpEvent, _, _| b.mouse("mouseReleased", "right", e.position, e.click_count)))
+                    .on_mouse_down(MouseButton::Middle, cx.listener(|b, e: &MouseDownEvent, _, _| b.mouse("mousePressed", "middle", e.position, e.click_count)))
+                    .on_mouse_up(MouseButton::Middle, cx.listener(|b, e: &MouseUpEvent, _, _| b.mouse("mouseReleased", "middle", e.position, e.click_count)))
+                    .on_mouse_move(cx.listener(|b, e: &MouseMoveEvent, _, _| b.mouse("mouseMoved", "none", e.position, 0)))
                     .on_scroll(cx.listener(|b, e: &ScrollEvent, _, _| {
                         let delta = e.delta.pixel_delta(px(20.));
                         if let Some((x, y)) = b.page_point(e.position) {
@@ -342,7 +387,13 @@ impl Render for BrowserView {
                         }
                     }))
                     .child(
-                        canvas(move |bounds, _, cx| { this.update(cx, |b, _| b.bounds = bounds).ok(); }, |_, _, _, _| {})
+                        canvas(move |bounds, _, cx| {
+                            this.update(cx, |b, _| {
+                                b.bounds = bounds;
+                                b.fit_to(bounds);
+                            })
+                            .ok();
+                        }, |_, _, _, _| {})
                             .absolute()
                             .size_full(),
                     )
