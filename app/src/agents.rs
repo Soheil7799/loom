@@ -2205,6 +2205,11 @@ impl Agents {
 
     /// The browser running on `port`, live, in place of the chat (its Close goes back).
     pub fn show_browser(&mut self, port: u16, window: &mut Window, cx: &mut Context<Self>) {
+        // shown already (an agent asking again): kept, its page and address as they are
+        if self.page.clone().and_then(|p| p.downcast::<crate::browser::BrowserView>().ok()).is_some_and(|b| b.read(cx).port == port) {
+            self.view = View::Workshop;
+            return cx.notify();
+        }
         let view = cx.new(|cx| crate::browser::BrowserView::new(port, window, cx));
         cx.subscribe_in(&view, window, |a, _, _: &crate::browser::Close, window, cx| {
             a.page = None;

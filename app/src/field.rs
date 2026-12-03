@@ -33,15 +33,16 @@ pub fn make<V: 'static>(label: impl Into<SharedString>, placeholder: impl Into<S
     let style = crate::editor::style(&Theme::of(cx));
     let (label, placeholder) = (label.into(), placeholder.into());
     let input = cx.new(|cx| {
-        Input::new(cx)
+        let input = Input::new(cx)
             .label(label)
             .placeholder(placeholder)
             .style(style)
             .multi_line(!kind.one_line)
-            .auto_grow(1, if kind.one_line { 1 } else { 8 })
             .submit_on_enter(true)
             .keep_on_submit(kind.kept)
-            .bare(kind.bare)
+            .bare(kind.bare);
+        // (auto_grow makes a box several lines again)
+        if kind.one_line { input } else { input.auto_grow(1, 8) }
     });
     let weak = input.downgrade();
     cx.observe_global::<Theme>(move |_, cx| {

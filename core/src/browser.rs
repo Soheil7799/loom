@@ -106,7 +106,7 @@ fn listening(port: u16) -> bool {
 pub fn wait_ready(port: u16, within: Duration) -> bool {
     let until = Instant::now() + within;
     while Instant::now() < until {
-        if ureq::get(&format!("http://127.0.0.1:{port}/json/version")).call().is_ok() {
+        if local_get(&format!("http://127.0.0.1:{port}/json/version")).is_ok() {
             return true;
         }
         std::thread::sleep(Duration::from_millis(200));
@@ -209,7 +209,7 @@ fn end(browser: Child, port: Option<u16>, after: Option<Child>) {
 /// Asks the browser on `port` to close (`Browser.close`); whether it was asked.
 fn close(port: u16) -> bool {
     let asked = || -> Result<(), String> {
-        let text = ureq::get(&format!("http://127.0.0.1:{port}/json/version")).call().map_err(|e| e.to_string())?.body_mut().read_to_string().map_err(|e| e.to_string())?;
+        let text = local_get(&format!("http://127.0.0.1:{port}/json/version"))?;
         let version: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
         let url = version["webSocketDebuggerUrl"].as_str().ok_or("no browser socket")?;
         let (mut socket, _) = tungstenite::connect(url).map_err(|e| e.to_string())?;
@@ -377,8 +377,11 @@ pub enum Shown {
     Page { title: String, url: String },
     /// The page started (true) or finished (false) loading.
     Loading(bool),
-    /// Whether the page's history has a page before (back) and after (forward) this one.
-    History { back: bool, forward: bool },
+    /// The page's history around this one: the entry before (back) and after (forward), for
+    /// `Page.navigateToHistoryEntry`; none where there is none.
+    History { back: Option<i64>, forward: Option<i64> },
+    /// The text selected in the page (`Screencast::copy`), for loom's clipboard.
+    Copied(String),
     /// The connection ended (the browser stopped): why.
     Ended(String),
 }
@@ -410,35 +413,54 @@ impl Screencast {
 
     /// The page laid out for a view this big (CSS pixels): its width and height, and its frames
     /// at that size (kept for the pages that come in front after).
-    pub fn fit(&self, width: u32, height: u32) {
-        self.send(FIT, json!({ "width": width, "height": height }));
+    pub fn fit(&self, width: u32, height: u32, scale: f32) {
+        self.send(FIT, json!({ "width": width, "height": height, "scale": scale }));
+    }
+
+    /// The text selected in the page, as `Shown::Copied` (the browser's own screen has a
+    /// clipboard of its own, out of the user's reach).
+    pub fn copy(&self) {
+        self.send(COPY, json!({}));
     }
 }
 
-/// `Screencast::fit`'s request, handled by `follow` (no CDP method has this name).
+/// `Screencast::fit`'s and `copy`'s requests, handled by `follow` (no CDP method has these names).
 const FIT: &str = "loom.fit";
+const COPY: &str = "loom.copy";
 
-/// The page laid out at `size` and screencast at it (the browser's own screen size without one).
-fn apply_size(call: &mut impl FnMut(&str, Value) -> Result<u64, String>, size: Option<(u32, u32)>) -> Result<(), String> {
-    let (w, h) = size.unwrap_or(SCREEN);
+/// The selection's text: in a text box, its selected part; else the page's selection.
+const SELECTION: &str = "(() => { const e = document.activeElement; if (e && (e.tagName === 'INPUT' || e.tagName === 'TEXTAREA') && e.selectionStart != null) return e.value.substring(e.selectionStart, e.selectionEnd); return String(getSelection()); })()";
+
+/// The page laid out at `size` (CSS pixels, and the screen's scale) and screencast at it, sharp
+/// on a scaled screen (the browser's own screen size without one).
+fn apply_size(call: &mut impl FnMut(&str, Value) -> Result<u64, String>, size: Option<(u32, u32, f32)>) -> Result<(), String> {
+    let (w, h, scale) = size.unwrap_or((SCREEN.0, SCREEN.1, 1.0));
     if size.is_some() {
-        call("Emulation.setDeviceMetricsOverride", json!({ "width": w, "height": h, "deviceScaleFactor": 0, "mobile": false }))?;
+        call("Emulation.setDeviceMetricsOverride", json!({ "width": w, "height": h, "deviceScaleFactor": scale, "mobile": false }))?;
     }
     call("Page.stopScreencast", json!({}))?;
-    call("Page.startScreencast", json!({ "format": "jpeg", "quality": 70, "maxWidth": w, "maxHeight": h, "everyNthFrame": 1 }))?;
+    let device = |n: u32| (n as f32 * scale).round() as u32;
+    call("Page.startScreencast", json!({ "format": "jpeg", "quality": 70, "maxWidth": device(w), "maxHeight": device(h), "everyNthFrame": 1 }))?;
     Ok(())
 }
 
-/// Back and forward, from `Page.getNavigationHistory`'s answer.
+/// The entries before and after the current one, from `Page.getNavigationHistory`'s answer.
 fn history_of(result: &Value) -> Shown {
-    let at = result["currentIndex"].as_u64().unwrap_or(0);
-    let len = result["entries"].as_array().map_or(0, Vec::len) as u64;
-    Shown::History { back: at > 0, forward: at + 1 < len }
+    let at = result["currentIndex"].as_u64().unwrap_or(0) as usize;
+    let entries = result["entries"].as_array().cloned().unwrap_or_default();
+    let id = |i: Option<usize>| i.and_then(|i| entries.get(i)).and_then(|e| e["id"].as_i64());
+    Shown::History { back: id(at.checked_sub(1)), forward: id(Some(at + 1)) }
+}
+
+/// The browser's own HTTP endpoints, never waited on long (a hung browser must not hang its view).
+fn local_get(url: &str) -> Result<String, String> {
+    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(3))).build().into();
+    agent.get(url).call().map_err(|e| e.to_string())?.body_mut().read_to_string().map_err(|e| e.to_string())
 }
 
 /// The page in front: the first page target the browser lists (the one used last).
 fn front_page(port: u16) -> Result<(String, String, String, String), String> {
-    let text = ureq::get(&format!("http://127.0.0.1:{port}/json/list")).call().map_err(|e| e.to_string())?.body_mut().read_to_string().map_err(|e| e.to_string())?;
+    let text = local_get(&format!("http://127.0.0.1:{port}/json/list"))?;
     let list: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
     let page = list.as_array().into_iter().flatten().find(|t| t["type"] == "page").ok_or("the browser has no page open")?;
     let s = |k: &str| page[k].as_str().unwrap_or_default().to_owned();
@@ -450,8 +472,10 @@ fn front_page(port: u16) -> Result<(String, String, String, String), String> {
 fn follow(port: u16, outgoing: &mpsc::Receiver<Value>, shown: &impl Fn(Shown)) -> Result<(), String> {
     let mut checked = Instant::now();
     // the view's size, once it said it: every page in front gets it
-    let mut size: Option<(u32, u32)> = None;
+    let mut size: Option<(u32, u32, f32)> = None;
     loop {
+        // (a page left mid-load says no more: it is not loading as far as the view goes)
+        shown(Shown::Loading(false));
         let (id, url, title, address) = front_page(port)?;
         shown(Shown::Page { title, url: address });
         let (mut socket, _) = tungstenite::connect(url.as_str()).map_err(|e| format!("can't reach the browser: {e}"))?;
@@ -466,18 +490,24 @@ fn follow(port: u16, outgoing: &mpsc::Receiver<Value>, shown: &impl Fn(Shown)) -
         };
         call(&mut socket, "Page.enable", json!({}))?;
         apply_size(&mut |m, p| call(&mut socket, m, p), size)?;
-        // the answer awaited to Page.getNavigationHistory (back and forward)
+        // the answers awaited: Page.getNavigationHistory's (back and forward), the selection's
         let mut asked = Some(call(&mut socket, "Page.getNavigationHistory", json!({}))?);
+        let mut copying: Option<u64> = None;
         loop {
             // what the user did, to the page
             loop {
                 match outgoing.try_recv() {
                     Ok(command) if command["method"] == FIT => {
-                        let wanted = (command["params"]["width"].as_u64().unwrap_or(0) as u32, command["params"]["height"].as_u64().unwrap_or(0) as u32);
+                        let p = &command["params"];
+                        let scale = (p["scale"].as_f64().unwrap_or(1.0) as f32).clamp(1.0, 4.0);
+                        let wanted = (p["width"].as_u64().unwrap_or(0) as u32, p["height"].as_u64().unwrap_or(0) as u32, scale);
                         if wanted.0 >= 200 && wanted.1 >= 150 && size != Some(wanted) {
                             size = Some(wanted);
                             apply_size(&mut |m, p| call(&mut socket, m, p), size)?;
                         }
+                    }
+                    Ok(command) if command["method"] == COPY => {
+                        copying = Some(call(&mut socket, "Runtime.evaluate", json!({ "expression": SELECTION, "returnByValue": true }))?);
                     }
                     Ok(command) => {
                         call(&mut socket, command["method"].as_str().unwrap_or_default(), command["params"].clone())?;
@@ -492,6 +522,14 @@ fn follow(port: u16, outgoing: &mpsc::Receiver<Value>, shown: &impl Fn(Shown)) -
                     if asked.is_some() && message["id"].as_u64() == asked {
                         asked = None;
                         shown(history_of(&message["result"]));
+                        continue;
+                    }
+                    if copying.is_some() && message["id"].as_u64() == copying {
+                        copying = None;
+                        let text = message["result"]["result"]["value"].as_str().unwrap_or_default();
+                        if !text.is_empty() {
+                            shown(Shown::Copied(text.to_owned()));
+                        }
                         continue;
                     }
                     match message["method"].as_str() {
@@ -510,7 +548,9 @@ fn follow(port: u16, outgoing: &mpsc::Receiver<Value>, shown: &impl Fn(Shown)) -
                         }
                         // a link to a part of the page, or an app changing its address itself
                         Some("Page.navigatedWithinDocument") => {
-                            shown(Shown::Page { title: String::new(), url: message["params"]["url"].as_str().unwrap_or_default().to_owned() });
+                            // the same document: its title stays (asked again, it may have changed)
+                            let title = front_page(port).ok().filter(|(front, ..)| *front == id).map(|(_, _, title, _)| title).unwrap_or_default();
+                            shown(Shown::Page { title, url: message["params"]["url"].as_str().unwrap_or_default().to_owned() });
                             asked = Some(call(&mut socket, "Page.getNavigationHistory", json!({}))?);
                         }
                         Some("Page.frameStartedLoading") if message["params"]["frameId"] == id => shown(Shown::Loading(true)),
@@ -562,15 +602,15 @@ mod tests {
 
     #[test]
     fn back_and_forward_follow_the_history() {
-        let entries = json!([{}, {}, {}]);
+        let entries = json!([{ "id": 10 }, { "id": 11 }, { "id": 12 }]);
         let at = |i: u64| match history_of(&json!({ "currentIndex": i, "entries": entries })) {
             Shown::History { back, forward } => (back, forward),
             _ => unreachable!(),
         };
-        assert_eq!(at(0), (false, true));
-        assert_eq!(at(1), (true, true));
-        assert_eq!(at(2), (true, false));
-        assert!(matches!(history_of(&json!({})), Shown::History { back: false, forward: false }));
+        assert_eq!(at(0), (None, Some(11)));
+        assert_eq!(at(1), (Some(10), Some(12)));
+        assert_eq!(at(2), (Some(11), None));
+        assert!(matches!(history_of(&json!({})), Shown::History { back: None, forward: None }));
     }
 
     #[test]
