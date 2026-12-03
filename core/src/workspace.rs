@@ -493,7 +493,7 @@ impl Workspace {
             "todo" => (|| {
                 let me = agent.as_ref().ok_or_else(gone)?;
                 let Some(title) = params["agent"].as_str().filter(|t| !t.is_empty()) else { return Ok(crate::todo::get(id)) };
-                let other = self.agents_in_order().into_iter().find(|a| a.project == me.project && a.title() == title).ok_or_else(|| format!("no agent named {title} in this project"))?;
+                let other = self.agents_in_order().into_iter().find(|a| crate::aware::same_repo(a, me) && a.title() == title).ok_or_else(|| format!("no agent named {title} in this project"))?;
                 Ok(crate::todo::get(other.id))
             })(),
             // A short message to another agent of its project (aware.rs keeps the pace), sent
@@ -503,7 +503,7 @@ impl Workspace {
                     return Err("The user turned messages between agents off in loom's Settings.".into());
                 }
                 let to = params["agent"].as_str().map(str::trim).filter(|t| !t.is_empty()).ok_or("which agent? its title or id, from loom_agents")?;
-                let named: Vec<Rc<Agent>> = self.agents_in_order().into_iter().filter(|a| a.id != id && a.project == me.project && (a.title() == to || a.id.to_string() == to)).collect();
+                let named: Vec<Rc<Agent>> = self.agents_in_order().into_iter().filter(|a| a.id != id && crate::aware::same_repo(a, me) && (a.title() == to || a.id.to_string() == to)).collect();
                 let other = match named.as_slice() {
                     [one] => one.clone(),
                     [] => return Err(format!("no other agent named {to} in this project")),
