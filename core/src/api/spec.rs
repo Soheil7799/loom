@@ -155,6 +155,14 @@ pub const COMMANDS: &[Command] = &[
         about: "Who is on what: for each project with two agents or more open, the files its agents edited in the last 30 minutes (newest first, a file once per agent, at most 4 per agent; `file` in its repository's folder, `minutes` ago). Kept in loomd's memory only.",
     },
     Command {
+        name: "overlaps",
+        who: PEOPLE,
+        params: &[("agent", "string", true, "the agent's id")],
+        result: "{overlaps: [{agent, title, file, path, minutes}]}",
+        later: false,
+        about: "Which of the files an agent created or changed (its `changes`) other open agents of its repository (its folder or any worktree of it) edited in the last 30 minutes: each agent's last edit of each file, newest first (`file` in its worktree's folder, `path` as `changes` names it, `minutes` ago). Review shows them before a worktree is merged. Kept in loomd's memory only.",
+    },
+    Command {
         name: "digest",
         who: PEOPLE,
         params: &[("since", "string", true, "a time (as the API gives them): when the user left")],

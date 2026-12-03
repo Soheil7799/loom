@@ -629,9 +629,13 @@ fn commands(daemon: &Rc<Daemon>) {
             if method == "worktree_remove" && agent.is_busy() {
                 return reply(Err(Error::Conflict("it is working: stop it first".into())));
             }
+            // A merge names its files other agents edited lately (Review lists them first).
+            let files: Vec<std::path::PathBuf> = agent.files().into_iter().map(|(path, _)| path).collect();
+            let overlaps = if method == "worktree_merge" { loom_core::aware::overlaps_said(&agent, &files) } else { None };
             let (weak, agent) = (weak.clone(), Rc::downgrade(&agent));
             loom_core::rt::spawn_local(async move {
                 let done = loom_core::rt::spawn_blocking(move || if method == "worktree_merge" { loom_core::worktrees::merge(&dir) } else { loom_core::worktrees::remove(&dir) }).await.unwrap_or_else(|_| Err("git stopped".into()));
+                let done = done.map(|said| match &overlaps { Some(o) => format!("{said}. {o}"), None => said });
                 // closed once its folder is gone (refused: it stays open, as it was)
                 if let (true, Ok(_), Some(daemon), Some(agent)) = (method == "worktree_remove", &done, weak.upgrade(), agent.upgrade()) {
                     daemon.close(&agent);

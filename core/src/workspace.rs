@@ -661,7 +661,8 @@ impl Workspace {
     /// lately), `past_conversations {folder?}` (Claude Code's, newest first),
     /// `search_conversations {query, folder?}` (those with a message holding its words) and
     /// `resume {session, folder}` (one of those, as an agent); `schedule_new {agent,
-    /// prompt, when, same?, verify?, max_turns?, quiet?}`; and `recent_edits` (who is on what).
+    /// prompt, when, same?, verify?, max_turns?, quiet?}`; `recent_edits` (who is on what) and
+    /// `overlaps {agent}` (which of its files the others edited lately).
     pub fn serve_conversations(self: &Rc<Self>) {
         use crate::api::{Error, Principal};
         let people = |who: &Principal| matches!(who, Principal::Window | Principal::Cli);
@@ -783,6 +784,18 @@ impl Workspace {
         });
         // The files each agent edited lately: the agents' words about their work, so people's.
         hub.handle("recent_edits", move |who, _| if people(who) { Ok(crate::aware::recent()) } else { Err(Error::Forbidden("recent edits, but for people".into())) });
+        // Before a worktree is merged (Review): which of an agent's files the others edited lately.
+        let weak = Rc::downgrade(self);
+        hub.handle("overlaps", move |who, params| {
+            if !people(who) {
+                return Err(Error::Forbidden("overlaps, but for people".into()));
+            }
+            let ws = weak.upgrade().ok_or_else(|| Error::NotFound("loom".into()))?;
+            let id = params["agent"].as_str().and_then(|a| a.parse().ok()).ok_or_else(|| Error::Invalid("which agent?".into()))?;
+            let agent = ws.agent(id).ok_or_else(|| Error::NotFound(format!("agent {id}")))?;
+            let files: Vec<std::path::PathBuf> = agent.files().into_iter().map(|(path, _)| path).collect();
+            Ok(crate::aware::overlaps(&agent, &files))
+        });
     }
 
     /// A schedule's button pressed.
