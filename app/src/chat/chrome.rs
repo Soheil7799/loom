@@ -1,0 +1,252 @@
+//! What frames the conversation: the crew strip, the header, the usage chip, the plan card
+//! and the rail of marks left of the column.
+
+use super::*;
+
+impl Chat {
+    /// The agent's subagents, above the composer while they run: each one's name, what it
+    /// did last and its state, to open (its own conversation) or stop.
+    pub(super) fn crew_strip(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let agent = self.agent?;
+        let crew: Vec<Value> = self.crew.as_ref()?.items().iter().filter(|c| c["ended"].is_null()).cloned().collect();
+        if crew.is_empty() {
+            return None;
+        }
+        let this = cx.entity().downgrade();
+        Some(
+            div().w_full().flex().justify_center().px(px(CHAT_PADDING[1])).child(
+                div()
+                    .id("crew")
+                    .role(A11yRole::List)
+                    .aria_label(format!("Subagents, {} running", crew.len()))
+                    .w_full()
+                    .max_w(px(COLUMN_MAX))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .pb(px(6.))
+                    .children(crew.into_iter().enumerate().map(|(i, c)| {
+                        let id = c["id"].as_str().unwrap_or_default().to_owned();
+                        let name = c["name"].as_str().unwrap_or("A subagent").to_owned();
+                        let (open, stop, this) = (id.clone(), id, this.clone());
+                        let open_name = name.clone();
+                        div()
+                            .id(("subagent", i))
+                            .role(A11yRole::ListItem)
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .px(px(10.))
+                            .py(px(4.))
+                            .rounded(px(8.))
+                            .bg(theme.pane)
+                            .text_size(px(12.))
+                            .child(div().size(px(7.)).rounded_full().flex_shrink_0().bg(if c["state"] == "requires_action" { theme.wait } else { theme.accent }))
+                            .child(div().flex_shrink_0().child(name.clone()))
+                            .child(div().flex_1().min_w_0().truncate().text_color(theme.quiet).child(c["step"].as_str().unwrap_or_default().to_owned()))
+                            .child(loom_ui::button::small(gpui::SharedString::from(format!("open-sub-{i}")), "Open", theme, move |_, cx| {
+                                this.update(cx, |_, cx| cx.emit(OpenSubagent(agent, open.clone(), open_name.clone()))).ok();
+                            }).aria_label(format!("Open {name}'s conversation")))
+                            .child(loom_ui::button::small(gpui::SharedString::from(format!("stop-sub-{i}")), "Stop", theme, move |_, _| {
+                                conn::command("loom window", "stop_subagent", serde_json::json!({ "agent": agent.to_string(), "subagent": stop }));
+                            }).aria_label(format!("Stop {name}")))
+                    })),
+            ),
+        )
+    }
+
+    /// The agent's context, as a chip: used of its size and how full, warning from 80 % (or
+    /// near where it compacts); what fills it, its cost and the account's limits in its tip.
+    /// The chat's header: project / where it works › title, and its
+    /// context and cost on the right.
+    pub(super) fn header(&self, theme: &Theme, reduce: bool) -> Option<impl IntoElement + use<>> {
+        let me = self.mine(&self.agents)?;
+        let (project, place, title) = (me["project"].as_str().unwrap_or_default().to_owned(), me["place"].as_str().unwrap_or_default().to_owned(), me["title"].as_str().unwrap_or_default().to_owned());
+        let crumb = if place.is_empty() { project } else { format!("{project} / {place}") };
+        let working = matches!(me["status"].as_str().unwrap_or_default(), "working" | "starting");
+        let colour = match me["status"].as_str().unwrap_or_default() {
+            "working" | "starting" => theme.accent,
+            "asking" | "blocked" => theme.wait,
+            "failed" => theme.err,
+            "suspended" => theme.fg.opacity(0.35),
+            _ => theme.ok,
+        };
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .px(px(20.))
+                // The file reader's header beside it (files.rs) is 40 px over its line: so is this.
+                .h(px(41.))
+                .flex_shrink_0()
+                .border_b_1()
+                .border_color(theme.line)
+                .child(div().min_w_0().max_w(relative(0.4)).truncate().text_size(px(13.)).text_color(theme.quiet).child(crumb))
+                .child(div().text_size(px(13.)).text_color(theme.quiet).child("›"))
+                .child({
+                    if working {
+                        loom_ui::motion::breathing(crate::icons::MARK_DOT, colour, 7., reduce).into_any_element()
+                    } else {
+                        div().size(px(7.)).flex_shrink_0().rounded_full().bg(colour).into_any_element()
+                    }
+                })
+                .child(div().flex_1().min_w_0().truncate().text_size(px(15.)).font_weight(gpui::FontWeight::MEDIUM).child(title))
+                .children(self.usage_chip(theme).map(|c| div().text_size(px(13.)).child(c))),
+        )
+    }
+
+    pub(super) fn usage_chip(&self, theme: &Theme) -> Option<impl IntoElement + use<>> {
+        let me = self.mine(&self.usage)?;
+        let (used, size) = (me["used"].as_u64()?, me["size"].as_u64().filter(|s| *s > 0)?);
+        let pct = used * 100 / size;
+        let near = me["compacts_at"].as_u64().is_some_and(|at| used * 10 >= at * 9);
+        let k = |n: u64| match n {
+            n if n >= 1_000_000 && n % 1_000_000 == 0 => format!("{}M", n / 1_000_000),
+            n if n >= 1_000_000 => format!("{:.1}M", n as f64 / 1_000_000.0),
+            n if n >= 10_000 => format!("{}k", n / 1000),
+            n => format!("{:.1}k", n as f64 / 1000.0),
+        };
+        let mut tip = vec![format!("Context: {} of {} tokens ({pct} %)", k(used), k(size))];
+        for part in me["parts"].as_array().into_iter().flatten() {
+            let tokens = part["tokens"].as_u64().unwrap_or(0);
+            tip.push(format!("  {}: {} ({} %)", part["name"].as_str().unwrap_or_default(), k(tokens), tokens * 100 / used.max(1)));
+        }
+        if let Some(at) = me["compacts_at"].as_u64() {
+            tip.push(format!("Compacts at {}", k(at)));
+        }
+        if let Some(amount) = me["cost"]["amount"].as_f64() {
+            tip.push(format!("Cost: {amount:.2} {}", me["cost"]["currency"].as_str().unwrap_or("USD")));
+        }
+        let account = self.usage.as_ref().and_then(|f| f.items().iter().find(|i| i["id"] == "account").cloned());
+        for w in account.as_ref().and_then(|a| a["windows"].as_array().cloned()).unwrap_or_default() {
+            let used = w["utilization"].as_f64().map(|u| if u <= 1.0 { u * 100.0 } else { u }).unwrap_or(0.0);
+            tip.push(format!("Plan, {}: {used:.0} %", w["kind"].as_str().unwrap_or_default().replace('_', " ")));
+        }
+        let tip = tip.join("\n");
+        let warn = pct >= 80 || near;
+        Some(
+            div()
+                .id("usage")
+                .role(A11yRole::Status)
+                .map(|d| crate::tips::tip_label(d, tip, None))
+                .px(px(8.))
+                .rounded(px(10.))
+                .bg(theme.fg.opacity(0.06))
+                .text_color(if warn { theme.wait } else { theme.quiet })
+                .child(format!("{} / {} · {pct} %", k(used), k(size))),
+        )
+    }
+
+    /// The plan card above the composer, while the plan has steps left.
+    pub(super) fn plan_card(&self, theme: &Theme) -> Option<impl IntoElement + use<>> {
+        let plan = self.plan.as_ref()?;
+        let steps: Vec<(String, String)> = plan.items().iter().map(|s| (s["content"].as_str().unwrap_or_default().to_owned(), s["status"].as_str().unwrap_or_default().to_owned())).collect();
+        if steps.is_empty() || steps.iter().all(|(_, status)| status == "completed") {
+            return None;
+        }
+        let done = steps.iter().filter(|(_, s)| s == "completed").count();
+        Some(
+            div().w_full().flex().justify_center().px(px(CHAT_PADDING[1])).pb(px(8.)).child(
+                div()
+                    .id("plan")
+                    .role(A11yRole::List)
+                    .aria_label(format!("Plan, {done} of {} done", steps.len()))
+                    .w_full()
+                    .max_w(px(COLUMN_MAX))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .p(px(10.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(theme.line)
+                    .bg(theme.pane)
+                    .text_size(px(13.))
+                    .child(div().text_color(theme.quiet).child(format!("Plan · {done}/{}", steps.len())))
+                    .children(steps.into_iter().enumerate().map(|(i, (step, status))| {
+                        let (mark, color) = match status.as_str() {
+                            "completed" => ("☑", theme.quiet),
+                            "in_progress" => ("◐", theme.accent),
+                            _ => ("☐", theme.fg),
+                        };
+                        div().id(("step", i)).role(A11yRole::ListItem).aria_label(format!("{step}, {status}")).flex().gap(px(8.)).text_color(color).child(mark).child(step)
+                    })),
+            ),
+        )
+    }
+}
+
+/// A mark on the rail, at the first row of a message.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Mark {
+    /// One of the user's messages: a dot.
+    Turn,
+    /// A question waiting for the user: a diamond.
+    Wait,
+    /// A tool call that failed: a square.
+    Failed,
+}
+
+/// Where a mark sits from its row's top: the middle of the first line.
+pub(super) const MARK_Y: f32 = 22.;
+
+/// One row's piece of the rail, left of the column: the line through it (from the mark on the
+/// `first` turn's row; to the end of the content on the last row, where `working` adds a
+/// ring), and the row's mark. Each row draws its own, so the virtual list needs no
+/// positions of rows off screen; `below` (the row's bottom padding) is covered too, so the
+/// pieces join. Decorative to a screen reader: every jump is a key too (Ctrl+↑/↓, F8).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn rail(ix: usize, msg: usize, mark: Option<Mark>, first: bool, working: Option<bool>, below: f32, label: &str, reduce: bool, act: &render::Do) -> gpui::AnyElement {
+    const WIDTH: f32 = 24.;
+    let theme = render::theme();
+    let line_top = if first { MARK_Y } else { 0. };
+    // The last row: the line stops at the content's end (at the ring's middle while working).
+    let line_bottom = match working {
+        Some(true) => below - 5.,
+        Some(false) => below,
+        None => 0.,
+    };
+    let mut rail = div()
+        .absolute()
+        .top_0()
+        .bottom(px(-below))
+        // 14 px left of the text, in the column's gutter (CHAT_PADDING's 28).
+        .left(px(-15. - WIDTH / 2.))
+        .w(px(WIDTH))
+        .child(div().absolute().top(px(line_top)).bottom(px(line_bottom.max(0.))).left(px(WIDTH / 2. - 1.)).w(px(2.)).bg(theme.accent.opacity(0.24)));
+    if working == Some(true) {
+        let ring = loom_ui::motion::breathing(crate::icons::MARK_RING, theme.accent, 10., reduce);
+        rail = rail.child(div().absolute().bottom(px(below - 10.)).left(px(WIDTH / 2. - 5.)).size(px(10.)).child(ring));
+    }
+    if let Some(mark) = mark {
+        let shape = match mark {
+            // Your turns on the rail: neutral (gold is kept for what waits for you).
+            Mark::Turn => div().size(px(12.)).flex().items_center().justify_center().rounded_full().bg(theme.pane).child(div().size(px(8.)).rounded_full().bg(theme.fg.opacity(0.6))).into_any_element(),
+            Mark::Wait => div().size(px(12.)).flex().items_center().justify_center().rounded(px(2.)).bg(theme.pane).child(gpui::svg().path(crate::icons::MARK_SQUARE).size(px(8.)).text_color(theme.wait).with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::FRAC_PI_4)))).into_any_element(),
+            Mark::Failed => div().size(px(11.)).flex().items_center().justify_center().bg(theme.pane).child(div().size(px(7.)).rounded(px(1.)).bg(theme.err)).into_any_element(),
+        };
+        let key = if mark == Mark::Turn { "Ctrl+↑/↓" } else { "F8" };
+        let words: String = label.chars().take(70).collect();
+        let tip = format!("{}{}", words.replace('\n', " "), if label.chars().count() > 70 { "…" } else { "" });
+        let act = act.clone();
+        rail = rail.child(
+            div()
+                .id(("rail-mark", ix))
+                .absolute()
+                // A failed call's row is one short line: its middle is higher.
+                .top(px(if mark == Mark::Failed { 13. } else { MARK_Y } - WIDTH / 2.))
+                .left_0()
+                .size(px(WIDTH))
+                .flex()
+                .items_center()
+                .justify_center()
+                .role(A11yRole::Button)
+                .cursor_pointer()
+                .map(|d| crate::tips::tip_label(d, tip, Some(key)))
+                .on_click(move |_, window, cx| act(render::Act::Reveal(msg), window, cx))
+                .child(shape),
+        );
+    }
+    rail.into_any_element()
+}

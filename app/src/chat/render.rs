@@ -12,6 +12,7 @@ use loom_proto::blocks::{Block, Line, LineKind, Span};
 use loom_ui::fonts::{MONO, PERSIAN, SANS, by_script};
 use loom_ui::theme::Theme;
 
+use super::diagram::{Diagrams, diagram_key, diagram_row};
 use super::model::{Detail, Message, Question, Role, Tool, question_line, tool_line};
 use super::rows::{self, Part};
 use super::select::{Links, SelText, SharedSel};
@@ -87,11 +88,11 @@ pub fn theme() -> Theme {
     THEME.get().expect("chat::render::set_theme before drawing rows")
 }
 
-fn fg(alpha: f32) -> Hsla {
+pub(super) fn fg(alpha: f32) -> Hsla {
     theme().fg.opacity(alpha)
 }
 
-fn quiet() -> Hsla {
+pub(super) fn quiet() -> Hsla {
     theme().quiet
 }
 
@@ -178,7 +179,7 @@ impl Segs {
     }
 
     /// A segment with no element (a blank line): copied as an empty line.
-    fn skip(&mut self) {
+    pub(super) fn skip(&mut self) {
         self.next += 1;
     }
 }
@@ -258,7 +259,7 @@ fn text_line(line: &Line, text_color: Hsla, segs: &mut Segs) -> AnyElement {
 
 /// One chunk of a code box (`part`): the header (language, Copy for the whole `code`) on the
 /// first, the box's rounding split between the first and last, so the chunks draw as one box.
-fn code_block(
+pub(super) fn code_block(
     lang: &str,
     code: &str,
     lines: &[Vec<loom_proto::blocks::Run>],
@@ -509,68 +510,8 @@ pub enum Act {
 /// How a row reaches the chat.
 pub type Do = Rc<dyn Fn(Act, &mut Window, &mut App)>;
 
-/// A diagram as drawn: being drawn, its picture, or why it couldn't be.
-pub enum Diagram {
-    Drawing,
-    Ready(std::sync::Arc<gpui::Image>),
-    Failed(String),
-}
-
-/// The chat's diagrams, by `diagram_key`.
-pub type Diagrams = Rc<std::cell::RefCell<std::collections::HashMap<u64, Diagram>>>;
-
 /// The pictures messages were sent with, by blob id: None while fetched (or gone from loomd).
 pub type Pictures = Rc<std::cell::RefCell<std::collections::HashMap<String, Option<std::sync::Arc<gpui::Image>>>>>;
-
-/// A diagram's key: its language and code.
-pub fn diagram_key(lang: &str, code: &str) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    (lang.to_ascii_lowercase(), code).hash(&mut hasher);
-    hasher.finish()
-}
-
-/// The tallest a diagram is drawn (an SVG can say any size it likes).
-const TALLEST: f32 = 1600.0;
-
-/// A diagram row: its picture (or code, once toggled), and a button to switch.
-fn diagram_row(lang: &str, code: &str, lines: &[Vec<loom_proto::blocks::Run>], part: &Part, segs: &mut Segs, act: &Do, diagrams: &Diagrams, toggled: bool) -> AnyElement {
-    let key = diagram_key(lang, code);
-    let id = format!("diagram-{key:x}");
-    let (on_click, click_id) = (act.clone(), id.clone());
-    let switch = div()
-        .id(SharedString::from(id.clone()))
-        .role(A11yRole::Button)
-        .aria_label(if toggled { "Show the diagram" } else { "Show the code" })
-        .tab_index(0)
-        .px(px(8.0))
-        .rounded(px(6.0))
-        .text_size(px(font_px() * 0.85))
-        .text_color(quiet())
-        .cursor_pointer()
-        .hover(|s| s.text_color(fg(1.0)))
-        .focus_visible(|s| s.text_color(fg(1.0)))
-        .on_click(move |_, window, cx| on_click(Act::Toggle(click_id.clone()), window, cx))
-        .child(if toggled { "Diagram" } else { "Code" });
-    if toggled {
-        // The code box has its own header (language, Copy): only the switch above it.
-        return div().flex().flex_col().child(div().flex().justify_end().child(switch)).child(code_block(lang, code, lines, part, segs, act)).into_any_element();
-    }
-    let head = div().flex().justify_between().items_center().pb(px(4.0)).text_size(px(font_px() * 0.85)).text_color(quiet()).child(lang.to_owned()).child(switch);
-    segs.skip();
-    let body = match diagrams.borrow().get(&key) {
-        Some(Diagram::Ready(image)) => div()
-            .id(SharedString::from(format!("{id}-picture")))
-            .role(A11yRole::Image)
-            .aria_label(format!("A {lang} diagram"))
-            .max_h(px(TALLEST))
-            .child(gpui::img(image.clone()).max_w_full().max_h(px(TALLEST)).object_fit(gpui::ObjectFit::Contain))
-            .into_any_element(),
-        Some(Diagram::Failed(why)) => div().text_color(theme().err).child(format!("Couldn't draw it: {why}")).into_any_element(),
-        _ => div().text_color(quiet()).child("Drawing the diagram…").into_any_element(),
-    };
-    div().flex().flex_col().mb(px(14.0)).child(head).child(body).into_any_element()
-}
 
 /// The forms being filled in, by question entry.
 pub type Forms = Rc<std::cell::RefCell<std::collections::HashMap<String, loom_core::agent::form::FormModel>>>;

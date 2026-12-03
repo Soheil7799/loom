@@ -2,6 +2,8 @@
 //! it, and the keys that act from it.
 
 use super::*;
+use super::links::pasted_files;
+use super::mentions::{card_mentions, mention_kind, note_mentions, todo_mentions};
 
 impl Chat {
     /// `text` added to the message box after what is typed there (a draft is never lost),
