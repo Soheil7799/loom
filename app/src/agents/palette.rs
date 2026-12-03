@@ -10,7 +10,8 @@ use gpui::{AppContext, Context, Entity, Window};
 use loom_core::window::conn;
 use serde_json::{Value, json};
 
-use super::{Agents, PALETTE, View};
+use super::keys::PALETTE;
+use super::{Agents, View};
 use crate::picker::{Item, MoreOf, Picked, Picker, Prefix};
 
 /// The palette's first characters: each narrows it to some groups.

@@ -1,0 +1,102 @@
+//! What shows over the window: toasts, dialogs and overlays (the cheatsheet, usage, go to an agent).
+
+use super::*;
+
+impl Agents {
+    /// A toast saying `text`, gone after a few seconds.
+    pub fn show_toast(&mut self, text: String, cx: &mut Context<Self>) {
+        let toast = cx.new(|cx| loom_ui::toast::Toast::new(text, cx));
+        self.put_toast(toast, cx);
+    }
+
+    /// A toast saying the error `text`, kept until it is closed.
+    pub fn show_error(&mut self, text: String, cx: &mut Context<Self>) {
+        let toast = cx.new(|_| loom_ui::toast::Toast::error(text));
+        self.put_toast(toast, cx);
+    }
+
+    pub(super) fn put_toast(&mut self, toast: Entity<loom_ui::toast::Toast>, cx: &mut Context<Self>) {
+        // (an error stays until closed: a passing notice doesn't hide it)
+        if self.toast.as_ref().is_some_and(|t| t.read(cx).is_error()) && !toast.read(cx).is_error() {
+            return;
+        }
+        cx.subscribe(&toast, |a, _, _: &gpui::DismissEvent, cx| {
+            a.toast = None;
+            cx.notify();
+        })
+        .detach();
+        self.toast = Some(toast);
+        cx.notify();
+    }
+
+    /// Something floating over the window, dropped (and the focus back) when it is done.
+    pub(super) fn show_overlay<V: gpui::EventEmitter<gpui::DismissEvent> + Render>(&mut self, view: Entity<V>, window: &mut Window, cx: &mut Context<Self>) {
+        // A dialog open is modal: nothing opens under it.
+        if self.dialog.is_some() {
+            return;
+        }
+        cx.subscribe_in(&view, window, |a, _, _: &gpui::DismissEvent, window, cx| a.close_overlay(window, cx)).detach();
+        self.overlay = Some(view.into());
+        cx.notify();
+    }
+
+    /// A dialog over the window: it draws its own scrim and gives the focus back itself.
+    pub(super) fn show_dialog(&mut self, dialog: Entity<loom_ui::dialog::Dialog>, window: &mut Window, cx: &mut Context<Self>) {
+        cx.subscribe_in(&dialog, window, |a, _, _: &gpui::DismissEvent, window, cx| {
+            a.dialog = None;
+            // It gave the focus back where it was; with nowhere to give it, the chat takes it.
+            if window.focused(cx).is_none() {
+                match &a.shown {
+                    Some(chat) => chat.update(cx, |chat, cx| chat.focus(window, cx)),
+                    None => a.focus_handle.focus(window, cx),
+                }
+            }
+            cx.notify();
+        })
+        .detach();
+        dialog.update(cx, |d, cx| d.focus_first(window, cx));
+        self.dialog = Some(dialog);
+        cx.notify();
+    }
+
+    pub(super) fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.overlay = None;
+        // The chat only when drawn: focus on one hidden behind a page takes the window's keys.
+        match &self.shown {
+            Some(chat) if self.page.is_none() && self.view == View::Workshop => chat.update(cx, |chat, cx| chat.focus(window, cx)),
+            _ => match self.notes.clone().filter(|_| self.view == View::Notes && self.page.is_none()) {
+                Some(notes) => notes.read(cx).focus_handle.clone().focus(window, cx),
+                None => self.focus_handle.focus(window, cx),
+            },
+        }
+        cx.notify();
+    }
+
+    pub(super) fn cheatsheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlay.is_some() {
+            return self.close_overlay(window, cx);
+        }
+        let sheet = cx.new(|cx| Cheatsheet::new(window, cx));
+        self.show_overlay(sheet, window, cx);
+    }
+
+    /// What the agents' turns used, by day, project and model.
+    pub(super) fn usage_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let history = cx.new(|cx| crate::usage::UsageHistory::new(window, cx));
+        self.show_overlay(history, window, cx);
+    }
+
+    /// Ctrl+K: go to an agent by typing part of its name or project.
+    pub(super) fn go_to_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let items = self.agents().iter().map(|a| (a.id.to_string(), format!("{} · {}", a.title, a.project_name))).collect();
+        let picker = cx.new(|cx| Picker::new("Go to an agent", items, window, cx));
+        cx.subscribe_in(&picker, window, |a, _, Picked(id): &Picked, window, cx| {
+            a.close_overlay(window, cx);
+            if let Ok(id) = id.parse() {
+                a.focus(id, window, cx);
+            }
+        })
+        .detach();
+        self.show_overlay(picker, window, cx);
+    }
+}
