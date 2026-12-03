@@ -852,7 +852,13 @@ impl Workspace {
         if schedule.bounds.is_set() {
             agent.start_run(schedule.bounds.clone());
         }
-        agent.submit_with(schedule.prompt.clone(), Vec::new());
+        // Run now is the user's own doing: never held by the usage brake.
+        let sent = if by_hand {
+            agent.submit_with(schedule.prompt.clone(), Vec::new());
+            true
+        } else {
+            agent.submit_unattended(schedule.prompt.clone())
+        };
         let now = schedule::now();
         if let Some(s) = self.schedules.borrow_mut().iter_mut().find(|s| s.id == id) {
             s.last_run = Some(now.timestamp().as_second());
@@ -865,7 +871,9 @@ impl Workspace {
         }
         if let Some(host) = &host {
             // A quiet one speaks up only if its run has something to report.
-            if !by_hand && settings::get().notify_done && !agent.quiet.get() && !schedule.bounds.quiet {
+            if !sent {
+                host.notify(Some(&agent), &agent.title(), "Scheduled prompt paused by the usage brake: it goes once the plan's window resets");
+            } else if !by_hand && settings::get().notify_done && !agent.quiet.get() && !schedule.bounds.quiet {
                 host.notify(Some(&agent), &agent.title(), "Scheduled prompt sent");
             }
             host.schedules_changed();

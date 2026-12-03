@@ -65,6 +65,46 @@ impl Bounds {
     }
 }
 
+/// Why unattended work waits: a plan window used to its brake or more, and when it resets.
+#[derive(Debug, PartialEq)]
+pub struct Brake {
+    /// "5-hour" or "weekly".
+    pub window: &'static str,
+    /// Percent used, and the brake's percent.
+    pub used: u64,
+    pub at: u64,
+    /// Unix seconds.
+    pub resets: i64,
+}
+
+impl Brake {
+    /// "the 5-hour window is 83% used (brake 80%)".
+    pub fn describe(&self) -> String {
+        format!("the {} window is {}% used (brake {}%)", self.window, self.used, self.at)
+    }
+}
+
+/// The window of `limits` (the account's: `{windows: [{kind, utilization, resetsAt}]}`, a
+/// share, 0.8 = 80%) at or over its brake (`five_hour`, `weekly`: percent, 0 none) at `now`;
+/// of two, the one that resets last (the work waits for both).
+pub fn brake(limits: &Value, five_hour: u64, weekly: u64, now: i64) -> Option<Brake> {
+    limits["windows"]
+        .as_array()?
+        .iter()
+        .filter_map(|w| {
+            let (window, at) = match w["kind"].as_str()? {
+                "five_hour" => ("5-hour", five_hour),
+                "seven_day" => ("weekly", weekly),
+                _ => return None,
+            };
+            let used = w["utilization"].as_f64()? * 100.0;
+            // shortcut: a window with no reset time ahead never brakes (nothing to resume on), fine while Claude Code always sends one.
+            let resets = w["resetsAt"].as_i64().filter(|r| *r > now)?;
+            (at > 0 && used >= at as f64).then_some(Brake { window, used: used.round() as u64, at, resets })
+        })
+        .max_by_key(|b| b.resets)
+}
+
 /// A run under way on an agent: its bounds and what it has done so far.
 pub struct Run {
     pub bounds: Bounds,
@@ -156,6 +196,18 @@ mod tests {
         assert!(Bounds::from_params(&json!({ "verify": 3 })).is_err());
         assert!(!Bounds::default().is_set() && b.is_set());
         assert_eq!(b.describe(), "checks `cargo test` · at most 6 turns · quiet if nothing to report");
+    }
+
+    #[test]
+    fn a_window_over_its_brake_holds_work_until_it_resets() {
+        let limits = |five: f64, week: f64| json!({ "windows": [{ "kind": "five_hour", "utilization": five, "resetsAt": 1000 }, { "kind": "seven_day", "utilization": week, "resetsAt": 9000 }] });
+        assert_eq!(brake(&limits(0.79, 0.89), 80, 90, 0), None, "under both");
+        assert_eq!(brake(&limits(0.8, 0.5), 80, 90, 0), Some(Brake { window: "5-hour", used: 80, at: 80, resets: 1000 }), "at the brake holds");
+        assert_eq!(brake(&limits(0.95, 0.91), 80, 90, 0).map(|b| (b.window, b.resets)), Some(("weekly", 9000)), "both: until the later reset");
+        assert_eq!(brake(&limits(0.99, 0.99), 0, 0, 0), None, "turned off");
+        assert_eq!(brake(&limits(0.99, 0.5), 80, 90, 1000), None, "a window already reset");
+        assert_eq!(brake(&Value::Null, 80, 90, 0), None, "no limits heard yet");
+        assert_eq!(brake(&limits(0.834, 0.0), 80, 90, 0).unwrap().describe(), "the 5-hour window is 83% used (brake 80%)");
     }
 
     #[test]

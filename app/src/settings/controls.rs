@@ -115,6 +115,23 @@ pub(super) fn control_row(label: &'static str, note: &'static str, control: impl
         .child(control)
 }
 
+/// The usage brake for one plan window: unattended runs and schedules wait while it is used
+/// to `percent` or more; − and + in steps of 5, 0 is Off.
+pub(super) fn brake_row(name: &'static str, label: &'static str, percent: u64, theme: &Theme) -> Div {
+    let set = move |by: i64| move |_: &mut Window, _: &mut App| Settings::set(name, json!((percent as i64 + by).clamp(0, 100)));
+    let said = if percent == 0 { "Off".to_owned() } else { format!("at {percent}%") };
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .px(px(10.))
+        .py(px(6.))
+        .child(div().flex_1().child(label))
+        .child(small(format!("{name}-less"), "−", theme, set(-5)).aria_label(format!("{label}: brake 5% lower")))
+        .child(div().id(name).role(Role::Status).aria_label(format!("{label}: brake {said}")).child(said))
+        .child(small(format!("{name}-more"), "+", theme, set(5)).aria_label(format!("{label}: brake 5% higher")))
+}
+
 /// A segmented control for setting `name`: (value, label) each, the current one chosen.
 pub(super) fn segmented(name: &'static str, label: &'static str, focus: &FocusHandle, options: &[(&'static str, &'static str)], current: &str) -> Segmented {
     let at = options.iter().position(|(v, _)| *v == current).unwrap_or(0);

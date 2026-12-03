@@ -25,7 +25,33 @@ impl Agent {
         let Some(first) = steps.pop_front() else { return };
         *self.recipe.borrow_mut() = steps;
         self.start_run(bounds);
-        self.submit_with(first, Vec::new());
+        self.submit_unattended(first);
+    }
+
+    /// A step of unattended work (a recipe's first, a scheduled prompt): sent, or held while
+    /// the plan's usage is over its brake (first of the recipe's steps). True if sent.
+    pub fn submit_unattended(self: &Rc<Self>, text: String) -> bool {
+        if self.braked() {
+            self.recipe.borrow_mut().push_front(text);
+            return false;
+        }
+        self.submit_with(text, Vec::new());
+        true
+    }
+
+    /// The plan's usage is over a brake (Settings): unattended work waits for the window's
+    /// reset, said once when it starts to.
+    fn braked(&self) -> bool {
+        let settings = crate::settings::get();
+        let now = crate::state::now() as i64;
+        let Some(brake) = crate::unattended::brake(&super::transcript::account_limits(), settings.brake_five_hour, settings.brake_weekly, now) else { return false };
+        let at = brake.resets + 60;
+        if self.held_until.replace(Some(at)).is_none() {
+            crate::log::debug!(format!("agent {}", self.id), "held by the usage brake until {at}");
+            let text = format!("Paused: {}. {}'s run resumes at {}, once it resets.", brake.describe(), self.title(), crate::schedule::local(at, "%a %H:%M"));
+            self.view.notice(&text, "warning");
+        }
+        true
     }
 
     /// What comes next is an unattended run within `bounds` (none set: an ordinary one). It
@@ -196,6 +222,18 @@ impl Agent {
     /// Sends the message that continues a turn the usage limit stopped, once `now` (Unix
     /// seconds) is past its time; it wakes a suspended agent.
     pub fn continue_due(self: &Rc<Self>, now: i64) {
+        // Held by the usage brake: the run's next step goes (a turn under way sends it as it ends).
+        if self.held_until.get().is_some_and(|at| at <= now) {
+            self.held_until.set(None);
+            self.view.notice("The plan's usage window reset: the run goes on.", "dim");
+            if self.ready.get() {
+                self.send_next();
+            } else if !self.turn.get()
+                && let Some(step) = self.recipe.borrow_mut().pop_front()
+            {
+                self.submit_unattended(step);
+            }
+        }
         if self.continue_at.get().is_some_and(|at| at <= now) {
             crate::log::debug!(format!("agent {}", self.id), "continues after the usage limit");
             self.submit_with(CONTINUE.to_owned(), Vec::new());
@@ -314,7 +352,8 @@ impl Agent {
             self.queue.borrow_mut().push_back(message);
         }
         // Then a recipe's next step, once nothing else waits.
-        let step = if self.queue.borrow().is_empty() { self.recipe.borrow_mut().pop_front() } else { None };
+        // (held while the plan's usage is over its brake)
+        let step = if self.queue.borrow().is_empty() && !self.recipe.borrow().is_empty() && !self.braked() { self.recipe.borrow_mut().pop_front() } else { None };
         if let Some(step) = step {
             self.recorded.message_starts();
             self.view.user(&step);
@@ -445,6 +484,7 @@ impl Agent {
         // recipe's steps still to go.
         self.stop_shell();
         self.recipe.borrow_mut().clear();
+        self.held_until.set(None);
         if let Some(run) = self.run.take() {
             if let Some(checking) = run.checking {
                 checking.remove();

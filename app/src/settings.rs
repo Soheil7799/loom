@@ -31,7 +31,7 @@ mod speech;
 mod telegram;
 
 use claude::ClaudePage;
-use controls::{Sheet, control_row, nav_heading, segmented, switch_row};
+use controls::{Sheet, brake_row, control_row, nav_heading, segmented, switch_row};
 use fonts::{first_family, mono_families, with_family};
 
 actions!(settings, [Close, PreviousPage, NextPage, FirstPage, LastPage]);
@@ -399,7 +399,10 @@ impl Render for Settings {
                 for (name, label) in AGENTS[0].1 {
                     body = body.child(switch_row(name, label, on(name), &theme));
                 }
-                body = switches(body, &AGENTS[1..]);
+                body = switches(body, &AGENTS[1..])
+                    .section("Usage brake")
+                    .child(brake_row("brake_five_hour", "5-hour window", values["brake_five_hour"].as_u64().unwrap_or(80), &theme))
+                    .child(brake_row("brake_weekly", "Weekly window", values["brake_weekly"].as_u64().unwrap_or(90), &theme));
             }
             "Add-ons" => body = switches(body, ADDONS),
             "Notes" => {

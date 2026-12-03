@@ -116,6 +116,10 @@ pub struct Settings {
     pub rest_compact_tokens: u64,
     /// A turn the plan's usage limit stopped goes on by itself once the limit resets.
     pub continue_after_limit: bool,
+    /// Unattended runs and scheduled prompts wait while the plan's 5-hour window, or its
+    /// weekly one, is used to at least this percent (0: no brake).
+    pub brake_five_hour: u64,
+    pub brake_weekly: u64,
     /// Agents of one project may send each other short messages (loom_tell).
     pub agent_messages: bool,
     /// Meaning search (embed.rs) for loom_find and for the note search, off by default; the
@@ -182,6 +186,8 @@ impl Default for Settings {
             rest_compact: true,
             rest_compact_tokens: 100_000,
             continue_after_limit: true,
+            brake_five_hour: 80,
+            brake_weekly: 90,
             agent_messages: true,
             embed_code: false,
             embed_notes: false,
@@ -537,6 +543,8 @@ fn parse(text: &str) -> Settings {
         rest_compact: flag("restCompact", d.rest_compact),
         rest_compact_tokens: v["restCompactTokens"].as_u64().unwrap_or(d.rest_compact_tokens),
         continue_after_limit: flag("continueAfterLimit", d.continue_after_limit),
+        brake_five_hour: v["brakeFiveHour"].as_u64().filter(|p| *p <= 100).unwrap_or(d.brake_five_hour),
+        brake_weekly: v["brakeWeekly"].as_u64().filter(|p| *p <= 100).unwrap_or(d.brake_weekly),
         agent_messages: flag("agentMessages", d.agent_messages),
         embed_code: flag("embedCode", d.embed_code),
         embed_notes: flag("embedNotes", d.embed_notes),
@@ -600,6 +608,8 @@ fn render(s: &Settings) -> String {
         "restCompact": s.rest_compact,
         "restCompactTokens": s.rest_compact_tokens,
         "continueAfterLimit": s.continue_after_limit,
+        "brakeFiveHour": s.brake_five_hour,
+        "brakeWeekly": s.brake_weekly,
         "agentMessages": s.agent_messages,
         "embedCode": s.embed_code,
         "embedNotes": s.embed_notes,

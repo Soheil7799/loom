@@ -364,6 +364,9 @@ pub struct Agent {
     /// The plan's usage limit stopped its last turn: when it goes on by itself (Unix seconds;
     /// the workspace's clock sends it, `continue_due`).
     continue_at: Cell<Option<i64>>,
+    /// Its unattended run waits for the plan's usage to fall under its brake: when it goes on
+    /// (Unix seconds; the workspace's clock sends it, `continue_due`).
+    held_until: Cell<Option<i64>>,
     /// Waiting for a login in the tray to end.
     login_watch: RefCell<Option<Timer>>,
     /// The `!command` running, if one is (its process group).
@@ -515,6 +518,7 @@ impl Agent {
             done_owed: Cell::new(false),
             owed_timer: RefCell::default(),
             continue_at: Cell::new(None),
+            held_until: Cell::new(None),
             login_watch: RefCell::default(),
             modes: RefCell::default(),
             // Shown while it rests (its own, else Settings'), and asked of its session as it
@@ -773,5 +777,23 @@ mod tests {
         // Entries are numbered from e1, and none was cleared.
         assert!(agent.recorded.press(&format!("e{}", entries.len())));
         assert_eq!(agent.continue_at.get(), None, "called off");
+    }
+
+    #[test]
+    fn an_unattended_run_waits_while_the_plan_is_over_its_brake() {
+        let dir = std::env::temp_dir();
+        let saved = Saved { cwd: dir.clone(), session_id: None, title: "Nightly".into(), named: true, draft: String::new(), dirs: Vec::new(), used: 1, awake: false, quiet: false, options: Value::Null, chosen: json!({}), mode: String::new() };
+        let agent = Agent::new(9_003, saved, dir.clone(), crate::jobs::Jobs::new(dir).0);
+        let now = crate::state::now() as i64;
+        agent.recorded.set_limits(json!({ "windows": [{ "kind": "five_hour", "utilization": 0.85, "resetsAt": now + 3600 }] }));
+        agent.run_recipe(vec!["first".into(), "second".into()], Bounds::default());
+        assert_eq!(agent.recipe.borrow().iter().map(String::as_str).collect::<Vec<_>>(), ["first", "second"], "not started");
+        assert_eq!(agent.held_until.get(), Some(now + 3660), "until a minute after the reset");
+        let shown = agent.recorded.transcript.borrow().since("", 0).to_string();
+        assert!(shown.contains("Paused: the 5-hour window is 85% used (brake 80%). Nightly's run resumes at"), "{shown}");
+        agent.continue_due(now);
+        assert_eq!((agent.held_until.get(), agent.recipe.borrow().len()), (Some(now + 3660), 2), "not before");
+        agent.cancel();
+        assert_eq!((agent.held_until.get(), agent.recipe.borrow().len()), (None, 0), "stopped: nothing waits");
     }
 }
