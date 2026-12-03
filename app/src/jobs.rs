@@ -74,6 +74,8 @@ pub struct Tray {
     pinned: Option<String>,
     /// A job chip's right-click menu, and where.
     menu: loom_ui::menu::Open,
+    /// While a job of the project runs: the panel redrawn each second (its running time).
+    ticking: Option<Task<()>>,
     _follow: Task<()>,
 }
 
@@ -92,7 +94,7 @@ impl Tray {
                 }
             }
         });
-        let mut tray = Tray { jobs, browsers, shown: HashMap::new(), project: None, project_name: String::new(), screens: HashMap::new(), seen: HashMap::new(), command: None, return_focus: None, wake, pinned: None, menu: None, mine: Vec::new(), _follow: follow };
+        let mut tray = Tray { jobs, browsers, shown: HashMap::new(), project: None, project_name: String::new(), screens: HashMap::new(), seen: HashMap::new(), command: None, return_focus: None, wake, pinned: None, menu: None, mine: Vec::new(), ticking: None, _follow: follow };
         tray.refresh(true, cx);
         tray
     }
@@ -373,6 +375,42 @@ fn tail(screen: &vt100::Screen, n: usize) -> Vec<String> {
 }
 
 /// A small text button of a job's (Stop, Restart…).
+/// Now, in Unix seconds.
+fn jiff_now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+/// How long something took: "45s", "3m 12s", "1h 04m".
+fn took(seconds: i64) -> String {
+    let s = seconds.max(0);
+    match s {
+        0..60 => format!("{s}s"),
+        60..3600 => format!("{}m {:02}s", s / 60, s % 60),
+        _ => format!("{}h {:02}m", s / 3600, s % 3600 / 60),
+    }
+}
+
+/// A job's state with its times, at `now`: "running 3m 12s"; "finished 14:32 · took 2m 05s";
+/// "failed (exit 1) 14:32 · took 5s" (what is known of a run older than loomd's start: less).
+fn timing(job: &Value, now: i64) -> String {
+    let at = |key: &str| loom_core::api::seconds(&job[key]);
+    let (started, ended) = (at("started"), at("ended"));
+    match job["status"].as_str().unwrap_or_default() {
+        "running" => started.map_or_else(|| "running".to_owned(), |s| format!("running {}", took(now - s))),
+        "exited" => {
+            let how = match job["exit_code"].as_i64() {
+                Some(0) => "finished".to_owned(),
+                Some(code) => format!("failed (exit {code})"),
+                None => "stopped".to_owned(),
+            };
+            let when = ended.map(|e| format!(" {}", loom_core::hub::when(e.max(0) as u64))).unwrap_or_default();
+            let length = started.zip(ended).map(|(s, e)| format!(" · took {}", took(e - s))).unwrap_or_default();
+            format!("{how}{when}{length}")
+        }
+        other => other.to_owned(),
+    }
+}
+
 fn job_button(label: &'static str, theme: &Theme) -> gpui::Stateful<gpui::Div> {
     div().id(label).role(Role::Button).aria_label(label).tab_index(0).px(px(8.)).rounded(px(6.)).cursor_pointer().text_color(theme.quiet).hover(|s| s.text_color(theme.fg).bg(theme.fg.opacity(0.08))).active(|s| s.bg(theme.fg.opacity(0.14))).child(label)
 }
@@ -382,12 +420,30 @@ impl Tray {
     /// its output's last lines; a click on one shows its whole output under the chat.
     pub fn panel(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = Theme::of(cx);
+        // A running job's time goes on: redrawn each second while one runs, not after.
+        let running = self.mine.iter().any(|j| j["status"] == "running");
+        if running && self.ticking.is_none() {
+            self.ticking = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+                    let go_on = this.update(cx, |t, cx| {
+                        cx.notify();
+                        t.mine.iter().any(|j| j["status"] == "running")
+                    });
+                    if !matches!(go_on, Ok(true)) {
+                        break;
+                    }
+                }
+                this.update(cx, |t, _| t.ticking = None).ok();
+            }));
+        }
+        let now = jiff_now();
         let jobs = &self.mine;
         let mono = fonts::font(fonts::MONO, FontWeight::NORMAL);
         let cards = jobs.iter().map(|job| {
             let id = job["id"].as_str().unwrap_or_default().to_owned();
             let name: SharedString = job["name"].as_str().unwrap_or("job").to_owned().into();
-            let status = job["status"].as_str().unwrap_or_default().to_owned();
+            let status = timing(job, now);
             let shown = self.pinned.as_deref() == Some(id.as_str());
             let lines = self.screens.get(&id).map(|s| s.tail.clone()).unwrap_or_default();
             let (click, for_menu) = (id.clone(), job.clone());
@@ -511,6 +567,22 @@ impl Render for Tray {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_job_says_how_long_it_runs_and_ran() {
+        use super::{timing, took};
+        assert_eq!((took(45), took(192), took(3840)), ("45s".into(), "3m 12s".into(), "1h 04m".into()));
+        let t = |s: i64| loom_core::api::time(s);
+        let running = serde_json::json!({ "status": "running", "started": t(1000) });
+        assert_eq!(timing(&running, 1192), "running 3m 12s");
+        let done = serde_json::json!({ "status": "exited", "exit_code": 0, "started": t(1000), "ended": t(1125) });
+        let said = timing(&done, 2000);
+        assert!(said.starts_with("finished ") && said.ends_with(" · took 2m 05s"), "{said}");
+        let failed = serde_json::json!({ "status": "exited", "exit_code": 1, "started": t(1000), "ended": t(1005) });
+        assert!(timing(&failed, 2000).starts_with("failed (exit 1) "));
+        assert_eq!(timing(&serde_json::json!({ "status": "running" }), 5), "running", "a run older than loomd's start");
+    }
+
     #[test]
     fn a_card_shows_the_last_rows_with_something_on_them() {
         let mut parser = vt100::Parser::new(6, 20, 0);

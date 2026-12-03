@@ -434,7 +434,7 @@ pub const RESOURCES: &[Resource] = &[
     Resource {
         name: "jobs",
         who: ALL_BUT_AGENTS,
-        item: &[("id", "string", true, ""), ("project_id", "string", true, ""), ("name", "string", true, ""), ("command", "string", true, ""), ("status", "string", true, "running, restarting, exited"), ("exit_code", "integer", false, "")],
+        item: &[("id", "string", true, ""), ("project_id", "string", true, ""), ("name", "string", true, ""), ("command", "string", true, ""), ("status", "string", true, "running, restarting, exited"), ("exit_code", "integer", false, ""), ("agent", "integer", false, "the agent that started it (none: the user)"), ("runs", "integer", true, "runs started"), ("started", "string", false, "when its last run started"), ("ended", "string", false, "when its last run ended (none while it runs)")],
         about: "Every project's jobs, oldest first.",
     },
     Resource {

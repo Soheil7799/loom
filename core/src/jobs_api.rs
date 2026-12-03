@@ -21,11 +21,19 @@ use serde_json::{Value, json};
 use crate::api::{Error, Principal, Store, wire};
 use crate::jobs::{Event, Id, Jobs};
 
+/// A job's runs: how many started, and when the last one started and ended (Unix seconds).
+#[derive(Clone, Copy, Default)]
+struct Runs {
+    count: u64,
+    started: Option<i64>,
+    ended: Option<i64>,
+}
+
 thread_local! {
     /// Every project's jobs, to find a job by id.
     static PROJECTS: RefCell<Vec<Jobs>> = RefCell::default();
-    /// Each job's runs started, and when its last one ended (Unix seconds).
-    static RUNS: RefCell<HashMap<Id, (u64, Option<i64>)>> = RefCell::default();
+    /// Each job's runs started, and when its last one started and ended (Unix seconds).
+    static RUNS: RefCell<HashMap<Id, Runs>> = RefCell::default();
 }
 
 /// Publishes `jobs` in the core API from its `events`, which come out again (for a UI that
@@ -58,13 +66,13 @@ fn publish(jobs: &Jobs, event: &Event, told: &mut HashMap<Id, u64>) {
         }
         Event::Restarting(id) => item(jobs, *id, true),
         Event::Exited(id, _) => {
-            RUNS.with_borrow_mut(|runs| runs.entry(*id).or_default().1 = Some(jiff::Timestamp::now().as_second()));
+            RUNS.with_borrow_mut(|runs| runs.entry(*id).or_default().ended = Some(jiff::Timestamp::now().as_second()));
             item(jobs, *id, false);
         }
         Event::Started(id) => {
             RUNS.with_borrow_mut(|runs| {
                 let run = runs.entry(*id).or_default();
-                *run = (run.0 + 1, None);
+                *run = Runs { count: run.count + 1, started: Some(jiff::Timestamp::now().as_second()), ended: None };
             });
             item(jobs, *id, false);
             told.insert(*id, 0);
@@ -106,7 +114,7 @@ fn item(jobs: &Jobs, id: Id, restarting: bool) {
     } else {
         "exited"
     };
-    let (runs, ended) = RUNS.with_borrow(|runs| runs.get(&id).copied().unwrap_or_default());
+    let Runs { count: runs, started, ended } = RUNS.with_borrow(|runs| runs.get(&id).copied().unwrap_or_default());
     crate::api::hub().store("jobs").upsert(json!({
         "id": id.to_string(),
         "project_id": jobs.cwd().to_string_lossy(),
@@ -117,8 +125,9 @@ fn item(jobs: &Jobs, id: Id, restarting: bool) {
         // The agent that started it (null: the user).
         "agent": info.by,
         // Runs started (a new one: a new number, even when its start and end come together),
-        // and when the last one ended.
+        // and when the last one started and ended (how long it ran, or runs).
         "runs": runs,
+        "started": started.map(crate::api::time),
         "ended": ended.map(crate::api::time),
     }));
 }
