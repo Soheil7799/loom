@@ -8,6 +8,38 @@ Each bridge is a process of its own, `loom bridge <name>`. loom starts it while 
 switch it on, starts it again if it dies (after 2 s, then longer, up to a minute), and stops it
 when switched off. When loom closes, the bridge's stdin closes and the bridge ends.
 
+## The interface
+
+Every bridge is one implementation of the `Bridge` trait (`core/src/bridges/mod.rs`), listed
+in `bridges::ALL`. loom's core knows a bridge only through it: the host starts, restarts and
+stops it, the API serves it and Settings shows it, the same way for each.
+
+Every bridge is off by default: `settings` is none until the user switches it on in loom's
+Settings, and loom's settings are all a bridge is configured from (never env vars). A test
+holds every bridge in `ALL` to that.
+
+| Method | What loom does with it |
+|---|---|
+| `name` | `loom bridge <name>`, its API principal, its events' resource `bridge/<name>`, its item's `id` in the API's `bridges` |
+| `title` | its name in messages to the user ("The Telegram bridge stopped…") |
+| `prepare(settings)` | called on every change of loom's settings, first (the remote bridge makes its key here) |
+| `settings(settings)` | what it is started with (the `settings` of the stdin line below), from loom's settings only; none (as for the default settings): it is off and stays stopped |
+| `off_state(settings)` | its state in Settings while off: `{"state": "off"}`, or `failed` with `why` |
+| `restarts_on` | the settings keys whose change starts it again; any other change is a `settings` event |
+| `reads_notes` | whether it may reach the Notes chat and the vault (`notes*`, `note_read`, Notes chats' events); false by default |
+| `runs_in_loom` | whether `loom bridge <name>` runs it on loom's own async loop; false: `run` execs a program of its own (the remote bridge) |
+| `run(main_loop)` | the process `loom bridge <name>` is: runs in loom on the tokio loop `main_loop` turns, or execs a program of its own |
+
+While it runs, its state in Settings is what it last said (`state`, or the API's
+`bridge_state`); loom says `connecting` as it starts and `failed` with `why` when it stops
+unasked. The window reads each state as an item of the API's `bridges` (a `ticket` in a state
+goes to the window-only `pairing` resource instead). What a bridge may ask of loom is the
+protocol below, the same for every bridge: a new bridge implements the trait, is added to
+`ALL`, and adds its settings to loom's settings and its section to the Settings page (which
+still finds each bridge's item by its name). Starting, stopping, its state and the protocol
+need nothing more. Pairing is the remote bridge's own, not the interface's: the API's
+`pairing` and `pair_confirm` serve it alone (see below).
+
 ## Starting
 
 loom writes one line on the bridge's stdin:

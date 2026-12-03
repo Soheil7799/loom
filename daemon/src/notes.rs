@@ -228,7 +228,7 @@ impl loom_core::bridges::host::Notes for Remote {
 /// `notes_open {session?}` → `{agent}` and `notes_close {agent}`, for people and the phone.
 pub fn commands(notes: &Rc<Notes>) {
     let hub = loom_core::api::hub();
-    let may = |who: &Principal| matches!(who, Principal::Window | Principal::Cli) || *who == Principal::Bridge("remote".into());
+    let may = |who: &Principal| matches!(who, Principal::Window | Principal::Cli) || matches!(who, Principal::Bridge(name) if loom_core::bridges::reads_notes(name));
     let weak = Rc::downgrade(notes);
     hub.handle("notes_open", move |who, params| {
         if !may(who) {

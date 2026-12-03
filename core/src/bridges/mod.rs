@@ -9,10 +9,65 @@ pub mod browse;
 pub mod client;
 pub mod host;
 pub mod link;
+pub mod remote;
 pub mod telegram;
 
 pub mod api;
-pub use host::{Host, ToPng, accept_device, decode, pair, remote_program, safe_name, state_of, watch};
+pub use host::{Host, ToPng, decode, safe_name, state_of, watch};
+pub use remote::{accept_device, pair, remote_program};
+
+use crate::settings::Settings;
+
+/// One bridge as loom's core sees it: all the host, the API and Settings need of it. A new
+/// bridge implements this and is added to [`ALL`]; nothing else in loom's core changes.
+/// What it may ask of loom is the bridge protocol (docs/bridges.md), the same for every one.
+///
+/// A bridge is off by default: [`Bridge::settings`] is None until the user switches it on in
+/// loom's Settings, and loom's settings are all it is configured from (never env vars).
+pub trait Bridge: Sync {
+    /// `loom bridge <name>`, its API principal, its events' resource `bridge/<name>` and its
+    /// item in the API's `bridges`.
+    fn name(&self) -> &'static str;
+    /// Its name as said to the user ("The {title} bridge stopped…").
+    fn title(&self) -> &'static str;
+    /// Done on every change of loom's settings, before [`Bridge::settings`] is read (the
+    /// remote bridge makes its key here the first time it is switched on).
+    fn prepare(&self, _s: &Settings) {}
+    /// What it is started with (the `settings` of its stdin line, secrets included), made from
+    /// loom's settings only; None: it is off and stays stopped. None for
+    /// `Settings::default()`: off until the user switches it on.
+    fn settings(&self, s: &Settings) -> Option<Value>;
+    /// Its state in Settings while [`Bridge::settings`] is None: off, or why it can't start.
+    fn off_state(&self, s: &Settings) -> Value;
+    /// The settings keys whose change starts it again; a change to any other is a `settings`
+    /// event to the running bridge.
+    fn restarts_on(&self) -> &'static [&'static str];
+    /// Whether it reaches loom's Notes chat and the notes vault (read-only).
+    fn reads_notes(&self) -> bool {
+        false
+    }
+    /// Whether `loom bridge <name>` runs it in loom, on the core's async loop; false: [`Bridge::run`]
+    /// execs a program of its own and gets no loop.
+    fn runs_in_loom(&self) -> bool {
+        true
+    }
+    /// The process `loom bridge <name>` is: its exit code. `main_loop` runs the core's async
+    /// loop (tokio's, set up by the caller if [`Bridge::runs_in_loom`]) until the process ends.
+    fn run(&self, main_loop: Box<dyn FnOnce() + '_>) -> i32;
+}
+
+/// The bridges loom has.
+pub static ALL: &[&dyn Bridge] = &[&telegram::Telegram, &remote::Remote];
+
+/// Bridge `name`, if loom has one by that name.
+pub fn find(name: &str) -> Option<&'static dyn Bridge> {
+    ALL.iter().copied().find(|b| b.name() == name)
+}
+
+/// Whether bridge `name` reaches the Notes chat and the vault.
+pub fn reads_notes(name: &str) -> bool {
+    find(name).is_some_and(|b| b.reads_notes())
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Link {
@@ -124,5 +179,21 @@ mod tests {
         assert_eq!(code.chars().count(), 40);
         assert!(code.chars().all(|c| "abcdefghjkmnpqrstuvwxyz23456789".contains(c)), "{code}");
         assert_eq!(super::random_hex(16).unwrap().len(), 32);
+    }
+
+    #[test]
+    fn each_bridge_is_found_by_its_own_name_and_only_remote_reads_notes() {
+        let names: Vec<_> = super::ALL.iter().map(|b| b.name()).collect();
+        assert_eq!(names, ["telegram", "remote"]);
+        for name in names {
+            assert_eq!(super::find(name).map(|b| b.name()), Some(name));
+        }
+        assert!(super::find("other").is_none());
+        assert!(super::reads_notes("remote") && !super::reads_notes("telegram") && !super::reads_notes("other"));
+    }
+
+    #[test]
+    fn every_bridge_is_off_by_default() {
+        assert!(super::ALL.iter().all(|b| b.settings(&crate::settings::Settings::default()).is_none()));
     }
 }

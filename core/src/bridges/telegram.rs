@@ -1321,6 +1321,37 @@ fn html(markdown: &str) -> String {
 
 // ---- the process -----------------------------------------------------------------------------
 
+/// The Telegram bridge, as loom's core sees it.
+pub struct Telegram;
+
+impl super::Bridge for Telegram {
+    fn name(&self) -> &'static str {
+        "telegram"
+    }
+
+    fn title(&self) -> &'static str {
+        "Telegram"
+    }
+
+    fn settings(&self, s: &crate::settings::Settings) -> Option<Value> {
+        let token = s.telegram_token.trim();
+        (s.telegram_enabled && !token.is_empty()).then(|| json!({ "token": token, "user": s.telegram_user, "speech": crate::stt::configured(), "debug": s.debug_log }))
+    }
+
+    fn off_state(&self, s: &crate::settings::Settings) -> Value {
+        (if s.telegram_enabled { Link::NeedsToken } else { Link::Off }).to_json()
+    }
+
+    /// The bot has its settings from its start only (on the API, no secrets go).
+    fn restarts_on(&self) -> &'static [&'static str] {
+        &["token", "user", "speech", "debug"]
+    }
+
+    fn run(&self, main_loop: Box<dyn FnOnce() + '_>) -> i32 {
+        run(main_loop)
+    }
+}
+
 /// `loom bridge telegram`: started by loom (never by hand), until loom stops it or closes.
 pub fn run(main_loop: impl FnOnce()) -> i32 {
     let (app_id, settings) = match super::client::from_stdin() {

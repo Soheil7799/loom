@@ -92,14 +92,14 @@ pub fn serve() {
         });
     });
     // Its events: `bridge/<name>`, for that bridge alone (may_read).
-    hub.provide("bridge/", |_, name| matches!(name, "remote" | "telegram"));
+    hub.provide("bridge/", |_, name| super::find(name).is_some());
     // Each bridge's state, for people (the pairing ticket, a device waiting to be confirmed).
     publish_states();
     hub.handle("pairing", |who, params| {
         if !window(who) {
             return Err(Error::Forbidden("pairing, but from loom's window".into()));
         }
-        super::host::pair(params["open"].as_bool().unwrap_or(true));
+        super::remote::pair(params["open"].as_bool().unwrap_or(true));
         Ok(json!({}))
     });
     // The device asking to pair (the remote bridge's `candidate`), let in.
@@ -116,7 +116,7 @@ pub fn serve() {
         if asked != id {
             return Err(Error::Conflict("another device is asking to pair now".into()));
         }
-        super::host::accept_device(id, name);
+        super::remote::accept_device(id, name);
         Ok(json!({}))
     });
     hub.handle("bridge_state", |who, params| {
@@ -126,17 +126,17 @@ pub fn serve() {
     });
 }
 
-/// The API's `bridges`: `{id: "telegram" | "remote", state, …}` as each says it (or loom
-/// knows), but the pairing ticket: that is `pairing`'s, the window's alone (whoever has it can
-/// ask to pair first).
+/// The API's `bridges`: `{id: <its name>, state, …}` as each says it (or loom knows), but a
+/// pairing ticket: that is `pairing`'s, the window's alone (whoever has it can ask to pair
+/// first).
 pub fn publish_states() {
     let hub = crate::api::hub();
     let mut ticket = None;
-    let items = ["telegram", "remote"].iter().map(|name| {
+    let items = super::ALL.iter().map(|b| b.name()).map(|name| {
         let mut state = super::host::state_of(name);
         if let Some(fields) = state.as_object_mut() {
-            if let Some(taken) = fields.remove("ticket") {
-                ticket = Some(taken);
+            if let Some(taken) = fields.remove("ticket").filter(|t| !t.is_null()) {
+                ticket = Some(json!({ "id": name, "ticket": taken }));
             }
             // The remote bridge's own id (this computer's, on iroh): the item's id is its name.
             if let Some(node) = fields.remove("id") {
@@ -147,8 +147,7 @@ pub fn publish_states() {
         state
     });
     hub.store("bridges").set(items.collect());
-    let pairing = ticket.filter(|t| !t.is_null()).map(|t| json!({ "id": "remote", "ticket": t }));
-    hub.store("pairing").set(pairing.into_iter().collect());
+    hub.store("pairing").set(ticket.into_iter().collect());
 }
 
 #[cfg(test)]
