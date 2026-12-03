@@ -47,7 +47,7 @@ pub fn serve() {
         true
     });
     hub.handle("search_notes", |who, params| {
-        if !matches!(who, Principal::Window | Principal::Cli) && *who != Principal::Bridge("remote".into()) {
+        if !matches!(who, Principal::Window | Principal::Cli) && !matches!(who, Principal::Bridge(name) if crate::bridges::reads_notes(name)) {
             return Err(Error::Forbidden("the notes vault".into()));
         }
         let query = params["query"].as_str().filter(|q| !q.trim().is_empty()).ok_or_else(|| Error::Invalid("search_notes needs a query".into()))?;

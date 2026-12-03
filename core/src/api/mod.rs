@@ -154,7 +154,7 @@ fn may_read(who: &Principal, resource: &str) -> bool {
     }
     match who {
         Principal::Window | Principal::Cli => true,
-        Principal::Bridge(name) => !vault || name == "remote",
+        Principal::Bridge(name) => !vault || crate::bridges::reads_notes(name),
         Principal::Agent(me) => resource == "agents" || resource.strip_prefix("conversation/") == Some(me.as_str()),
     }
 }

@@ -13,11 +13,12 @@
 //! (`{"event": "agent" | "asked" | "done" | "unsent" | "failed" | "closed" | "settings", …}`).
 //! The Telegram bot is on the API itself (`link`).
 //!
-//! What a bridge can do through `bridge` is the methods in `Host::handle`, nothing else.
+//! What a bridge can do through `bridge` is the methods in `Host::handle`, nothing else. Which
+//! bridges there are, and what each is started with, is theirs to say ([`super::Bridge`]).
 
 #[cfg(test)]
-use super::asking_from;
-use super::{Link, random, random_hex};
+use super::{Link, asking_from};
+use super::{ALL, Bridge, random};
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -39,13 +40,6 @@ use crate::workspace::Workspace;
 /// Pictures sent in any format, as PNG (the UI's toolkit reads them); called off the UI's thread.
 pub type ToPng = Arc<dyn Fn(Vec<u8>) -> Result<Vec<u8>, String> + Send + Sync>;
 
-/// The bridges loom has: their names (`loom bridge <name>`).
-const BRIDGES: &[&str] = &["telegram", "remote"];
-
-/// How long a pairing code shown in Settings stays good.
-const PAIRING: Duration = Duration::from_secs(600);
-
-/// The running bridges' secrets: (secret, bridge).
 /// Events told so far (their items' ids).
 static EVENTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -73,14 +67,12 @@ pub struct Host {
     told: RefCell<HashMap<u32, String>>,
     /// Bumped on every view: a bridge keeps the newest it got.
     seq: Cell<u64>,
-    /// The code Settings shows to pair a device with the remote bridge, while it shows one.
-    pairing: RefCell<Option<String>>,
     /// loom's Notes chat, when the app has one (see [`Notes`]).
     notes: RefCell<Option<Rc<dyn Notes>>>,
 }
 
 /// loom's Notes chat (the app's, not the workspace's: its chats are agents of their own). Only
-/// the remote bridge reaches it: the phone's Vault tab.
+/// the bridges that read notes reach it (the remote one: the phone's Vault tab).
 pub trait Notes {
     /// `{vault, chats: [{session, title, updated, mark}], current}`: the vault's name (null when
     /// Notes is off), its past chats newest first (`mark`: "working", "blocked" or null), the
@@ -130,42 +122,6 @@ fn old_socket_path(app_id: &str) -> PathBuf {
 }
 
 
-/// The remote bridge's program, `loom-remote` beside loom (it brings iroh; loom doesn't).
-pub fn remote_program() -> Option<PathBuf> {
-    let program = std::env::current_exe().ok()?.with_file_name("loom-remote");
-    program.is_file().then_some(program)
-}
-
-/// Device `id` (`name`) let in, and pairing closed (Settings' Accept, the API's pair_confirm).
-pub fn accept_device(id: &str, name: &str) {
-    crate::settings::update(|s| {
-        if !s.remote_devices.iter().any(|(d, _)| d == id) {
-            s.remote_devices.push((id.to_owned(), name.to_owned()));
-        }
-    });
-    pair(false);
-}
-
-/// Opens pairing (a new code for Settings to show) or closes it.
-pub fn pair(open: bool) {
-    let Some(host) = HOST.with(|h| h.borrow().upgrade()) else { return };
-    let code = if open { random(12) } else { None };
-    if open && code.is_none() {
-        eprintln!("loom: no randomness for a pairing code; pairing stays closed");
-    }
-    *host.pairing.borrow_mut() = code.clone();
-    host.apply(&crate::settings::get());
-    if let Some(code) = code {
-        let weak = Rc::downgrade(&host);
-        let _ = crate::rt::timeout_once(PAIRING, move || {
-            let Some(host) = weak.upgrade() else { return };
-            if host.pairing.borrow().as_deref() == Some(code.as_str()) {
-                pair(false);
-            }
-        });
-    }
-}
-
 impl Host {
     pub fn new(app_id: &str) -> Rc<Host> {
         Rc::new(Host {
@@ -176,7 +132,6 @@ impl Host {
             failures: RefCell::default(),
             told: RefCell::default(),
             seq: Cell::new(0),
-            pairing: RefCell::new(None),
             notes: RefCell::default(),
         })
     }
@@ -192,73 +147,37 @@ impl Host {
 
     /// Starts, stops or tells each bridge as the settings say.
     pub fn apply(self: &Rc<Self>, s: &Settings) {
-        // The remote bridge's key, made the first time it is switched on (saved, then applied).
-        if s.remote_enabled && s.remote_key.is_empty()
-            && let Some(key) = random_hex(32)
-        {
-            crate::rt::idle_once(move || crate::settings::update(|s| s.remote_key = key));
-        }
-        if !s.remote_enabled {
-            *self.pairing.borrow_mut() = None;
-        }
-        for name in BRIDGES {
-            let wanted = self.settings_for(name, s);
+        for bridge in ALL {
+            bridge.prepare(s);
+            let name = bridge.name();
             let running = self.running.borrow().get(name).map(|r| r.settings.clone());
-            match (wanted, running) {
+            match (bridge.settings(s), running) {
                 (None, running) => {
                     if running.is_some() {
                         self.stop(name);
                     }
-                    let state = match *name {
-                        "telegram" => (if s.telegram_enabled { Link::NeedsToken } else { Link::Off }).to_json(),
-                        "remote" if !s.remote_enabled => json!({ "state": "off" }),
-                        "remote" if remote_program().is_none() => json!({ "state": "failed", "why": "loom-remote is not installed beside loom." }),
-                        "remote" if s.remote_key.is_empty() => json!({ "state": "failed", "why": "No key could be made (/dev/urandom can't be read)." }),
-                        _ => json!({ "state": "off" }),
-                    };
-                    set_state(name, state);
+                    set_state(name, bridge.off_state(s));
                 }
-                (Some(_), None) => self.start(name),
+                (Some(_), None) => self.start(*bridge),
                 // Settings it can't take while running: started again with them.
-                (Some(settings), Some(was)) if restarts_on(name).iter().any(|key| settings[key] != was[key]) => {
+                (Some(settings), Some(was)) if bridge.restarts_on().iter().any(|key| settings[key] != was[key]) => {
                     self.stop(name);
-                    self.start(name);
+                    self.start(*bridge);
                 }
                 (Some(settings), Some(_)) => {
                     if let Some(running) = self.running.borrow_mut().get_mut(name) {
                         running.settings = settings.clone();
                     }
-                    emit(Some(name), json!({ "event": "settings", "settings": settings }));
+                    emit(|to| to == name, json!({ "event": "settings", "settings": settings }));
                 }
             }
         }
     }
 
-    /// What bridge `name` is told of the settings; None: it is off.
-    fn settings_for(&self, name: &str, s: &Settings) -> Option<Value> {
-        match name {
-            "telegram" => {
-                let token = s.telegram_token.trim();
-                (s.telegram_enabled && !token.is_empty()).then(|| {
-                    json!({ "token": token, "user": s.telegram_user, "speech": crate::stt::configured(), "debug": s.debug_log })
-                })
-            }
-            "remote" => (s.remote_enabled && !s.remote_key.is_empty() && remote_program().is_some()).then(|| {
-                json!({
-                    "key": s.remote_key,
-                    "relay": s.remote_relay.trim(),
-                    "devices": s.remote_devices.iter().map(|(id, name)| json!({ "id": id, "name": name })).collect::<Vec<_>>(),
-                    "pairing": *self.pairing.borrow(),
-                    "debug": s.debug_log,
-                })
-            }),
-            _ => None,
-        }
-    }
-
-    /// Starts bridge `name`: its process, with its API connection handed down.
-    fn start(self: &Rc<Self>, name: &'static str) {
-        let Some(settings) = self.settings_for(name, &crate::settings::get()) else { return };
+    /// Starts `bridge`: its process, with its API connection handed down.
+    fn start(self: &Rc<Self>, bridge: &'static dyn Bridge) {
+        let name = bridge.name();
+        let Some(settings) = bridge.settings(&crate::settings::get()) else { return };
         let Some(secret) = random(32) else {
             eprintln!("loom: no randomness for bridge {name}'s secret; it is not started");
             return;
@@ -274,7 +193,7 @@ impl Host {
             Ok(process) => process,
             Err(err) => {
                 crate::log::debug!("bridges", "{name} did not start: {err}");
-                set_state(name, json!({ "state": "failed", "why": format!("The {} bridge did not start: {err}", title(name)) }));
+                set_state(name, json!({ "state": "failed", "why": format!("The {} bridge did not start: {err}", bridge.title()) }));
                 return;
             }
         };
@@ -300,7 +219,7 @@ impl Host {
             })
             .await;
             let Some(host) = weak.upgrade() else { return };
-            host.ended(name, &mine);
+            host.ended(bridge, &mine);
         });
         self.running.borrow_mut().insert(name, Running { stdin, child, secret, started: Instant::now(), settings });
     }
@@ -316,9 +235,10 @@ impl Host {
         self.failures.borrow_mut().remove(name);
     }
 
-    /// Bridge `name` (the run with `secret`) exited: started again if still wanted, a bit later
+    /// `bridge` (the run with `secret`) exited: started again if still wanted, a bit later
     /// each time it keeps failing.
-    fn ended(self: &Rc<Self>, name: &'static str, secret: &str) {
+    fn ended(self: &Rc<Self>, bridge: &'static dyn Bridge, secret: &str) {
+        let name = bridge.name();
         let started = {
             let mut running = self.running.borrow_mut();
             // Stopped (or restarted) on purpose: nothing to do.
@@ -339,17 +259,17 @@ impl Host {
         };
         let wait = (1u64 << failures.min(6)).min(60);
         crate::log::debug!("bridges", "{name} stopped; again in {wait} s");
-        set_state(name, json!({ "state": "failed", "why": format!("The {} bridge stopped; starting it again in {wait} s.", title(name)) }));
+        set_state(name, json!({ "state": "failed", "why": format!("The {} bridge stopped; starting it again in {wait} s.", bridge.title()) }));
         let weak = Rc::downgrade(self);
         let _ = crate::rt::timeout_once(Duration::from_secs(wait), move || {
             let Some(host) = weak.upgrade() else { return };
-            if !host.running.borrow().contains_key(name) && host.settings_for(name, &crate::settings::get()).is_some() {
-                host.start(name);
+            if !host.running.borrow().contains_key(name) && bridge.settings(&crate::settings::get()).is_some() {
+                host.start(bridge);
             }
         });
     }
 
-    /// The app's Notes chat, for the remote bridge.
+    /// The app's Notes chat, for the bridges that read notes.
     pub fn set_notes(&self, notes: Rc<dyn Notes>) {
         *self.notes.borrow_mut() = Some(notes);
     }
@@ -380,16 +300,15 @@ impl Host {
     /// What happened to an agent: told to the bridges. `looking`: the user has it in front of
     /// them in loom (a bridge then stays quiet).
     pub fn agent_event(&self, agent: &Agent, event: &Event, looking: bool) {
-        self.tell(agent, event, looking, None);
+        self.tell(agent, event, looking, false);
     }
 
-    /// What happened to a Notes chat: told to the remote bridge only (the Telegram bot knows
-    /// nothing of Notes chats).
+    /// What happened to a Notes chat: told to the bridges that read notes only.
     pub fn notes_event(&self, agent: &Agent, event: &Event, looking: bool) {
-        self.tell(agent, event, looking, Some("remote"));
+        self.tell(agent, event, looking, true);
     }
 
-    fn tell(&self, agent: &Agent, event: &Event, looking: bool, to: Option<&str>) {
+    fn tell(&self, agent: &Agent, event: &Event, looking: bool, notes: bool) {
         if !subscribed() {
             return;
         }
@@ -430,19 +349,19 @@ impl Host {
             _ => return,
         }
         self.told.borrow_mut().insert(agent.id, key);
-        emit(to, told);
+        emit(|to| !notes || super::reads_notes(to), told);
     }
 
-    /// A Notes chat's agent closed (only the remote bridge knew it).
+    /// A Notes chat's agent closed (only the bridges that read notes knew it).
     pub fn notes_closed(&self, agent: u32) {
         self.told.borrow_mut().remove(&agent);
-        emit(Some("remote"), json!({ "event": "closed", "agent": agent }));
+        emit(super::reads_notes, json!({ "event": "closed", "agent": agent }));
     }
 
     /// An agent closed.
     pub fn closed(&self, agent: u32) {
         self.told.borrow_mut().remove(&agent);
-        emit(None, json!({ "event": "closed", "agent": agent }));
+        emit(|_| true, json!({ "event": "closed", "agent": agent }));
     }
 
     /// A request from bridge `bridge` (the API's `bridge` command), answered on `reply`.
@@ -462,7 +381,7 @@ impl Host {
         let agents = || Value::Array(ws.agents_in_order().iter().map(|a| self.view(&ws, a)).collect());
         crate::log::debug!("bridges", "{bridge} → {method}");
         let result = match method {
-            "hello" => Ok(json!({ "settings": self.settings_for(bridge, &crate::settings::get()), "agents": agents() })),
+            "hello" => Ok(json!({ "settings": super::find(bridge).and_then(|b| b.settings(&crate::settings::get())), "agents": agents() })),
             "agents" => Ok(agents()),
             // A message (pictures as pasted ones) and a file for the agent: the core API's own
             // `send` and `save`, as this bridge, so their checks (no `!` commands from a bridge,
@@ -496,15 +415,15 @@ impl Host {
                 "account": crate::agent::transcript::account_limits(),
                 "agent": p["agent"].as_u64().and_then(|id| self.find(&ws, id as u32)).map(|a| a.usage()),
             })),
-            // The Notes chat, for the phone's Vault tab: its chats, and one of them open.
-            "notes" if bridge == "remote" => Ok(self.notes.borrow().as_ref().map_or(json!({ "vault": null, "chats": [] }), |n| n.chats())),
-            "notes_open" if bridge == "remote" => {
+            // The Notes chat (the phone's Vault tab): its chats, and one of them open.
+            "notes" if super::reads_notes(bridge) => Ok(self.notes.borrow().as_ref().map_or(json!({ "vault": null, "chats": [] }), |n| n.chats())),
+            "notes_open" if super::reads_notes(bridge) => {
                 let notes = self.notes.borrow().clone();
                 let opened = notes.and_then(|n| n.open(p["session"].as_str().map(str::to_owned)));
                 opened.map(|agent| self.view(&ws, &agent)).ok_or_else(|| "Notes is off in loom (Settings → Add-ons → Notes).".to_owned())
             }
             // The notes vault, read-only (browse.rs): a folder, a note, a search. Off the UI's thread.
-            "notes_list" | "note_read" | "notes_search" if bridge == "remote" => {
+            "notes_list" | "note_read" | "notes_search" if super::reads_notes(bridge) => {
                 let Some(root) = crate::vault::current() else { return answer(Err("Notes is off in loom (Settings → Add-ons → Notes).".into())) };
                 let (method, p, reply) = (method.to_owned(), p.clone(), reply.clone());
                 crate::rt::spawn_local(async move {
@@ -615,25 +534,6 @@ impl Host {
     }
 }
 
-/// What a bridge is started again for when it changes (the remote bridge's endpoint is made
-/// from its key and relay).
-fn restarts_on(name: &str) -> &'static [&'static str] {
-    match name {
-        "remote" => &["key", "relay"],
-        // The bot has its settings from its start only (on the API, no secrets go).
-        "telegram" => &["token", "user", "speech", "debug"],
-        _ => &[],
-    }
-}
-
-/// A bridge's name, as said to the user.
-fn title(name: &str) -> &'static str {
-    match name {
-        "telegram" => "Telegram",
-        _ => "remote",
-    }
-}
-
 /// `result` as a bridge reads it.
 fn respond(reply: &async_channel::Sender<Value>, result: Result<Value, String>) {
     let _ = reply.try_send(match result {
@@ -645,18 +545,18 @@ fn respond(reply: &async_channel::Sender<Value>, result: Result<Value, String>) 
 /// The bridges whose events are followed (`bridge/<name>`).
 fn followers() -> Vec<crate::api::Store> {
     let hub = crate::api::hub();
-    ["remote", "telegram"].iter().filter_map(|name| hub.existing(&format!("bridge/{name}"))).filter(crate::api::Store::followed).collect()
+    ALL.iter().filter_map(|b| hub.existing(&format!("bridge/{}", b.name()))).filter(crate::api::Store::followed).collect()
 }
 
 fn subscribed() -> bool {
     !followers().is_empty()
 }
 
-/// An event to every bridge following its events (`to`: only that one): an item added to
+/// An event to every bridge following its events whose name `to` takes: an item added to
 /// `bridge/<name>` and taken away at once (a follower reads the ops; a snapshot is empty).
-fn emit(to: Option<&str>, event: Value) {
+fn emit(to: impl Fn(&str) -> bool, event: Value) {
     for store in followers() {
-        if to.is_some_and(|to| store.name() != format!("bridge/{to}")) {
+        if !store.name().strip_prefix("bridge/").is_some_and(&to) {
             continue;
         }
         let id = format!("e{}", EVENTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1);
@@ -752,8 +652,8 @@ mod tests {
         sub.drain();
         assert!(hub.connect(Principal::Cli).subscribe("bridge/remote", || {}).is_err(), "the CLI doesn't read it");
         assert!(hub.connect(Principal::Bridge("telegram".into())).subscribe("bridge/remote", || {}).is_err(), "nor another bridge");
-        super::emit(Some("remote"), serde_json::json!({ "event": "done", "agent": { "id": 1 } }));
-        super::emit(Some("telegram"), serde_json::json!({ "event": "not for the phone" }));
+        super::emit(|to| to == "remote", serde_json::json!({ "event": "done", "agent": { "id": 1 } }));
+        super::emit(|to| to == "telegram", serde_json::json!({ "event": "not for the phone" }));
         hub.store("bridge/remote").flush();
         let ops: Vec<Op> = sub.drain().into_iter().flat_map(|m| match m.body { Body::Changes { ops } => ops, _ => Vec::new() }).collect();
         let events: Vec<serde_json::Value> = ops.iter().filter_map(|op| match op { Op::Upsert { item } => Some(item["event"].clone()), _ => None }).collect();

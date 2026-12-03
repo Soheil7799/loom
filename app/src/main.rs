@@ -60,7 +60,7 @@ fn windowless(args: &[String]) -> Option<i32> {
         "api" => loom_core::api::cli::run(&rest()),
         // A thought kept from a terminal: the Notes inbox, or a project's board.
         "capture" => loom_core::capture::run(&rest()),
-        // A bridge, started by loomd (core bridges.rs).
+        // A bridge, started by loomd (core/src/bridges).
         "bridge" => bridge(args.get(1).map(String::as_str)),
         // How well the note agent does on a test set (with that vault's topics, else the defaults).
         "scribe-eval" => {
@@ -71,44 +71,29 @@ fn windowless(args: &[String]) -> Option<i32> {
     })
 }
 
-/// `loom bridge <name>`: the Telegram bridge on a tokio loop of its own (as loomd's core runs);
-/// the remote one is its own program, iroh and its runtime staying out of loom.
+/// `loom bridge <name>`: that bridge, on a tokio loop of its own (as loomd's core runs) if it
+/// runs in loom (the remote one is a program of its own, iroh and its runtime staying out).
 fn bridge(name: Option<&str>) -> i32 {
-    match name {
-        Some("telegram") => {
-            let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return 1 };
-            let local = tokio::task::LocalSet::new();
-            // Entered, so the core's spawns (as the bridge starts) land in this set; its loop
-            // runs them.
-            let _local = local.enter();
-            loom_core::rt::set_host(
-                |future| {
-                    tokio::task::spawn_local(future);
-                },
-                |after, f| {
-                    tokio::task::spawn_local(async move {
-                        tokio::time::sleep(after).await;
-                        f();
-                    });
-                },
-            );
-            loom_core::bridges::telegram::run(|| local.block_on(&runtime, std::future::pending::<()>()))
-        }
-        Some("remote") => {
-            use std::os::unix::process::CommandExt;
-            let Some(program) = loom_core::bridges::remote_program() else {
-                eprintln!("loom bridge remote: loom-remote is not installed beside loom");
-                return 2;
-            };
-            let err = std::process::Command::new(program).arg("bridge").exec();
-            eprintln!("loom bridge remote: {err}");
-            1
-        }
-        _ => {
-            eprintln!("loom bridge: no such bridge");
-            2
-        }
-    }
+    let Some(bridge) = name.and_then(loom_core::bridges::find) else {
+        eprintln!("loom bridge: no such bridge");
+        return 2;
+    };
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return 1 };
+    let local = tokio::task::LocalSet::new();
+    // Entered, so the core's spawns (as the bridge starts) land in this set; its loop runs them.
+    let _local = local.enter();
+    loom_core::rt::set_host(
+        |future| {
+            tokio::task::spawn_local(future);
+        },
+        |after, f| {
+            tokio::task::spawn_local(async move {
+                tokio::time::sleep(after).await;
+                f();
+            });
+        },
+    );
+    bridge.run(Box::new(|| local.block_on(&runtime, std::future::pending::<()>())))
 }
 
 /// Set once loomd was stopped on purpose (a restart into a newer loom): quitting leaves it.
