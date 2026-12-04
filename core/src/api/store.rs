@@ -4,7 +4,7 @@
 //! together. A subscriber whose unread messages pile up past its limit gets no backlog: its
 //! queue is dropped for a resync and a fresh snapshot.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
 
@@ -281,7 +281,7 @@ impl Store {
         if let Some(refresh) = refresh {
             refresh(self);
         }
-        let sub = Rc::new(SubInner { id, store: Rc::downgrade(&self.0), out: RefCell::default(), ready, hidden: Cell::new(None) });
+        let sub = Rc::new(SubInner { id, store: Rc::downgrade(&self.0), out: RefCell::default(), ready });
         self.snapshot_into(&sub);
         self.0.state.borrow_mut().subs.push(Rc::downgrade(&sub));
         Subscription(sub)
@@ -377,8 +377,6 @@ struct SubInner {
     store: Weak<Inner>,
     out: RefCell<Outbox>,
     ready: Box<dyn Fn()>,
-    /// An item field this follower doesn't get (`hide`).
-    hidden: Cell<Option<&'static str>>,
 }
 
 #[derive(Default)]
@@ -403,22 +401,13 @@ impl Subscription {
         let mut out = self.0.out.borrow_mut();
         out.queued = 0;
         let bodies: Vec<Body> = out.messages.drain(..).collect();
-        let hidden = self.0.hidden.get();
         bodies
             .into_iter()
-            .map(|mut body| {
-                if let Some(field) = hidden {
-                    without(&mut body, field);
-                }
+            .map(|body| {
                 out.seq += 1;
                 Message { sub: self.0.id.clone(), seq: out.seq, body }
             })
             .collect()
-    }
-
-    /// Leaves item field `field` out of what this follower gets (set before the first drain).
-    pub fn hide(&self, field: &'static str) {
-        self.0.hidden.set(Some(field));
     }
 
     /// Whether messages wait to be drained.
@@ -432,27 +421,6 @@ impl Subscription {
             Store(inner).resync(&self.0, "asked");
             (self.0.ready)();
         }
-    }
-}
-
-/// `body` without item field `field`: gone from whole items, text appended to it dropped.
-fn without(body: &mut Body, field: &str) {
-    let strip = |item: &mut Value| {
-        if let Some(item) = item.as_object_mut() {
-            item.remove(field);
-        }
-    };
-    match body {
-        Body::Page { items } => items.iter_mut().for_each(strip),
-        Body::Changes { ops } => {
-            ops.retain(|op| !matches!(op, Op::Append { field: f, .. } if f == field));
-            for op in ops {
-                if let Op::Upsert { item } = op {
-                    strip(item);
-                }
-            }
-        }
-        _ => {}
     }
 }
 

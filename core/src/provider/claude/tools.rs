@@ -44,19 +44,6 @@ fn str_of<'a>(input: &'a Value, key: &str) -> Option<&'a str> {
     input[key].as_str().filter(|s| !s.is_empty())
 }
 
-/// Text fenced as code, with a fence longer than any inside it.
-pub fn markdown_escape(text: &str) -> String {
-    let mut fence = "```".to_owned();
-    for line in text.lines() {
-        let ticks = line.chars().take_while(|c| *c == '`').count();
-        while ticks >= 3 && ticks >= fence.len() {
-            fence.push('`');
-        }
-    }
-    let end = if text.ends_with('\n') { "" } else { "\n" };
-    format!("{fence}\n{text}{end}{fence}")
-}
-
 fn facts(name: &str, input: &Value, cwd: &Path) -> Facts {
     match name {
         "Agent" | "Task" => {
@@ -575,21 +562,9 @@ fn read_content(result: &Value, structured: &Value) -> Option<Vec<Value>> {
             };
             numbered.push_str(&format!("\n[File truncated{detail}]"));
         }
-        return Some(vec![text_content(&markdown_escape(&numbered))]);
+        return Some(vec![text_content(&numbered)]);
     }
-    match &result["content"] {
-        Value::String(text) if !text.is_empty() => Some(vec![text_content(&markdown_escape(text))]),
-        Value::Array(blocks) if !blocks.is_empty() => Some(
-            blocks
-                .iter()
-                .map(|b| match b["type"].as_str() {
-                    Some("text") => text_content(&markdown_escape(b["text"].as_str().unwrap_or(""))),
-                    _ => content_update(&json!([b])).and_then(|mut c| c.pop()).unwrap_or_else(|| text_content("")),
-                })
-                .collect(),
-        ),
-        _ => None,
-    }
+    content_update(&result["content"])
 }
 
 /// The todo list Claude keeps, as plan entries (TodoWrite's input).
@@ -893,6 +868,15 @@ mod tests {
             assert_eq!(last["status"], "failed");
             assert_eq!(last["content"][0]["content"]["text"], error, "{last}");
         }
+    }
+
+    #[test]
+    fn a_read_shows_its_numbered_lines_without_fences() {
+        let read = tool("Read", json!({ "file_path": "/x" }));
+        let structured = json!({ "type": "text", "file": { "content": "fn a() {}\n```\n", "startLine": 4 } });
+        let text = |result: Value, structured: &Value| result_updates(&read, &result, structured).last().unwrap()["content"][0]["content"]["text"].clone();
+        assert_eq!(text(json!({ "content": "ignored", "is_error": false }), &structured), "4\tfn a() {}\n5\t```");
+        assert_eq!(text(json!({ "content": "a picture", "is_error": false }), &Value::Null), "a picture");
     }
 
     #[test]
