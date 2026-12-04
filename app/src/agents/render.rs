@@ -34,6 +34,13 @@ impl Render for Agents {
             View::Notes => self.notes_panel_open && self.notes.is_some(),
             _ => self.files_open,
         });
+        // The Widgets panel told whether it shows: it announces new asks only then.
+        let widgets_shown = files_shown && !self.jobs_open && !(self.view == View::Notes && self.notes.is_some()) && self.files.read(cx).tab == crate::files::Tab::Widgets;
+        if widgets_shown != self.widgets_shown {
+            self.widgets_shown = widgets_shown;
+            let todos = self.todos.clone();
+            cx.defer(move |cx| todos.update(cx, |t, _| t.set_shown(widgets_shown)));
+        }
         let room = f32::from(window.viewport_size().width);
         // A panel never past half the window (a width saved on a bigger screen).
         // At most half the window, and the chat keeps 480 px beside it (300 at least).
@@ -147,6 +154,8 @@ impl Render for Agents {
             .on_action(cx.listener(|a, _: &jobs::PeekNewest, _, cx| a.toggle_jobs(cx)))
             .on_action(cx.listener(|a, _: &jobs::ClearFinished, _, cx| a.tray.update(cx, |t, _| t.clear_finished())))
             .on_action(cx.listener(|a, _: &ShowCheatsheet, w, cx| a.cheatsheet(w, cx)))
+            .on_action(cx.listener(|a, _: &crate::widgets::FoldWidgets, _, cx| a.todos.update(cx, |t, cx| t.fold_all(true, cx))))
+            .on_action(cx.listener(|a, _: &crate::widgets::UnfoldWidgets, _, cx| a.todos.update(cx, |t, cx| t.fold_all(false, cx))))
             .on_action(cx.listener(|a, _: &ShowUsageHistory, w, cx| a.usage_history(w, cx)))
             .on_action(cx.listener(|a, _: &ToggleFiles, window, cx| {
                 if a.calm() {

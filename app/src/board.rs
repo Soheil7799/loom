@@ -383,7 +383,7 @@ impl Render for Board {
             .children({
                 // The project's decisions, newest first (as the feed has them).
                 let here = self.project.to_string_lossy();
-                let decisions: Vec<gpui::AnyElement> = self.decisions.as_ref().map(|f| f.items().iter().filter(|d| d["project"].as_str() == Some(here.as_ref())).map(|d| crate::todo::decision_row(d, true, &theme)).collect()).unwrap_or_default();
+                let decisions: Vec<gpui::AnyElement> = self.decisions.as_ref().map(|f| f.items().iter().filter(|d| d["project"].as_str() == Some(here.as_ref())).map(|d| crate::widgets::decision_row(d, true, &theme)).collect()).unwrap_or_default();
                 (!decisions.is_empty()).then(|| {
                     div()
                         .flex()

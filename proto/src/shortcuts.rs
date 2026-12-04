@@ -98,6 +98,14 @@ pub const SECTIONS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "Widgets panel",
+        &[
+            ("Enter / Space", "Fold or unfold the box (on its header)"),
+            ("← / →", "Fold / unfold the box"),
+            ("Ctrl+Shift+← / →", "Fold / unfold every box"),
+        ],
+    ),
+    (
         "Ctrl+B, then (herdr's letters)",
         &[
             ("V", "Split"),

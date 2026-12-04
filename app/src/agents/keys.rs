@@ -108,6 +108,8 @@ pub(super) const PALETTE: &[(&str, Make)] = &[
     ("Move the agent up (Alt+Shift+↑)", || Box::new(MoveUp)),
     ("Move the agent down (Alt+Shift+↓)", || Box::new(MoveDown)),
     ("Files panel (Ctrl+E)", || Box::new(ToggleFiles)),
+    ("Fold all widgets", || Box::new(crate::widgets::FoldWidgets)),
+    ("Unfold all widgets", || Box::new(crate::widgets::UnfoldWidgets)),
     ("Scratch terminal in the project, and back (Ctrl+`)", || Box::new(ToggleTerminal)),
     ("Open a file (Ctrl+O)", || Box::new(OpenFile)),
     ("Open the file shown in another editor (Ctrl+Shift+O)", || Box::new(OpenElsewhere)),

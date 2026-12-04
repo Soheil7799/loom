@@ -35,7 +35,7 @@ mod settings;
 mod terminal;
 mod themes;
 mod tips;
-mod todo;
+mod widgets;
 mod usage;
 
 use gpui::{
@@ -321,6 +321,7 @@ fn main() {
         usage::bind_keys(cx);
         settings::bind_keys(cx);
         board::bind_keys(cx);
+        widgets::bind_keys(cx);
         notes::bind_keys(cx);
         files::bind_keys(cx);
         review::bind_keys(cx);
