@@ -554,6 +554,15 @@ impl Workspace {
             "your_move" => agent.as_ref().ok_or_else(gone).and_then(|_| crate::lists::add_moves(id, params)),
             "your_move_done" => agent.as_ref().ok_or_else(gone).and_then(|_| crate::lists::move_done(id, params)),
             "made" => agent.as_ref().ok_or_else(gone).and_then(|a| crate::lists::made(id, &crate::lists::existing(&a.cwd, params)?)),
+            // A lasting decision settled with the user (decisions.rs), for Scribe too.
+            "decision" => agent.as_ref().ok_or_else(gone).and_then(|a| {
+                let session = a.session_id();
+                let decision = crate::decisions::add(&a.project, &a.title(), session.as_deref(), params)?;
+                if let Some(session) = &session {
+                    crate::journal::append(session, "assistant", &crate::decisions::said(&self.project_label(&a.project), &decision), &a.title(), &a.cwd);
+                }
+                Ok(decision)
+            }),
             // Another agent (the user allowed it: loom's hook asks every time), new or a copy of
             // this one (compacted first), given `brief` as its first message.
             "new_agent" => agent.as_ref().ok_or_else(gone).and_then(|a| {

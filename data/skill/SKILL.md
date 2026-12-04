@@ -178,6 +178,13 @@ pins it beside your chat and on Home with every agent's. When they tick one off 
 "[loom] The user did: …" with their next message; when they tell you in the chat instead,
 `loom_your_move_done(item)`.
 
+## Decisions
+
+When you and the user settle a lasting decision (an approach, a tool, a rule), keep it with
+`loom_decision(what, why)`, one line each: loom lists it beside your chat and on the
+project's page, and its Scribe keeps it with the project's notes. Only what the user agreed
+to, not your own choices along the way.
+
 ## Files you made for the user
 
 Files you show with `loom_open` are listed under Made beside your chat. Others you made

@@ -21,6 +21,10 @@ pub struct Todos {
     /// focused agent's pinned over the cards.
     moves: Option<Feed>,
     made: Option<Feed>,
+    /// Every project's decisions, and the agents' conversations (`overview`): the focused
+    /// agent's decisions of this conversation listed.
+    decisions: Option<Feed>,
+    sessions: Option<Feed>,
     /// Where loomd keeps the steps' pictures (their evidence).
     pictures: PathBuf,
     agents: Option<Feed>,
@@ -60,7 +64,7 @@ impl Todos {
                 let _ = wake.try_send(());
             })
         };
-        let (agents, moves, made) = (feed("agents"), feed("your_move"), feed("made"));
+        let (agents, moves, made, decisions, sessions) = (feed("agents"), feed("your_move"), feed("made"), feed("decisions"), feed("overview"));
         let follow = cx.spawn(async move |this, cx| {
             while woken.recv().await.is_ok() {
                 if this.update(cx, |t, cx| t.update(cx)).is_err() {
@@ -69,7 +73,7 @@ impl Todos {
             }
         });
         let pictures = loom_core::todo::folder(&std::env::var("LOOM_APP_ID").unwrap_or_else(|_| crate::APP_ID.to_owned()));
-        Todos { moves, made, pictures, agents, tray, feeds: HashMap::new(), project: None, focused: None, open: HashSet::new(), wake, _follow: follow, _tick: tick }
+        Todos { moves, made, decisions, sessions, pictures, agents, tray, feeds: HashMap::new(), project: None, focused: None, open: HashSet::new(), wake, _follow: follow, _tick: tick }
     }
 
     /// The widget shows `project`'s agents from now on, `focused` first.
@@ -90,7 +94,7 @@ impl Todos {
     fn refresh(&mut self, anew: bool, cx: &mut Context<Self>) {
         use loom_core::window::feed::Changed;
         let mut changed = anew;
-        for f in [&self.agents, &self.moves, &self.made].into_iter().flatten() {
+        for f in [&self.agents, &self.moves, &self.made, &self.decisions, &self.sessions].into_iter().flatten() {
             changed |= f.update() != Changed::Nothing;
         }
         for feed in self.feeds.values() {
@@ -164,7 +168,14 @@ impl Todos {
                 let open: OpenAgent = std::rc::Rc::new(|_, _, _| {});
                 let moves: Vec<gpui::AnyElement> = of(&self.moves).iter().rev().map(|m| move_row(m, None, &theme, open.clone())).collect();
                 let made: Vec<gpui::AnyElement> = of(&self.made).iter().rev().map(|m| made_row(m, &me, &theme)).collect();
-                [section("todo-your-move", &format!("Your move for {}", a.title), moves, &theme), section("todo-made", "Made", made, &theme)].into_iter().flatten().collect()
+                // (its conversation: the `overview` card's, people's alone)
+                let id = a.id.to_string();
+                let session = self.sessions.as_ref().and_then(|f| f.items().iter().find(|c| c["id"].as_str() == Some(id.as_str())).and_then(|c| c["session"].as_str().map(str::to_owned)));
+                let decisions: Vec<gpui::AnyElement> = match (&self.decisions, session) {
+                    (Some(f), Some(session)) => f.items().iter().filter(|d| d["session"].as_str() == Some(session.as_str())).map(|d| decision_row(d, false, &theme)).collect(),
+                    _ => Vec::new(),
+                };
+                [section("todo-your-move", &format!("Your move for {}", a.title), moves, &theme), section("todo-decisions", "Decisions", decisions, &theme), section("todo-made", "Made", made, &theme)].into_iter().flatten().collect()
             })
             .unwrap_or_default();
         div()
@@ -270,6 +281,25 @@ pub fn move_row(item: &Value, agent: Option<(u32, String)>, theme: &Theme, open:
                     )
                 }),
         )
+        .into_any_element()
+}
+
+/// A decision kept (`decisions`): what, then why (and, with `by`, which agent kept it and when).
+pub fn decision_row(d: &Value, by: bool, theme: &Theme) -> gpui::AnyElement {
+    let said = |field: &str| d[field].as_str().unwrap_or_default().to_owned();
+    let (what, why) = (said("what"), said("why"));
+    let date: String = said("at").chars().take(10).collect();
+    let under = [why.clone(), if by { format!("{} · {date}", said("agent")) } else { String::new() }].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+    div()
+        .id(SharedString::from(format!("decision-{}", said("id"))))
+        .role(Role::ListItem)
+        .aria_label(if why.is_empty() { format!("Decision: {what}") } else { format!("Decision: {what}, because {why}") })
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .text_size(px(13.))
+        .child(div().text_color(theme.fg).child(what))
+        .when(!under.is_empty(), |d| d.child(div().text_size(px(12.)).text_color(theme.quiet).child(under)))
         .into_any_element()
 }
 
@@ -434,7 +464,7 @@ fn evidence(s: &Value, place: &str, look: &Look, theme: &Theme) -> Option<gpui::
 /// One agent's card: its title and progress, goal, now, what blocks it, and its steps
 /// (`open`: every step; else the next two to come).
 fn card(a: &SideAgent, todo: &Value, open: bool, focused: bool, theme: &Theme, look: &Look) -> gpui::Stateful<gpui::Div> {
-    let (now, progress) = (look.now, look.progress);
+    let progress = look.progress;
     let text = |field: &str| todo[field].as_str().unwrap_or_default().to_owned();
     let steps = todo["steps"].as_array().cloned().unwrap_or_default();
     let done = steps.iter().filter(|s| matches!(s["status"].as_str(), Some("done" | "skipped"))).count();
@@ -444,7 +474,7 @@ fn card(a: &SideAgent, todo: &Value, open: bool, focused: bool, theme: &Theme, l
         let status = s["status"].as_str().unwrap_or("todo");
         let (glyph, colour) = mark(status, theme);
         let note = s["note"].as_str().unwrap_or_default().to_owned();
-        let time = step_time(s, now, progress);
+        let time = step_time(s, look.now, progress);
         div()
             .flex()
             .gap(px(8.))
