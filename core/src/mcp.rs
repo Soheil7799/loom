@@ -251,7 +251,7 @@ fn tools(notes: Option<&std::path::Path>) -> Value {
         },
         {
             "name": "loom_todo_step",
-            "description": "Mark one step of your todo: doing when you start it, done (with a note: the commit) when it is finished, blocked or skipped. Optionally say what you are doing now.",
+            "description": "Mark one step of your todo: doing when you start it, done (with a note: the commit, and evidence: test counts, screenshots) when it is finished, blocked or skipped. Optionally say what you are doing now.",
             "inputSchema": { "type": "object", "properties": {
                 "step": { "type": "string", "description": "Its place, from 1: 2, or 2.1 for step 2's first step" },
                 "status": { "type": "string", "enum": ["todo", "doing", "done", "blocked", "skipped"] },
@@ -259,7 +259,11 @@ fn tools(notes: Option<&std::path::Path>) -> Value {
                 "now": { "type": "string", "description": "What you are doing now, one line" },
                 "eta": { "type": "string", "description": "How long it takes: ~10 min" },
                 "who": { "type": "string", "enum": ["agent", "user"], "description": "Whose time it takes" },
-                "job": { "type": "string", "description": "The loom_run job it waits on" }
+                "job": { "type": "string", "description": "The loom_run job it waits on" },
+                "evidence": { "type": "object", "description": "What shows it done, under the step: numbers by label ({\"tests\": \"app 98 / core 269\"}, a before/after pair as [before, after]) and pictures you took (screenshots, absolute paths; loom keeps a copy, 4 a step, 4 MB each)", "properties": {
+                    "numbers": { "type": "object" },
+                    "images": { "type": "array", "items": { "type": "string" } }
+                } }
             }, "required": ["step"] }
         },
         {

@@ -3,7 +3,7 @@
 //! steps done and to come. Read at a glance, without its conversation, as several work at once.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui::{Context, Hsla, Role, SharedString, Task, div, prelude::*, px};
 use loom_core::agent::Status;
@@ -11,7 +11,14 @@ use loom_core::window::feed::{Feed, SideAgent};
 use loom_ui::theme::Theme;
 use serde_json::Value;
 
+/// A picture of a step's evidence was clicked: shown in loom's viewer.
+pub struct OpenFile(pub PathBuf);
+
+impl gpui::EventEmitter<OpenFile> for Todos {}
+
 pub struct Todos {
+    /// Where loomd keeps the steps' pictures (their evidence).
+    pictures: PathBuf,
     agents: Option<Feed>,
     /// The project's jobs: a step tied to one shows its progress.
     tray: gpui::Entity<crate::jobs::Tray>,
@@ -54,7 +61,8 @@ impl Todos {
                 }
             }
         });
-        Todos { agents, tray, feeds: HashMap::new(), project: None, focused: None, open: HashSet::new(), wake, _follow: follow, _tick: tick }
+        let pictures = loom_core::todo::folder(&std::env::var("LOOM_APP_ID").unwrap_or_else(|_| crate::APP_ID.to_owned()));
+        Todos { pictures, agents, tray, feeds: HashMap::new(), project: None, focused: None, open: HashSet::new(), wake, _follow: follow, _tick: tick }
     }
 
     /// The widget shows `project`'s agents from now on, `focused` first.
@@ -122,7 +130,7 @@ impl Todos {
             steps.filter_map(|s| s["job"].as_str().filter(|j| !j.is_empty())).filter_map(|j| Some((j.to_owned(), tray.progress(j)?))).collect()
         };
         let progress = |job: &str| progress.get(job).cloned();
-        let now = loom_core::state::now();
+        let look = Look { now: loom_core::state::now(), progress: &progress, pictures: &self.pictures, me: cx.entity().downgrade() };
         let agents = self.mine();
         let (with, without): (Vec<_>, Vec<_>) = agents.into_iter().map(|a| (self.todo_of(a.id), a)).partition(|(t, _)| t.is_some());
         let cards: Vec<_> = with
@@ -131,7 +139,7 @@ impl Todos {
                 let todo = todo?;
                 let open = Some(a.id) == self.focused || self.open.contains(&a.id);
                 let id = a.id;
-                Some(card(&a, &todo, open, Some(a.id) == self.focused, &theme, now, &progress).on_click(cx.listener(move |t, _, _, cx| {
+                Some(card(&a, &todo, open, Some(a.id) == self.focused, &theme, &look).on_click(cx.listener(move |t, _, _, cx| {
                     if !t.open.remove(&id) {
                         t.open.insert(id);
                     }
@@ -226,15 +234,72 @@ fn step_time(s: &Value, now: u64, progress: &dyn Fn(&str) -> Option<String>) -> 
     said.join(" · ")
 }
 
+/// What the cards need beyond the todo: the time now, the jobs' progress, where the pictures
+/// are, and the widget (a picture clicked goes through it).
+struct Look<'a> {
+    now: u64,
+    progress: &'a dyn Fn(&str) -> Option<String>,
+    pictures: &'a Path,
+    me: gpui::WeakEntity<Todos>,
+}
+
+/// A step's evidence: its numbers as chips, its pictures as thumbnails (a click opens one in
+/// loom's viewer); None without any.
+fn evidence(s: &Value, place: &str, look: &Look, theme: &Theme) -> Option<gpui::Div> {
+    let numbers = s["evidence"]["numbers"].as_object().filter(|n| !n.is_empty());
+    let images: Vec<&str> = s["evidence"]["images"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    if numbers.is_none() && images.is_empty() {
+        return None;
+    }
+    let chips = numbers.into_iter().flatten().map(|(label, value)| {
+        div()
+            .flex()
+            .gap(px(4.))
+            .px(px(6.))
+            .py(px(1.))
+            .rounded(px(4.))
+            .bg(theme.fg.opacity(0.06))
+            .text_size(px(11.))
+            .child(div().text_color(theme.quiet).child(label.clone()))
+            .child(div().text_color(theme.fg).child(value.as_str().unwrap_or_default().to_owned()))
+    });
+    let title = s["title"].as_str().unwrap_or_default().to_owned();
+    let count = images.len();
+    let thumbs = images.into_iter().enumerate().map(|(i, name)| {
+        let path = look.pictures.join(name);
+        let me = look.me.clone();
+        let open = path.clone();
+        loom_ui::focus::ring(div(), theme)
+            .id(SharedString::from(format!("evidence-{place}-{i}")))
+            .role(Role::Button)
+            .aria_label(format!("Open picture {} of {count} for {title}", i + 1))
+            .tab_index(0)
+            .w(px(72.))
+            .h(px(48.))
+            .rounded(px(4.))
+            .overflow_hidden()
+            .bg(theme.fg.opacity(0.06))
+            .cursor_pointer()
+            .on_click(move |_, _, cx| {
+                // (not the card's click: that folds it)
+                cx.stop_propagation();
+                me.update(cx, |_, cx| cx.emit(OpenFile(open.clone()))).ok();
+            })
+            .child(gpui::img(path).size_full().object_fit(gpui::ObjectFit::Cover))
+    });
+    Some(div().flex().flex_wrap().gap(px(4.)).pt(px(2.)).children(chips).children(thumbs))
+}
+
 /// One agent's card: its title and progress, goal, now, what blocks it, and its steps
 /// (`open`: every step; else the next two to come).
-fn card(a: &SideAgent, todo: &Value, open: bool, focused: bool, theme: &Theme, now: u64, progress: &dyn Fn(&str) -> Option<String>) -> gpui::Stateful<gpui::Div> {
+fn card(a: &SideAgent, todo: &Value, open: bool, focused: bool, theme: &Theme, look: &Look) -> gpui::Stateful<gpui::Div> {
+    let (now, progress) = (look.now, look.progress);
     let text = |field: &str| todo[field].as_str().unwrap_or_default().to_owned();
     let steps = todo["steps"].as_array().cloned().unwrap_or_default();
     let done = steps.iter().filter(|s| matches!(s["status"].as_str(), Some("done" | "skipped"))).count();
     let share = if steps.is_empty() { 0. } else { done as f32 / steps.len() as f32 };
     let (goal, now, blocked) = (text("goal"), text("now"), text("blocked"));
-    let step_row = |s: &Value, inner: bool| {
+    let step_row = |s: &Value, place: String, inner: bool| {
         let status = s["status"].as_str().unwrap_or("todo");
         let (glyph, colour) = mark(status, theme);
         let note = s["note"].as_str().unwrap_or_default().to_owned();
@@ -252,15 +317,16 @@ fn card(a: &SideAgent, todo: &Value, open: bool, focused: bool, theme: &Theme, n
                     .min_w_0()
                     .child(div().text_color(if status == "doing" { theme.fg } else if matches!(status, "done" | "skipped") { theme.quiet } else { theme.fg.opacity(0.85) }).when(status == "skipped", |d| d.line_through()).child(s["title"].as_str().unwrap_or_default().to_owned()))
                     .when(!time.is_empty(), |d| d.child(div().text_size(px(12.)).text_color(if status == "doing" { theme.accent } else { theme.quiet }).child(time)))
-                    .when(!note.is_empty(), |d| d.child(div().text_size(px(12.)).text_color(theme.quiet).child(note))),
+                    .when(!note.is_empty(), |d| d.child(div().text_size(px(12.)).text_color(theme.quiet).child(note)))
+                    .children(evidence(s, &format!("{}-{place}", a.id), look, theme)),
             )
     };
     let mut body = div().flex().flex_col().gap(px(4.));
     if open {
-        for s in &steps {
-            body = body.child(step_row(s, false));
-            for inner in s["steps"].as_array().into_iter().flatten() {
-                body = body.child(step_row(inner, true));
+        for (i, s) in steps.iter().enumerate() {
+            body = body.child(step_row(s, format!("{}", i + 1), false));
+            for (j, inner) in s["steps"].as_array().into_iter().flatten().enumerate() {
+                body = body.child(step_row(inner, format!("{}.{}", i + 1, j + 1), true));
             }
         }
     } else {

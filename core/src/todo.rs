@@ -7,7 +7,9 @@
 //! steps: [...]}]}`, a step's own steps one level deep; a status is one of `STATUSES`. `eta`
 //! is how long the step takes ("~10 min"), `who` whose time it takes (agent or user), `job`
 //! the tray job it waits on (its progress shown), `started` when a doing step began (unix
-//! seconds, kept by loom).
+//! seconds, kept by loom), `evidence` what shows it done: `{numbers: {label: value},
+//! images: [file name]}`, the pictures copied into the todos' folder (an agent's /tmp files
+//! vanish).
 
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -16,7 +18,12 @@ use std::time::Duration;
 pub const STATUSES: [&str; 5] = ["todo", "doing", "done", "blocked", "skipped"];
 const MAX_STEPS: usize = 40;
 const MAX_TEXT: usize = 300;
-/// A todo untouched this long goes at start (its conversation is most likely over).
+/// Evidence kept per step: labelled numbers, and pictures (each at most `MAX_IMAGE_BYTES`).
+const MAX_NUMBERS: usize = 8;
+const MAX_IMAGES: usize = 4;
+const MAX_IMAGE_BYTES: u64 = 4 << 20;
+const IMAGE_KINDS: [&str; 5] = ["png", "jpg", "jpeg", "webp", "gif"];
+/// A todo (or a picture) untouched this long goes at start (its conversation is most likely over).
 const KEPT: Duration = Duration::from_secs(30 * 86_400);
 
 static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
@@ -29,18 +36,22 @@ thread_local! {
 
 /// The folder for `app_id` (a test instance keeps its own), set once at start.
 pub fn init(app_id: &str) {
-    let name = crate::state::suffix(app_id).map_or("todos".to_owned(), |s| format!("todos-{s}"));
-    let dir = crate::state::dir().join(name);
+    let dir = folder(app_id);
     prune(&dir, KEPT);
     let _ = DIR.set(dir);
 }
 
-/// The todos in `dir` not written for `age`, deleted.
+/// Where `app_id`'s todos and their pictures are kept (a window finds the pictures there).
+pub fn folder(app_id: &str) -> PathBuf {
+    crate::state::dir().join(crate::state::suffix(app_id).map_or("todos".to_owned(), |s| format!("todos-{s}")))
+}
+
+/// The todos and pictures in `dir` not written for `age`, deleted.
 fn prune(dir: &Path, age: Duration) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let old = entry.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e > age));
-        if old && entry.path().extension().is_some_and(|e| e == "json") {
+        if old && entry.path().extension().is_some_and(|e| e == "json" || IMAGE_KINDS.iter().any(|k| e == *k)) {
             let _ = std::fs::remove_file(entry.path());
         }
     }
@@ -110,7 +121,9 @@ pub fn set(id: u32, session: Option<&str>, doc: &Value) -> Result<Value, String>
 
 /// One step of agent `id`'s todo changed: `at` is its place, from 1 (`2.1`: step 2's first);
 /// `changes` may give its `status`, `note`, `eta`, `who` and `job`, and the todo's `now`.
-pub fn step(id: u32, session: Option<&str>, at: &str, changes: &Value) -> Result<Value, String> {
+/// `changes.evidence` adds to the step's: its numbers by label, its pictures (absolute paths,
+/// or relative to `cwd`) copied into loom's folder, the newest `MAX_IMAGES` kept.
+pub fn step(id: u32, session: Option<&str>, at: &str, changes: &Value, cwd: &Path) -> Result<Value, String> {
     let status = changes["status"].as_str();
     let mut doc = get(id);
     if doc.is_null() {
@@ -136,6 +149,18 @@ pub fn step(id: u32, session: Option<&str>, at: &str, changes: &Value) -> Result
             target[field] = json!(clip(text));
         }
     }
+    let evidence = &changes["evidence"];
+    if let Some(numbers) = evidence["numbers"].as_object() {
+        for (label, value) in numbers {
+            target["evidence"]["numbers"][label.as_str()] = value.clone();
+        }
+    }
+    for path in evidence["images"].as_array().into_iter().flatten() {
+        let path = crate::state::expand(Path::new(path.as_str().ok_or("images: paths")?));
+        let name = keep_image(&cwd.join(path))?;
+        let images = target["evidence"]["images"].as_array().cloned().unwrap_or_default();
+        target["evidence"]["images"] = json!(images.into_iter().chain([json!(name)]).rev().take(MAX_IMAGES).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>());
+    }
     if let Some(n) = changes["now"].as_str() {
         doc["now"] = json!(clip(n));
     }
@@ -148,8 +173,27 @@ pub fn step(id: u32, session: Option<&str>, at: &str, changes: &Value) -> Result
     Ok(doc)
 }
 
+/// A picture an agent took, copied into the todos' folder: its name there.
+fn keep_image(path: &Path) -> Result<String, String> {
+    let kind = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).filter(|e| IMAGE_KINDS.contains(&e.as_str())).ok_or_else(|| format!("{}: a picture is png, jpg, webp or gif", path.display()))?;
+    let size = std::fs::metadata(path).ok().filter(std::fs::Metadata::is_file).ok_or_else(|| format!("{} is not a file", path.display()))?.len();
+    if size > MAX_IMAGE_BYTES {
+        return Err(format!("{} is over {} MB", path.display(), MAX_IMAGE_BYTES >> 20));
+    }
+    let dir = DIR.get().ok_or("loom keeps no pictures here")?;
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let name = format!("{}.{kind}", crate::rt::uuid());
+    std::fs::copy(path, dir.join(&name)).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(name)
+}
+
+/// A picture's name as kept (`keep_image`): nothing that could leave the folder.
+fn image_name(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(stem, kind)| !stem.is_empty() && stem.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && IMAGE_KINDS.contains(&kind))
+}
+
 /// Each doing step's start: kept from `before` when the step (by its title) was doing there
-/// already, else now; the other steps have none.
+/// already, else now; the other steps have none. A step given no evidence keeps the one it had.
 fn stamp(before: &Value, after: &mut Value) {
     fn walk(before: &Value, after: &mut Value, now: u64) {
         for s in after.as_array_mut().into_iter().flatten() {
@@ -159,6 +203,10 @@ fn stamp(before: &Value, after: &mut Value) {
                 Some(at) => json!(at),
                 None => json!(now),
             };
+            let bare = s["evidence"]["numbers"].as_object().is_none_or(|n| n.is_empty()) && s["evidence"]["images"].as_array().is_none_or(|i| i.is_empty());
+            if let Some(kept) = was.map(|b| b["evidence"].clone()).filter(|_| bare) {
+                s["evidence"] = kept;
+            }
             walk(was.map_or(&Value::Null, |b| &b["steps"]), &mut s["steps"], now);
         }
     }
@@ -219,8 +267,24 @@ pub fn normalize(doc: &Value) -> Result<Value, String> {
                 if !["", "agent", "user"].contains(&who) {
                     return Err(format!("who {who}: agent or user"));
                 }
+                let evidence = &s["evidence"];
+                let numbers: serde_json::Map<String, Value> = evidence["numbers"]
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .take(MAX_NUMBERS)
+                    .map(|(label, v)| {
+                        let value = match v {
+                            Value::String(s) => s.clone(),
+                            Value::Array(pair) => pair.iter().map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned)).collect::<Vec<_>>().join(" → "),
+                            v => v.to_string(),
+                        };
+                        (clip(label), json!(clip(&value)))
+                    })
+                    .collect();
+                let images: Vec<&str> = evidence["images"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|n| image_name(n)).take(MAX_IMAGES).collect();
                 let inner = if depth == 0 { steps(&s["steps"], 1, text)? } else if s["steps"].as_array().is_some_and(|l| !l.is_empty()) { return Err("steps go one level deep".into()) } else { Vec::new() };
-                Ok(json!({ "title": title, "status": status, "note": text(&s, "note")?, "eta": text(&s, "eta")?, "who": who, "job": text(&s, "job")?, "started": s["started"].as_u64(), "steps": inner }))
+                Ok(json!({ "title": title, "status": status, "note": text(&s, "note")?, "eta": text(&s, "eta")?, "who": who, "job": text(&s, "job")?, "started": s["started"].as_u64(), "evidence": { "numbers": numbers, "images": images }, "steps": inner }))
             })
             .collect()
     }
@@ -245,7 +309,7 @@ mod tests {
         let doc = normalize(&json!({ "goal": "Ship\nit", "steps": ["Read", { "title": "Draw", "status": "doing", "steps": [{ "title": "Rows", "status": "done" }] }] })).unwrap();
         assert_eq!(doc["goal"], "Ship it");
         assert_eq!(doc["now"], "");
-        assert_eq!(doc["steps"][0], json!({ "title": "Read", "status": "todo", "note": "", "eta": "", "who": "", "job": "", "started": null, "steps": [] }));
+        assert_eq!(doc["steps"][0], json!({ "title": "Read", "status": "todo", "note": "", "eta": "", "who": "", "job": "", "started": null, "evidence": { "numbers": {}, "images": [] }, "steps": [] }));
         assert!(normalize(&json!({ "steps": [{ "title": "x", "who": "nobody" }] })).is_err());
         assert_eq!(doc["steps"][1]["steps"][0]["status"], "done");
         assert_eq!(progress(&doc), (0, 2));
@@ -259,16 +323,39 @@ mod tests {
     fn a_step_is_marked_by_its_place() {
         let id = 999_001;
         set(id, None, &json!({ "steps": ["One", { "title": "Two", "steps": ["Two a"] }] })).unwrap();
-        step(id, None, "2.1", &json!({ "status": "done", "note": "c1a2b3", "now": "On two" })).unwrap();
-        step(id, None, "1", &json!({ "status": "skipped" })).unwrap();
+        step(id, None, "2.1", &json!({ "status": "done", "note": "c1a2b3", "now": "On two" }), Path::new("/")).unwrap();
+        step(id, None, "1", &json!({ "status": "skipped" }), Path::new("/")).unwrap();
         let doc = get(id);
         assert_eq!(doc["steps"][1]["steps"][0]["note"], "c1a2b3");
         assert_eq!(doc["now"], "On two");
         assert_eq!(progress(&doc), (1, 2));
-        assert!(step(id, None, "3", &json!({ "status": "done" })).is_err());
-        assert!(step(id, None, "1.1", &json!({ "status": "done" })).is_err());
-        assert!(step(id, None, "0", &json!({})).is_err());
-        assert!(step(id, None, "1", &json!({ "status": "later" })).is_err());
+        assert!(step(id, None, "3", &json!({ "status": "done" }), Path::new("/")).is_err());
+        assert!(step(id, None, "1.1", &json!({ "status": "done" }), Path::new("/")).is_err());
+        assert!(step(id, None, "0", &json!({}), Path::new("/")).is_err());
+        assert!(step(id, None, "1", &json!({ "status": "later" }), Path::new("/")).is_err());
+    }
+
+    #[test]
+    fn evidence_is_kept_with_its_step_and_its_pictures_copied() {
+        init("dev.shirvani.LoomTodoTest");
+        let id = 999_004;
+        let shot = std::env::temp_dir().join(format!("loom-shot-{}.png", crate::rt::uuid()));
+        std::fs::write(&shot, b"png").unwrap();
+        set(id, None, &json!({ "steps": ["Test"] })).unwrap();
+        let evidence = json!({ "numbers": { "tests": "app 98 / core 269", "frame ms": [25, 16] }, "images": [shot.to_string_lossy()] });
+        step(id, None, "1", &json!({ "status": "done", "evidence": evidence }), Path::new("/")).unwrap();
+        let kept = get(id)["steps"][0]["evidence"].clone();
+        assert_eq!(kept["numbers"], json!({ "tests": "app 98 / core 269", "frame ms": "25 → 16" }));
+        let name = kept["images"][0].as_str().unwrap().to_owned();
+        let copy = DIR.get().unwrap().join(&name);
+        std::fs::remove_file(&shot).unwrap();
+        assert!(copy.is_file(), "a copy outlives the agent's file");
+        // The plan set again without it: kept.
+        set(id, None, &json!({ "steps": [{ "title": "Test", "status": "done" }, "Ship"] })).unwrap();
+        assert_eq!(get(id)["steps"][0]["evidence"]["images"][0], name.as_str());
+        assert!(step(id, None, "2", &json!({ "evidence": { "images": ["/etc/passwd"] } }), Path::new("/")).is_err(), "a picture only");
+        assert!(normalize(&json!({ "steps": [{ "title": "x", "evidence": { "images": ["../x.png", "a/b.png", "ok-1.png"] } }] })).unwrap()["steps"][0]["evidence"]["images"] == json!(["ok-1.png"]));
+        let _ = std::fs::remove_file(copy);
     }
 
     #[test]
@@ -276,16 +363,16 @@ mod tests {
         let id = 999_003;
         set(id, None, &json!({ "steps": [{ "title": "Build", "eta": "~10 min", "who": "agent", "job": "build" }, "Ship"] })).unwrap();
         assert!(get(id)["steps"][0]["started"].is_null());
-        step(id, None, "1", &json!({ "status": "doing" })).unwrap();
+        step(id, None, "1", &json!({ "status": "doing" }), Path::new("/")).unwrap();
         let started = get(id)["steps"][0]["started"].as_u64().expect("stamped");
         assert_eq!(get(id)["steps"][0]["eta"], "~10 min");
         // Set again (the plan changed): still the same start; done, none.
         set(id, None, &json!({ "steps": [{ "title": "Build", "status": "doing" }, "Ship"] })).unwrap();
         assert_eq!(get(id)["steps"][0]["started"].as_u64(), Some(started));
-        step(id, None, "1", &json!({ "status": "done", "who": "user" })).unwrap();
+        step(id, None, "1", &json!({ "status": "done", "who": "user" }), Path::new("/")).unwrap();
         assert!(get(id)["steps"][0]["started"].is_null());
         assert_eq!(get(id)["steps"][0]["who"], "user");
-        assert!(step(id, None, "2", &json!({ "who": "robot" })).is_err());
+        assert!(step(id, None, "2", &json!({ "who": "robot" }), Path::new("/")).is_err());
     }
 
     #[test]
