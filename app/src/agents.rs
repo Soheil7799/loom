@@ -411,7 +411,7 @@ impl Agents {
         tray.update(cx, |t, _| t.return_focus_to(focus_handle.clone()));
         // The jobs' panel and their count are drawn here: redrawn as the tray changes.
         cx.observe(&tray, |_, _, cx| cx.notify()).detach();
-        let todos = cx.new(crate::todo::Todos::new);
+        let todos = cx.new(|cx| crate::todo::Todos::new(tray.clone(), cx));
         // Its panel is drawn here: redrawn as it changes, while the Widgets panel shows.
         cx.observe(&todos, |a, _, cx| {
             if a.files_open && !a.jobs_open && a.files.read(cx).tab == crate::files::Tab::Widgets {

@@ -548,7 +548,7 @@ impl Workspace {
             "todo_set" => agent.as_ref().ok_or_else(gone).and_then(|a| crate::todo::set(id, a.session_id().as_deref(), params)),
             "todo_step" => agent.as_ref().ok_or_else(gone).and_then(|a| {
                 let at = params["step"].as_str().map(str::to_owned).or_else(|| params["step"].as_u64().map(|n| n.to_string())).ok_or("which step? its place, such as 2 or 2.1")?;
-                crate::todo::step(id, a.session_id().as_deref(), &at, params["status"].as_str(), params["note"].as_str(), params["now"].as_str())
+                crate::todo::step(id, a.session_id().as_deref(), &at, params)
             }),
             // Another agent (the user allowed it: loom's hook asks every time), new or a copy of
             // this one (compacted first), given `brief` as its first message.

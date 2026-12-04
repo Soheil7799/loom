@@ -242,6 +242,9 @@ fn tools(notes: Option<&std::path::Path>) -> Value {
                     "title": { "type": "string" },
                     "status": { "type": "string", "enum": ["todo", "doing", "done", "blocked", "skipped"], "description": "Default todo" },
                     "note": { "type": "string", "description": "What came of it: the commit, the finding, why it was skipped" },
+                    "eta": { "type": "string", "description": "How long it takes: ~10 min" },
+                    "who": { "type": "string", "enum": ["agent", "user"], "description": "Whose time it takes: yours (agent) or the user's" },
+                    "job": { "type": "string", "description": "The loom_run job it waits on (its progress is shown)" },
                     "steps": { "type": "array", "items": { "type": "object", "properties": { "title": { "type": "string" }, "status": { "type": "string" }, "note": { "type": "string" } }, "required": ["title"] } }
                 }, "required": ["title"] } }
             }, "required": ["goal", "steps"] }
@@ -253,7 +256,10 @@ fn tools(notes: Option<&std::path::Path>) -> Value {
                 "step": { "type": "string", "description": "Its place, from 1: 2, or 2.1 for step 2's first step" },
                 "status": { "type": "string", "enum": ["todo", "doing", "done", "blocked", "skipped"] },
                 "note": { "type": "string" },
-                "now": { "type": "string", "description": "What you are doing now, one line" }
+                "now": { "type": "string", "description": "What you are doing now, one line" },
+                "eta": { "type": "string", "description": "How long it takes: ~10 min" },
+                "who": { "type": "string", "enum": ["agent", "user"], "description": "Whose time it takes" },
+                "job": { "type": "string", "description": "The loom_run job it waits on" }
             }, "required": ["step"] }
         },
         {

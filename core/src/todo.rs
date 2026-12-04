@@ -3,8 +3,11 @@
 //! `loom_todo_step`); it is published as `todo/<agent>` and kept per conversation in
 //! `todos/<session>.json` under loom's state folder, so a resumed conversation has it back.
 //!
-//! The document: `{goal, now, blocked, steps: [{title, status, note, steps: [...]}]}`, a
-//! step's own steps one level deep; a status is one of `STATUSES`.
+//! The document: `{goal, now, blocked, steps: [{title, status, note, eta, who, job, started,
+//! steps: [...]}]}`, a step's own steps one level deep; a status is one of `STATUSES`. `eta`
+//! is how long the step takes ("~10 min"), `who` whose time it takes (agent or user), `job`
+//! the tray job it waits on (its progress shown), `started` when a doing step began (unix
+//! seconds, kept by loom).
 
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -96,7 +99,8 @@ fn mark_saved(id: u32, session: Option<&str>) {
 
 /// A new todo for agent `id` (its whole document, checked), kept for `session`.
 pub fn set(id: u32, session: Option<&str>, doc: &Value) -> Result<Value, String> {
-    let doc = normalize(doc)?;
+    let mut doc = normalize(doc)?;
+    stamp(&get(id), &mut doc);
     save(session, &doc)?;
     mark_saved(id, session);
     note_done(id, &get(id), &doc);
@@ -104,9 +108,10 @@ pub fn set(id: u32, session: Option<&str>, doc: &Value) -> Result<Value, String>
     Ok(doc)
 }
 
-/// One step of agent `id`'s todo changed: `step` is its place, from 1 (`2.1`: step 2's
-/// first), `status` its new one, `note` (if any) its note, `now` (if any) the todo's "now".
-pub fn step(id: u32, session: Option<&str>, at: &str, status: Option<&str>, note: Option<&str>, now: Option<&str>) -> Result<Value, String> {
+/// One step of agent `id`'s todo changed: `at` is its place, from 1 (`2.1`: step 2's first);
+/// `changes` may give its `status`, `note`, `eta`, `who` and `job`, and the todo's `now`.
+pub fn step(id: u32, session: Option<&str>, at: &str, changes: &Value) -> Result<Value, String> {
+    let status = changes["status"].as_str();
     let mut doc = get(id);
     if doc.is_null() {
         return Err("you have no todo yet: start one with loom_todo_set".into());
@@ -126,18 +131,38 @@ pub fn step(id: u32, session: Option<&str>, at: &str, status: Option<&str>, note
     if let Some(s) = status {
         target["status"] = json!(s);
     }
-    if let Some(n) = note {
-        target["note"] = json!(clip(n));
+    for field in ["note", "eta", "who", "job"] {
+        if let Some(text) = changes[field].as_str() {
+            target[field] = json!(clip(text));
+        }
     }
-    if let Some(n) = now {
+    if let Some(n) = changes["now"].as_str() {
         doc["now"] = json!(clip(n));
     }
-    let doc = normalize(&doc)?;
+    let mut doc = normalize(&doc)?;
+    stamp(&get(id), &mut doc);
     save(session, &doc)?;
     mark_saved(id, session);
     note_done(id, &get(id), &doc);
     publish(id, &doc);
     Ok(doc)
+}
+
+/// Each doing step's start: kept from `before` when the step (by its title) was doing there
+/// already, else now; the other steps have none.
+fn stamp(before: &Value, after: &mut Value) {
+    fn walk(before: &Value, after: &mut Value, now: u64) {
+        for s in after.as_array_mut().into_iter().flatten() {
+            let was = before.as_array().and_then(|l| l.iter().find(|b| b["title"] == s["title"]));
+            s["started"] = match was.filter(|b| b["status"] == "doing").and_then(|b| b["started"].as_u64()) {
+                _ if s["status"] != "doing" => Value::Null,
+                Some(at) => json!(at),
+                None => json!(now),
+            };
+            walk(was.map_or(&Value::Null, |b| &b["steps"]), &mut s["steps"], now);
+        }
+    }
+    walk(&before["steps"], &mut after["steps"], crate::state::now());
 }
 
 /// The steps `after` has done that `before` hadn't, noted for the digest.
@@ -190,8 +215,12 @@ pub fn normalize(doc: &Value) -> Result<Value, String> {
                 if !STATUSES.contains(&status) {
                     return Err(format!("status {status}: one of {}", STATUSES.join(", ")));
                 }
+                let who = s["who"].as_str().unwrap_or_default();
+                if !["", "agent", "user"].contains(&who) {
+                    return Err(format!("who {who}: agent or user"));
+                }
                 let inner = if depth == 0 { steps(&s["steps"], 1, text)? } else if s["steps"].as_array().is_some_and(|l| !l.is_empty()) { return Err("steps go one level deep".into()) } else { Vec::new() };
-                Ok(json!({ "title": title, "status": status, "note": text(&s, "note")?, "steps": inner }))
+                Ok(json!({ "title": title, "status": status, "note": text(&s, "note")?, "eta": text(&s, "eta")?, "who": who, "job": text(&s, "job")?, "started": s["started"].as_u64(), "steps": inner }))
             })
             .collect()
     }
@@ -216,7 +245,8 @@ mod tests {
         let doc = normalize(&json!({ "goal": "Ship\nit", "steps": ["Read", { "title": "Draw", "status": "doing", "steps": [{ "title": "Rows", "status": "done" }] }] })).unwrap();
         assert_eq!(doc["goal"], "Ship it");
         assert_eq!(doc["now"], "");
-        assert_eq!(doc["steps"][0], json!({ "title": "Read", "status": "todo", "note": "", "steps": [] }));
+        assert_eq!(doc["steps"][0], json!({ "title": "Read", "status": "todo", "note": "", "eta": "", "who": "", "job": "", "started": null, "steps": [] }));
+        assert!(normalize(&json!({ "steps": [{ "title": "x", "who": "nobody" }] })).is_err());
         assert_eq!(doc["steps"][1]["steps"][0]["status"], "done");
         assert_eq!(progress(&doc), (0, 2));
         assert!(normalize(&json!({ "steps": [{ "title": "x", "status": "maybe" }] })).is_err());
@@ -229,16 +259,33 @@ mod tests {
     fn a_step_is_marked_by_its_place() {
         let id = 999_001;
         set(id, None, &json!({ "steps": ["One", { "title": "Two", "steps": ["Two a"] }] })).unwrap();
-        step(id, None, "2.1", Some("done"), Some("c1a2b3"), Some("On two")).unwrap();
-        step(id, None, "1", Some("skipped"), None, None).unwrap();
+        step(id, None, "2.1", &json!({ "status": "done", "note": "c1a2b3", "now": "On two" })).unwrap();
+        step(id, None, "1", &json!({ "status": "skipped" })).unwrap();
         let doc = get(id);
         assert_eq!(doc["steps"][1]["steps"][0]["note"], "c1a2b3");
         assert_eq!(doc["now"], "On two");
         assert_eq!(progress(&doc), (1, 2));
-        assert!(step(id, None, "3", Some("done"), None, None).is_err());
-        assert!(step(id, None, "1.1", Some("done"), None, None).is_err());
-        assert!(step(id, None, "0", None, None, None).is_err());
-        assert!(step(id, None, "1", Some("later"), None, None).is_err());
+        assert!(step(id, None, "3", &json!({ "status": "done" })).is_err());
+        assert!(step(id, None, "1.1", &json!({ "status": "done" })).is_err());
+        assert!(step(id, None, "0", &json!({})).is_err());
+        assert!(step(id, None, "1", &json!({ "status": "later" })).is_err());
+    }
+
+    #[test]
+    fn a_doing_step_keeps_when_it_started() {
+        let id = 999_003;
+        set(id, None, &json!({ "steps": [{ "title": "Build", "eta": "~10 min", "who": "agent", "job": "build" }, "Ship"] })).unwrap();
+        assert!(get(id)["steps"][0]["started"].is_null());
+        step(id, None, "1", &json!({ "status": "doing" })).unwrap();
+        let started = get(id)["steps"][0]["started"].as_u64().expect("stamped");
+        assert_eq!(get(id)["steps"][0]["eta"], "~10 min");
+        // Set again (the plan changed): still the same start; done, none.
+        set(id, None, &json!({ "steps": [{ "title": "Build", "status": "doing" }, "Ship"] })).unwrap();
+        assert_eq!(get(id)["steps"][0]["started"].as_u64(), Some(started));
+        step(id, None, "1", &json!({ "status": "done", "who": "user" })).unwrap();
+        assert!(get(id)["steps"][0]["started"].is_null());
+        assert_eq!(get(id)["steps"][0]["who"], "user");
+        assert!(step(id, None, "2", &json!({ "who": "robot" })).is_err());
     }
 
     #[test]

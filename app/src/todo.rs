@@ -13,6 +13,8 @@ use serde_json::Value;
 
 pub struct Todos {
     agents: Option<Feed>,
+    /// The project's jobs: a step tied to one shows its progress.
+    tray: gpui::Entity<crate::jobs::Tray>,
     /// Each agent's todo, by its id: followed while it is in the project in front.
     feeds: HashMap<u32, Feed>,
     project: Option<PathBuf>,
@@ -21,10 +23,25 @@ pub struct Todos {
     open: HashSet<u32>,
     wake: async_channel::Sender<()>,
     _follow: Task<()>,
+    /// Redrawn every 30 s: how long a doing step has run.
+    _tick: Task<()>,
 }
 
+/// How often the widget is redrawn for the doing steps' running time.
+const TICK: std::time::Duration = std::time::Duration::from_secs(30);
+
 impl Todos {
-    pub fn new(cx: &mut Context<Self>) -> Todos {
+    pub fn new(tray: gpui::Entity<crate::jobs::Tray>, cx: &mut Context<Self>) -> Todos {
+        // A job's output moving: its step's progress redrawn.
+        cx.observe(&tray, |_, _, cx| cx.notify()).detach();
+        let tick = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(TICK).await;
+                if this.update(cx, |t, cx| if t.feeds.values().any(|f| f.items().first().is_some_and(doing)) { cx.notify() }).is_err() {
+                    break;
+                }
+            }
+        });
         let (wake, woken) = async_channel::bounded::<()>(1);
         let agents_wake = wake.clone();
         let agents = Feed::new("agents", move || {
@@ -37,7 +54,7 @@ impl Todos {
                 }
             }
         });
-        Todos { agents, feeds: HashMap::new(), project: None, focused: None, open: HashSet::new(), wake, _follow: follow }
+        Todos { agents, tray, feeds: HashMap::new(), project: None, focused: None, open: HashSet::new(), wake, _follow: follow, _tick: tick }
     }
 
     /// The widget shows `project`'s agents from now on, `focused` first.
@@ -97,6 +114,15 @@ impl Todos {
 
     pub fn panel(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = Theme::of(cx);
+        // Each job the todos' steps wait on, its progress (read before the cards: they take cx).
+        let progress: HashMap<String, String> = {
+            let tray = self.tray.read(cx);
+            let todos: Vec<Value> = self.feeds.values().filter_map(|f| f.items().first().cloned()).collect();
+            let steps = todos.iter().flat_map(|t| t["steps"].as_array().into_iter().flatten().flat_map(|s| std::iter::once(s).chain(s["steps"].as_array().into_iter().flatten())));
+            steps.filter_map(|s| s["job"].as_str().filter(|j| !j.is_empty())).filter_map(|j| Some((j.to_owned(), tray.progress(j)?))).collect()
+        };
+        let progress = |job: &str| progress.get(job).cloned();
+        let now = loom_core::state::now();
         let agents = self.mine();
         let (with, without): (Vec<_>, Vec<_>) = agents.into_iter().map(|a| (self.todo_of(a.id), a)).partition(|(t, _)| t.is_some());
         let cards: Vec<_> = with
@@ -105,7 +131,7 @@ impl Todos {
                 let todo = todo?;
                 let open = Some(a.id) == self.focused || self.open.contains(&a.id);
                 let id = a.id;
-                Some(card(&a, &todo, open, Some(a.id) == self.focused, &theme).on_click(cx.listener(move |t, _, _, cx| {
+                Some(card(&a, &todo, open, Some(a.id) == self.focused, &theme, now, &progress).on_click(cx.listener(move |t, _, _, cx| {
                     if !t.open.remove(&id) {
                         t.open.insert(id);
                     }
@@ -166,9 +192,43 @@ fn mark(status: &str, theme: &Theme) -> (&'static str, Hsla) {
     }
 }
 
+/// Whether a todo has a step (or a step's step) being done.
+fn doing(todo: &Value) -> bool {
+    todo["steps"].as_array().into_iter().flatten().any(|s| s["status"] == "doing" || s["steps"].as_array().into_iter().flatten().any(|s| s["status"] == "doing"))
+}
+
+/// A step's time, in a line: how long it takes and whose time, how long it has run (a doing
+/// step), and its job's progress ("~10 min · running 4 min · build 494/866").
+fn step_time(s: &Value, now: u64, progress: &dyn Fn(&str) -> Option<String>) -> String {
+    let mut said = Vec::new();
+    let eta = s["eta"].as_str().unwrap_or_default();
+    match (eta.is_empty(), s["who"] == "user") {
+        (false, true) => said.push(format!("{eta} of your time")),
+        (false, false) => said.push(eta.to_owned()),
+        (true, true) => said.push("your time".to_owned()),
+        (true, false) => {}
+    }
+    if let Some(started) = s["started"].as_u64().filter(|_| s["status"] == "doing") {
+        let ran = now.saturating_sub(started);
+        said.push(match ran {
+            r if r < 60 => "started just now".to_owned(),
+            r if r < 3600 => format!("running {} min", r / 60),
+            r => format!("running {}", loom_core::paths::elapsed(r)),
+        });
+    }
+    let job = s["job"].as_str().unwrap_or_default();
+    if !job.is_empty() && s["status"] == "doing" {
+        said.push(match progress(job) {
+            Some(p) => format!("{job} {p}"),
+            None => format!("job {job}"),
+        });
+    }
+    said.join(" · ")
+}
+
 /// One agent's card: its title and progress, goal, now, what blocks it, and its steps
 /// (`open`: every step; else the next two to come).
-fn card(a: &SideAgent, todo: &Value, open: bool, focused: bool, theme: &Theme) -> gpui::Stateful<gpui::Div> {
+fn card(a: &SideAgent, todo: &Value, open: bool, focused: bool, theme: &Theme, now: u64, progress: &dyn Fn(&str) -> Option<String>) -> gpui::Stateful<gpui::Div> {
     let text = |field: &str| todo[field].as_str().unwrap_or_default().to_owned();
     let steps = todo["steps"].as_array().cloned().unwrap_or_default();
     let done = steps.iter().filter(|s| matches!(s["status"].as_str(), Some("done" | "skipped"))).count();
@@ -178,6 +238,7 @@ fn card(a: &SideAgent, todo: &Value, open: bool, focused: bool, theme: &Theme) -
         let status = s["status"].as_str().unwrap_or("todo");
         let (glyph, colour) = mark(status, theme);
         let note = s["note"].as_str().unwrap_or_default().to_owned();
+        let time = step_time(s, now, progress);
         div()
             .flex()
             .gap(px(8.))
@@ -190,6 +251,7 @@ fn card(a: &SideAgent, todo: &Value, open: bool, focused: bool, theme: &Theme) -
                     .flex_col()
                     .min_w_0()
                     .child(div().text_color(if status == "doing" { theme.fg } else if matches!(status, "done" | "skipped") { theme.quiet } else { theme.fg.opacity(0.85) }).when(status == "skipped", |d| d.line_through()).child(s["title"].as_str().unwrap_or_default().to_owned()))
+                    .when(!time.is_empty(), |d| d.child(div().text_size(px(12.)).text_color(if status == "doing" { theme.accent } else { theme.quiet }).child(time)))
                     .when(!note.is_empty(), |d| d.child(div().text_size(px(12.)).text_color(theme.quiet).child(note))),
             )
     };
@@ -239,4 +301,22 @@ fn card(a: &SideAgent, todo: &Value, open: bool, focused: bool, theme: &Theme) -
         .when(!now.is_empty(), |d| d.child(div().text_size(px(12.)).text_color(theme.accent).child(format!("▸ {now}"))))
         .when(!blocked.is_empty(), |d| d.child(div().text_size(px(12.)).text_color(theme.wait).child(format!("Blocked: {blocked}"))))
         .child(body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_step_says_its_time_whose_and_its_job() {
+        let none = |_: &str| None;
+        let built = |job: &str| (job == "build").then(|| "494/866".to_owned());
+        assert_eq!(step_time(&json!({ "status": "todo", "eta": "~10 min", "who": "agent" }), 1000, &none), "~10 min");
+        assert_eq!(step_time(&json!({ "status": "todo", "eta": "~1 min", "who": "user" }), 1000, &none), "~1 min of your time");
+        let doing = json!({ "status": "doing", "eta": "~10 min", "started": 1000 - 240, "job": "build" });
+        assert_eq!(step_time(&doing, 1000, &built), "~10 min · running 4 min · build 494/866");
+        assert_eq!(step_time(&doing, 1000, &none), "~10 min · running 4 min · job build");
+        assert_eq!(step_time(&json!({ "status": "done", "started": 1, "job": "build" }), 1000, &built), "", "a finished step says nothing of it");
+    }
 }

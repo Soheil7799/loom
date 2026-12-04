@@ -157,6 +157,9 @@ without reading your messages. Keep one for any task of more than a few steps:
 - As you go: `loom_todo_step(step, status, note?, now?)`: `doing` when you start a step,
   `done` with a note (the commit, the finding) when it is finished, `blocked` or `skipped`
   with why. Keep `now` true: one line on what you are doing.
+- Time: give a step `eta` ("~10 min") and `who` (`agent`, or `user` when it takes the
+  user's own time); loom shows how long a doing step has run. A step that waits on a
+  `loom_run` job names it in `job`: its progress (cargo's count, a percentage) shows there.
 - Stuck on the user (a question, a login): say so in `blocked` with `loom_todo_set`.
 
 Use it instead of TodoWrite. `loom_todo(agent)` reads another agent's in this project, to
