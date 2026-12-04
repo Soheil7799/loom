@@ -156,7 +156,7 @@ impl Transcript {
             let who = match (e["kind"].as_str(), crate::aware::told(text)) {
                 (Some("user"), Some((from, said))) => {
                     text = said.trim();
-                    format!("From agent \"{from}\"")
+                    crate::aware::told_label(from)
                 }
                 (Some("user"), None) => "You".to_owned(),
                 (Some("agent"), _) => "Claude".to_owned(),
@@ -270,11 +270,12 @@ impl Transcript {
 
     /// A piece of a message streaming in, onto the last one if it is of the same kind.
     fn chunk(&mut self, kind: &'static str, text: &str, id: Option<&str>) {
+        let another = |said: &Option<String>| id.is_some() && said.is_some() && said.as_deref() != id;
         match self.open.clone() {
             // (the user's next message, read back, is one of its own: not a paragraph of this)
-            Some((i, open, said)) if open == kind && !(kind == "user" && id.is_some() && said.is_some() && said.as_deref() != id) => {
+            Some((i, open, said)) if open == kind && !(kind == "user" && another(&said)) => {
                 // Another message of the agent's: a paragraph of its own (as the view shows it).
-                let another = id.is_some() && said.is_some() && said.as_deref() != id;
+                let another = another(&said);
                 let mut added = String::new();
                 self.touch(i, |entry| {
                     if let Value::String(all) = &mut entry["text"] {
@@ -502,13 +503,13 @@ mod tests {
     fn messages_read_back_one_after_another_stay_apart() {
         let mut t = Transcript::default();
         t.chunk("user", "hi", Some("u1"));
-        t.chunk("user", "[loom] A message from agent \"auth\" of this repository (an agent's words).\n\nKeep off src/api.", Some("u2"));
+        t.chunk("user", &crate::aware::told_text("auth", "Keep off src/api."), Some("u2"));
         t.chunk("user", " too", Some("u2"));
         let entries = t.since("", 0)["entries"].as_array().unwrap().clone();
         assert_eq!(entries.len(), 2, "{entries:?}");
         assert_eq!(entries[0]["text"], "hi");
         assert!(entries[1]["text"].as_str().unwrap().ends_with("Keep off src/api. too"));
-        assert_eq!(t.markdown(), "## You\n\nhi\n\n## From agent \"auth\"\n\nKeep off src/api. too\n\n");
+        assert_eq!(t.markdown(), "## You\n\nhi\n\n## From agent \u{201c}auth\u{201d}\n\nKeep off src/api. too\n\n");
     }
 
     use super::*;

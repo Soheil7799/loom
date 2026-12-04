@@ -63,14 +63,18 @@ def loom_tool(name, arguments):
     calls = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
              {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": name, "arguments": arguments}}]
     # (stdin kept open until the answer: loom mcp ends at its end, calls under way with it)
-    server_env = {**os.environ, **server["env"]}
-    with subprocess.Popen([server["command"], *server["args"]], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=server_env) as mcp:
+    server_env = {**os.environ, **server.get("env", {})}
+    with subprocess.Popen([server["command"], *server.get("args", [])], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=server_env) as mcp:
+        # (no answer in 30 s: stopped, and said so)
+        timer = threading.Timer(30, mcp.kill)
+        timer.start()
         for c in calls:
             mcp.stdin.write(json.dumps(c) + "\n")
         mcp.stdin.flush()
-        answer = next((r for r in map(json.loads, mcp.stdout) if r.get("id") == 2), None)
+        answer = next((r for r in map(json.loads, mcp.stdout) if r.get("id") == 2), {})
+        timer.cancel()
         mcp.stdin.close()
-    return answer["result"] if answer else {"content": [{"type": "text", "text": "loom mcp gave no answer"}], "isError": True}
+    return answer.get("result") or {"content": [{"type": "text", "text": "loom mcp gave no answer"}], "isError": True}
 
 
 def assistant(*blocks):
@@ -106,10 +110,6 @@ QUESTION = {"questions": [{"question": "Which cache?", "header": "Cache", "multi
 
 
 def turn(prompt):
-    if "ask" in prompt:
-        assistant({"type": "tool_use", "id": "ask1", "name": "AskUserQuestion", "input": QUESTION})
-        send({"type": "control_request", "request_id": "ask-1", "request": {"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "tool_use_id": "ask1", "input": QUESTION}})
-        return  # the turn goes on when loom answers (below)
     if prompt.startswith("tell "):
         to, words = prompt[5:].split(":", 1)
         call = {"agent": to.strip(), "message": words.strip()}
@@ -120,6 +120,10 @@ def turn(prompt):
         say("told")
         result("told")
         return
+    if "ask" in prompt:
+        assistant({"type": "tool_use", "id": "ask1", "name": "AskUserQuestion", "input": QUESTION})
+        send({"type": "control_request", "request_id": "ask-1", "request": {"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "tool_use_id": "ask1", "input": QUESTION}})
+        return  # the turn goes on when loom answers (below)
     if "background" in prompt:
         assistant(text("started"), {"type": "tool_use", "id": "sub1", "name": "Agent", "input": {"description": "helper", "prompt": "help", "run_in_background": True}})
         send({"type": "user", "parent_tool_use_id": None, "message": {"content": [{"type": "tool_result", "tool_use_id": "sub1", "content": "launched"}]}, "tool_use_result": {"status": "async_launched"}})
