@@ -230,6 +230,11 @@ pub fn key_events(key: &str, typed: Option<&str>, modifiers: i32) -> Vec<Value> 
         "end" => special("End", 35, ""),
         "pageup" => special("PageUp", 33, ""),
         "pagedown" => special("PageDown", 34, ""),
+        // A shortcut (Ctrl+A, Ctrl+Z) from GPUI's name, the US key at that place: with a
+        // Persian layout `typed` is "ش", whose key code would be 0 and the page would ignore it.
+        k if modifiers & 0b111 != 0 && k.len() == 1 && k.as_bytes()[0].is_ascii_alphanumeric() => {
+            (k.to_owned(), k.as_bytes()[0].to_ascii_uppercase() as i32, String::new())
+        }
         _ => match typed.and_then(|t| t.chars().next()) {
             Some(c) if !c.is_control() => {
                 let text = if modifiers & 2 != 0 || modifiers & 1 != 0 { String::new() } else { c.to_string() };
@@ -492,6 +497,11 @@ mod tests {
         assert_eq!((dollar[0]["text"].as_str(), dollar[0]["windowsVirtualKeyCode"].as_i64()), (Some("$"), Some(0)), "typed, not Home");
         let ctrl_a = key_events("a", Some("a"), 2);
         assert!(ctrl_a[0].get("text").is_none(), "Ctrl+A selects, it doesn't type");
+        for typed in [Some("ش"), None] {
+            let ctrl_a = key_events("a", typed, 2);
+            assert_eq!((ctrl_a[0]["key"].as_str(), ctrl_a[0]["windowsVirtualKeyCode"].as_i64()), (Some("a"), Some(65)), "Persian layout, or no text: still Ctrl+A");
+            assert!(ctrl_a[0].get("text").is_none());
+        }
         assert!(key_events("f13", None, 0).is_empty());
     }
 }
