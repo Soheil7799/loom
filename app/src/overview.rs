@@ -507,8 +507,9 @@ impl Overview {
     /// Who is on what: first a warning for each two agents that both edited files lately,
     /// then per shared project, each agent's files edited lately.
     fn who_is_on_what(&self, agents: &[SideAgent], theme: &Theme) -> Vec<gpui::AnyElement> {
-        let warnings = overlap_pairs(agents).into_iter().map(|(said, files)| {
+        let warnings = overlap_pairs(agents).into_iter().enumerate().map(|(n, (said, files))| {
             div()
+                .id(("who-overlap", n))
                 .role(Role::ListItem)
                 .aria_label(format!("Warning: {said} both edited {files}"))
                 .flex()
