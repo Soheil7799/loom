@@ -149,14 +149,32 @@ impl Overview {
         for f in self.todos.values() {
             f.update();
         }
-        self.follow_todos();
+        // An agent closed: who is on what asked again now, not at the next poll.
+        if self.follow_todos() {
+            let (done, answer) = async_channel::bounded::<Value>(1);
+            conn::command_result("loom window", "recent_edits", json!({}), move |result| {
+                let _ = done.try_send(result.unwrap_or(Value::Null));
+            });
+            cx.spawn(async move |this, cx| {
+                if let Ok(edits) = answer.recv().await {
+                    this.update(cx, |o, cx| {
+                        o.edits = edits;
+                        cx.notify();
+                    })
+                    .ok();
+                }
+            })
+            .detach();
+        }
         cx.notify();
     }
 
-    /// Each agent's todo followed; a closed one's dropped.
-    fn follow_todos(&mut self) {
+    /// Each agent's todo followed; a closed one's dropped (true: one was).
+    fn follow_todos(&mut self) -> bool {
         let ids: Vec<u32> = self.agents.as_ref().map(|f| f.items().iter().filter_map(SideAgent::from).map(|a| a.id).collect()).unwrap_or_default();
+        let known = self.todos.len();
         self.todos.retain(|id, _| ids.contains(id));
+        let gone = self.todos.len() < known;
         for id in ids {
             if !self.todos.contains_key(&id) {
                 let wake = self.wake.clone();
@@ -167,6 +185,7 @@ impl Overview {
                 }
             }
         }
+        gone
     }
 
     fn todo_of(&self, id: u32) -> Option<Value> {
