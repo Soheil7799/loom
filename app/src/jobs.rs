@@ -166,6 +166,13 @@ impl Tray {
         self.jobs.as_ref().map_or(0, |f| f.items().iter().filter(|j| j["status"] != "exited").count())
     }
 
+    /// Agent `agent`'s job `name`'s progress while it runs, as its last lines show it (cargo's
+    /// 494/866, 45%).
+    pub fn progress(&self, agent: u32, name: &str) -> Option<String> {
+        let job = self.mine.iter().rev().find(|j| j["name"] == name && j["agent"].as_u64() == Some(u64::from(agent)) && j["status"] != "exited")?;
+        loom_core::jobs::progress(&self.screens.get(job["id"].as_str()?)?.tail)
+    }
+
     pub fn count(&self) -> usize {
         self.mine.len()
     }

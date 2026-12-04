@@ -411,7 +411,7 @@ impl Agents {
         tray.update(cx, |t, _| t.return_focus_to(focus_handle.clone()));
         // The jobs' panel and their count are drawn here: redrawn as the tray changes.
         cx.observe(&tray, |_, _, cx| cx.notify()).detach();
-        let todos = cx.new(crate::todo::Todos::new);
+        let todos = cx.new(|cx| crate::todo::Todos::new(tray.clone(), cx));
         // Its panel is drawn here: redrawn as it changes, while the Widgets panel shows.
         cx.observe(&todos, |a, _, cx| {
             if a.files_open && !a.jobs_open && a.files.read(cx).tab == crate::files::Tab::Widgets {
@@ -419,6 +419,7 @@ impl Agents {
             }
         })
         .detach();
+        cx.subscribe(&todos, |a, _, crate::todo::OpenFile(path), cx| a.show_file(path, cx)).detach();
         cx.subscribe_in(&tray, window, |a, _, jobs::OpenBrowser(port), window, cx| a.show_browser(*port, window, cx)).detach();
         cx.subscribe_in(&cx.entity(), window, |a, _, _: &FoldersReady, window, cx| a.open_pending_folders(window, cx)).detach();
         cx.subscribe_in(&cx.entity(), window, |a, _, OpenAgent(id): &OpenAgent, window, cx| a.focus(*id, window, cx)).detach();
@@ -770,14 +771,20 @@ impl Agents {
                 continue;
             }
             if let Some(path) = item["path"].as_str() {
-                let fg = Theme::of(cx).fg.to_rgb();
-                let fg = [fg.r, fg.g, fg.b].map(|c| (c * 255.0).round() as u8);
-                self.files.update(cx, |f, cx| f.show(std::path::Path::new(path), fg, cx));
-                self.files_open = true;
-                self.jobs_open = false;
+                self.show_file(std::path::Path::new(path), cx);
             }
             conn::command("loom window", "ask_done", json!({ "id": id }));
         }
+    }
+
+    /// `path` in the files panel's viewer, beside the chat.
+    fn show_file(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+        let fg = Theme::of(cx).fg.to_rgb();
+        let fg = [fg.r, fg.g, fg.b].map(|c| (c * 255.0).round() as u8);
+        self.files.update(cx, |f, cx| f.show(path, fg, cx));
+        self.files_open = true;
+        self.jobs_open = false;
+        cx.notify();
     }
 }
 

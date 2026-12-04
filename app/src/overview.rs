@@ -45,6 +45,8 @@ pub struct Overview {
     overview: Option<Feed>,
     schedules: Option<Feed>,
     usage: Option<Feed>,
+    /// What agents need the user to do (`your_move`), every agent's.
+    moves: Option<Feed>,
     projects: Option<Feed>,
     pub(crate) branches: crate::branches::Branches,
     /// loomd runs an older build than the one installed (its `loomd_build`).
@@ -128,7 +130,7 @@ impl Overview {
                 let _ = wake.try_send(());
             })
         };
-        let (agents, overview, schedules, usage, projects) = (feed("agents"), feed("overview"), feed("schedules"), feed("usage"), feed("projects"));
+        let (agents, overview, schedules, usage, projects, moves) = (feed("agents"), feed("overview"), feed("schedules"), feed("usage"), feed("projects"), feed("your_move"));
         let follow = cx.spawn(async move |this, cx| {
             while woken.recv().await.is_ok() {
                 if this.update(cx, |o, cx| o.update(cx)).is_err() {
@@ -175,7 +177,7 @@ impl Overview {
                 }
             }
         });
-        let mut o = Overview { agents, overview, schedules, usage, projects, branches: Default::default(), loomd_older: false, shown: false, todos: HashMap::new(), edits: Value::Null, wake, asking: None, digest, _follow: follow, _edits: edits, _repos: repos };
+        let mut o = Overview { agents, overview, schedules, usage, projects, moves, branches: Default::default(), loomd_older: false, shown: false, todos: HashMap::new(), edits: Value::Null, wake, asking: None, digest, _follow: follow, _edits: edits, _repos: repos };
         o.follow_todos();
         o
     }
@@ -238,7 +240,7 @@ impl Overview {
 
     /// What came, taken in.
     fn update(&mut self, cx: &mut Context<Self>) {
-        for f in [&self.agents, &self.overview, &self.schedules, &self.usage, &self.projects].into_iter().flatten() {
+        for f in [&self.agents, &self.overview, &self.schedules, &self.usage, &self.projects, &self.moves].into_iter().flatten() {
             f.update();
         }
         // An agent's files changed (its place moved: loomd read its repo again), or the
@@ -769,11 +771,27 @@ impl Render for Overview {
                 rows.entry("today").or_default().push(self.schedule_row(i, s, &theme).into_any_element());
             }
         }
+        // Your move: what every agent needs of the user, newest first, each going to its agent.
+        let me = cx.entity().downgrade();
+        let open: crate::todo::OpenAgent = std::rc::Rc::new(move |id, _, cx| {
+            me.update(cx, |_, cx| cx.emit(Open(id))).ok();
+        });
+        let moves: Vec<Value> = self.moves.as_ref().map(|f| f.items().clone()).unwrap_or_default();
+        let moves: Vec<gpui::AnyElement> = moves
+            .iter()
+            .rev()
+            .filter(|m| m["done"] != true)
+            .filter_map(|m| {
+                let agent = agents.iter().find(|a| m["agent"].as_str() == Some(a.id.to_string().as_str()))?;
+                Some(crate::todo::move_row(m, Some((agent.id, agent.title.clone())), &theme, open.clone()))
+            })
+            .collect();
         let who = self.who_is_on_what(&agents, &theme);
         let branches = self.branches.rows(&theme);
         let notice = self.loomd_notice(&theme, cx);
         let mut take = |key: &str| rows.remove(key).unwrap_or_default();
         let sections: Vec<gpui::AnyElement> = [
+            block("home-your-move", "Your move", moves, &theme),
             block("home-today", "Today", take("today"), &theme),
             block("home-who", "Who's on what", who, &theme),
             block("home-branches", "Branches", branches, &theme),

@@ -2,7 +2,7 @@
 //! their session ids (the conversations themselves live in Claude Code's own session
 //! files), what was focused and pinned, and the agents closed lately (to reopen).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
@@ -121,6 +121,25 @@ fn saved(a: &Value) -> Option<Saved> {
         chosen: if a["chosen"].is_object() { a["chosen"].clone() } else { json!({}) },
         mode: a["mode"].as_str().unwrap_or_default().to_owned(),
     })
+}
+
+/// `bytes` written to `path` for the user alone, whole or not at all: its folder made 0700
+/// (if it isn't there), a temporary file 0600 beside it, then renamed over it.
+pub fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    let failed = |e: std::io::Error| format!("{}: {e}", path.display());
+    let parent = path.parent().ok_or_else(|| format!("{}: no folder", path.display()))?;
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(parent).map_err(failed)?;
+    let temp = parent.join(format!(".{}.{}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), crate::rt::uuid()));
+    let written = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temp).and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()));
+    match written.and_then(|()| std::fs::rename(&temp, path)) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            std::fs::remove_file(&temp).ok();
+            Err(failed(e))
+        }
+    }
 }
 
 /// Now, in Unix seconds.

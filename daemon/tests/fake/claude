@@ -7,6 +7,8 @@ loom drives it, playing turns for loomd's tests (this folder goes first on PATH)
 - "plan": writes its plan (two steps).
 - "bus": says whether the session bus can be reached.
 - "write": writes made.txt as a shell command would.
+- "tool <name> <json>" lines (or parts split by " ;; "): calls those loom MCP tools
+  (loom_your_move…) through loom's server, as Claude Code does, and says what each answered.
 - "slow": works for 8 s, then says "slow done" (a turn long enough to be sent to meanwhile).
 - "tell <agent>: <words>": tells another agent <words> with loom's MCP tool loom_tell, run as
   Claude Code runs it (the loom server of --mcp-config), and says "told".
@@ -116,6 +118,15 @@ QUESTION = {"questions": [{"question": "Which cache?", "header": "Cache", "multi
 
 
 def turn(prompt):
+    if prompt.startswith("tool "):
+        answers = []
+        for line in prompt.replace(" ;; ", "\n").splitlines():
+            name, _, params = line.strip()[len("tool "):].partition(" ")
+            answered = loom_tool(name, json.loads(params or "{}"))
+            answers.append(" ".join(c.get("text", "") for c in answered.get("content", [])))
+        say("\n".join(answers))
+        result()
+        return
     if prompt.startswith("tell "):
         to, words = prompt[5:].split(":", 1)
         call = {"agent": to.strip(), "message": words.strip()}

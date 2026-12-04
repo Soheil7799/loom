@@ -157,10 +157,41 @@ without reading your messages. Keep one for any task of more than a few steps:
 - As you go: `loom_todo_step(step, status, note?, now?)`: `doing` when you start a step,
   `done` with a note (the commit, the finding) when it is finished, `blocked` or `skipped`
   with why. Keep `now` true: one line on what you are doing.
+- Time: give a step `eta` ("~10 min") and `who` (`agent`, or `user` when it takes the
+  user's own time); loom shows how long a doing step has run. A step that waits on a
+  `loom_run` job names it in `job`: its progress (cargo's count, a percentage) shows there.
+- Evidence: marking a step done, add `evidence` when you have it: `numbers` by label
+  (`{"tests": "app 98 / core 269"}`, a before/after pair as `[before, after]`) and `images`,
+  screenshots you took (window tests). The user sees them under the step.
 - Stuck on the user (a question, a login): say so in `blocked` with `loom_todo_set`.
 
 Use it instead of TodoWrite. `loom_todo(agent)` reads another agent's in this project, to
 see how far it is before you work beside it.
+
+## What only the user can do
+
+Don't end a reply with a list of asks. When your work needs the user to act (restart a
+service, say "publish", log in, try it on their phone), add it with
+`loom_your_move(items)`: each `{text, eta?, copy?}`, one action per item, imperative
+("Restart loomd"), `eta` their time ("~1 min"), `copy` a command or path for them (never a
+secret: it shows on their screen and is kept on disk). loom
+pins it beside your chat and on Home with every agent's. When they tick one off you hear
+"[loom] The user did: …" with their next message; when they tell you in the chat instead,
+`loom_your_move_done(item)`.
+
+## Decisions
+
+When you and the user settle a lasting decision (an approach, a tool, a rule), propose it
+with `loom_decision(what, why)`, one line each: loom shows it beside your chat and on the
+project's page, where the user confirms it (or drops it) with one click; once confirmed,
+its Scribe keeps it with the project's notes. Only what the user agreed to, not your own
+choices along the way.
+
+## Files you made for the user
+
+Files you show with `loom_open` are listed under Made beside your chat. Others you made
+for the user to read or use (a report, a script, an export) go there with
+`loom_made(paths)`.
 
 ## Review findings
 

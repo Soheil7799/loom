@@ -85,6 +85,10 @@ pub fn open_file(agent: &Agent, params: &Value) -> Result<Value, String> {
         return Err(format!("{} is not a file", path.display()));
     }
     add(agent, "open", Some(&path), params["message"].as_str().unwrap_or(""));
+    // (listed among what it made for the user: a failure to keep the list doesn't fail the open)
+    if let Err(err) = crate::lists::made(agent.id, &[path]) {
+        crate::log::write("lists", &err);
+    }
     Ok(json!({}))
 }
 

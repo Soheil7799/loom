@@ -171,7 +171,8 @@ impl Agents {
     /// The browser running on `port`, live, in place of the chat (its Close goes back).
     pub fn show_browser(&mut self, port: u16, window: &mut Window, cx: &mut Context<Self>) {
         // shown already (an agent asking again): kept, its page and address as they are
-        if self.page.clone().and_then(|p| p.downcast::<crate::browser::BrowserView>().ok()).is_some_and(|b| b.read(cx).port == port) {
+        // (one whose browser stopped is made again: it connects to the new one)
+        if self.page.clone().and_then(|p| p.downcast::<crate::browser::BrowserView>().ok()).is_some_and(|b| b.read(cx).port == port && !b.read(cx).ended()) {
             self.view = View::Workshop;
             return cx.notify();
         }
@@ -186,9 +187,10 @@ impl Agents {
         cx.notify();
     }
 
-    /// The focused agent's project's browser: started if it isn't running, then shown.
-    pub(super) fn open_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(project) = self.focused.and_then(|id| self.agents().iter().find(|a| a.id == id).map(|a| a.project.clone())) else {
+    /// `agent`'s project's browser (the focused agent's, without one): started if it isn't
+    /// running, then shown (at `url`, when given).
+    pub(super) fn open_browser(&mut self, agent: Option<u32>, url: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(project) = agent.or(self.focused).and_then(|id| self.agents().iter().find(|a| a.id == id).map(|a| a.project.clone())) else {
             return self.show_toast("Open an agent first: the browser is its project's".into(), cx);
         };
         // (started: loom waits for it to listen; its port is the project's, always the same)
@@ -199,7 +201,13 @@ impl Agents {
         });
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(true) = answer.recv().await {
-                this.update_in(cx, |a, window, cx| a.show_browser(loom_core::browser::port_of(&project), window, cx)).ok();
+                this.update_in(cx, |a, window, cx| {
+                    a.show_browser(loom_core::browser::port_of(&project), window, cx);
+                    if let (Some(url), Some(view)) = (&url, a.page.clone().and_then(|p| p.downcast::<crate::browser::BrowserView>().ok())) {
+                        view.read(cx).navigate(url);
+                    }
+                })
+                .ok();
             }
         })
         .detach();

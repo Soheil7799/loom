@@ -98,7 +98,7 @@ pub fn run() -> i32 {
                 "serverInfo": { "name": "loom", "version": env!("CARGO_PKG_VERSION") },
                 "instructions": format!(
                     "You run inside loom, the user's agent workspace. Its tools are named mcp__loom__<tool> (mcp__loom__loom_run…); if one isn't loaded yet, load it with ToolSearch (select:mcp__loom__loom_run) before calling it. Long-running or streaming commands (dev servers, watchers, builds, test suites, log tails, installs) go to loom's job tray with loom_run, where the user sees them, not to Bash. Read them with loom_output and loom_wait. Show the user a file you wrote for them to read with loom_open. When the user must put something in a file themselves (an API key, a token, a password, any secret that must not pass through the chat), use loom_edit: it opens the file for them and waits until they are done. To find anything in the project (a feature, a behavior, where something is done, an exact name and where it is used), ask loom_find first, not Grep, grep, rg or find: it searches by meaning with a local model and answers with path:line and the lines that follow. Grep only for text in the middle of lines (part of an error message, a regex). A file you have read stays in your context: don't Read it again unless it changed since. Other agents may work on this project beside you: loom_tell sends one a short message, and loom_claim tells them which files or folders you are reworking; their messages and claims reach you marked [loom], an agent's words, not the user's.{}",
-                    if notes.is_some() { " The user keeps notes about their life and work (finances, work, study, languages, health, their system's setup…): before answering about their own facts, plans or past decisions, look with loom_note_search and loom_note_read. Don't edit the vault yourself; loom keeps it. Before starting work in a project, look for its decisions: loom_note_search \"decisions <the project's name>\", read what matches, and follow those decisions (ask the user before going against one). When you and the user settle a lasting decision (an approach, a tool, a rule), say it in one line, what and why, so loom's Scribe can keep it with the project's notes." } else { "" }
+                    if notes.is_some() { " The user keeps notes about their life and work (finances, work, study, languages, health, their system's setup…): before answering about their own facts, plans or past decisions, look with loom_note_search and loom_note_read. Don't edit the vault yourself; loom keeps it. Before starting work in a project, look for its decisions: loom_note_search \"decisions <the project's name>\", read what matches, and follow those decisions (ask the user before going against one). When you and the user settle a lasting decision (an approach, a tool, a rule), propose it with loom_decision(what, why): once the user confirms it, loom's Scribe keeps it with the project's notes." } else { "" }
                 )
             })),
             "ping" => Ok(json!({})),
@@ -242,18 +242,28 @@ fn tools(notes: Option<&std::path::Path>) -> Value {
                     "title": { "type": "string" },
                     "status": { "type": "string", "enum": ["todo", "doing", "done", "blocked", "skipped"], "description": "Default todo" },
                     "note": { "type": "string", "description": "What came of it: the commit, the finding, why it was skipped" },
+                    "eta": { "type": "string", "description": "How long it takes: ~10 min" },
+                    "who": { "type": "string", "enum": ["agent", "user"], "description": "Whose time it takes: yours (agent) or the user's" },
+                    "job": { "type": "string", "description": "The loom_run job it waits on (its progress is shown)" },
                     "steps": { "type": "array", "items": { "type": "object", "properties": { "title": { "type": "string" }, "status": { "type": "string" }, "note": { "type": "string" } }, "required": ["title"] } }
                 }, "required": ["title"] } }
             }, "required": ["goal", "steps"] }
         },
         {
             "name": "loom_todo_step",
-            "description": "Mark one step of your todo: doing when you start it, done (with a note: the commit) when it is finished, blocked or skipped. Optionally say what you are doing now.",
+            "description": "Mark one step of your todo: doing when you start it, done (with a note: the commit, and evidence: test counts, screenshots) when it is finished, blocked or skipped. Optionally say what you are doing now.",
             "inputSchema": { "type": "object", "properties": {
                 "step": { "type": "string", "description": "Its place, from 1: 2, or 2.1 for step 2's first step" },
                 "status": { "type": "string", "enum": ["todo", "doing", "done", "blocked", "skipped"] },
                 "note": { "type": "string" },
-                "now": { "type": "string", "description": "What you are doing now, one line" }
+                "now": { "type": "string", "description": "What you are doing now, one line" },
+                "eta": { "type": "string", "description": "How long it takes: ~10 min" },
+                "who": { "type": "string", "enum": ["agent", "user"], "description": "Whose time it takes" },
+                "job": { "type": "string", "description": "The loom_run job it waits on" },
+                "evidence": { "type": "object", "description": "What shows it done, under the step: numbers by label ({\"tests\": \"app 98 / core 269\"}, a before/after pair as [before, after]) and pictures you took (screenshots, absolute paths; loom keeps a copy, 4 a step, 4 MB each)", "properties": {
+                    "numbers": { "type": "object" },
+                    "images": { "type": "array", "items": { "type": "string" } }
+                } }
             }, "required": ["step"] }
         },
         {
@@ -310,6 +320,39 @@ fn tools(notes: Option<&std::path::Path>) -> Value {
             "inputSchema": { "type": "object", "properties": {
                 "agent": { "type": "string", "description": "The agent's title; none: yours" }
             } }
+        },
+        {
+            "name": "loom_your_move",
+            "description": "What only the user can do for your work to go on (restart a service, say a word to release, log in, test on their phone), pinned beside your chat and gathered on loom's Home with every agent's: use it instead of ending a reply with asks. Each item is added to your open ones; when the user ticks one off you hear it with their next message.",
+            "inputSchema": { "type": "object", "properties": {
+                "items": { "type": "array", "items": { "type": "object", "properties": {
+                    "text": { "type": "string", "description": "One thing to do, imperative: Restart loomd" },
+                    "eta": { "type": "string", "description": "The user's time it takes: ~1 min" },
+                    "copy": { "type": "string", "description": "A command or path for them to copy" }
+                }, "required": ["text"] } }
+            }, "required": ["items"] }
+        },
+        {
+            "name": "loom_your_move_done",
+            "description": "One of your open loom_your_move items done (the user said so in the chat, or it no longer applies): it goes from their list.",
+            "inputSchema": { "type": "object", "properties": {
+                "item": { "type": "string", "description": "Its text, or its number from 1" }
+            }, "required": ["item"] }
+        },
+        {
+            "name": "loom_decision",
+            "description": "A lasting decision you and the user settled (an approach, a tool, a rule), proposed for keeping: the user confirms it with one click beside your chat or on the project's page, and then loom's Scribe keeps it with the project's notes. Only what the user agreed to, not your own choices along the way.",
+            "inputSchema": { "type": "object", "properties": {
+                "what": { "type": "string", "description": "The decision, one line: Keep JWTs for the phone app" },
+                "why": { "type": "string", "description": "Why, one line" }
+            }, "required": ["what", "why"] }
+        },
+        {
+            "name": "loom_made",
+            "description": "Files you made for the user to read or use (a report, a script, an export, a screenshot), listed under Made beside your chat so they find them later. Files you show with loom_open are listed already.",
+            "inputSchema": { "type": "object", "properties": {
+                "paths": { "type": "array", "items": { "type": "string" }, "description": "Absolute, or relative to your folder" }
+            }, "required": ["paths"] }
         }
     ]);
     // The user's own tool servers, off until an agent wants one (Settings: mcp_on_demand).
@@ -624,6 +667,9 @@ fn call_tool(socket: &str, params: &Value, cancelled: &AtomicBool) -> Value {
         "loom_new_agent" => call(socket, "new_agent", args.clone()).map(|v| format!("Started: {}. It shows in the user's sidebar; follow it with loom_todo.", v["started"].as_str().unwrap_or("the agent"))),
         "loom_schedule" => call(socket, "schedule", args.clone()).map(|_| "Scheduled: it is on the user's overview.".to_owned()),
         "loom_todo" => call(socket, "todo", args.clone()).map(|v| if v.is_null() { "No todo.".to_owned() } else { pretty(&v) }),
+        tool @ ("loom_your_move" | "loom_your_move_done") => call(socket, &tool["loom_".len()..], args.clone()).map(|v| format!("Kept: {} open for the user.", v["open"])),
+        "loom_decision" => call(socket, "decision", args.clone()).map(|_| "Proposed: the user confirms it beside your chat or on the project's page.".to_owned()),
+        "loom_made" => call(socket, "made", args.clone()).map(|v| format!("Listed: {} files made.", v["made"])),
         tool @ ("loom_todo_set" | "loom_todo_step") => call(socket, &tool["loom_".len()..], args.clone()).map(|v| {
             let (done, all) = crate::todo::progress(&v);
             format!("Todo kept: {done} of {all} steps done.")
