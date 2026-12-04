@@ -448,7 +448,11 @@ impl Agent {
         let Some(session) = self.session_id.borrow().clone() else { return };
         self.turn.set(true);
         self.read_turn_changes();
-        self.last_heard.set(Instant::now());
+        self.last_heard.set(phase::now());
+        self.turn_since.set(phase::now());
+        self.lull.set((phase::Lull::Api, phase::now()));
+        self.retry.take();
+        self.compacting.take();
         self.done_owed.set(false);
         if let Some(timer) = self.owed_timer.take() {
             timer.remove();

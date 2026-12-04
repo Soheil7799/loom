@@ -545,12 +545,44 @@ fn group(id: &str, text: &str, toggled: &HashSet<String>, fg: [u8; 3]) -> Messag
             }
         })
         .collect();
-    let edits = tools.iter().any(|t| t.detail.iter().any(|d| matches!(d, Detail::Diff { .. })));
+    // (counted before repeated waits fold: a group folds as it would without them)
     let calls = tools.iter().filter(|t| t.status != "thought").count();
+    let tools = fold_waits(tools);
+    let edits = tools.iter().any(|t| t.detail.iter().any(|d| matches!(d, Detail::Diff { .. })));
     // Three or more calls, none editing or failed: one line (running or done), not a stack of
     // them; one rule while they run and after, so a toggle keeps its meaning.
     let quiet = calls >= 3 && !edits && !tools.iter().any(|t| matches!(t.status.as_str(), "failed" | "cancelled" | "awaiting_user"));
     Message { role: Role::Tool, blocks: Vec::new(), folded: quiet != toggled.contains(id), id: id.to_owned(), tools, question: None, streaming: false, button: None, images: Vec::new() }
+}
+
+/// The same wait on a job made again and again, one call after another: one row, its time
+/// counted from the first ("Waiting for job test · 8 waits · 16 min 00 s"), showing what the
+/// last one answered, open or not as the first was.
+fn fold_waits(tools: Vec<Tool>) -> Vec<Tool> {
+    let mut rows: Vec<(Tool, usize)> = Vec::new();
+    for tool in tools {
+        match rows.last_mut() {
+            Some((first, n)) if tool.title.starts_with(loom_core::jobs::WAIT_TITLE) && first.title == tool.title => {
+                let since = first.started.zip(tool.started).map_or(0, |(a, b)| b.saturating_sub(a));
+                *n += 1;
+                *first = Tool { id: first.id.clone(), open: first.open, started: first.started, ran_ms: tool.ran_ms.map(|ms| ms + since), ..tool };
+            }
+            _ => rows.push((tool, 1)),
+        }
+    }
+    rows.into_iter()
+        .map(|(mut tool, n)| {
+            if n > 1 {
+                tool.title = format!("{} · {n} waits", tool.title);
+            }
+            // Why a job says nothing, as its last wait was told (mcp.rs `describe_job`).
+            let said = |w: &str| tool.detail.iter().any(|d| matches!(d, Detail::Text(t) if t.lines().take(2).any(|l| l.starts_with("Job ") && l.contains(w))));
+            if tool.title.starts_with(loom_core::jobs::WAIT_TITLE) && let Some(why) = [loom_core::jobs::QUEUED, loom_core::jobs::NO_OUTPUT].into_iter().find(|w| said(w)) {
+                tool.title = format!("{} · {why}", tool.title);
+            }
+            tool
+        })
+        .collect()
 }
 
 /// Thinking as a call-like row: "Thinking…" open while it streams, "Thought" folded after
@@ -595,8 +627,9 @@ pub fn tool_line(m: &Message, row: usize) -> String {
             .collect::<Vec<_>>()
             .join(" ");
     }
-    if m.folded {
-        let calls = m.tools.iter().filter(|t| t.status != "thought").count();
+    let calls = m.tools.iter().filter(|t| t.status != "thought").count();
+    // (one row left once repeated waits folded: that row's own line)
+    if m.folded && calls > 1 {
         let running = m.tools.iter().any(|t| running(&t.status));
         return if running { format!("… Running {calls} tools") } else { format!("✓ {calls} tool calls") };
     }
@@ -758,6 +791,24 @@ mod tests {
         assert_eq!(running_for(&m, 0, 76_500).map(running_label).as_deref(), Some("1 min 15 s"));
         assert_eq!(running_for(&m, 1, 76_500), None, "done");
         assert_eq!(running_label(12_900), "12 s");
+    }
+
+    #[test]
+    fn waits_on_one_job_fold_into_one_row_that_counts_up() {
+        let wait = |id: &str, status: &str, started: u64, ended: Option<u64>| json!({ "id": id, "title": "Waiting for job test · until 'ok'", "status": status, "started": started, "ended": ended });
+        let calls = json!([wait("w1", "done", 0, Some(120_000)), wait("w2", "done", 121_000, Some(241_000)), wait("w3", "streaming", 242_000, None), { "id": "r", "title": "Read a.rs", "status": "done" }]);
+        let m = group("g", &calls.to_string(), &HashSet::new(), [255, 255, 255]);
+        assert_eq!(m.tools.iter().map(|t| (t.id.as_str(), t.title.as_str())).collect::<Vec<_>>(), [("w1", "Waiting for job test · until 'ok' · 3 waits"), ("r", "Read a.rs")]);
+        assert_eq!(running_for(&m, 0, 300_000).map(running_label).as_deref(), Some("5 min 00 s"), "from the first wait");
+        let done = json!([wait("w1", "done", 0, Some(120_000)), wait("w2", "done", 121_000, Some(241_000))]);
+        let eight: Vec<Value> = (0..8).map(|n| wait(&format!("w{n}"), "done", n * 1000, Some(n * 1000 + 900))).collect();
+        let m = group("g", &serde_json::to_string(&eight).unwrap(), &HashSet::new(), [255, 255, 255]);
+        assert!(m.folded, "eight calls fold as before");
+        assert_eq!(tool_line(&m, 0), "✓ Waiting for job test · until 'ok' · 8 waits · 7.9 s", "its one row's line");
+        let m = group("g", &done.to_string(), &HashSet::new(), [255, 255, 255]);
+        assert_eq!(tool_line(&m, 0), "✓ Waiting for job test · until 'ok' · 2 waits · 4 min 01 s");
+        let queued = json!([{ "id": "w", "title": "Waiting for job test", "status": "done", "output": "Stopped waiting: timed out after 120s; still running.\nJob test: running, queued: waiting for a lock (17m 00s); its command starts once it holds it" }]);
+        assert_eq!(group("g", &queued.to_string(), &HashSet::new(), [255, 255, 255]).tools[0].title, "Waiting for job test · queued: waiting for a lock");
     }
 
     #[test]

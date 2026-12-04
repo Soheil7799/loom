@@ -9,9 +9,10 @@ impl Chat {
     pub(super) fn crew_strip(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let agent = self.agent?;
         let crew: Vec<Value> = self.crew.as_ref()?.items().iter().filter(|c| c["ended"].is_null()).cloned().collect();
-        if crew.is_empty() {
+        if crew.is_empty() || self.crew_hidden {
             return None;
         }
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
         let this = cx.entity().downgrade();
         Some(
             div().w_full().flex().justify_center().px(px(CHAT_PADDING[1])).child(
@@ -44,6 +45,8 @@ impl Chat {
                             .child(div().size(px(7.)).rounded_full().flex_shrink_0().bg(if c["state"] == "requires_action" { theme.wait } else { theme.accent }))
                             .child(div().flex_shrink_0().child(name.clone()))
                             .child(div().flex_1().min_w_0().truncate().text_color(theme.quiet).child(c["step"].as_str().unwrap_or_default().to_owned()))
+                            // How long it has run (a background one may run long after the turn).
+                            .children(loom_core::api::seconds(&c["started"]).map(|at| div().flex_shrink_0().text_color(theme.quiet).child(loom_core::window::status::clock(now - at))))
                             .child(loom_ui::button::small(gpui::SharedString::from(format!("open-sub-{i}")), "Open", theme, move |_, cx| {
                                 this.update(cx, |_, cx| cx.emit(OpenSubagent(agent, open.clone(), open_name.clone()))).ok();
                             }).aria_label(format!("Open {name}'s conversation")))

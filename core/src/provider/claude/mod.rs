@@ -1074,7 +1074,7 @@ impl Link {
                 drop(calls);
                 self.send(None, json!({ "sessionUpdate": "background_tasks", "tasks": tasks }));
             }
-            "api_retry" => self.send(None, json!({ "sessionUpdate": "notice", "title": retry_title(message), "description": message["error"].as_str(), "severity": "info" })),
+            "api_retry" => self.send(None, json!({ "sessionUpdate": "notice", "title": retry_title(message), "description": message["error"].as_str(), "severity": "info", "_meta": { "loom/retry": { "phase": retry_phase(message), "delay_ms": message["retry_delay_ms"] } } })),
             "task_started" => {
                 let (task, tool) = (message["task_id"].as_str(), message["tool_use_id"].as_str());
                 if let Some(task) = task {
@@ -1091,7 +1091,9 @@ impl Link {
             "task_progress" => {
                 let (task, tool) = (message["task_id"].as_str(), message["tool_use_id"].as_str());
                 let key = self.subs.borrow().iter().find(|s| (task.is_some() && s.task.as_deref() == task) || tool == Some(s.key.as_str())).map(|s| s.key.clone());
-                if let (Some(key), Some(summary)) = (key, message["summary"].as_str().filter(|s| !s.is_empty())) {
+                // (Claude Code 2.1.3xx says it as `description`, "Running cargo test"; older ones `summary`)
+                let said = ["summary", "description"].iter().find_map(|k| message[*k].as_str().filter(|s| !s.is_empty()));
+                if let (Some(key), Some(summary)) = (key, said) {
                     self.send(None, json!({ "sessionUpdate": "subagent_update", "sessionId": key, "step": summary }));
                 }
             }
@@ -1515,6 +1517,23 @@ mod bare_tests {
     }
 }
 
+/// What an `api_retry` makes the agent's phase: the API's trouble and which try ("Anthropic
+/// API busy · retry 3/10"); when it goes again is the phase's `until`.
+fn retry_phase(message: &Value) -> String {
+    let trouble = match message["error_status"].as_u64() {
+        Some(529) => "Anthropic API busy".to_owned(),
+        Some(429) => "Anthropic API rate limit".to_owned(),
+        Some(status) => format!("Anthropic API error {status}"),
+        None if message["error"].as_str().is_some_and(|e| e.contains("overloaded")) => "Anthropic API busy".to_owned(),
+        None => "No answer from the Anthropic API".to_owned(),
+    };
+    match (message["attempt"].as_u64(), message["max_retries"].as_u64()) {
+        (Some(a), Some(max)) => format!("{trouble} · retry {a}/{max}"),
+        (Some(a), None) => format!("{trouble} · retry {a}"),
+        _ => trouble,
+    }
+}
+
 #[cfg(test)]
 mod retry_tests {
     #[test]
@@ -1522,6 +1541,8 @@ mod retry_tests {
         let m = serde_json::json!({ "attempt": 3, "max_retries": 10, "retry_delay_ms": 7_200, "error_status": 529, "error": "overloaded" });
         assert_eq!(super::retry_title(&m), "Retrying the request in 8 s (attempt 3 of 10): HTTP 529");
         assert_eq!(super::retry_title(&serde_json::json!({ "attempt": 1 })), "Retrying the request (attempt 1)");
+        assert_eq!(super::retry_phase(&m), "Anthropic API busy · retry 3/10");
+        assert_eq!(super::retry_phase(&serde_json::json!({ "attempt": 2, "error_status": 500 })), "Anthropic API error 500 · retry 2");
     }
 }
 

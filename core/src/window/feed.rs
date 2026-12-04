@@ -120,10 +120,16 @@ pub struct SideAgent {
     /// The files it and another open agent both edited lately, with that agent's id
     /// (`overview`'s `overlaps`: filled by `with_overlaps`, empty from `agents` alone).
     pub overlaps: Vec<(u32, String)>,
+    /// What it does now (its phase's words; None: idle), and whether it stalled (the status
+    /// line's, Keep waiting and all).
+    pub doing: Option<String>,
+    pub stalled: bool,
 }
 
 impl SideAgent {
     pub fn from(item: &Value) -> Option<SideAgent> {
+        // (as at this update: loomd tells `stalled` as it turns, so a stall comes with one)
+        let line = super::status::line_now(item, crate::state::now() as i64);
         Some(SideAgent {
             id: item["id"].as_str()?.parse().ok()?,
             title: item["title"].as_str().unwrap_or_default().to_owned(),
@@ -138,6 +144,8 @@ impl SideAgent {
             failed: item["failed"]["why"].as_str().unwrap_or_default().to_owned(),
             questions: item["questions"].as_u64().unwrap_or(0) as usize,
             overlaps: Vec::new(),
+            doing: line.as_ref().map(|l| l.phase.clone()),
+            stalled: line.is_some_and(|l| l.stalled),
         })
     }
 

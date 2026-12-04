@@ -187,9 +187,28 @@ impl Agent {
     }
 
     pub(super) fn update(self: &Rc<Self>, update: &Value) {
-        self.last_heard.set(Instant::now());
+        self.last_heard.set(phase::now());
+        let kind = update["sessionUpdate"].as_str().unwrap_or("");
+        let lull = self.lull.get().0;
+        // Words or a call: the request went through (a retry is over).
+        if matches!(kind, "agent_message_chunk" | "agent_thought_chunk" | "tool_call" | "tool_call_update") && !self.replaying.get() {
+            self.retry.take();
+            self.set_lull(match kind {
+                "agent_message_chunk" => phase::Lull::Writing,
+                "agent_thought_chunk" => phase::Lull::Thinking,
+                _ => phase::Lull::Api,
+            });
+        }
+        self.update_kind(kind, update);
+        // A streamed piece changes the phase only when it is another kind of piece.
+        if !self.replaying.get() && (!matches!(kind, "agent_message_chunk" | "agent_thought_chunk") || self.lull.get().0 != lull) {
+            self.phase_check();
+        }
+    }
+
+    fn update_kind(self: &Rc<Self>, kind: &str, update: &Value) {
         let text = || update["content"]["text"].as_str().unwrap_or("");
-        match update["sessionUpdate"].as_str().unwrap_or("") {
+        match kind {
             "agent_message_chunk" => {
                 self.note_activity();
                 if self.turn.get() && !self.replaying.get() {
@@ -207,13 +226,22 @@ impl Agent {
                     _ => "dim",
                 };
                 self.view.notice(&line, class);
+                // An API retry: the phase says it until the request goes through.
+                if let Some(said) = update["_meta"]["loom/retry"]["phase"].as_str().filter(|_| !self.replaying.get()) {
+                    let until = update["_meta"]["loom/retry"]["delay_ms"].as_i64().map(|ms| phase::now() + (ms + 999) / 1000);
+                    *self.retry.borrow_mut() = Some((said.to_owned(), phase::now(), until));
+                }
             }
             "compaction_update" => match update["status"].as_str() {
                 Some("in_progress") => {
+                    if !self.replaying.get() && self.compacting.get().is_none() {
+                        self.compacting.set(Some(phase::now()));
+                    }
                     self.view.notice("Compacting the conversation…", "dim");
                     self.emit(Event::Compacting);
                 }
                 Some("completed") => {
+                    self.compacting.take();
                     self.view.notice("Compacted: Claude carries on with a summary of what came before.", "dim");
                     self.compactions.set(self.compactions.get() + 1);
                     // Each summary drops detail; by the second one the agent forgets what it was told.
@@ -222,7 +250,10 @@ impl Agent {
                         self.view.notice(&format!("Compacted {n} times: each summary drops detail. For new work, a new agent with a handoff file remembers better."), "warning");
                     }
                 }
-                Some("failed") => self.view.notice("Compacting failed.", "error"),
+                Some("failed") => {
+                    self.compacting.take();
+                    self.view.notice("Compacting failed.", "error");
+                }
                 _ => {}
             },
             // The end of a turn Claude started by itself (the CLI's `result` without a prompt).

@@ -1,7 +1,8 @@
 //! Jobs in the core API (warp).
 //!
 //! - `jobs`: every project's jobs, oldest first: `{id, project_id, name, command, status:
-//!   "running" | "restarting" | "exited", exit_code, runs, ended}`.
+//!   "running" | "restarting" | "exited", exit_code, runs, ended, queued}` (`queued`: running,
+//!   but waiting for a lock before its command starts).
 //! - `job/<id>`: what job `id` shows, as raw terminal bytes (research/core-api §3): one item
 //!   `{id: "output", rows, cols, screen, offset}`, `screen` (base64) drawing the job's screen
 //!   as it was when `offset` bytes of this run's output had been printed; then `bytes` ops,
@@ -129,7 +130,26 @@ fn item(jobs: &Jobs, id: Id, restarting: bool) {
         "runs": runs,
         "started": started.map(crate::api::time),
         "ended": ended.map(crate::api::time),
+        // Running, but its command waits for a lock first (`Jobs::queued`).
+        "queued": info.running && jobs.queued(id),
     }));
+}
+
+/// When job `id`'s last run started (Unix seconds).
+pub fn started(id: Id) -> Option<i64> {
+    RUNS.with_borrow(|runs| runs.get(&id).and_then(|r| r.started))
+}
+
+/// Running jobs whose being queued changed are told again (nothing else says so: a job
+/// waiting for a lock prints nothing, and one that got it may not print at once).
+fn requeue(jobs: &Jobs) {
+    let store = crate::api::hub().store("jobs");
+    for job in jobs.list().into_iter().filter(|j| j.running) {
+        let Some(told) = store.get(&job.id.to_string()) else { continue };
+        if (told["queued"] == true) != jobs.queued(job.id) {
+            item(jobs, job.id, told["status"] == "restarting");
+        }
+    }
 }
 
 /// `job/<id>`, made the first time; each new follower gets the screen as it is then (the
@@ -158,6 +178,10 @@ thread_local! {
 pub fn serve() {
     if !SERVED.with(|s| s.replace(true)) {
         handle();
+        let _ = crate::rt::every(std::time::Duration::from_secs(2), || {
+            PROJECTS.with_borrow(Clone::clone).iter().for_each(requeue);
+            true
+        });
     }
 }
 

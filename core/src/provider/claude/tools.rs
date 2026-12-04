@@ -188,6 +188,12 @@ fn facts(name: &str, input: &Value, cwd: &Path) -> Facts {
             display: str_of(input, "message").map(|m| vec![text_content(m)]).unwrap_or_default(),
             ..Facts::default()
         },
+        // Which job, and for what: a wait read as "loom · wait" said nothing.
+        "mcp__loom__loom_wait" => {
+            let until = str_of(input, "until").map(|u| format!(" · until '{u}'")).unwrap_or_default();
+            Facts { title: format!("{}{}{until}", crate::jobs::WAIT_TITLE, str_of(input, "name").unwrap_or("?")), kind: "other", ..Facts::default() }
+        }
+        "mcp__loom__loom_output" => Facts { title: format!("Output of job {}", str_of(input, "name").unwrap_or("?")), kind: "other", ..Facts::default() },
         "Skill" => Facts { title: str_of(input, "skill").map(|s| format!("Load skill: {s}")).unwrap_or_else(|| "Load skill".to_owned()), kind: "other", ..Facts::default() },
         "ReportFindings" => {
             let findings = input["findings"].as_array().cloned().unwrap_or_default();
@@ -870,6 +876,8 @@ mod tests {
         assert_eq!((findings["title"].as_str(), findings["kind"].as_str()), (Some("Review: 2 findings"), Some("findings")));
         let tell = tool_call(&tool("mcp__loom__loom_tell", json!({ "agent": "docs", "message": "Keep off src/api." })), cwd);
         assert_eq!(tell["title"], "Message to agent \"docs\"");
+        assert_eq!(tool_call(&tool("mcp__loom__loom_wait", json!({ "name": "test", "until": "test result" })), cwd)["title"], "Waiting for job test · until 'test result'");
+        assert_eq!(tool_call(&tool("mcp__loom__loom_output", json!({ "name": "test" })), cwd)["title"], "Output of job test");
         assert_eq!(tell["content"][0]["content"]["text"], "Keep off src/api.");
         let answered = result_updates(&tool("mcp__loom__loom_tell", json!({ "agent": "docs", "message": "Keep off src/api." })), &json!({ "content": [{ "type": "text", "text": "Sent to docs." }], "is_error": false }), &Value::Null);
         let shown = &answered.last().unwrap()["content"];

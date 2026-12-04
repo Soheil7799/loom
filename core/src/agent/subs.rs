@@ -21,6 +21,7 @@ impl Agent {
             title: RefCell::new("Subagent".to_owned()),
             state: RefCell::default(),
             started: Instant::now(),
+            since: phase::now(),
             ended: Cell::new(None),
             at: Cell::new(Instant::now()),
             step: RefCell::default(),

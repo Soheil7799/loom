@@ -9,7 +9,7 @@ impl Agent {
             return;
         }
         // quiet from now, not since it last spoke before resting (stalled)
-        self.last_heard.set(Instant::now());
+        self.last_heard.set(phase::now());
         crate::log::debug!(format!("agent {}", self.id), "start in {} (session {:?})", self.cwd.display(), self.session_id());
         // A read-back under way is not this start's: its replay mark goes with it (the start
         // sets its own when it replays; one that fails here leaves none behind).
@@ -354,11 +354,6 @@ impl Agent {
     /// The messages waiting for the turn's end (`unqueue` takes one back).
     pub fn queued(&self) -> Vec<String> {
         self.waiting.borrow().iter().map(|(t, _)| t.clone()).collect()
-    }
-
-    /// A turn under way that has said nothing for `quiet` (a tool running is not quiet).
-    pub fn stalled(&self, quiet: Duration) -> bool {
-        self.is_busy() && self.last_heard.get().elapsed() >= quiet && !crate::api::hub().store(&conversation(self.id)).items().iter().any(|e| e["kind"] == "tool" && matches!(e["status"].as_str(), Some("pending" | "streaming")))
     }
 
     /// The user's choice of a session setting: kept as this agent's own (back at the settings'

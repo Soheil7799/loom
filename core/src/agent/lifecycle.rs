@@ -90,6 +90,11 @@ impl Agent {
             }
             let now = Instant::now();
             self.autonomous.set(Some(now));
+            // A turn of its own: what the last one was at is over.
+            self.autonomous_since.set(phase::now());
+            self.lull.set((phase::Lull::Api, phase::now()));
+            self.retry.take();
+            self.compacting.take();
             self.refresh_status();
         }
         if let Some(timer) = self.quiet_timer.take() {
