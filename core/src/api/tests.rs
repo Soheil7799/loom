@@ -18,12 +18,13 @@ fn principals_read_what_they_may() {
     hub.store("overview");
     assert!(agent.subscribe("inputs", || {}).is_err());
     assert!(agent.subscribe("overview", || {}).is_err());
-    // the files agents made for the user: people's; what they ask of the user: the bridges' too
-    hub.store("made");
-    hub.store("your_move");
-    assert!(hub.connect(Principal::Bridge("telegram".into())).subscribe("made", || {}).is_err());
-    assert!(hub.connect(Principal::Bridge("telegram".into())).subscribe("your_move", || {}).is_ok());
-    assert!(agent.subscribe("your_move", || {}).is_err());
+    // what agents made for and ask of the user, and the decisions: people's alone
+    for resource in ["made", "your_move", "decisions"] {
+        hub.store(resource);
+        assert!(hub.connect(Principal::Bridge("telegram".into())).subscribe(resource, || {}).is_err());
+        assert!(agent.subscribe(resource, || {}).is_err());
+        assert!(hub.connect(Principal::Window).subscribe(resource, || {}).is_ok());
+    }
     assert!(hub.connect(Principal::Bridge("telegram".into())).subscribe("inputs", || {}).is_err());
     assert!(hub.connect(Principal::Window).subscribe("inputs", || {}).is_ok());
     let window = hub.connect(Principal::Window);

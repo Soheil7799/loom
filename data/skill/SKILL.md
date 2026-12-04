@@ -173,17 +173,19 @@ see how far it is before you work beside it.
 Don't end a reply with a list of asks. When your work needs the user to act (restart a
 service, say "publish", log in, try it on their phone), add it with
 `loom_your_move(items)`: each `{text, eta?, copy?}`, one action per item, imperative
-("Restart loomd"), `eta` their time ("~1 min"), `copy` a command or path for them. loom
+("Restart loomd"), `eta` their time ("~1 min"), `copy` a command or path for them (never a
+secret: it shows on their screen and is kept on disk). loom
 pins it beside your chat and on Home with every agent's. When they tick one off you hear
 "[loom] The user did: …" with their next message; when they tell you in the chat instead,
 `loom_your_move_done(item)`.
 
 ## Decisions
 
-When you and the user settle a lasting decision (an approach, a tool, a rule), keep it with
-`loom_decision(what, why)`, one line each: loom lists it beside your chat and on the
-project's page, and its Scribe keeps it with the project's notes. Only what the user agreed
-to, not your own choices along the way.
+When you and the user settle a lasting decision (an approach, a tool, a rule), propose it
+with `loom_decision(what, why)`, one line each: loom shows it beside your chat and on the
+project's page, where the user confirms it (or drops it) with one click; once confirmed,
+its Scribe keeps it with the project's notes. Only what the user agreed to, not your own
+choices along the way.
 
 ## Files you made for the user
 

@@ -159,6 +159,24 @@ fn done_is_said_once_the_work_is_over_not_while_background_agents_run() {
 }
 
 #[test]
+fn an_agents_asks_of_the_user_and_its_decisions_wait_for_the_user() {
+    let (d, mut c) = start("Asks", json!({}), &[fake_claude()], &[]);
+    let agent = command(&mut c, "new_agent", json!({ "folder": d.root.join("project") }))["agent"].as_str().unwrap().to_owned();
+    // The agent's loom tools, as its MCP server calls them (the fake's "tool" turns).
+    let tools = "tool your_move {\"items\": [{\"text\": \"Restart loomd\", \"copy\": \"systemctl --user restart loomd\"}]}\ntool decision {\"what\": \"Keep JWTs\", \"why\": \"the phone app\"}";
+    command(&mut c, "send", json!({ "agent": agent, "text": tools }));
+    let moves = until(&mut c, "your_move", Duration::from_secs(20), "the ask", |m| m.len() == 1);
+    assert_eq!((moves[0]["agent"].as_str(), moves[0]["copy"].as_str()), (Some(agent.as_str()), Some("systemctl --user restart loomd")));
+    let decisions = until(&mut c, "decisions", Duration::from_secs(20), "the decision", |d| d.len() == 1);
+    assert_eq!(decisions[0]["state"], "proposed", "the agent only proposes");
+    // The user ticks it off (kept done until the agent hears) and confirms the decision.
+    command(&mut c, "your_move_done", json!({ "id": moves[0]["id"] }));
+    until(&mut c, "your_move", Duration::from_secs(5), "ticked off", |m| m.first().is_some_and(|m| m["done"] == true));
+    command(&mut c, "decision_confirm", json!({ "id": decisions[0]["id"] }));
+    until(&mut c, "decisions", Duration::from_secs(5), "confirmed", |d| d.first().is_some_and(|d| d["state"] == "confirmed"));
+}
+
+#[test]
 fn a_file_a_shell_command_writes_counts_as_edited() {
     let (d, mut c) = start("Shell", json!({}), &[fake_claude()], &[]);
     let project = d.root.join("project");

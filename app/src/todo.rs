@@ -40,6 +40,10 @@ pub struct Todos {
     _follow: Task<()>,
     /// Redrawn every 30 s: how long a doing step has run.
     _tick: Task<()>,
+    /// Each made file's state as last looked at (off the UI thread): (there, a folder, its
+    /// folder there), by path.
+    made_state: HashMap<String, (bool, bool, bool)>,
+    _look: Option<Task<()>>,
 }
 
 /// How often the widget is redrawn for the doing steps' running time.
@@ -52,7 +56,13 @@ impl Todos {
         let tick = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(TICK).await;
-                if this.update(cx, |t, cx| if t.feeds.values().any(|f| f.items().first().is_some_and(doing)) { cx.notify() }).is_err() {
+                let alive = this.update(cx, |t, cx| {
+                    t.look_at_made(cx);
+                    if t.feeds.values().any(|f| f.items().first().is_some_and(doing)) {
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
                     break;
                 }
             }
@@ -73,7 +83,33 @@ impl Todos {
             }
         });
         let pictures = loom_core::todo::folder(&std::env::var("LOOM_APP_ID").unwrap_or_else(|_| crate::APP_ID.to_owned()));
-        Todos { moves, made, decisions, sessions, pictures, agents, tray, feeds: HashMap::new(), project: None, focused: None, open: HashSet::new(), wake, _follow: follow, _tick: tick }
+        Todos { moves, made, decisions, sessions, pictures, agents, tray, feeds: HashMap::new(), project: None, focused: None, open: HashSet::new(), wake, _follow: follow, _tick: tick, made_state: HashMap::new(), _look: None }
+    }
+
+    /// Whether the made files are (still) there, looked at off the UI thread; redrawn if that
+    /// changed.
+    fn look_at_made(&mut self, cx: &mut Context<Self>) {
+        let paths: Vec<String> = self.made.as_ref().map(|f| f.items().iter().filter_map(|i| i["path"].as_str().map(str::to_owned)).collect()).unwrap_or_default();
+        let look = cx.background_spawn(async move {
+            paths
+                .into_iter()
+                .map(|p| {
+                    let path = Path::new(&p);
+                    let state = (path.exists(), path.is_dir(), path.parent().is_some_and(Path::is_dir));
+                    (p, state)
+                })
+                .collect::<HashMap<_, _>>()
+        });
+        self._look = Some(cx.spawn(async move |this, cx| {
+            let state = look.await;
+            this.update(cx, |t, cx| {
+                if t.made_state != state {
+                    t.made_state = state;
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
     }
 
     /// The widget shows `project`'s agents from now on, `focused` first.
@@ -94,8 +130,12 @@ impl Todos {
     fn refresh(&mut self, anew: bool, cx: &mut Context<Self>) {
         use loom_core::window::feed::Changed;
         let mut changed = anew;
-        for f in [&self.agents, &self.moves, &self.made, &self.decisions, &self.sessions].into_iter().flatten() {
+        for f in [&self.agents, &self.moves, &self.decisions, &self.sessions].into_iter().flatten() {
             changed |= f.update() != Changed::Nothing;
+        }
+        if self.made.as_ref().is_some_and(|f| f.update() != Changed::Nothing) || anew {
+            changed = true;
+            self.look_at_made(cx);
         }
         for feed in self.feeds.values() {
             changed |= feed.update() != Changed::Nothing;
@@ -134,13 +174,13 @@ impl Todos {
     pub fn panel(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = Theme::of(cx);
         // Each job the todos' steps wait on, its progress (read before the cards: they take cx).
-        let progress: HashMap<String, String> = {
+        // (by agent and job name: the agent's own job of that name)
+        let progress: HashMap<(u32, String), String> = {
             let tray = self.tray.read(cx);
-            let todos: Vec<Value> = self.feeds.values().filter_map(|f| f.items().first().cloned()).collect();
-            let steps = todos.iter().flat_map(|t| t["steps"].as_array().into_iter().flatten().flat_map(|s| std::iter::once(s).chain(s["steps"].as_array().into_iter().flatten())));
-            steps.filter_map(|s| s["job"].as_str().filter(|j| !j.is_empty())).filter_map(|j| Some((j.to_owned(), tray.progress(j)?))).collect()
+            let todos: Vec<(u32, Value)> = self.feeds.iter().filter_map(|(id, f)| Some((*id, f.items().first().cloned()?))).collect();
+            let jobs = todos.iter().flat_map(|(id, t)| t["steps"].as_array().into_iter().flatten().flat_map(|s| std::iter::once(s).chain(s["steps"].as_array().into_iter().flatten())).map(move |s| (*id, s)));
+            jobs.filter_map(|(id, s)| s["job"].as_str().filter(|j| !j.is_empty()).map(|j| (id, j))).filter_map(|(id, j)| Some(((id, j.to_owned()), tray.progress(id, j)?))).collect()
         };
-        let progress = |job: &str| progress.get(job).cloned();
         let look = Look { now: loom_core::state::now(), progress: &progress, pictures: &self.pictures, me: cx.entity().downgrade() };
         let agents = self.mine();
         let (with, without): (Vec<_>, Vec<_>) = agents.into_iter().map(|a| (self.todo_of(a.id), a)).partition(|(t, _)| t.is_some());
@@ -167,8 +207,8 @@ impl Todos {
                 let me = cx.entity().downgrade();
                 let open: OpenAgent = std::rc::Rc::new(|_, _, _| {});
                 // (in the agent's order: loom_your_move_done numbers them so)
-                let moves: Vec<gpui::AnyElement> = of(&self.moves).iter().map(|m| move_row(m, None, &theme, open.clone())).collect();
-                let made: Vec<gpui::AnyElement> = of(&self.made).iter().rev().map(|m| made_row(m, &me, &theme)).collect();
+                let moves: Vec<gpui::AnyElement> = of(&self.moves).iter().filter(|m| m["done"] != true).map(|m| move_row(m, None, &theme, open.clone())).collect();
+                let made: Vec<gpui::AnyElement> = of(&self.made).iter().rev().map(|m| made_row(m, self.made_state.get(m["path"].as_str().unwrap_or_default()).copied(), &me, &theme)).collect();
                 // (its conversation: the `overview` card's, people's alone)
                 let id = a.id.to_string();
                 let session = self.sessions.as_ref().and_then(|f| f.items().iter().find(|c| c["id"].as_str() == Some(id.as_str())).and_then(|c| c["session"].as_str().map(str::to_owned)));
@@ -285,34 +325,50 @@ pub fn move_row(item: &Value, agent: Option<(u32, String)>, theme: &Theme, open:
         .into_any_element()
 }
 
-/// A decision kept (`decisions`): what, then why (and, with `by`, which agent kept it and when).
+/// A decision (`decisions`): what, then why (and, with `by`, which agent proposed it and
+/// when); proposed, Confirm and Drop; confirmed, Remove.
 pub fn decision_row(d: &Value, by: bool, theme: &Theme) -> gpui::AnyElement {
     let said = |field: &str| d[field].as_str().unwrap_or_default().to_owned();
-    let (what, why) = (said("what"), said("why"));
+    let (what, why, id) = (said("what"), said("why"), said("id"));
+    let proposed = d["state"] != "confirmed";
+    let act = |command: &'static str| {
+        let id = id.clone();
+        move |_: &mut gpui::Window, _: &mut gpui::App| loom_core::window::conn::command("loom window", command, serde_json::json!({ "id": id }))
+    };
+    let buttons = div()
+        .flex()
+        .gap(px(6.))
+        .when(proposed, |d| {
+            d.child(loom_ui::button::small(SharedString::from(format!("decision-confirm-{id}")), "Confirm", theme, act("decision_confirm")).aria_label(format!("Confirm the decision: {what}")))
+                .child(loom_ui::button::small(SharedString::from(format!("decision-drop-{id}")), "Drop", theme, act("decision_remove")).aria_label(format!("Drop the proposed decision: {what}")))
+        })
+        .when(!proposed, |d| d.child(loom_ui::button::small(SharedString::from(format!("decision-remove-{id}")), "Remove", theme, act("decision_remove")).aria_label(format!("Remove the decision: {what}"))));
     let date: String = said("at").chars().take(10).collect();
     let under = [why.clone(), if by { format!("{} · {date}", said("agent")) } else { String::new() }].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
     div()
         .id(SharedString::from(format!("decision-{}", said("id"))))
         .role(Role::ListItem)
-        .aria_label(if why.is_empty() { format!("Decision: {what}") } else { format!("Decision: {what}, because {why}") })
+        .aria_label(format!("{}: {what}{}", if proposed { "Proposed decision" } else { "Decision" }, if why.is_empty() { String::new() } else { format!(", because {why}") }))
         .flex()
         .flex_col()
         .gap(px(2.))
         .text_size(px(13.))
-        .child(div().text_color(theme.fg).child(what))
+        .child(div().flex().gap(px(6.)).when(proposed, |d| d.child(div().text_color(theme.wait).child("Proposed"))).child(div().text_color(theme.fg).child(what.clone())))
         .when(!under.is_empty(), |d| d.child(div().text_size(px(12.)).text_color(theme.quiet).child(under)))
+        .child(buttons)
         .into_any_element()
 }
 
 /// A file the agent made for the user: its name, folder and when; a click opens it in loom's
 /// viewer (a folder in the file manager), Folder opens where it is. Gone: struck out.
-fn made_row(item: &Value, me: &gpui::WeakEntity<Todos>, theme: &Theme) -> gpui::AnyElement {
+/// `state`: (there, a folder, its folder there), as last looked at (None: not yet).
+fn made_row(item: &Value, state: Option<(bool, bool, bool)>, me: &gpui::WeakEntity<Todos>, theme: &Theme) -> gpui::AnyElement {
     let path = PathBuf::from(item["path"].as_str().unwrap_or_default());
     let id = item["id"].as_str().unwrap_or_default().to_owned();
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
     let folder = path.parent().map(Path::to_path_buf).unwrap_or_default();
     let when = loom_core::api::seconds(&item["at"]).map(|at| loom_core::paths::ago(loom_core::state::now().saturating_sub(at.max(0) as u64))).unwrap_or_default();
-    let there = path.exists();
+    let (there, is_dir, folder_there) = state.unwrap_or((true, false, false));
     let (me, open) = (me.clone(), path.clone());
     let row = loom_ui::focus::ring(div(), theme)
         .id(SharedString::from(format!("made-{id}")))
@@ -327,7 +383,7 @@ fn made_row(item: &Value, me: &gpui::WeakEntity<Todos>, theme: &Theme) -> gpui::
         .rounded(px(4.))
         .when(there, |d| {
             d.cursor_pointer().hover(|d| d.bg(theme.fg.opacity(0.06))).on_click(move |_, _, cx| {
-                if open.is_dir() {
+                if is_dir {
                     cx.open_with_system(&open);
                 } else {
                     me.update(cx, |_, cx| cx.emit(OpenFile(open.clone()))).ok();
@@ -343,7 +399,7 @@ fn made_row(item: &Value, me: &gpui::WeakEntity<Todos>, theme: &Theme) -> gpui::
         .items_center()
         .gap(px(6.))
         .child(row)
-        .when(folder.is_dir(), |d| d.child(loom_ui::button::small(SharedString::from(format!("made-folder-{id}")), "Folder", theme, move |_, cx| cx.open_with_system(&folder)).aria_label("Open its folder in the file manager")))
+        .when(folder_there, |d| d.child(loom_ui::button::small(SharedString::from(format!("made-folder-{id}")), "Folder", theme, move |_, cx| cx.open_with_system(&folder)).aria_label("Open its folder in the file manager")))
         .into_any_element()
 }
 
@@ -410,7 +466,7 @@ fn step_time(s: &Value, now: u64, progress: &dyn Fn(&str) -> Option<String>) -> 
 /// are, and the widget (a picture clicked goes through it).
 struct Look<'a> {
     now: u64,
-    progress: &'a dyn Fn(&str) -> Option<String>,
+    progress: &'a HashMap<(u32, String), String>,
     pictures: &'a Path,
     me: gpui::WeakEntity<Todos>,
 }
@@ -465,7 +521,7 @@ fn evidence(s: &Value, place: &str, look: &Look, theme: &Theme) -> Option<gpui::
 /// One agent's card: its title and progress, goal, now, what blocks it, and its steps
 /// (`open`: every step; else the next two to come).
 fn card(a: &SideAgent, todo: &Value, open: bool, focused: bool, theme: &Theme, look: &Look) -> gpui::Stateful<gpui::Div> {
-    let progress = look.progress;
+    let progress = |job: &str| look.progress.get(&(a.id, job.to_owned())).cloned();
     let text = |field: &str| todo[field].as_str().unwrap_or_default().to_owned();
     let steps = todo["steps"].as_array().cloned().unwrap_or_default();
     let done = steps.iter().filter(|s| matches!(s["status"].as_str(), Some("done" | "skipped"))).count();
@@ -475,7 +531,7 @@ fn card(a: &SideAgent, todo: &Value, open: bool, focused: bool, theme: &Theme, l
         let status = s["status"].as_str().unwrap_or("todo");
         let (glyph, colour) = mark(status, theme);
         let note = s["note"].as_str().unwrap_or_default().to_owned();
-        let time = step_time(s, look.now, progress);
+        let time = step_time(s, look.now, &progress);
         div()
             .flex()
             .gap(px(8.))

@@ -1358,9 +1358,7 @@ impl Link {
                 self.answer_control(&request_id, response);
             }
             Some("hook_callback") if request["callback_id"] == "loom-aware" => {
-                // (and what the user ticked off of what it asked of them: lists.rs)
-                let said: Vec<String> = self.agent.into_iter().flat_map(|a| [crate::aware::news(a), crate::lists::told(a)]).flatten().collect();
-                let response = match Some(said.join("\n\n")).filter(|s| !s.is_empty()) {
+                let response = match self.agent.and_then(crate::lists::context) {
                     Some(text) => json!({ "hookSpecificOutput": { "hookEventName": "UserPromptSubmit", "additionalContext": text } }),
                     None => json!({}),
                 };

@@ -146,7 +146,7 @@ fn may_read(who: &Principal, resource: &str) -> bool {
     }
     // The bridges' states and the conversations closed: people's; the pairing ticket: the
     // window's (the CLI is whatever loom can't place under an agent; a test instance's pairs).
-    if resource == "bridges" || resource == "closed" || resource == "inputs" || resource == "overview" || resource == "made" || resource == "decisions" {
+    if resource == "bridges" || resource == "closed" || resource == "inputs" || resource == "overview" || resource == "made" || resource == "decisions" || resource == "your_move" {
         return matches!(who, Principal::Window | Principal::Cli);
     }
     if resource == "pairing" {

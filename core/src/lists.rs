@@ -1,6 +1,6 @@
 //! What an agent keeps beside its todo for the user: what only the user can do (`your_move`,
-//! from `loom_your_move`; ticked off on Home or beside the chat, and the agent told at its next
-//! message) and the files it made for them (`made`, from `loom_open` and `loom_made`). Each
+//! from `loom_your_move`; ticked off on Home or beside the chat: kept `done` until the agent is
+//! told, with its next message) and the files it made for them (`made`, from `loom_open` and `loom_made`). Each
 //! agent's lists are kept per conversation beside its todo (`<session>.moves.json`,
 //! `<session>.made.json` in the todos folder), so a resumed conversation has them back, and
 //! published in one resource each for every agent (Home gathers them), each item with its
@@ -8,6 +8,7 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -30,9 +31,10 @@ thread_local! {
     static SESSIONS: RefCell<HashMap<u32, String>> = RefCell::default();
     /// Lists changed before their conversation had an id: saved under it once it has one.
     static UNSAVED: RefCell<HashSet<(u32, &'static str)>> = RefCell::default();
-    /// What the user ticked off, by agent: told with its next message (`told`).
-    static TOLD: RefCell<HashMap<u32, Vec<String>>> = RefCell::default();
 }
+
+/// The longest `copy` kept (a command or path; longer is refused, never cut).
+const MAX_COPY: usize = 2000;
 
 /// Both resources there from the start (Home follows them before anything is in them), and
 /// `your_move_done {id}`: the user did it (for people).
@@ -47,9 +49,14 @@ pub fn serve() {
         let id = params["id"].as_str().ok_or_else(|| Error::Invalid("which item? its id".into()))?;
         let item = crate::api::hub().store(YOUR_MOVE.resource).get(id).ok_or_else(|| Error::NotFound(format!("item {id}")))?;
         let agent = item["agent"].as_str().and_then(|a| a.parse::<u32>().ok()).ok_or_else(|| Error::NotFound(format!("item {id}")))?;
-        let items: Vec<Value> = of(&YOUR_MOVE, agent).into_iter().filter(|i| i["id"] != id).collect();
+        // Kept, done, with the conversation until the agent is told (`told`): a restart doesn't lose it.
+        let items: Vec<Value> = of(&YOUR_MOVE, agent).into_iter().map(|mut i| {
+            if i["id"] == id {
+                i["done"] = json!(true);
+            }
+            i
+        }).collect();
         put(&YOUR_MOVE, agent, items).map_err(Error::Failed)?;
-        TOLD.with_borrow_mut(|t| t.entry(agent).or_default().push(item["text"].as_str().unwrap_or_default().to_owned()));
         Ok(json!({}))
     });
 }
@@ -91,8 +98,7 @@ fn put(kind: &Kind, id: u32, items: Vec<Value>) -> Result<(), String> {
     let path = SESSIONS.with_borrow(|s| s.get(&id).and_then(|s| file(kind, s)));
     match path {
         Some(path) => {
-            std::fs::create_dir_all(path.parent().expect("in the todos folder")).map_err(|e| e.to_string())?;
-            std::fs::write(&path, serde_json::to_string_pretty(&items).expect("json")).map_err(|e| format!("{}: {e}", path.display()))?;
+            crate::state::write_private(&path, serde_json::to_string_pretty(&items).expect("json").as_bytes())?;
             UNSAVED.with_borrow_mut(|u| u.remove(&(id, kind.file)));
         }
         // shortcut: no conversation yet (before the first turn) keeps it in memory until it has one.
@@ -115,7 +121,11 @@ pub fn show(id: u32, session: Option<&str>) {
         let loaded = session.and_then(|s| file(kind, s)).and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| serde_json::from_str::<Vec<Value>>(&t).ok());
         if loaded.is_none() && session.is_some() && UNSAVED.with_borrow_mut(|u| u.remove(&(id, kind.file))) {
             let kept = of(kind, id);
-            if !kept.is_empty() && put(kind, id, kept).is_ok() {
+            if !kept.is_empty() {
+                // (not saved: still shown, from memory, rather than lost from view)
+                if let Err(err) = put(kind, id, kept) {
+                    crate::log::write("lists", &err);
+                }
                 continue;
             }
         }
@@ -130,7 +140,7 @@ pub fn closed(id: u32) {
         publish(kind, id, &[]);
     }
     SESSIONS.with_borrow_mut(|s| s.remove(&id));
-    TOLD.with_borrow_mut(|t| t.remove(&id));
+    UNSAVED.with_borrow_mut(|u| u.retain(|(agent, _)| *agent != id));
 }
 
 fn now() -> Value {
@@ -145,35 +155,57 @@ pub fn add_moves(id: u32, params: &Value) -> Result<Value, String> {
     for g in given {
         let field = |name: &str| if g.is_string() && name == "text" { g.as_str().map(crate::todo::clip) } else { g[name].as_str().map(crate::todo::clip) };
         let text = field("text").filter(|t| !t.is_empty()).ok_or("each item needs its text: what the user is to do")?;
-        if items.iter().any(|i| i["text"] == text) {
+        // (a command to copy as given: whitespace and length are its own)
+        let copy = g["copy"].as_str().unwrap_or_default();
+        if copy.chars().count() > MAX_COPY {
+            return Err(format!("copy: at most {MAX_COPY} characters"));
+        }
+        if items.iter().any(|i| i["text"] == text && i["done"] != true) {
             continue;
         }
-        items.push(json!({ "id": crate::rt::uuid(), "text": text, "eta": field("eta").unwrap_or_default(), "copy": field("copy").unwrap_or_default(), "at": now() }));
+        items.push(json!({ "id": crate::rt::uuid(), "text": text, "eta": field("eta").unwrap_or_default(), "copy": copy, "at": now(), "done": false }));
     }
     put(&YOUR_MOVE, id, items)?;
-    Ok(json!({ "open": of(&YOUR_MOVE, id).len() }))
+    Ok(json!({ "open": open(id).len() }))
 }
 
-/// `loom_your_move_done`: one of agent `id`'s items done (the user said so in the chat), by its
-/// text or its number from 1.
+/// Agent `id`'s items not ticked off.
+fn open(id: u32) -> Vec<Value> {
+    of(&YOUR_MOVE, id).into_iter().filter(|i| i["done"] != true).collect()
+}
+
+/// `loom_your_move_done`: one of agent `id`'s open items done (the user said so in the chat),
+/// by its text, else its number from 1.
 pub fn move_done(id: u32, params: &Value) -> Result<Value, String> {
-    let mut items = of(&YOUR_MOVE, id);
+    let open = open(id);
     let which = &params["item"];
-    let number = which.as_u64().or_else(|| which.as_str().and_then(|t| t.trim().parse().ok()));
-    let at = match number {
-        Some(n) => (n as usize).checked_sub(1),
-        None => which.as_str().and_then(|t| items.iter().position(|i| i["text"].as_str() == Some(crate::todo::clip(t).as_str()))),
-    };
-    let at = at.filter(|&at| at < items.len()).ok_or("which item? its text, or its number from 1")?;
-    items.remove(at);
-    put(&YOUR_MOVE, id, items)?;
-    Ok(json!({ "open": of(&YOUR_MOVE, id).len() }))
+    let by_text = which.as_str().and_then(|t| open.iter().position(|i| i["text"].as_str() == Some(crate::todo::clip(t).as_str())));
+    let by_number = || which.as_u64().or_else(|| which.as_str().and_then(|t| t.trim().parse().ok())).and_then(|n| (n as usize).checked_sub(1));
+    let at = by_text.or_else(by_number).filter(|&at| at < open.len()).ok_or("which item? its text, or its number from 1")?;
+    let gone = open[at]["id"].clone();
+    put(&YOUR_MOVE, id, of(&YOUR_MOVE, id).into_iter().filter(|i| i["id"] != gone).collect())?;
+    Ok(json!({ "open": self::open(id).len() }))
 }
 
-/// What the user ticked off since agent `id` last heard, as a line for its next message.
+/// What the user ticked off since agent `id` last heard, as a line for its next message (those
+/// items gone then).
 pub fn told(id: u32) -> Option<String> {
-    let done = TOLD.with_borrow_mut(|t| t.remove(&id)).filter(|d| !d.is_empty())?;
-    Some(format!("[loom] The user did: {}", done.join("; ")))
+    let (done, left): (Vec<Value>, Vec<Value>) = of(&YOUR_MOVE, id).into_iter().partition(|i| i["done"] == true);
+    if done.is_empty() {
+        return None;
+    }
+    if let Err(err) = put(&YOUR_MOVE, id, left) {
+        // (still kept done: told again next time rather than never)
+        crate::log::write("lists", &err);
+    }
+    Some(format!("[loom] The user did: {}", done.iter().filter_map(|i| i["text"].as_str()).collect::<Vec<_>>().join("; ")))
+}
+
+/// What goes with agent `id`'s next message (loom's `UserPromptSubmit` hook): what the other
+/// agents of its project did (aware.rs), and what the user ticked off of its asks.
+pub fn context(id: u32) -> Option<String> {
+    let said: Vec<String> = [crate::aware::news(id), told(id)].into_iter().flatten().collect();
+    (!said.is_empty()).then(|| said.join("\n\n"))
 }
 
 /// Files agent `id` made for the user (opened for them, or named with `loom_made`), the
@@ -225,14 +257,25 @@ mod tests {
         let first = of(&YOUR_MOVE, a)[0]["id"].as_str().unwrap().to_owned();
         let window = crate::api::hub().connect(Principal::Window);
         window.command("d1", "your_move_done", json!({ "id": first })).unwrap();
+        assert_eq!(open(a).len(), 1);
+        // Closed before its next message, and opened again: still to be told.
+        closed(a);
+        show(a, Some(&session));
+        assert_eq!(context(a).as_deref(), Some("[loom] The user did: Restart loomd"), "with its next message");
+        assert_eq!(context(a), None, "once");
         assert_eq!(of(&YOUR_MOVE, a).len(), 1);
-        assert_eq!(told(a).as_deref(), Some("[loom] The user did: Restart loomd"));
-        assert_eq!(told(a), None);
         assert!(crate::api::hub().connect(Principal::Bridge("telegram".into())).command("d2", "your_move_done", json!({ "id": "x" })).is_err());
         // The agent says one is done itself.
+        add_moves(b, &json!({ "items": ["2", "Restart"] })).unwrap();
+        move_done(b, &json!({ "item": "2" })).unwrap();
+        assert_eq!(open(b).iter().map(|i| i["text"].clone()).collect::<Vec<_>>(), [json!("Log in"), json!("Restart")], "its text first, not its number");
         move_done(b, &json!({ "item": 1 })).unwrap();
-        assert!(of(&YOUR_MOVE, b).is_empty());
+        assert_eq!(open(b)[0]["text"], "Restart");
         assert!(move_done(b, &json!({ "item": "nothing" })).is_err());
+        // A command to copy as given; too long: refused.
+        add_moves(b, &json!({ "items": [{ "text": "Run it", "copy": "a  b\n  c" }] })).unwrap();
+        assert_eq!(open(b).last().unwrap()["copy"], "a  b\n  c");
+        assert!(add_moves(b, &json!({ "items": [{ "text": "Long", "copy": "x".repeat(MAX_COPY + 1) }] })).is_err());
         // Closed and reopened on its conversation: back.
         closed(a);
         assert!(of(&YOUR_MOVE, a).is_empty());

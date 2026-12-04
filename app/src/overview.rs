@@ -648,6 +648,7 @@ impl Render for Overview {
         let moves: Vec<gpui::AnyElement> = moves
             .iter()
             .rev()
+            .filter(|m| m["done"] != true)
             .filter_map(|m| {
                 let agent = agents.iter().find(|a| m["agent"].as_str() == Some(a.id.to_string().as_str()))?;
                 Some(crate::todo::move_row(m, Some((agent.id, agent.title.clone())), &theme, open.clone()))

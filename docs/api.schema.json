@@ -1086,11 +1086,10 @@
       }
     },
     "your_move": {
-      "description": "What agents need the user to do (`loom_your_move`), every agent's, oldest first; `your_move_done` ticks one off.",
+      "description": "What agents need the user to do (`loom_your_move`), every agent's, oldest first; `your_move_done` ticks one off. People's alone.",
       "who": [
         "window",
-        "cli",
-        "bridge"
+        "cli"
       ],
       "item": {
         "type": "object",
@@ -1113,11 +1112,15 @@
           },
           "copy": {
             "type": "string",
-            "description": "a command or path to copy (empty: none)"
+            "description": "a command or path to copy, as the agent gave it (empty: none)"
           },
           "at": {
             "type": "string",
             "description": "when it was asked"
+          },
+          "done": {
+            "type": "boolean",
+            "description": "ticked off, the agent not told yet (a UI hides it)"
           }
         },
         "required": [
@@ -1126,12 +1129,13 @@
           "text",
           "eta",
           "copy",
-          "at"
+          "at",
+          "done"
         ]
       }
     },
     "decisions": {
-      "description": "Lasting decisions agents settled with the user (`loom_decision`), every project's, newest first (100 a project): people's alone.",
+      "description": "Lasting decisions agents settled with the user (`loom_decision`), every project's, newest first (100 a project): people's alone. `decision_confirm`, `decision_remove`.",
       "who": [
         "window",
         "cli"
@@ -1155,6 +1159,14 @@
             "type": "string",
             "description": "its conversation"
           },
+          "project_name": {
+            "type": "string",
+            "description": ""
+          },
+          "cwd": {
+            "type": "string",
+            "description": "the agent's folder"
+          },
           "what": {
             "type": "string",
             "description": "the decision"
@@ -1162,6 +1174,10 @@
           "why": {
             "type": "string",
             "description": "why (empty: not said)"
+          },
+          "state": {
+            "type": "string",
+            "description": "proposed (by the agent), or confirmed (by the user: then in the project's notes)"
           },
           "at": {
             "type": "string",
@@ -1172,8 +1188,11 @@
           "id",
           "project",
           "agent",
+          "project_name",
+          "cwd",
           "what",
           "why",
+          "state",
           "at"
         ]
       }
@@ -4432,6 +4451,48 @@
         "required": [
           "project",
           "card"
+        ]
+      },
+      "result": "{}"
+    },
+    "decision_confirm": {
+      "description": "The user confirms a decision an agent proposed: kept, and handed to Scribe for the project's notes.",
+      "who": [
+        "window",
+        "cli"
+      ],
+      "later": false,
+      "params": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "a `decisions` item"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "result": "{}"
+    },
+    "decision_remove": {
+      "description": "A decision dropped (proposed) or taken away (confirmed).",
+      "who": [
+        "window",
+        "cli"
+      ],
+      "later": false,
+      "params": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "a `decisions` item"
+          }
+        },
+        "required": [
+          "id"
         ]
       },
       "result": "{}"

@@ -308,9 +308,9 @@ Who: window, cli, bridge.
 
 ### `your_move`
 
-What agents need the user to do (`loom_your_move`), every agent's, oldest first; `your_move_done` ticks one off.
+What agents need the user to do (`loom_your_move`), every agent's, oldest first; `your_move_done` ticks one off. People's alone.
 
-Who: window, cli, bridge.
+Who: window, cli.
 
 | Field | Type | |
 |---|---|---|
@@ -318,12 +318,13 @@ Who: window, cli, bridge.
 | `agent` | string | whose (its id) |
 | `text` | string | what only the user can do |
 | `eta` | string | the user's time it takes (empty: not said) |
-| `copy` | string | a command or path to copy (empty: none) |
+| `copy` | string | a command or path to copy, as the agent gave it (empty: none) |
 | `at` | string | when it was asked |
+| `done` | boolean | ticked off, the agent not told yet (a UI hides it) |
 
 ### `decisions`
 
-Lasting decisions agents settled with the user (`loom_decision`), every project's, newest first (100 a project): people's alone.
+Lasting decisions agents settled with the user (`loom_decision`), every project's, newest first (100 a project): people's alone. `decision_confirm`, `decision_remove`.
 
 Who: window, cli.
 
@@ -333,8 +334,11 @@ Who: window, cli.
 | `project` | string | its project's folder |
 | `agent` | string | the title of the agent that kept it |
 | `session` | string? | its conversation |
+| `project_name` | string |  |
+| `cwd` | string | the agent's folder |
 | `what` | string | the decision |
 | `why` | string | why (empty: not said) |
+| `state` | string | proposed (by the agent), or confirmed (by the user: then in the project's notes) |
 | `at` | string |  |
 
 ### `made`
@@ -1705,6 +1709,26 @@ Who: window, cli. Result: `{}`.
 |---|---|---|
 | `project` | string |  |
 | `card` | integer |  |
+
+### `decision_confirm`
+
+The user confirms a decision an agent proposed: kept, and handed to Scribe for the project's notes.
+
+Who: window, cli. Result: `{}`.
+
+| Param | Type | |
+|---|---|---|
+| `id` | string | a `decisions` item |
+
+### `decision_remove`
+
+A decision dropped (proposed) or taken away (confirmed).
+
+Who: window, cli. Result: `{}`.
+
+| Param | Type | |
+|---|---|---|
+| `id` | string | a `decisions` item |
 
 ### `your_move_done`
 
