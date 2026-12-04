@@ -773,7 +773,7 @@ impl Render for Overview {
         }
         // Your move: what every agent needs of the user, newest first, each going to its agent.
         let me = cx.entity().downgrade();
-        let open: crate::todo::OpenAgent = std::rc::Rc::new(move |id, _, cx| {
+        let open: crate::widgets::OpenAgent = std::rc::Rc::new(move |id, _, cx| {
             me.update(cx, |_, cx| cx.emit(Open(id))).ok();
         });
         let moves: Vec<Value> = self.moves.as_ref().map(|f| f.items().clone()).unwrap_or_default();
@@ -783,7 +783,7 @@ impl Render for Overview {
             .filter(|m| m["done"] != true)
             .filter_map(|m| {
                 let agent = agents.iter().find(|a| m["agent"].as_str() == Some(a.id.to_string().as_str()))?;
-                Some(crate::todo::move_row(m, Some((agent.id, agent.title.clone())), &theme, open.clone()))
+                Some(crate::widgets::move_row(m, Some((agent.id, agent.title.clone())), &theme, open.clone()))
             })
             .collect();
         let who = self.who_is_on_what(&agents, &theme);

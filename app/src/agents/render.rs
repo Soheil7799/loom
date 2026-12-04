@@ -147,6 +147,8 @@ impl Render for Agents {
             .on_action(cx.listener(|a, _: &jobs::PeekNewest, _, cx| a.toggle_jobs(cx)))
             .on_action(cx.listener(|a, _: &jobs::ClearFinished, _, cx| a.tray.update(cx, |t, _| t.clear_finished())))
             .on_action(cx.listener(|a, _: &ShowCheatsheet, w, cx| a.cheatsheet(w, cx)))
+            .on_action(cx.listener(|a, _: &crate::widgets::FoldWidgets, _, cx| a.todos.update(cx, |t, cx| t.fold_all(true, cx))))
+            .on_action(cx.listener(|a, _: &crate::widgets::UnfoldWidgets, _, cx| a.todos.update(cx, |t, cx| t.fold_all(false, cx))))
             .on_action(cx.listener(|a, _: &ShowUsageHistory, w, cx| a.usage_history(w, cx)))
             .on_action(cx.listener(|a, _: &ToggleFiles, window, cx| {
                 if a.calm() {

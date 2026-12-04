@@ -269,13 +269,13 @@ pub struct Agents {
     shown: Option<Entity<Chat>>,
     /// The focused project's jobs.
     tray: Entity<Tray>,
-    /// The Todo widget (the Widgets tool): where each agent of the project in front is.
-    todos: Entity<crate::todo::Todos>,
+    /// The Widgets panel (the Widgets tool): what the agents of the project in front keep for the user.
+    todos: Entity<crate::widgets::Todos>,
     /// Pieces drawn as views of their own, cached (redrawn only when their entity notifies):
     /// the sidebar's list, the right panel's jobs, todos and Notes tools, the file read.
     sidebar: Entity<crate::part::Part<Agents>>,
     jobs_panel: Entity<crate::part::Part<Tray>>,
-    todo_panel: Entity<crate::part::Part<crate::todo::Todos>>,
+    todo_panel: Entity<crate::part::Part<crate::widgets::Todos>>,
     notes_panel: Option<Entity<crate::part::Part<crate::notes::Notes>>>,
     file_reader: Entity<crate::part::Part<crate::files::Files>>,
     /// The files panel (Ctrl+E), and whether it is shown.
@@ -411,7 +411,7 @@ impl Agents {
         tray.update(cx, |t, _| t.return_focus_to(focus_handle.clone()));
         // The jobs' panel and their count are drawn here: redrawn as the tray changes.
         cx.observe(&tray, |_, _, cx| cx.notify()).detach();
-        let todos = cx.new(|cx| crate::todo::Todos::new(tray.clone(), cx));
+        let todos = cx.new(|cx| crate::widgets::Todos::new(tray.clone(), cx));
         // Its panel is drawn here: redrawn as it changes, while the Widgets panel shows.
         cx.observe(&todos, |a, _, cx| {
             if a.files_open && !a.jobs_open && a.files.read(cx).tab == crate::files::Tab::Widgets {
@@ -419,7 +419,8 @@ impl Agents {
             }
         })
         .detach();
-        cx.subscribe(&todos, |a, _, crate::todo::OpenFile(path), cx| a.show_file(path, cx)).detach();
+        cx.subscribe(&todos, |a, _, crate::widgets::OpenFile(path), cx| a.show_file(path, cx)).detach();
+        cx.subscribe_in(&todos, window, |a, _, crate::widgets::GoTo(id), window, cx| a.focus(*id, window, cx)).detach();
         cx.subscribe_in(&tray, window, |a, _, jobs::OpenBrowser(port), window, cx| a.show_browser(*port, window, cx)).detach();
         cx.subscribe_in(&cx.entity(), window, |a, _, _: &FoldersReady, window, cx| a.open_pending_folders(window, cx)).detach();
         cx.subscribe_in(&cx.entity(), window, |a, _, OpenAgent(id): &OpenAgent, window, cx| a.focus(*id, window, cx)).detach();
