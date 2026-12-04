@@ -589,6 +589,13 @@ unsafe extern "C" {
     fn kill(pid: i32, signal: i32) -> i32;
 }
 
+/// loomd says whether it runs an older build than the one installed: not, freshly started.
+#[test]
+fn loomd_says_its_build_is_the_installed_one() {
+    let (_d, mut c) = start("Build", json!({}), &[], &[]);
+    assert_eq!(command(&mut c, "loomd_build", json!({}))["replaced"], false);
+}
+
 /// The window stops loomd (to start a newer one): it ends cleanly, its socket gone.
 #[test]
 fn loomd_stops_when_the_window_says_so() {

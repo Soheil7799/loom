@@ -190,6 +190,15 @@ pub fn update_installed() -> bool {
     std::fs::read_link("/proc/self/exe").is_ok_and(|p| p.to_string_lossy().ends_with(" (deleted)"))
 }
 
+/// This program's file (its /proc exe `link`) was replaced since it started by an install
+/// of loomd: the kernel shows its path "(deleted)" and a new file is there. An uninstalled one
+/// (nothing there now) isn't an older build.
+pub fn exe_replaced(link: &Path) -> bool {
+    let link = link.to_string_lossy();
+    let Some(path) = link.strip_suffix(" (deleted)").map(Path::new) else { return false };
+    path.file_name().is_some_and(|n| n.to_string_lossy().starts_with("loomd")) && path.exists()
+}
+
 /// loomd's `hello` against this window (version `mine`): None if they match; else how many of
 /// the commands this window uses loomd lacks (0: only the version differs).
 pub fn loomd_differs(hello: &Value, mine: &str) -> Option<usize> {
@@ -251,7 +260,22 @@ pub fn loomd_state(mine: &str) -> Option<(&'static str, String, String)> {
 #[cfg(test)]
 mod loomd_tests {
     use super::*;
+    use std::path::PathBuf;
     use serde_json::json;
+
+    #[test]
+    fn a_replaced_loomd_is_told_from_an_uninstalled_one() {
+        let dir = std::env::temp_dir().join(format!("loom-exe-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let installed = dir.join("loomd");
+        std::fs::write(&installed, "").unwrap();
+        let deleted = |p: &Path| PathBuf::from(format!("{} (deleted)", p.display()));
+        assert!(exe_replaced(&deleted(&installed)), "a new file where it ran from");
+        assert!(!exe_replaced(&installed), "the same file still");
+        assert!(!exe_replaced(&deleted(&dir.join("loomd-gone"))), "uninstalled");
+        assert!(!exe_replaced(&deleted(&dir.join("loom"))), "not loomd");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn an_older_or_newer_loomd_is_told_apart() {

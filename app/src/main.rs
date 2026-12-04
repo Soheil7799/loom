@@ -5,6 +5,7 @@
 
 mod agents;
 mod board;
+mod branches;
 mod browser;
 mod calm;
 mod chat;
