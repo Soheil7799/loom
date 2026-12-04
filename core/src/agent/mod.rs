@@ -115,6 +115,9 @@ pub fn tool_title(title: &str) -> String {
     }
     title
 }
+/// Between messages that waited for a turn and go as one prompt: a text block each. (ASCII's
+/// record separator: nothing a person types.)
+const APART: &str = "\u{1e}";
 /// How long after its background work has ended Claude is given to go on by itself before
 /// the turn counts as done.
 const SETTLE: Duration = Duration::from_secs(8);
@@ -951,6 +954,19 @@ mod tests {
         ws.run_schedule(1, true);
         assert!(agent.has_pending(), "sent (waiting for the turn's end)");
         assert!(ws.schedules.borrow()[0].last_run.is_some());
+    }
+
+    #[test]
+    fn messages_that_waited_together_are_shown_and_sent_apart() {
+        crate::rt::set_host(|_| {}, |_, _| {});
+        let agent = test_agent(9_007);
+        let told = crate::aware::told_text("auth", "Keep off src/api.");
+        agent.waiting.borrow_mut().extend([(told.clone(), Vec::new()), ("and mine".to_owned(), Vec::new())]);
+        let (text, _) = agent.take_waiting().unwrap();
+        let blocks: Vec<Value> = agent.prompt_blocks(&text, &[]);
+        assert_eq!(blocks.iter().map(|b| b["text"].as_str().unwrap()).collect::<Vec<_>>(), [told.as_str(), "and mine"]);
+        let shown = agent.recorded.transcript.borrow().since("", 0)["entries"].as_array().unwrap().iter().filter(|e| e["kind"] == "user").map(|e| e["text"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        assert_eq!(shown, [told, "and mine".to_owned()]);
     }
 
     #[test]

@@ -21,7 +21,7 @@ struct Record {
     /// A compaction's link to the conversation it summed up.
     logical: Option<String>,
     boundary: Option<String>,
-    said: Option<Said>,
+    said: Vec<Said>,
 }
 
 /// The messages before the latest compaction, oldest first, at most `limit` of them (the
@@ -63,7 +63,7 @@ fn last_reply_in(text: &str) -> Option<String> {
             return None;
         }
         let stand_in = v["isApiErrorMessage"].as_bool() == Some(true) || v["message"]["model"] == "<synthetic>";
-        if !stand_in && let Some(Said::Agent(text)) = said(v) {
+        if !stand_in && let Some(text) = said(v).into_iter().find_map(|s| if let Said::Agent(text) = s { Some(text) } else { None }) {
             return Some(text);
         }
         at = v["parentUuid"].as_str().and_then(|p| by_uuid.get(p).copied());
@@ -105,9 +105,8 @@ fn earlier_in(text: &str, limit: usize) -> (Vec<Said>, usize) {
             at = record.logical.clone();
             continue;
         }
-        if let Some(said) = record.said.take() {
-            back.push(said);
-        }
+        // (`back` is reversed below: its parts go in last first)
+        back.extend(std::mem::take(&mut record.said).into_iter().rev());
         at = record.parent.clone();
     }
     back.reverse();
@@ -130,27 +129,27 @@ fn earlier_in(text: &str, limit: usize) -> (Vec<Said>, usize) {
     (all.split_off(left_out), left_out)
 }
 
-/// What a line of the file says to read, if anything: the user's own words (not a command's
-/// wrapping, a tool's result or the summary), or the agent's text.
-fn said(v: &Value) -> Option<Said> {
-    let content = &v["message"]["content"];
-    let text = match content {
-        Value::String(text) => text.clone(),
-        Value::Array(blocks) => blocks.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n\n"),
-        _ => return None,
+/// What a line of the file says to read: the user's own words (not a command's wrapping, a
+/// tool's result or the summary), each part a message (another agent's apart, as shown when
+/// sent: aware::parts), or the agent's text.
+fn said(v: &Value) -> Vec<Said> {
+    let blocks: Vec<&str> = match &v["message"]["content"] {
+        Value::String(text) => vec![text.as_str()],
+        Value::Array(blocks) => blocks.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect(),
+        _ => Vec::new(),
     };
-    let text = text.trim();
-    if text.is_empty() {
-        return None;
-    }
-    match v["type"].as_str()? {
-        "user" => {
+    match v["type"].as_str() {
+        Some("user") if v["isMeta"].as_bool() != Some(true) && v["isCompactSummary"].as_bool() != Some(true) => {
             const WRAPPED: [&str; 7] = ["<command-", "<local-command-", "<system-reminder>", "<task-notification>", "<bash-", "<user-prompt-submit-hook>", "[Request interrupted"];
-            let skip = v["isMeta"].as_bool() == Some(true) || v["isCompactSummary"].as_bool() == Some(true) || WRAPPED.iter().any(|w| text.starts_with(w));
-            (!skip).then(|| Said::User(text.to_owned()))
+            let words: Vec<&str> = blocks.into_iter().map(str::trim).filter(|t| !WRAPPED.iter().any(|w| t.starts_with(w))).collect();
+            crate::aware::parts(&words).into_iter().map(|(_, text)| Said::User(text.to_owned())).collect()
         }
-        "assistant" => Some(Said::Agent(text.to_owned())),
-        _ => None,
+        Some("assistant") => {
+            let text = blocks.join("\n\n");
+            let text = text.trim();
+            if text.is_empty() { Vec::new() } else { vec![Said::Agent(text.to_owned())] }
+        }
+        _ => Vec::new(),
     }
 }
 
@@ -177,6 +176,14 @@ mod tests {
         let (said, left_out) = earlier_in(&lines.join("\n"), 1);
         assert_eq!((said.len(), left_out), (1, 1));
         assert_eq!(earlier_in(lines[0], 10), (Vec::new(), 0));
+    }
+
+    #[test]
+    fn another_agents_message_before_a_compaction_is_its_own() {
+        let told = crate::aware::told_text("auth", "Keep off src/api.");
+        let both = serde_json::json!({ "type": "user", "uuid": "a", "parentUuid": null, "message": { "content": [{ "type": "text", "text": told }, { "type": "text", "text": "and mine" }] } });
+        let text = [both.to_string(), r#"{"type":"system","subtype":"compact_boundary","uuid":"f","parentUuid":null,"logicalParentUuid":"a"}"#.to_owned()].join("\n");
+        assert_eq!(earlier_in(&text, 10).0, vec![Said::User(told.clone()), Said::User("and mine".into())]);
     }
 
     #[test]

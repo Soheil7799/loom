@@ -55,6 +55,7 @@ impl Agent {
 
     /// Messages that never went out: back in the input, and told (the phone, if they came from it).
     pub(super) fn restore_unsent(self: &Rc<Self>, unsent: Vec<(String, Vec<Png>)>) {
+        let unsent: Vec<_> = unsent.into_iter().map(|(text, images)| (text.replace(APART, "\n\n"), images)).collect();
         let count = unsent.iter().filter(|(t, i)| !t.is_empty() || !i.is_empty()).count();
         self.view.restore_unsent(unsent);
         if count > 0 {

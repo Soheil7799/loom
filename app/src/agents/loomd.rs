@@ -44,14 +44,15 @@ impl Agents {
         conn::loomd_state(env!("CARGO_PKG_VERSION")).unwrap_or_else(|| ("suspended", "loomd…".to_owned(), "Connecting to loomd…".to_owned()))
     }
 
-    pub(super) fn app_id() -> String {
+    pub(crate) fn app_id() -> String {
         std::env::var("LOOM_APP_ID").unwrap_or_else(|_| crate::APP_ID.to_owned())
     }
 
     /// The footer clicked: an older or newer loomd restarted as this window's version (after
     /// asking: its working agents stop), a newer loom installed restarted into, a refusing one
-    /// explained, a gone one started again.
-    pub(super) fn loomd_clicked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// explained, a gone one started again; with `older_build` (Home's notice), one of this
+    /// version but an older build restarted, after asking too.
+    pub(super) fn loomd_clicked(&mut self, older_build: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.restarting {
             return;
         }
@@ -80,11 +81,19 @@ impl Agents {
                     .button("Restart now", move |_, cx| relaunch(cx), cx)
             }),
             "blocked" => cx.new(|cx| {
+                // (the footer's tooltip says "Click to restart"; here the button is beside it)
+                let tip = tip.replace("Click to restart it", "Restarting starts it");
                 loom_ui::dialog::Dialog::new("Restart loomd?", format!("{tip}{stops}"), cx).button("Cancel", |_, _| {}, cx).button("Restart", move |_, cx| {
                     this.update(cx, |a, cx| a.restart_loomd(cx)).ok();
                 }, cx)
             }),
             "failed" => cx.new(|cx| loom_ui::dialog::Dialog::new("loomd refuses this window", tip, cx).button("Close", |_, _| {}, cx)),
+            "done" if older_build => cx.new(|cx| {
+                let tip = "loomd runs an older build than the one installed. Restarting starts the installed one.";
+                loom_ui::dialog::Dialog::new("Restart loomd?", format!("{tip}{stops}"), cx).button("Cancel", |_, _| {}, cx).button("Restart", move |_, cx| {
+                    this.update(cx, |a, cx| a.restart_loomd(cx)).ok();
+                }, cx)
+            }),
             _ => return,
         };
         self.show_dialog(dialog, window, cx);
@@ -112,6 +121,10 @@ impl Agents {
                     Ok(()) => a.loomd_state(),
                     Err(err) => ("failed", "loomd: failed".to_owned(), err),
                 };
+                // Home's "older build" notice looked at again with the new loomd.
+                if let Some(overview) = a.overview.clone() {
+                    overview.update(cx, |o, cx| o.check_loomd(cx));
+                }
                 cx.notify();
             })
             .ok();

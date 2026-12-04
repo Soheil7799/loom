@@ -7,6 +7,11 @@ impl Chat {
     /// Opens or closes the group or call `id` (a click or Enter on its line): its message is
     /// made again and its rows laid out again.
     pub(super) fn toggle(&mut self, id: &str, cx: &mut Context<Self>) {
+        // A card's findings, once sent, stay as they were sent.
+        let sent = |card: &str| self.messages.borrow().iter().any(|m| m.id == card && m.question.as_ref().is_some_and(|q| !q.answer.is_empty()));
+        if id.starts_with("fix:") && model::card_of(id).is_some_and(sent) {
+            return;
+        }
         if !self.toggled.remove(id) {
             self.toggled.insert(id.to_owned());
         }
@@ -15,7 +20,9 @@ impl Chat {
             self.list.remeasure();
             return cx.notify();
         }
-        let found = self.messages.borrow().iter().position(|m| m.id == id || m.tools.iter().any(|t| t.id == id));
+        // A finding's Fix / Skip, or a card sent: its card.
+        let card = model::card_of(id);
+        let found = self.messages.borrow().iter().position(|m| m.id == id || m.tools.iter().any(|t| t.id == id) || (m.question.is_some() && card == Some(m.id.as_str())));
         let Some(at) = found else { return };
         let fg = Theme::of(cx).fg.to_rgb();
         let fg = [fg.r, fg.g, fg.b].map(|c| (c * 255.0).round() as u8);
@@ -88,6 +95,8 @@ impl Chat {
             }
             Act::Send { entry, skip } => self.send_form(&entry, skip),
             Act::OpenFile(path) => cx.emit(OpenFile(path.into(), None)),
+            Act::Link(link) => self.open_link(&link, cx),
+            Act::FixFindings(entry) => self.fix_findings(&entry, cx),
             Act::Rewind(n) => {
                 if let (Some(agent), Some(source)) = (self.agent, self.sources.get(n)) {
                     cx.emit(Rewind(agent, source.id.clone()));

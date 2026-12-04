@@ -247,21 +247,22 @@ fn normalize(path: &std::path::Path) -> std::path::PathBuf {
     out
 }
 
-/// The file a chat link names, absolute (`.` and `..` resolved), and its line: `loom-file:src/a.rs:42`, `file:///x`, a
-/// plain relative or absolute path; relative ones from `cwd`, `~/` from home. None: not a file
+/// The file a chat link names, absolute (`.` and `..` resolved), and its line:
+/// `loom-file:src/a.rs:42`, `file:///x`, a plain relative or absolute path; relative ones from `cwd`, `~/` from home. None: not a file
 /// link (another scheme), or relative with no folder to start from.
 pub(super) fn file_link(link: &str, cwd: Option<&std::path::Path>) -> Option<(std::path::PathBuf, Option<usize>)> {
     let path = link.strip_prefix("loom-file:").or_else(|| link.strip_prefix("file://")).unwrap_or(link);
     if path.contains("://") || path.starts_with("mailto:") {
         return None;
     }
-    // `src/a.rs:42:7`: the line kept, the column dropped.
+    // `src/a.rs:42:7`: line 42 (the first number after the path), the column dropped.
     let (mut path, mut line) = (path, None);
     while let Some((head, tail)) = path.rsplit_once(':') {
         if tail.is_empty() || !tail.chars().all(|c| c.is_ascii_digit()) {
             break;
         }
-        (path, line) = (head, tail.parse().ok());
+        line = tail.parse::<usize>().ok().filter(|l| *l > 0);
+        path = head;
     }
     let path = std::path::Path::new(path);
     let path = if let Ok(rest) = path.strip_prefix("~") {
@@ -289,6 +290,7 @@ mod link_tests {
         assert_eq!(file_link("file:///tmp/x.md", cwd), at("/tmp/x.md", None));
         assert_eq!(file_link("../b.rs", cwd), at("/w/b.rs", None));
         assert_eq!(file_link("./src/../a.rs", cwd), at("/w/p/a.rs", None));
+        assert_eq!(file_link("a.rs:0", cwd), at("/w/p/a.rs", None));
         // `..` out of the folder: not in it, so no path relative to it.
         assert!(file_link("../p2/x", cwd).unwrap().0.strip_prefix("/w/p").is_err());
         assert_eq!(file_link("docs/a.md", None), None);

@@ -7,10 +7,15 @@ loom drives it, playing turns for loomd's tests (this folder goes first on PATH)
 - "plan": writes its plan (two steps).
 - "bus": says whether the session bus can be reached.
 - "write": writes made.txt as a shell command would.
+- "slow": works for 8 s, then says "slow done" (a turn long enough to be sent to meanwhile).
+- "tell <agent>: <words>": tells another agent <words> with loom's MCP tool loom_tell, run as
+  Claude Code runs it (the loom server of --mcp-config), and says "told".
 - "ask": asks a question (AskUserQuestion, as Claude Code asks loom through can_use_tool) and,
   once answered, says what it was told.
-Anything else ends the turn with nothing said."""
-import itertools, json, os, socket, sys, threading, time
+Anything else ends the turn with nothing said.
+With CLAUDE_CONFIG_DIR set (never otherwise: a test's own folder), the conversation is kept in
+<it>/projects/fake/<session>.jsonl as Claude Code keeps it, for loom to read back."""
+import itertools, json, os, socket, subprocess, sys, threading, time, uuid
 
 if "--version" in sys.argv:
     print("2.1.0 (Claude Code)")
@@ -20,10 +25,56 @@ out = threading.Lock()
 ids = itertools.count(1)
 
 
+def arg(name):
+    return sys.argv[sys.argv.index(name) + 1] if name in sys.argv[:-1] else None
+
+
+SESSION = arg("--session-id") or arg("--resume")
+KEPT = os.path.join(os.environ["CLAUDE_CONFIG_DIR"], "projects", "fake", f"{SESSION}.jsonl") if os.environ.get("CLAUDE_CONFIG_DIR") and SESSION else None
+last = [None]
+if KEPT and os.path.exists(KEPT):
+    with open(KEPT) as f:
+        for line in f:
+            last[0] = json.loads(line).get("uuid") or last[0]
+
+
+def keep(line):
+    """A line of the conversation's file (user and assistant messages, chained)."""
+    if not KEPT:
+        return
+    os.makedirs(os.path.dirname(KEPT), exist_ok=True)
+    line = {**line, "uuid": str(uuid.uuid4()), "parentUuid": last[0], "sessionId": SESSION, "cwd": os.getcwd()}
+    last[0] = line["uuid"]
+    with open(KEPT, "a") as f:
+        f.write(json.dumps(line) + "\n")
+
+
 def send(message):
+    if message.get("type") in ("assistant", "user"):
+        keep({k: v for k, v in message.items() if k != "parent_tool_use_id"})
     with out:
         sys.stdout.write(json.dumps(message) + "\n")
         sys.stdout.flush()
+
+
+def loom_tool(name, arguments):
+    """One of loom's MCP tools, called through the loom server --mcp-config names."""
+    server = json.loads(arg("--mcp-config"))["mcpServers"]["loom"]
+    calls = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
+             {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": name, "arguments": arguments}}]
+    # (stdin kept open until the answer: loom mcp ends at its end, calls under way with it)
+    server_env = {**os.environ, **server.get("env", {})}
+    with subprocess.Popen([server["command"], *server.get("args", [])], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=server_env) as mcp:
+        # (no answer in 30 s: stopped, and said so)
+        timer = threading.Timer(30, mcp.kill)
+        timer.start()
+        for c in calls:
+            mcp.stdin.write(json.dumps(c) + "\n")
+        mcp.stdin.flush()
+        answer = next((r for r in map(json.loads, mcp.stdout) if r.get("id") == 2), {})
+        timer.cancel()
+        mcp.stdin.close()
+    return answer.get("result") or {"content": [{"type": "text", "text": "loom mcp gave no answer"}], "isError": True}
 
 
 def assistant(*blocks):
@@ -59,6 +110,16 @@ QUESTION = {"questions": [{"question": "Which cache?", "header": "Cache", "multi
 
 
 def turn(prompt):
+    if prompt.startswith("tell "):
+        to, words = prompt[5:].split(":", 1)
+        call = {"agent": to.strip(), "message": words.strip()}
+        use = f"tell-{uuid.uuid4().hex[:8]}"
+        assistant({"type": "tool_use", "id": use, "name": "mcp__loom__loom_tell", "input": call})
+        answered = loom_tool("loom_tell", call)
+        send({"type": "user", "parent_tool_use_id": None, "message": {"content": [{"type": "tool_result", "tool_use_id": use, "content": answered["content"], "is_error": answered.get("isError", False)}]}})
+        say("told")
+        result("told")
+        return
     if "ask" in prompt:
         assistant({"type": "tool_use", "id": "ask1", "name": "AskUserQuestion", "input": QUESTION})
         send({"type": "control_request", "request_id": "ask-1", "request": {"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "tool_use_id": "ask1", "input": QUESTION}})
@@ -74,6 +135,9 @@ def turn(prompt):
         todos = [{"content": "Read it", "status": "completed", "activeForm": "Reading it"}, {"content": "Fix it", "status": "in_progress", "activeForm": "Fixing it"}]
         assistant({"type": "tool_use", "id": f"todo{next(ids)}", "name": "TodoWrite", "input": {"todos": todos}})
         say("planned")
+    elif "slow" in prompt:
+        time.sleep(8)
+        say("slow done")
     elif "bus" in prompt:
         # the session bus, as `systemd-run --user` would reach it (the strict sandbox shuts it)
         try:
@@ -109,5 +173,6 @@ for line in sys.stdin:
         say("told: " + json.dumps(answered.get("updatedInput", answered).get("answers", answered)))
         result()
     elif msg.get("type") == "user":
+        keep({"type": "user", "message": {"role": "user", "content": msg["message"]["content"]}})
         content = msg["message"]["content"]
         turn(" ".join(b.get("text", "") for b in content) if isinstance(content, list) else content)

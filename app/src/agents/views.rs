@@ -28,6 +28,9 @@ impl Agents {
         self.overview = None;
         self.ensure_overview(window, cx);
         self.view = View::Overview;
+        if let Some(overview) = self.overview.clone() {
+            overview.update(cx, |o, cx| o.set_shown(true, cx));
+        }
         // A file left open in the workshop isn't the overview's.
         self.files.update(cx, |f, _| f.drop_file());
         // The view's keys work at once (what had the keyboard may have gone with the old view).
@@ -105,6 +108,7 @@ impl Agents {
             let digest = self.digest.clone();
             let overview = cx.new(|cx| Overview::new(digest, cx));
             cx.subscribe_in(&overview, window, |a, _, Open(id), window, cx| a.focus(*id, window, cx)).detach();
+            cx.subscribe_in(&overview, window, |a, _, crate::overview::RestartLoomd, window, cx| a.loomd_clicked(true, window, cx)).detach();
             self.overview = Some(overview);
         }
     }

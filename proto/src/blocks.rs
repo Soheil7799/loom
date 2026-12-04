@@ -81,11 +81,17 @@ pub enum Block {
 
 /// `fg`: the colour of code the highlighter leaves plain.
 pub fn from_segments(segments: &[Segment], fg: [u8; 3]) -> Vec<Block> {
+    from_segments_with(segments, |lang, code| highlight(lang, code, fg))
+}
+
+/// As `from_segments`, each code block's colours from `colour(lang, code)` (a streaming
+/// reply's: highlighted again only where it grew, see `highlight_resume`).
+pub fn from_segments_with(segments: &[Segment], mut colour: impl FnMut(&str, &str) -> Vec<Vec<Run>>) -> Vec<Block> {
     segments
         .iter()
         .map(|s| match s {
             Segment::Text(markup) => Block::Text(lines(markup)),
-            Segment::Code { lang, code } => Block::Code { lang: lang.clone(), code: code.clone(), lines: highlight(lang, code, fg) },
+            Segment::Code { lang, code } => Block::Code { lang: lang.clone(), code: code.clone(), lines: colour(lang, code) },
             Segment::Table(rows) => {
                 let rows: Vec<Vec<Vec<Span>>> = rows.iter().map(|r| r.iter().map(|c| spans(c)).collect()).collect();
                 Block::Table { rtl: table_rtl(&rows), rows }
@@ -290,36 +296,94 @@ pub fn first_strong_rtl(text: &str) -> bool {
     false
 }
 
-/// Code colours (syntect, its "base16-eighties.dark" theme). `fg` colours what isn't
-/// highlighted.
-pub fn highlight(lang: &str, code: &str, fg: [u8; 3]) -> Vec<Vec<Run>> {
+/// syntect's syntaxes and loom's code theme ("base16-eighties.dark"), loaded once.
+fn syntect() -> (&'static syntect::parsing::SyntaxSet, &'static syntect::highlighting::Theme) {
     use std::sync::OnceLock;
-    use syntect::easy::HighlightLines;
-    use syntect::highlighting::{FontStyle, ThemeSet};
+    use syntect::highlighting::ThemeSet;
     use syntect::parsing::SyntaxSet;
     static SYNTAX: OnceLock<SyntaxSet> = OnceLock::new();
     static THEMES: OnceLock<ThemeSet> = OnceLock::new();
-    let syntax_set = SYNTAX.get_or_init(SyntaxSet::load_defaults_newlines);
-    let theme = &THEMES.get_or_init(ThemeSet::load_defaults).themes["base16-eighties.dark"];
-    let plain = |l: &str| vec![Run { text: l.to_owned(), rgb: fg, bold: false, italic: false }];
+    (SYNTAX.get_or_init(SyntaxSet::load_defaults_newlines), &THEMES.get_or_init(ThemeSet::load_defaults).themes["base16-eighties.dark"])
+}
+
+fn plain(line: &str, fg: [u8; 3]) -> Vec<Run> {
+    vec![Run { text: line.to_owned(), rgb: fg, bold: false, italic: false }]
+}
+
+/// One line's runs (with its line break, if it has one).
+fn line_runs(h: &mut syntect::easy::HighlightLines<'_>, line: &str, fg: [u8; 3]) -> Vec<Run> {
+    use syntect::highlighting::FontStyle;
+    match h.highlight_line(line, syntect().0) {
+        Ok(runs) => runs
+            .into_iter()
+            .map(|(st, t)| Run {
+                text: t.trim_end_matches('\n').to_owned(),
+                rgb: [st.foreground.r, st.foreground.g, st.foreground.b],
+                bold: st.font_style.contains(FontStyle::BOLD),
+                italic: st.font_style.contains(FontStyle::ITALIC),
+            })
+            .filter(|r| !r.text.is_empty())
+            .collect(),
+        Err(_) => plain(line.trim_end_matches('\n'), fg),
+    }
+}
+
+/// Code colours (syntect, its "base16-eighties.dark" theme). `fg` colours what isn't
+/// highlighted.
+pub fn highlight(lang: &str, code: &str, fg: [u8; 3]) -> Vec<Vec<Run>> {
+    let (syntax_set, theme) = syntect();
     let syntax = (!lang.is_empty()).then(|| syntax_set.find_syntax_by_token(lang)).flatten();
-    let Some(syntax) = syntax else { return code.lines().map(plain).collect() };
-    let mut h = HighlightLines::new(syntax, theme);
-    syntect::util::LinesWithEndings::from(code)
-        .map(|l| match h.highlight_line(l, syntax_set) {
-            Ok(runs) => runs
-                .into_iter()
-                .map(|(st, t)| Run {
-                    text: t.trim_end_matches('\n').to_owned(),
-                    rgb: [st.foreground.r, st.foreground.g, st.foreground.b],
-                    bold: st.font_style.contains(FontStyle::BOLD),
-                    italic: st.font_style.contains(FontStyle::ITALIC),
-                })
-                .filter(|r| !r.text.is_empty())
-                .collect(),
-            Err(_) => plain(l.trim_end_matches('\n')),
-        })
-        .collect()
+    let Some(syntax) = syntax else { return code.lines().map(|l| plain(l, fg)).collect() };
+    let mut h = syntect::easy::HighlightLines::new(syntax, theme);
+    syntect::util::LinesWithEndings::from(code).map(|l| line_runs(&mut h, l, fg)).collect()
+}
+
+/// A code block highlighted to its last whole line, with syntect's state there.
+pub struct Resume {
+    lang: String,
+    fg: [u8; 3],
+    /// The code's whole lines highlighted, ending in a line break (or empty).
+    done: String,
+    lines: Vec<Vec<Run>>,
+    state: (syntect::highlighting::HighlightState, syntect::parsing::ParseState),
+}
+
+impl Resume {
+    /// Whether `code` goes on from what was highlighted (its lines kept are still right).
+    pub fn fits(&self, lang: &str, code: &str, fg: [u8; 3]) -> bool {
+        self.lang == lang && self.fg == fg && code.starts_with(&self.done)
+    }
+}
+
+/// As `highlight`, for a code block streaming in: highlighted again every frame, and syntect
+/// costs about 0.4 ms a line (a 14-line block took 7 ms a frame). `resume` keeps the block's
+/// whole lines and syntect's state after them, so only lines new since the last call are
+/// highlighted; code that doesn't go on from it starts afresh.
+pub fn highlight_resume(resume: &mut Option<Resume>, lang: &str, code: &str, fg: [u8; 3]) -> Vec<Vec<Run>> {
+    use syntect::easy::HighlightLines;
+    let (syntax_set, theme) = syntect();
+    let syntax = (!lang.is_empty()).then(|| syntax_set.find_syntax_by_token(lang)).flatten();
+    let Some(syntax) = syntax else { return code.lines().map(|l| plain(l, fg)).collect() };
+    let r = match resume.take().filter(|r| r.fits(lang, code, fg)) {
+        Some(r) => resume.insert(r),
+        None => resume.insert(Resume { lang: lang.to_owned(), fg, done: String::new(), lines: Vec::new(), state: HighlightLines::new(syntax, theme).state() }),
+    };
+    let rest = &code[r.done.len()..];
+    let whole = rest.rfind('\n').map_or(0, |i| i + 1);
+    if whole > 0 {
+        let (hs, ps) = r.state.clone();
+        let mut h = HighlightLines::from_state(theme, hs, ps);
+        r.lines.extend(syntect::util::LinesWithEndings::from(&rest[..whole]).map(|l| line_runs(&mut h, l, fg)));
+        r.done.push_str(&rest[..whole]);
+        r.state = h.state();
+    }
+    let mut out = r.lines.clone();
+    if whole < rest.len() {
+        // The line still coming: from a copy of the state, kept out of `resume`.
+        let (hs, ps) = r.state.clone();
+        out.push(line_runs(&mut HighlightLines::from_state(theme, hs, ps), &rest[whole..], fg));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -362,5 +426,31 @@ mod tests {
         let text: String = l[1].iter().map(|r| r.text.as_str()).collect();
         assert_eq!(text, "    let x = 1;");
         assert!(l[0].iter().map(|r| r.rgb).collect::<std::collections::HashSet<_>>().len() > 1);
+    }
+
+    #[test]
+    fn code_streaming_in_is_coloured_as_when_whole() {
+        let code = "/* a comment\n   over lines */\nfn main() {\n    let s = \"x\";\n}\n";
+        let fg = [1, 2, 3];
+        let mut r = None;
+        // A character at a time, as a streamed block grows.
+        for end in (0..=code.len()).filter(|&e| code.is_char_boundary(e)) {
+            assert_eq!(highlight_resume(&mut r, "rs", &code[..end], fg), highlight("rs", &code[..end], fg), "at {end}");
+        }
+        // Several lines at once, an edit in the middle, another language: each as whole.
+        let edited = code.replace("over lines", "under lines");
+        for (lang, c) in [("rs", &code[..12]), ("rs", code), ("rs", edited.as_str()), ("py", "x = 1\ny"), ("", "plain\n")] {
+            assert_eq!(highlight_resume(&mut r, lang, c, fg), highlight(lang, c, fg), "{lang}: {c}");
+        }
+        // Two blocks of one language in turn, and two streams at once, each with its own.
+        let other = "let t = 'c';\nstruct S;\n";
+        let (mut a, mut b) = (None, None);
+        for end in 1..=other.len() {
+            let (ca, cb) = (&code[..end.min(code.len())], &other[..end]);
+            assert_eq!(highlight_resume(&mut r, "rs", ca, fg), highlight("rs", ca, fg));
+            assert_eq!(highlight_resume(&mut r, "rs", cb, fg), highlight("rs", cb, fg));
+            assert_eq!(highlight_resume(&mut a, "rs", ca, fg), highlight("rs", ca, fg));
+            assert_eq!(highlight_resume(&mut b, "rs", cb, fg), highlight("rs", cb, fg));
+        }
     }
 }

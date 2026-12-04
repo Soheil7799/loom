@@ -170,6 +170,38 @@ fn a_file_a_shell_command_writes_counts_as_edited() {
 }
 
 #[test]
+fn a_message_from_another_agent_is_shown_as_its_own_and_read_back_so() {
+    // The fake keeps its transcript here (never in the user's ~/.claude).
+    let claude = std::env::temp_dir().join(format!("loomd-test-{}-Tell", std::process::id())).join("claude");
+    let (d, mut c) = start("Tell", json!({}), &[fake_claude(), ("CLAUDE_CONFIG_DIR", claude.to_string_lossy().into_owned())], &[]);
+    let project = d.root.join("project");
+    assert!(std::process::Command::new("git").arg("init").arg("-q").arg(&project).status().unwrap().success());
+    let new_agent = |c: &mut Connection| command(c, "new_agent", json!({ "folder": project }))["agent"].as_str().unwrap().to_owned();
+    let (auth, docs) = (new_agent(&mut c), new_agent(&mut c));
+    command(&mut c, "rename", json!({ "agent": auth, "title": "auth" }));
+    command(&mut c, "rename", json!({ "agent": docs, "title": "docs" }));
+    // docs works; the user's words and auth's message wait for its turn's end.
+    command(&mut c, "send", json!({ "agent": docs, "text": "slow" }));
+    until(&mut c, "agents", Duration::from_secs(20), "docs in its turn", |all| all.iter().any(|a| a["id"] == docs.as_str() && a["status"] == "working"));
+    command(&mut c, "send", json!({ "agent": docs, "text": "and add a changelog line" }));
+    command(&mut c, "send", json!({ "agent": auth, "text": "tell docs: Keep off src/api." }));
+    let said = until(&mut c, &format!("conversation/{auth}"), Duration::from_secs(20), "auth's reply", |e| replied(e, "told"));
+    let call = said.iter().find(|e| e["kind"] == "tool").expect("the tool call");
+    assert_eq!(call["title"], "Message to agent \"docs\"", "{call}");
+    let users = |entries: &[Value]| entries.iter().filter(|e| e["kind"] == "user").map(|e| e["text"].as_str().unwrap_or("").to_owned()).collect::<Vec<_>>();
+    let told = loom_core::aware::told_text("auth", "Keep off src/api.");
+    let shown = until(&mut c, &format!("conversation/{docs}"), Duration::from_secs(30), "docs' second turn", |e| e.iter().filter(|e| e["kind"] == "turn").count() >= 2 && users(e).len() == 3);
+    assert_eq!(shown.iter().filter(|e| e["kind"] == "turn").count(), 2, "the two that waited went as one: {shown:#?}");
+    assert_eq!(users(&shown), ["slow", "and add a changelog line", told.as_str()]);
+    // Closed and reopened: read back from the transcript, each message as it was shown.
+    command(&mut c, "close_agent", json!({ "agent": docs }));
+    let session = c.get("closed").unwrap().first().expect("docs among the closed")["id"].as_str().unwrap().to_owned();
+    let reopened = command(&mut c, "reopen", json!({ "session": session }))["agent"].as_str().unwrap().to_owned();
+    let back = until(&mut c, &format!("conversation/{reopened}"), Duration::from_secs(20), "docs read back", |e| users(e).len() >= 3);
+    assert_eq!(users(&back), ["slow", "and add a changelog line", told.as_str()]);
+}
+
+#[test]
 fn the_strict_sandbox_keeps_an_agent_off_the_session_bus() {
     if !loom_core::sandbox::available() || !Path::new(&format!("/run/user/{}/bus", std::os::unix::fs::MetadataExt::uid(&std::fs::metadata("/proc/self").unwrap()))).exists() {
         eprintln!("no Landlock ABI 9 or no session bus here: skipped");
@@ -555,6 +587,13 @@ fn agents_under_loomd() {
 
 unsafe extern "C" {
     fn kill(pid: i32, signal: i32) -> i32;
+}
+
+/// loomd says whether it runs an older build than the one installed: not, freshly started.
+#[test]
+fn loomd_says_its_build_is_the_installed_one() {
+    let (_d, mut c) = start("Build", json!({}), &[], &[]);
+    assert_eq!(command(&mut c, "loomd_build", json!({}))["replaced"], false);
 }
 
 /// The window stops loomd (to start a newer one): it ends cleanly, its socket gone.
