@@ -270,7 +270,6 @@ impl Files {
         }
     }
 
-    /// A name asked for, in the tree: a new file or folder, or a new name.
     /// `path` selected in the tree (its tab shown), without opening it.
     pub fn reveal_in_tree(&mut self, path: &Path, cx: &mut Context<Self>) {
         self.pick_tab(Tab::Files, cx);

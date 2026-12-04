@@ -288,7 +288,8 @@ impl Render for Menu {
                         .active(|d| d.bg(theme.accent.opacity(0.32)))
                         .on_click(cx.listener(move |m, _, window, cx| m.run(i, window, cx)))
                 } else {
-                    row.aria_description("not available now").opacity(0.45)
+                    // (a detail, as "File not found", already says why)
+                    row.when(item.detail.is_none(), |d| d.aria_description("not available now")).opacity(0.45)
                 };
                 div()
                     .when(item.after_line, |d| d.child(div().mx(px(8.)).my(px(4.)).h(px(1.)).bg(theme.fg.opacity(0.1))))

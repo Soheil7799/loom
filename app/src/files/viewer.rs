@@ -74,10 +74,12 @@ impl Files {
             let shown = work.await;
             this.update(cx, |f, cx| {
                 match shown {
-                    Ok((lines, cut, picture, markdown)) => {
+                    Ok((lines, cut, picture, mut markdown)) => {
                         f.file_list.reset(lines.len());
                         if let Some(line) = f.go_to.take() {
                             f.file_list.scroll_to_reveal_item(line.saturating_sub(1));
+                            // Asked for at a line: its lines shown (the rendered view has none).
+                            markdown = None;
                         }
                         // Another file (or this one again, changed): what was selected goes.
                         f.read_sel.borrow_mut().set_selection(None);

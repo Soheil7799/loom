@@ -132,7 +132,7 @@ pub struct Rewind(pub u32, pub String);
 impl gpui::EventEmitter<Rewind> for Chat {}
 
 /// A file asked to be shown (a call worked on it, a link): its path, and the line to show.
-pub struct OpenFile(pub String, pub Option<usize>);
+pub struct OpenFile(pub std::path::PathBuf, pub Option<usize>);
 
 impl gpui::EventEmitter<OpenFile> for Chat {}
 
@@ -141,10 +141,16 @@ pub struct RevealFile(pub std::path::PathBuf);
 
 impl gpui::EventEmitter<RevealFile> for Chat {}
 
-/// A web address asked to be opened in loom's browser (a link's menu).
-pub struct OpenInBrowser(pub String);
+/// A web address asked to be opened in loom's browser (a link's menu): the chat's agent (its
+/// project's browser), and the address.
+pub struct OpenInBrowser(pub Option<u32>, pub String);
 
 impl gpui::EventEmitter<OpenInBrowser> for Chat {}
+
+/// A file that runs a program asked to be opened with its app (a link's menu): asked first.
+pub struct ConfirmOpen(pub std::path::PathBuf);
+
+impl gpui::EventEmitter<ConfirmOpen> for Chat {}
 
 /// Pressed somewhere in the chat (split view: its pane comes in front).
 pub struct Pressed;
@@ -245,6 +251,9 @@ pub struct Chat {
     _copied: Option<Task<()>>,
     /// When each notice button was last pressed here (a second click within 2 s is dropped).
     pressed: std::collections::HashMap<String, std::time::Instant>,
+    /// Its owner opens files, folders and pages for its links (`OpenFile`, `RevealFile`,
+    /// `OpenInBrowser`, `ConfirmOpen`): a link's menu offers those only then.
+    pub opens_links: bool,
 }
 
 impl Chat {
@@ -343,7 +352,7 @@ impl Render for Chat {
         let act: render::Do = Rc::new(move |act, window, cx| {
             chat.update(cx, |chat, cx| match act {
                 render::Act::Menu(n, at) => {
-                    if !chat.link_menu(at, window, cx) {
+                    if !chat.link_menu(n, at, window, cx) {
                         chat.message_menu(n, at, window, cx);
                     }
                 }

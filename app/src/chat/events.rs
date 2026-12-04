@@ -87,7 +87,7 @@ impl Chat {
                 self.redraw_question(&entry, cx);
             }
             Act::Send { entry, skip } => self.send_form(&entry, skip),
-            Act::OpenFile(path) => cx.emit(OpenFile(path, None)),
+            Act::OpenFile(path) => cx.emit(OpenFile(path.into(), None)),
             Act::Rewind(n) => {
                 if let (Some(agent), Some(source)) = (self.agent, self.sources.get(n)) {
                     cx.emit(Rewind(agent, source.id.clone()));
@@ -128,37 +128,43 @@ impl Chat {
     /// Message `n`'s right-click menu: what is selected copied, the message
     /// copied whole, edit from it (one of the user's), or quoted into the message box.
     pub(super) fn message_menu(&mut self, n: usize, at: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(source) = self.sources.get(n) else { return };
+        if self.sources.get(n).is_none() {
+            return;
+        }
+        let this = cx.entity().downgrade();
+        let menu = cx.new(|cx| self.message_items(n, &this, loom_ui::menu::Menu::new("The message's menu", window, cx)));
+        loom_ui::menu::show(self, |v| &mut v.option_menu, menu, at, window, cx, |v, window, cx| {
+            v.focus(window, cx);
+        });
+    }
+
+    /// Message `n`'s menu items added to `menu` (also under a link's own).
+    pub(super) fn message_items(&self, n: usize, this: &gpui::WeakEntity<Chat>, menu: loom_ui::menu::Menu) -> loom_ui::menu::Menu {
+        let Some(source) = self.sources.get(n) else { return menu };
         let mine = self.messages.borrow().get(n).is_some_and(|m| m.role == model::Role::User);
         let selected = self.selected_text();
         let text = source.text.clone();
         let quoted = selected.clone().unwrap_or_else(|| text.trim().to_owned());
-        let this = cx.entity().downgrade();
-        let (rewind, quote) = (this.clone(), this);
+        let (rewind, quote) = (this.clone(), this.clone());
         let editable = self.agent.is_some();
-        let menu = cx.new(|cx| {
-            loom_ui::menu::Menu::new("The message's menu", window, cx)
-                .item("Copy", move |_, cx| {
-                    if let Some(t) = &selected {
-                        cx.write_to_clipboard(ClipboardItem::new_string(t.clone()));
-                    }
-                })
-                .hint("Ctrl+C")
-                .enabled(self.selected_text().is_some())
-                .item("Copy the whole message", move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())))
-                .item("Edit from here", move |_, cx| {
-                    rewind.update(cx, |c, cx| c.act(render::Act::Rewind(n), cx)).ok();
-                })
-                .enabled(mine && editable)
-                .section()
-                .item("Quote in your reply", move |window, cx| {
-                    quote.update(cx, |c, cx| c.quote(&quoted, window, cx)).ok();
-                })
-                .enabled(self.composer.is_some())
-        });
-        loom_ui::menu::show(self, |v| &mut v.option_menu, menu, at, window, cx, |v, window, cx| {
-            v.focus(window, cx);
-        });
+        let has_selection = selected.is_some();
+        menu.item("Copy", move |_, cx| {
+            if let Some(t) = &selected {
+                cx.write_to_clipboard(ClipboardItem::new_string(t.clone()));
+            }
+        })
+        .hint("Ctrl+C")
+        .enabled(has_selection)
+        .item("Copy the whole message", move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())))
+        .item("Edit from here", move |_, cx| {
+            rewind.update(cx, |c, cx| c.act(render::Act::Rewind(n), cx)).ok();
+        })
+        .enabled(mine && editable)
+        .section()
+        .item("Quote in your reply", move |window, cx| {
+            quote.update(cx, |c, cx| c.quote(&quoted, window, cx)).ok();
+        })
+        .enabled(self.composer.is_some())
     }
 
     /// `@path` at the end of the message box, which takes the focus.
