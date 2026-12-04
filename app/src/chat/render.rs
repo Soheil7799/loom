@@ -355,6 +355,16 @@ pub(super) fn code_block(
         .into_any_element()
 }
 
+/// A table's direction: its first strong character, in whichever cell it is (a first column of
+/// numbers or "#" says nothing).
+fn table_rtl(rows: &[Vec<Vec<Span>>]) -> bool {
+    rows.iter()
+        .flatten()
+        .flatten()
+        .find(|s| s.text.chars().any(char::is_alphabetic))
+        .is_some_and(|s| loom_proto::blocks::first_strong_rtl(&s.text))
+}
+
 /// One chunk of a table (`part`): its rows, the header only in the first, the border and
 /// rounding split between the first and last chunk.
 fn table(
@@ -364,12 +374,7 @@ fn table(
     text_color: Hsla,
     segs: &mut Segs,
 ) -> AnyElement {
-    let rtl = rows
-        .iter()
-        .flatten()
-        .flatten()
-        .next()
-        .is_some_and(|s| loom_proto::blocks::first_strong_rtl(&s.text));
+    let rtl = table_rtl(rows);
     let (first, last) = (part.first_chunk(), part.last_chunk());
     let mut boxed = div()
         .id("table")
@@ -942,5 +947,15 @@ mod tests {
         assert!(super::said_in("Run the tests?", "run the tests?"));
         assert!(!super::said_in("Which cache?", "Cache · where results are kept"));
         assert!(!super::said_in("Which cache?", " "));
+    }
+
+    #[test]
+    fn a_table_takes_its_direction_from_its_first_letter() {
+        let cell = |t: &str| vec![loom_proto::blocks::Span { text: t.into(), style: Default::default() }];
+        let table = |cells: &[&str]| vec![cells.iter().map(|t| cell(t)).collect::<Vec<_>>()];
+        assert!(super::table_rtl(&table(&["#", "نام"])), "a # column first");
+        assert!(super::table_rtl(&table(&["۱", "علی loom"])));
+        assert!(!super::table_rtl(&table(&["1", "name", "نام"])));
+        assert!(!super::table_rtl(&table(&["", "۲"])));
     }
 }
