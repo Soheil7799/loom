@@ -13,14 +13,14 @@ impl Chat {
 
     /// A link in the chat clicked: a web address in the browser; a file (`loom-file:` a path,
     /// `file://`, or a relative link: from the agent's folder; `~/` from home) in the files
-    /// panel, its `:line` dropped.
+    /// panel, at its `:line`.
     pub(super) fn open_link(&mut self, link: &str, cx: &mut Context<Self>) {
         if link.starts_with("http://") || link.starts_with("https://") || link.starts_with("mailto:") {
             return cx.open_url(link);
         }
         let cwd = self.agent_cwd();
         if let Some(path) = file_link(link, cwd.as_deref()) {
-            cx.emit(OpenFile(path.to_string_lossy().into_owned()));
+            cx.emit(OpenFile(path.to_string_lossy().into_owned(), line_of(link)));
         }
     }
 }
@@ -51,6 +51,13 @@ pub(super) fn pasted_files(text: &str) -> Option<Vec<std::path::PathBuf>> {
         })
         .collect::<Option<_>>()?;
     (!paths.is_empty() && paths.iter().all(|p| p.exists())).then_some(paths)
+}
+
+/// The line a file link names (`src/a.rs:42:7`: 42), if any.
+pub(super) fn line_of(link: &str) -> Option<usize> {
+    let mut numbers = link.rsplit(':').map_while(|part| part.parse::<usize>().ok()).collect::<Vec<_>>();
+    numbers.truncate(2);
+    numbers.last().copied().filter(|l| *l > 0)
 }
 
 /// The file a chat link names, absolute: `loom-file:src/a.rs:42`, `file:///x`, a plain
@@ -92,6 +99,8 @@ mod link_tests {
         assert_eq!(file_link("docs/a.md", None), None);
         assert_eq!(file_link("ftp://x/y", cwd), None);
         assert!(file_link("loom-file:~/n.md", cwd).unwrap().ends_with("n.md"));
+        use super::line_of;
+        assert_eq!((line_of("loom-file:src/a.rs:42"), line_of("src/a.rs:42:7"), line_of("src/a.rs"), line_of("a.rs:0")), (Some(42), Some(42), None, None));
     }
 
     #[test]

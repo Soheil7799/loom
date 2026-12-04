@@ -368,6 +368,16 @@ mod tests {
         assert_eq!(updates[2]["content"]["text"], "and BANANA");
         assert_eq!(updates[3]["messageId"], "m1");
     }
+
+    #[test]
+    fn a_findings_card_reads_back_with_its_findings() {
+        let updates = read_back(&[
+            r#"{"type":"user","uuid":"a","parentUuid":null,"message":{"content":"review it"}}"#,
+            r#"{"type":"assistant","uuid":"b","parentUuid":"a","message":{"id":"m1","content":[{"type":"tool_use","id":"f1","name":"mcp__loom__loom_findings","input":{"findings":[{"severity":"important","file":"src/a.rs","line":3,"summary":"leak"}]}}]}}"#,
+        ]);
+        let card = updates.iter().find(|u| u["sessionUpdate"] == "tool_call").unwrap();
+        assert_eq!((card["kind"].as_str(), card["rawInput"]["findings"][0]["summary"].as_str()), (Some("findings"), Some("leak")));
+    }
 }
 
 /// The most text the search keeps between searches (bytes, lowercased messages).

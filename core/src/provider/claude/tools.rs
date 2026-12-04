@@ -201,6 +201,11 @@ fn facts(name: &str, input: &Value, cwd: &Path) -> Facts {
                 ..Facts::default()
             }
         }
+        // loom's findings card: its kind is what the window draws the card by.
+        name if name.ends_with("__loom_findings") => {
+            let n = input["findings"].as_array().map_or(0, Vec::len);
+            Facts { title: format!("Review: {n} finding{}", if n == 1 { "" } else { "s" }), kind: "findings", ..Facts::default() }
+        }
         other => Facts { title: if other.is_empty() { "Unknown Tool".to_owned() } else { other.to_owned() }, kind: "other", ..Facts::default() },
     }
 }
@@ -849,6 +854,8 @@ mod tests {
         assert_eq!(edit["content"][0]["oldText"], "a");
         let bash = tool_call(&tool("Bash", json!({ "command": "ls" })), cwd);
         assert_eq!(bash["content"][0]["type"], "terminal");
+        let findings = tool_call(&tool("mcp__loom__loom_findings", json!({ "findings": [{}, {}] })), cwd);
+        assert_eq!((findings["title"].as_str(), findings["kind"].as_str()), (Some("Review: 2 findings"), Some("findings")));
     }
 
     #[test]

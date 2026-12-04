@@ -29,6 +29,22 @@ impl Chat {
         }
     }
 
+    /// Findings card `entry`'s checked findings sent to the agent as one message of the user's
+    /// (printed for a fixture: `SEND …`), once; the card then says so.
+    pub(super) fn fix_findings(&mut self, entry: &str, cx: &mut Context<Self>) {
+        if self.toggled.contains(&model::sent_key(entry)) {
+            return;
+        }
+        let text = self.messages.borrow().iter().find(|m| m.id == entry).and_then(|m| m.question.as_ref()?.findings.as_deref().map(model::fix_message));
+        let Some(text) = text else { return };
+        let Some(text) = text else { return conn::tell("No finding is set to Fix") };
+        match self.agent {
+            Some(agent) => conn::command("loom window", "send", json!({ "agent": agent.to_string(), "text": text })),
+            None => println!("SEND {}", json!(text)),
+        }
+        self.toggle(&model::sent_key(entry), cx);
+    }
+
     /// The waiting question (the last one, if it waits).
     pub(super) fn waiting(&self) -> Option<model::Question> {
         self.messages.borrow().iter().rev().find_map(|m| m.question.clone()).filter(|q| q.waiting)

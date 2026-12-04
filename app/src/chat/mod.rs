@@ -126,8 +126,8 @@ pub struct Rewind(pub u32, pub String);
 
 impl gpui::EventEmitter<Rewind> for Chat {}
 
-/// A file asked to be shown (a call worked on it): its path.
-pub struct OpenFile(pub String);
+/// A file asked to be shown (a call worked on it, a link): its path, and the line to show.
+pub struct OpenFile(pub String, pub Option<usize>);
 
 impl gpui::EventEmitter<OpenFile> for Chat {}
 
