@@ -23,7 +23,8 @@ const MAX_NUMBERS: usize = 8;
 const MAX_IMAGES: usize = 4;
 const MAX_IMAGE_BYTES: u64 = 4 << 20;
 const IMAGE_KINDS: [&str; 5] = ["png", "jpg", "jpeg", "webp", "gif"];
-/// A todo (or a picture) untouched this long goes at start (its conversation is most likely over).
+/// A todo untouched this long goes at start (its conversation is most likely over); a picture
+/// goes once no todo kept refers to it.
 const KEPT: Duration = Duration::from_secs(30 * 86_400);
 
 static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
@@ -37,6 +38,11 @@ thread_local! {
 /// The folder for `app_id` (a test instance keeps its own), set once at start.
 pub fn init(app_id: &str) {
     let dir = folder(app_id);
+    // The user's alone (made so by write_private; an older loom made it readable by all).
+    use std::os::unix::fs::PermissionsExt;
+    if dir.is_dir() {
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    }
     prune(&dir, KEPT);
     let _ = DIR.set(dir);
 }
@@ -46,13 +52,30 @@ pub fn folder(app_id: &str) -> PathBuf {
     crate::state::dir().join(crate::state::suffix(app_id).map_or("todos".to_owned(), |s| format!("todos-{s}")))
 }
 
-/// The todos and pictures in `dir` not written for `age`, deleted.
+/// The todos in `dir` not written for `age` deleted, then the pictures none of those left
+/// refers to.
 fn prune(dir: &Path, age: Duration) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
-    for entry in entries.flatten() {
-        let old = entry.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e > age));
-        if old && entry.path().extension().is_some_and(|e| e == "json" || IMAGE_KINDS.iter().any(|k| e == *k)) {
-            let _ = std::fs::remove_file(entry.path());
+    let paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    for path in paths.iter().filter(|p| p.extension().is_some_and(|e| e == "json")) {
+        let old = std::fs::metadata(path).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e > age));
+        if old {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+    let pictures: Vec<&PathBuf> = paths.iter().filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(image_name)).collect();
+    drop_unreferenced(dir, pictures.iter().filter_map(|p| p.file_name()?.to_str()), "");
+}
+
+/// The pictures `names` that no todo kept in `dir` (nor `also`, a todo not saved) refers to,
+/// deleted.
+fn drop_unreferenced<'a>(dir: &Path, names: impl Iterator<Item = &'a str>, also: &str) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    // (a picture's name is a 16-digit hash: found in a todo's text, it is that todo's)
+    let todos: Vec<String> = entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "json")).filter_map(|p| std::fs::read_to_string(p).ok()).collect();
+    for name in names.filter(|n| image_name(n)) {
+        if !also.contains(name) && !todos.iter().any(|t| t.contains(name)) {
+            let _ = std::fs::remove_file(dir.join(name));
         }
     }
 }
@@ -128,8 +151,9 @@ pub fn set(id: u32, session: Option<&str>, doc: &Value) -> Result<Value, String>
 
 /// One step of agent `id`'s todo changed: `at` is its place, from 1 (`2.1`: step 2's first);
 /// `changes` may give its `status`, `note`, `eta`, `who` and `job`, and the todo's `now`.
-/// `changes.evidence` adds to the step's: its numbers by label, its pictures (absolute paths,
-/// or relative to `cwd`) copied into loom's folder, the newest `MAX_IMAGES` kept.
+/// `changes.evidence` adds to the step's: its numbers by label (the newest `MAX_NUMBERS`
+/// kept), its pictures (absolute paths, or relative to `cwd`; in it or the temporary folder)
+/// copied into loom's folder, the newest `MAX_IMAGES` kept and the ones that go deleted.
 pub fn step(id: u32, session: Option<&str>, at: &str, changes: &Value, cwd: &Path) -> Result<Value, String> {
     let status = changes["status"].as_str();
     let mut doc = get(id);
@@ -158,43 +182,132 @@ pub fn step(id: u32, session: Option<&str>, at: &str, changes: &Value, cwd: &Pat
     }
     let evidence = &changes["evidence"];
     if let Some(numbers) = evidence["numbers"].as_object() {
+        let mut kept = target["evidence"]["numbers"].as_object().cloned().unwrap_or_default();
         for (label, value) in numbers {
-            target["evidence"]["numbers"][label.as_str()] = value.clone();
+            // (given again: the newest, so the last to go)
+            kept.remove(label);
+            kept.insert(label.clone(), value.clone());
         }
+        target["evidence"]["numbers"] = Value::Object(kept);
     }
-    for path in evidence["images"].as_array().into_iter().flatten() {
-        let path = crate::state::expand(Path::new(path.as_str().ok_or("images: paths")?));
-        let name = keep_image(&cwd.join(path))?;
-        let images = target["evidence"]["images"].as_array().cloned().unwrap_or_default();
-        target["evidence"]["images"] = json!(images.into_iter().chain([json!(name)]).rev().take(MAX_IMAGES).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>());
+    // Every picture read and checked before any is kept.
+    let given = evidence["images"].as_array().map(Vec::as_slice).unwrap_or_default();
+    if given.len() > MAX_IMAGES {
+        return Err(format!("at most {MAX_IMAGES} pictures a step"));
     }
+    let pictures: Vec<(String, Vec<u8>)> = given
+        .iter()
+        .map(|p| {
+            let path = cwd.join(crate::state::expand(Path::new(p.as_str().ok_or("images: paths")?)));
+            let (bytes, kind) = read_image(&path, cwd)?;
+            Ok((picture_name(&bytes, kind), bytes))
+        })
+        .collect::<Result<_, String>>()?;
+    let before: Vec<String> = target["evidence"]["images"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+    let mut images = before.clone();
+    for (name, _) in &pictures {
+        // (the same picture again: kept once)
+        images.retain(|n| n != name);
+        images.push(name.clone());
+    }
+    let images: Vec<String> = images.split_off(images.len().saturating_sub(MAX_IMAGES));
+    let gone: Vec<String> = before.into_iter().filter(|n| !images.contains(n)).collect();
+    target["evidence"]["images"] = json!(images);
     if let Some(n) = changes["now"].as_str() {
         doc["now"] = json!(clip(n));
     }
     let mut doc = normalize(&doc)?;
     stamp(&get(id), &mut doc);
-    save(session, &doc)?;
+    let written = keep_pictures(&pictures)?;
+    if let Err(err) = save(session, &doc) {
+        for name in written {
+            let _ = std::fs::remove_file(picture_path(&name));
+        }
+        return Err(err);
+    }
     mark_saved(id, session);
     note_done(id, &get(id), &doc);
     publish(id, &doc);
+    if let Some(dir) = DIR.get() {
+        drop_unreferenced(dir, gone.iter().map(String::as_str), &doc.to_string());
+    }
     Ok(doc)
 }
 
-/// A picture an agent took, copied into the todos' folder: its name there.
-fn keep_image(path: &Path) -> Result<String, String> {
-    let kind = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).filter(|e| IMAGE_KINDS.contains(&e.as_str())).ok_or_else(|| format!("{}: a picture is png, jpg, webp or gif", path.display()))?;
-    let size = std::fs::metadata(path).ok().filter(std::fs::Metadata::is_file).ok_or_else(|| format!("{} is not a file", path.display()))?.len();
-    if size > MAX_IMAGE_BYTES {
-        return Err(format!("{} is over {} MB", path.display(), MAX_IMAGE_BYTES >> 20));
+/// A picture an agent gave as evidence, read: its bytes and kind. Only a plain file (not a
+/// link) in `cwd` or the temporary folder, at most `MAX_IMAGE_BYTES`, a picture by its first
+/// bytes: loomd reads it, and nothing else of the user's goes into a todo through it.
+fn read_image(path: &Path, cwd: &Path) -> Result<(Vec<u8>, &'static str), String> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let shown = path.display();
+    let meta = std::fs::symlink_metadata(path).map_err(|e| format!("{shown}: {e}"))?;
+    if !meta.file_type().is_file() {
+        return Err(format!("{shown}: not a plain file (a link or a folder)"));
     }
-    let dir = DIR.get().ok_or("loom keeps no pictures here")?;
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let name = format!("{}.{kind}", crate::rt::uuid());
-    std::fs::copy(path, dir.join(&name)).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(name)
+    let real = path.canonicalize().map_err(|e| format!("{shown}: {e}"))?;
+    let roots = [cwd.to_path_buf(), std::env::temp_dir(), PathBuf::from("/tmp")];
+    if !roots.iter().filter_map(|r| r.canonicalize().ok()).any(|r| real.starts_with(r)) {
+        return Err(format!("{shown}: a picture is taken from your folder or the temporary folder"));
+    }
+    let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(path).map_err(|e| format!("{shown}: {e}"))?;
+    let mut bytes = Vec::new();
+    // (read up to one byte over: a size the file system gives, /proc's 0, isn't trusted)
+    file.take(MAX_IMAGE_BYTES + 1).read_to_end(&mut bytes).map_err(|e| format!("{shown}: {e}"))?;
+    if bytes.len() as u64 > MAX_IMAGE_BYTES {
+        return Err(format!("{shown} is over {} MB", MAX_IMAGE_BYTES >> 20));
+    }
+    let kind = picture_kind(&bytes).ok_or_else(|| format!("{shown}: not a png, jpg, webp or gif picture"))?;
+    Ok((bytes, kind))
 }
 
-/// A picture's name as kept (`keep_image`): nothing that could leave the folder.
+/// A picture's kind by its first bytes.
+fn picture_kind(bytes: &[u8]) -> Option<&'static str> {
+    match bytes {
+        [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, ..] => Some("png"),
+        [0xff, 0xd8, 0xff, ..] => Some("jpg"),
+        [b'G', b'I', b'F', b'8', b'7' | b'9', b'a', ..] => Some("gif"),
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some("webp"),
+        _ => None,
+    }
+}
+
+/// A picture's name as kept: its content's hash (the same picture is kept once).
+fn picture_name(bytes: &[u8], kind: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    format!("{:016x}.{kind}", hasher.finish())
+}
+
+fn picture_path(name: &str) -> PathBuf {
+    DIR.get().map_or_else(|| PathBuf::from(name), |d| d.join(name))
+}
+
+/// The pictures not kept yet written (the user's alone): their names, to take back if the
+/// todo can't be saved.
+fn keep_pictures(pictures: &[(String, Vec<u8>)]) -> Result<Vec<String>, String> {
+    if pictures.is_empty() {
+        return Ok(Vec::new());
+    }
+    DIR.get().ok_or("loom keeps no pictures here")?;
+    let mut written: Vec<String> = Vec::new();
+    for (name, bytes) in pictures {
+        if picture_path(name).is_file() {
+            continue;
+        }
+        if let Err(err) = crate::state::write_private(&picture_path(name), bytes) {
+            for name in &written {
+                let _ = std::fs::remove_file(picture_path(name));
+            }
+            return Err(err);
+        }
+        written.push(name.clone());
+    }
+    Ok(written)
+}
+
+/// A picture's name as kept (`picture_name`): nothing that could leave the folder.
 fn image_name(name: &str) -> bool {
     name.rsplit_once('.').is_some_and(|(stem, kind)| !stem.is_empty() && stem.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && IMAGE_KINDS.contains(&kind))
 }
@@ -230,8 +343,7 @@ fn note_done(id: u32, before: &Value, after: &Value) {
 fn save(session: Option<&str>, doc: &Value) -> Result<(), String> {
     // shortcut: no session yet (before the first turn) keeps it in memory only.
     let Some(path) = session.and_then(file) else { return Ok(()) };
-    std::fs::create_dir_all(path.parent().expect("in the todos folder")).map_err(|e| e.to_string())?;
-    std::fs::write(&path, serde_json::to_string_pretty(doc).expect("json")).map_err(|e| format!("{}: {e}", path.display()))
+    crate::state::write_private(&path, serde_json::to_string_pretty(doc).expect("json").as_bytes())
 }
 
 pub(crate) fn clip(text: &str) -> String {
@@ -275,11 +387,13 @@ pub fn normalize(doc: &Value) -> Result<Value, String> {
                     return Err(format!("who {who}: agent or user"));
                 }
                 let evidence = &s["evidence"];
+                let given = evidence["numbers"].as_object().map_or(0, serde_json::Map::len);
                 let numbers: serde_json::Map<String, Value> = evidence["numbers"]
                     .as_object()
                     .into_iter()
                     .flatten()
-                    .take(MAX_NUMBERS)
+                    // (the newest: the last given)
+                    .skip(given.saturating_sub(MAX_NUMBERS))
                     .map(|(label, v)| {
                         let value = match v {
                             Value::String(s) => s.clone(),
@@ -347,7 +461,7 @@ mod tests {
         init("dev.shirvani.LoomTodoTest");
         let id = 999_004;
         let shot = std::env::temp_dir().join(format!("loom-shot-{}.png", crate::rt::uuid()));
-        std::fs::write(&shot, b"png").unwrap();
+        std::fs::write(&shot, PNG).unwrap();
         set(id, None, &json!({ "steps": ["Test"] })).unwrap();
         let evidence = json!({ "numbers": { "tests": "app 98 / core 269", "frame ms": [25, 16] }, "images": [shot.to_string_lossy()] });
         step(id, None, "1", &json!({ "status": "done", "evidence": evidence }), Path::new("/")).unwrap();
@@ -361,8 +475,61 @@ mod tests {
         set(id, None, &json!({ "steps": [{ "title": "Test", "status": "done" }, "Ship"] })).unwrap();
         assert_eq!(get(id)["steps"][0]["evidence"]["images"][0], name.as_str());
         assert!(step(id, None, "2", &json!({ "evidence": { "images": ["/etc/passwd"] } }), Path::new("/")).is_err(), "a picture only");
+        // The same picture again (another file, the same bytes): kept once.
+        let again = std::env::temp_dir().join(format!("loom-shot-{}.png", crate::rt::uuid()));
+        std::fs::write(&again, PNG).unwrap();
+        step(id, None, "1", &json!({ "evidence": { "images": [again.to_string_lossy()] } }), Path::new("/")).unwrap();
+        assert_eq!(get(id)["steps"][0]["evidence"]["images"], json!([name]));
+        let _ = std::fs::remove_file(&again);
         assert!(normalize(&json!({ "steps": [{ "title": "x", "evidence": { "images": ["../x.png", "a/b.png", "ok-1.png"] } }] })).unwrap()["steps"][0]["evidence"]["images"] == json!(["ok-1.png"]));
         let _ = std::fs::remove_file(copy);
+    }
+
+    /// The smallest file that starts as a PNG does.
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n....";
+
+    #[test]
+    fn only_a_small_plain_picture_from_the_agents_or_the_temporary_folder_is_read() {
+        let tmp = std::env::temp_dir().join(format!("loom-pics-{}", crate::rt::uuid()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let (shot, link, big, text) = (tmp.join("a.png"), tmp.join("link.png"), tmp.join("big.png"), tmp.join("t.png"));
+        std::fs::write(&shot, PNG).unwrap();
+        std::os::unix::fs::symlink(&shot, &link).unwrap();
+        std::fs::write(&big, [PNG, &vec![0u8; MAX_IMAGE_BYTES as usize]].concat()).unwrap();
+        std::fs::write(&text, "not a picture").unwrap();
+        let elsewhere = Path::new("/nowhere");
+        assert_eq!(read_image(&shot, elsewhere).unwrap().1, "png", "the temporary folder");
+        assert!(read_image(&link, elsewhere).is_err(), "a link");
+        assert!(read_image(&big, elsewhere).is_err(), "over the cap");
+        assert!(read_image(&text, elsewhere).is_err(), "not a picture");
+        assert!(read_image(Path::new("/proc/self/status"), Path::new("/proc/self")).is_err(), "/proc: not a picture, whatever size it says");
+        assert!(read_image(Path::new("/etc/hostname"), elsewhere).is_err(), "outside its folder and the temporary one");
+        assert_eq!(picture_kind(b"GIF89a.."), Some("gif"));
+        assert_eq!(picture_kind(b"RIFF\0\0\0\0WEBPVP8 "), Some("webp"));
+        // More than a step keeps: refused before any is copied.
+        init("dev.shirvani.LoomTodoTest");
+        let id = 999_005;
+        set(id, None, &json!({ "steps": ["Shots"] })).unwrap();
+        let five: Vec<String> = (0..5).map(|_| shot.to_string_lossy().into_owned()).collect();
+        assert!(step(id, None, "1", &json!({ "evidence": { "images": five } }), Path::new("/")).is_err());
+        // Pictures pushed out by newer ones go; numbers keep the newest.
+        let mut first = String::new();
+        for n in 0..5u8 {
+            let p = tmp.join(format!("s{n}.png"));
+            std::fs::write(&p, [PNG, &[n]].concat()).unwrap();
+            step(id, None, "1", &json!({ "evidence": { "images": [p.to_string_lossy()], "numbers": { format!("n{n}"): n, "a": 1, "b": 2, "c": 3, "d": 4, "e": 5, "f": 6 } } }), Path::new("/")).unwrap();
+            if n == 0 {
+                first = get(id)["steps"][0]["evidence"]["images"][0].as_str().unwrap().to_owned();
+            }
+        }
+        let kept = get(id)["steps"][0]["evidence"].clone();
+        assert_eq!(kept["images"].as_array().unwrap().len(), MAX_IMAGES);
+        assert!(!picture_path(&first).exists(), "the oldest picture deleted");
+        assert!(kept["numbers"].get("n4").is_some() && kept["numbers"].as_object().unwrap().len() == MAX_NUMBERS, "the newest number kept: {kept}");
+        for name in kept["images"].as_array().unwrap() {
+            let _ = std::fs::remove_file(picture_path(name.as_str().unwrap()));
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -414,8 +581,16 @@ mod tests {
         std::fs::write(&new, "{}").unwrap();
         let month_ago = std::time::SystemTime::now() - Duration::from_secs(31 * 86_400);
         std::fs::File::options().write(true).open(&old).unwrap().set_modified(month_ago).unwrap();
+        // A picture of a todo kept stays, however old; one no todo refers to goes.
+        let (kept, loose) = (dir.join("00000000000000aa.png"), dir.join("00000000000000bb.png"));
+        std::fs::write(&new, r#"{"images": ["00000000000000aa.png"]}"#).unwrap();
+        for picture in [&kept, &loose] {
+            std::fs::write(picture, PNG).unwrap();
+            std::fs::File::options().write(true).open(picture).unwrap().set_modified(month_ago).unwrap();
+        }
         prune(&dir, KEPT);
         assert!(!old.exists() && new.exists());
+        assert!(kept.exists() && !loose.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
