@@ -347,6 +347,8 @@ pub(super) fn code_block(
                 .px(px(12.0))
                 .overflow_hidden()
                 .whitespace_nowrap()
+                // Code reads left to right, even a line that starts with a Persian comment.
+                .text_direction(gpui::TextDirection::Ltr)
                 .font_family(MONO)
                 .text_size(px(font_px() * 0.92))
                 .line_height(relative(CODE_LINE_HEIGHT))
