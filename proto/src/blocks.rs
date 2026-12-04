@@ -279,11 +279,27 @@ pub fn first_strong_rtl(text: &str) -> bool {
 
 /// Code colours (syntect, its "base16-eighties.dark" theme). `fg` colours what isn't
 /// highlighted.
+///
+/// The last code highlighted is kept to its last whole line, with syntect's state there: a code
+/// block streaming in is highlighted again every frame, and syntect costs about 0.4 ms a line,
+/// so only the lines new since then are (a 14-line block took 7 ms a frame).
 pub fn highlight(lang: &str, code: &str, fg: [u8; 3]) -> Vec<Vec<Run>> {
+    use std::cell::RefCell;
     use std::sync::OnceLock;
     use syntect::easy::HighlightLines;
-    use syntect::highlighting::{FontStyle, ThemeSet};
-    use syntect::parsing::SyntaxSet;
+    use syntect::highlighting::{FontStyle, HighlightState, ThemeSet};
+    use syntect::parsing::{ParseState, SyntaxSet};
+    struct Resume {
+        lang: String,
+        fg: [u8; 3],
+        /// The code's whole lines highlighted, ending in a line break (or empty).
+        done: String,
+        lines: Vec<Vec<Run>>,
+        state: (HighlightState, ParseState),
+    }
+    thread_local! {
+        static LAST: RefCell<Option<Resume>> = const { RefCell::new(None) };
+    }
     static SYNTAX: OnceLock<SyntaxSet> = OnceLock::new();
     static THEMES: OnceLock<ThemeSet> = OnceLock::new();
     let syntax_set = SYNTAX.get_or_init(SyntaxSet::load_defaults_newlines);
@@ -291,22 +307,44 @@ pub fn highlight(lang: &str, code: &str, fg: [u8; 3]) -> Vec<Vec<Run>> {
     let plain = |l: &str| vec![Run { text: l.to_owned(), rgb: fg, bold: false, italic: false }];
     let syntax = (!lang.is_empty()).then(|| syntax_set.find_syntax_by_token(lang)).flatten();
     let Some(syntax) = syntax else { return code.lines().map(plain).collect() };
-    let mut h = HighlightLines::new(syntax, theme);
-    syntect::util::LinesWithEndings::from(code)
-        .map(|l| match h.highlight_line(l, syntax_set) {
-            Ok(runs) => runs
-                .into_iter()
-                .map(|(st, t)| Run {
-                    text: t.trim_end_matches('\n').to_owned(),
-                    rgb: [st.foreground.r, st.foreground.g, st.foreground.b],
-                    bold: st.font_style.contains(FontStyle::BOLD),
-                    italic: st.font_style.contains(FontStyle::ITALIC),
-                })
-                .filter(|r| !r.text.is_empty())
-                .collect(),
-            Err(_) => plain(l.trim_end_matches('\n')),
-        })
-        .collect()
+    let run_line = |h: &mut HighlightLines<'_>, l: &str| match h.highlight_line(l, syntax_set) {
+        Ok(runs) => runs
+            .into_iter()
+            .map(|(st, t)| Run {
+                text: t.trim_end_matches('\n').to_owned(),
+                rgb: [st.foreground.r, st.foreground.g, st.foreground.b],
+                bold: st.font_style.contains(FontStyle::BOLD),
+                italic: st.font_style.contains(FontStyle::ITALIC),
+            })
+            .filter(|r| !r.text.is_empty())
+            .collect(),
+        Err(_) => plain(l.trim_end_matches('\n')),
+    };
+    let last = LAST.with(|l| l.borrow_mut().take()).filter(|r| r.lang == lang && r.fg == fg && code.starts_with(&r.done));
+    let mut resume = last.unwrap_or_else(|| Resume {
+        lang: lang.to_owned(),
+        fg,
+        done: String::new(),
+        lines: Vec::new(),
+        state: HighlightLines::new(syntax, theme).state(),
+    });
+    let rest = &code[resume.done.len()..];
+    let whole = rest.rfind('\n').map_or(0, |i| i + 1);
+    let mut h = HighlightLines::from_state(theme, resume.state.0, resume.state.1);
+    for l in syntect::util::LinesWithEndings::from(&rest[..whole]) {
+        let runs = run_line(&mut h, l);
+        resume.lines.push(runs);
+    }
+    resume.done.push_str(&rest[..whole]);
+    resume.state = h.state();
+    let mut out = resume.lines.clone();
+    if whole < rest.len() {
+        // The line still coming: highlighted from a copy of the state, kept out of the cache.
+        let mut h = HighlightLines::from_state(theme, resume.state.0.clone(), resume.state.1.clone());
+        out.push(run_line(&mut h, &rest[whole..]));
+    }
+    LAST.with(|l| *l.borrow_mut() = Some(resume));
+    out
 }
 
 #[cfg(test)]
@@ -340,5 +378,24 @@ mod tests {
         let text: String = l[1].iter().map(|r| r.text.as_str()).collect();
         assert_eq!(text, "    let x = 1;");
         assert!(l[0].iter().map(|r| r.rgb).collect::<std::collections::HashSet<_>>().len() > 1);
+    }
+
+    #[test]
+    fn code_streaming_in_is_coloured_as_when_whole() {
+        let code = "/* a comment\n   over lines */\nfn main() {\n    let s = \"x\";\n}\n";
+        // A character at a time, as a streamed block grows (from what was kept), then another
+        // language and a different code between, which start afresh.
+        for end in (0..=code.len()).filter(|&e| code.is_char_boundary(e)) {
+            assert_eq!(highlight("rs", &code[..end], [1, 2, 3]), fresh("rs", &code[..end]), "at {end}");
+        }
+        assert_eq!(highlight("py", "x = 1\n", [1, 2, 3]), fresh("py", "x = 1\n"));
+        assert_eq!(highlight("rs", "let y = 2;", [1, 2, 3]), fresh("rs", "let y = 2;"));
+    }
+
+    /// The code highlighted with nothing kept from before.
+    fn fresh(lang: &str, code: &str) -> Vec<Vec<Run>> {
+        // (another language's call in between drops what was kept)
+        highlight("js", "var a;\n", [1, 2, 3]);
+        highlight(lang, code, [1, 2, 3])
     }
 }
