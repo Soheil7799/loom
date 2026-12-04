@@ -172,6 +172,15 @@ pub fn overlaps_moved(agents: &[SideAgent], cards: &[Value]) -> bool {
     agents.iter().any(|a| overlaps_in(a.id, cards) != a.overlaps)
 }
 
+/// Whether any of `agents` that can stall has turned (a stall begun, or ended by Keep
+/// waiting) as `items` (the `agents` resource's) say now: only those are worked out again.
+pub fn stalls_turned(agents: &[SideAgent], items: &[Value]) -> bool {
+    agents.iter().filter(|a| a.can_stall).any(|a| {
+        let item = items.iter().find(|i| i["id"].as_str().and_then(|id| id.parse::<u32>().ok()) == Some(a.id));
+        item.and_then(SideAgent::from).is_some_and(|now| now.stalled != a.stalled)
+    })
+}
+
 /// A project as the sidebar draws it (the `projects` resource's item).
 #[derive(Clone, PartialEq)]
 pub struct SideProject {
@@ -228,6 +237,11 @@ mod tests {
         let tool = SideAgent::from(&json!({ "id": "7", "project_id": "/p", "phase": { "kind": "tool", "text": "Running ls", "since": crate::api::time(now - 5000) } })).unwrap();
         assert!(!tool.stalled && !tool.can_stall, "a tool never stalls: nothing to watch");
         assert!(!SideAgent::from(&json!({ "id": "7", "project_id": "/p" })).unwrap().can_stall, "idle");
+        // As drawn a moment ago (not yet stalled), the same item now quiet past the limit.
+        let drawn = [SideAgent { stalled: false, ..quiet.clone() }];
+        assert!(stalls_turned(&drawn, &[thinking(now - 5000)]), "a stall began");
+        assert!(!stalls_turned(&[quiet], &[thinking(now - 5000)]), "no change: no redraw");
+        assert!(!stalls_turned(&[SideAgent { can_stall: false, ..speaking }], &[thinking(now - 5000)]), "one that can't stall isn't looked at");
     }
 
     #[test]

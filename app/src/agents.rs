@@ -546,13 +546,11 @@ impl Agents {
                         cx.notify();
                     }
                     // A stall begins (or Keep waiting ends one) between loomd's updates: the
-                    // rows made again while one can, redrawn only when one turned.
-                    if a.side_agents.iter().any(|s| s.can_stall) {
-                        let fresh = a.read_side_agents();
-                        if fresh != *a.side_agents {
-                            a.side_agents = std::rc::Rc::new(fresh);
-                            cx.notify();
-                        }
+                    // agents that can stall looked at, the rows made again only when one turned.
+                    let turned = a.side_agents.iter().any(|s| s.can_stall) && a.feeds.agents.as_ref().is_some_and(|f| loom_core::window::feed::stalls_turned(&a.side_agents, &f.items()));
+                    if turned {
+                        a.side_agents = std::rc::Rc::new(a.read_side_agents());
+                        cx.notify();
                     }
                     // Away mode's end: its banner goes (nothing else redraws then).
                     let until = a.settings()["away_until"].as_u64().unwrap_or(0);
