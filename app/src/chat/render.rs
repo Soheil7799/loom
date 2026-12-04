@@ -454,7 +454,7 @@ pub fn row_a11y(m: &Message, part: &Part, first: bool) -> (Option<A11yRole>, Opt
         return (Some(A11yRole::Group), None, prefix + &tool_line(m, part.block));
     }
     if let Some(q) = &m.question {
-        return (Some(A11yRole::Group), None, prefix + &question_line(q));
+        return (Some(A11yRole::Group), None, prefix + &model::question_texts(q).join("\n"));
     }
     let mut texts = Vec::new();
     rows::part_texts(m, part, &mut texts);
@@ -695,9 +695,9 @@ fn card_button(id: SharedString, label: String, selected: bool, act: &Do, what: 
 }
 
 /// A question's row: waiting, its card (options, or the form's choices); answered, one line.
-fn question_row(q: &Question, act: &Do, forms: &Forms, boxes: &FormBoxes) -> AnyElement {
+fn question_row(q: &Question, act: &Do, forms: &Forms, boxes: &FormBoxes, cwd: Option<&std::path::Path>) -> AnyElement {
     if let Some(findings) = &q.findings {
-        return findings_card(q, findings, act);
+        return findings_card(q, findings, cwd, act);
     }
     if !q.waiting {
         return div().px(px(8.0)).py(px(2.0)).font_family(MONO).text_size(px(font_px() * 0.92)).text_color(fg(TOOL_ALPHA)).child(question_line(q)).into_any_element();
@@ -777,9 +777,10 @@ fn question_row(q: &Question, act: &Do, forms: &Forms, boxes: &FormBoxes) -> Any
     card.into_any_element()
 }
 
-/// A review's findings card: grouped by severity, each with its file:line (opening the file
-/// there) and a Fix / Skip toggle; "Fix the checked ones" sends the chosen ones once.
-fn findings_card(q: &Question, findings: &[model::Finding], act: &Do) -> AnyElement {
+/// A review's findings card: grouped by severity, each with its file:line (shown from the
+/// agent's folder `cwd`, opening the file there) and a Fix box; "Fix the checked ones" sends
+/// the checked ones once. Sent, the boxes and the button are plain text.
+fn findings_card(q: &Question, findings: &[model::Finding], cwd: Option<&std::path::Path>, act: &Do) -> AnyElement {
     let sent = !q.answer.is_empty();
     let mut card = div()
         .id(SharedString::from(format!("findings-{}", q.entry)))
@@ -801,22 +802,32 @@ fn findings_card(q: &Question, findings: &[model::Finding], act: &Do) -> AnyElem
         }
         card = card.child(div().pt(px(4.0)).font_weight(FontWeight::MEDIUM).text_color(color).child(format!("{heading} · {}", group.len())));
         for (n, f) in group {
-            let at = f.line.map(|l| format!("{}:{l}", f.file)).unwrap_or_else(|| f.file.clone());
-            let (key, link) = (model::fix_key(&q.entry, n), at.clone());
-            let toggle = card_button(format!("fix-{n}-{}", q.entry).into(), if f.fix { "Fix".into() } else { "Skip".into() }, f.fix, act, move || Act::Toggle(key.clone()))
-                .role(A11yRole::CheckBox)
-                .aria_label(format!("Fix {at}: {}", f.summary))
-                .aria_toggled(if f.fix { gpui::Toggled::True } else { gpui::Toggled::False })
-                .flex_shrink_0()
-                .w(px(56.0))
-                .flex()
-                .justify_center()
-                .when(sent, |d| d.opacity(0.6).cursor_default());
+            let link = model::at(f);
+            // Shown from the project (shorter); opened by what the agent wrote.
+            let shown = cwd.and_then(|c| std::path::Path::new(&link).strip_prefix(c).ok()).map_or_else(|| link.clone(), |rest| rest.to_string_lossy().into_owned());
+            let label = format!("{shown}: {}", f.summary);
+            let fix = if sent {
+                fix_box(f.fix).into_any_element()
+            } else {
+                let key = model::fix_key(&q.entry, n);
+                let on_click = act.clone();
+                fix_box(f.fix)
+                    .id(SharedString::from(format!("fix-{n}-{}", q.entry)))
+                    .role(A11yRole::CheckBox)
+                    .aria_label(format!("Fix {label}"))
+                    .aria_toggled(if f.fix { gpui::Toggled::True } else { gpui::Toggled::False })
+                    .tab_index(0)
+                    .cursor_pointer()
+                    .hover(|d| d.bg(fg(0.05)))
+                    .focus_visible(|d| d.border_color(accent(0.7)))
+                    .on_click(move |_, window, cx| on_click(Act::Toggle(key.clone()), window, cx))
+                    .into_any_element()
+            };
             let on_open = act.clone();
             let file = div()
                 .id(SharedString::from(format!("finding-file-{n}-{}", q.entry)))
                 .role(A11yRole::Link)
-                .aria_label(format!("Open {at}"))
+                .aria_label(format!("Open {shown}"))
                 .tab_index(0)
                 .font_family(MONO)
                 .text_size(px(font_px() * 0.88))
@@ -825,13 +836,13 @@ fn findings_card(q: &Question, findings: &[model::Finding], act: &Do) -> AnyElem
                 .hover(|d| d.underline())
                 .focus_visible(|d| d.underline())
                 .on_click(move |_, window, cx| on_open(Act::Link(link.clone()), window, cx))
-                .child(at.clone());
+                .child(shown);
             card = card.child(
                 div()
                     .flex()
                     .gap(px(10.0))
                     .items_start()
-                    .child(toggle)
+                    .child(fix)
                     .child(
                         div()
                             .flex_1()
@@ -846,15 +857,39 @@ fn findings_card(q: &Question, findings: &[model::Finding], act: &Do) -> AnyElem
             );
         }
     }
-    let entry = q.entry.clone();
-    let label = if sent { "Sent" } else { "Fix the checked ones" };
-    card.child(
-        div().pt(px(4.0)).flex().child(
-            card_button(format!("fix-send-{}", q.entry).into(), label.into(), !sent, act, move || Act::FixFindings(entry.clone()))
-                .when(sent, |d| d.opacity(0.6).cursor_default()),
-        ),
-    )
-    .into_any_element()
+    let button = if sent {
+        div().text_color(quiet()).child("Sent").into_any_element()
+    } else {
+        let entry = q.entry.clone();
+        card_button(format!("fix-send-{}", q.entry).into(), "Fix the checked ones".into(), true, act, move || Act::FixFindings(entry.clone())).into_any_element()
+    };
+    card.child(div().pt(px(4.0)).flex().child(button)).into_any_element()
+}
+
+/// A finding's Fix box: its mark (ticked: Fix; empty: Skip) and "Fix".
+fn fix_box(on: bool) -> gpui::Div {
+    let mark = div()
+        .flex_shrink_0()
+        .size(px(14.0))
+        .rounded(px(3.0))
+        .border_1()
+        .border_color(if on { accent(1.0) } else { fg(0.35) })
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(on, |d| d.child(div().size(px(8.0)).rounded(px(1.0)).bg(accent(1.0))));
+    div()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .px(px(6.0))
+        .py(px(2.0))
+        .rounded(px(6.0))
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .child(mark)
+        .child("Fix")
 }
 
 /// Whether `heading` says nothing `title` doesn't: the same words, or a part of them
@@ -928,6 +963,8 @@ pub struct Ctx<'a> {
     pub msg: usize,
     /// Groups, calls and diagrams the user flipped.
     pub toggled: &'a std::collections::HashSet<String>,
+    /// The agent's folder (paths shown from it).
+    pub cwd: Option<&'a std::path::Path>,
 }
 
 pub fn row_body(m: &Message, part: &Part, first: bool, last: bool, segs: &mut Segs, ctx: &Ctx) -> AnyElement {
@@ -935,7 +972,7 @@ pub fn row_body(m: &Message, part: &Part, first: bool, last: bool, segs: &mut Se
     match m.role {
         Role::Tool => tool_row(m, part, segs, act),
         Role::Question => match &m.question {
-            Some(q) => question_row(q, act, forms, ctx.form_boxes),
+            Some(q) => question_row(q, act, forms, ctx.form_boxes, ctx.cwd),
             None => div().into_any_element(),
         },
         Role::User | Role::Agent => {

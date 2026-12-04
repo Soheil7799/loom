@@ -97,7 +97,7 @@ pub fn part_texts(m: &Message, p: &Part, out: &mut Vec<String>) {
         return;
     }
     if let Some(q) = &m.question {
-        out.push(super::model::question_line(q));
+        out.extend(super::model::question_texts(q));
         return;
     }
     let spans = |s: &[loom_proto::blocks::Span]| s.iter().map(|s| s.text.as_str()).collect();

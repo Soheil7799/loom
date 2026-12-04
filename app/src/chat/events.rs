@@ -8,7 +8,8 @@ impl Chat {
     /// made again and its rows laid out again.
     pub(super) fn toggle(&mut self, id: &str, cx: &mut Context<Self>) {
         // A card's findings, once sent, stay as they were sent.
-        if id.starts_with("fix:") && model::card_of(id).is_some_and(|card| self.toggled.contains(&model::sent_key(card))) {
+        let sent = |card: &str| self.messages.borrow().iter().any(|m| m.id == card && m.question.as_ref().is_some_and(|q| !q.answer.is_empty()));
+        if id.starts_with("fix:") && model::card_of(id).is_some_and(sent) {
             return;
         }
         if !self.toggled.remove(id) {

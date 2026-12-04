@@ -277,10 +277,13 @@ pub fn sources_from(items: &[Value], start: usize) -> Vec<(Range<usize>, Source)
             group.push(json!({ "id": item["id"], "thought": item["text"], "status": item["status"] }));
             continue;
         }
-        // A review's findings (loom_findings): a card of its own, unless the call was refused.
-        if item["kind"] == "tool" && item["tool"] == "findings" && item["status"] != "failed" {
+        // A review's findings (loom_findings) the agent itself reported, done: a card of its
+        // own (a subagent's can't be answered, so it stays a call). Sent once the user has said
+        // anything after it.
+        if item["kind"] == "tool" && item["tool"] == "findings" && item["status"] == "completed" && item["parent"].is_null() && item["input"]["findings"].as_array().is_some_and(|f| !f.is_empty()) {
             close(&mut group, group_start, ix, &mut out);
-            let text = json!({ "findings": item["input"]["findings"] }).to_string();
+            let sent = items[ix + 1..].iter().any(|i| i["kind"] == "user");
+            let text = json!({ "title": item["title"], "findings": item["input"]["findings"], "sent": sent }).to_string();
             out.push((ix..ix + 1, Source { id: item["id"].as_str().unwrap_or_default().to_owned(), kind: "findings".into(), text, streaming: false, button: None, images: Vec::new() }));
             continue;
         }
@@ -357,34 +360,54 @@ fn findings(entry: &str, text: &str, toggled: &HashSet<String>) -> Message {
             }
         })
         .collect();
-    let n = findings.len();
     let question = Question {
         entry: entry.to_owned(),
-        title: format!("Review: {n} finding{}", if n == 1 { "" } else { "s" }),
+        title: input["title"].as_str().unwrap_or("Review").to_owned(),
         detail: String::new(),
         options: Vec::new(),
         form: None,
         waiting: false,
-        answer: if toggled.contains(&sent_key(entry)) { "sent".into() } else { String::new() },
+        answer: if input["sent"] == true || toggled.contains(&sent_key(entry)) { "sent".into() } else { String::new() },
         findings: Some(findings),
     };
     Message { role: Role::Question, blocks: Vec::new(), tools: Vec::new(), folded: false, id: entry.to_owned(), question: Some(question), streaming: false, button: None, images: Vec::new() }
 }
 
 /// The message asking the agent to fix card `findings`'s checked ones (None: none checked).
+/// The agent's own words are quoted as its, its details fenced.
 pub fn fix_message(findings: &[Finding]) -> Option<String> {
     let chosen: Vec<String> = findings
         .iter()
         .filter(|f| f.fix)
         .enumerate()
         .map(|(i, f)| {
-            let at = f.line.map(|l| format!("{}:{l}", f.file)).unwrap_or_else(|| f.file.clone());
-            let detail = if f.detail.is_empty() { String::new() } else { format!("\n   {}", f.detail.replace('\n', "\n   ")) };
-            format!("{}. [{}] {at}: {}{detail}", i + 1, f.severity, f.summary)
+            let mut one = format!("{}. [{}] {}: {}", i + 1, f.severity, at(f), f.summary);
+            if !f.detail.is_empty() {
+                let longest = f.detail.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+                let fence = "`".repeat(longest.max(2) + 1);
+                one.push_str(&format!("\n{fence}\n{}\n{fence}", f.detail.trim_end()));
+            }
+            one
         })
         .collect();
-    let skipped = findings.len() - chosen.len();
-    (!chosen.is_empty()).then(|| format!("Fix these findings from your review (skip the other {skipped}):\n\n{}", chosen.join("\n")))
+    let skipped = match findings.len() - chosen.len() {
+        0 => String::new(),
+        n => format!("; skip the other {n}"),
+    };
+    (!chosen.is_empty()).then(|| format!("Fix these findings from your review (as you wrote them{skipped}):\n\n{}", chosen.join("\n\n")))
+}
+
+/// A finding's place: `file:line`, or the file.
+pub fn at(f: &Finding) -> String {
+    f.line.map(|l| format!("{}:{l}", f.file)).unwrap_or_else(|| f.file.clone())
+}
+
+/// A question's texts for find, copy and screen readers: its line, then a findings card's
+/// findings (place and summary).
+pub fn question_texts(q: &Question) -> Vec<String> {
+    let mut texts = vec![question_line(q)];
+    texts.extend(q.findings.iter().flatten().map(|f| format!("{} {}: {}", f.severity, at(f), f.summary)));
+    texts
 }
 
 /// A question's one line: what it asks, and its answer once given.
@@ -395,9 +418,12 @@ pub fn question_line(q: &Question) -> String {
 /// The first message to make again when the item at `changed` changed (or was added: past
 /// the end): the one covering it. A trailing group of tool calls is made again too when a call
 /// is added after it, since the new call joins it.
+/// A findings card not sent yet is made again too (a message of the user's after it sends it).
 pub fn first_changed(item_ix: &[Range<usize>], sources: &[Source], changed: usize) -> usize {
     let from = item_ix.partition_point(|r| r.end <= changed);
-    if from == sources.len() && sources.last().is_some_and(|s| s.kind == "tools") { from - 1 } else { from }
+    let from = if from == sources.len() && sources.last().is_some_and(|s| s.kind == "tools") { from - 1 } else { from };
+    let unsent = sources[..from].iter().position(|s| s.kind == "findings" && serde_json::from_str::<Value>(&s.text).is_ok_and(|t| t["sent"] == false));
+    unsent.map_or(from, |card| card.min(from))
 }
 
 /// How many more bytes of a streaming reply a frame reveals, `behind` bytes behind what came:
@@ -628,25 +654,37 @@ mod tests {
     fn a_findings_call_is_its_own_card_with_important_ones_set_to_fix() {
         let findings = json!([
             { "severity": "nit", "file": "a.rs", "summary": "name" },
-            { "severity": "important", "file": "b.rs", "line": 9, "summary": "leak", "detail": "close it\nin drop" },
+            { "severity": "important", "file": "b.rs", "line": 9, "summary": "leak", "detail": "close it\nin ```drop```" },
         ]);
-        let items = vec![
-            json!({ "id": "t1", "kind": "tool", "title": "Read a.rs", "status": "completed" }),
-            json!({ "id": "f1", "kind": "tool", "tool": "findings", "title": "Review: 2 findings", "status": "completed", "input": { "findings": findings } }),
-        ];
+        let card = |status: &str, parent: Value| json!({ "id": "f1", "kind": "tool", "tool": "findings", "title": "Review: 2 findings", "status": status, "parent": parent, "input": { "findings": findings } });
+        let mut items = vec![json!({ "id": "t1", "kind": "tool", "title": "Read a.rs", "status": "completed" }), card("completed", Value::Null)];
         let sources = sources_from(&items, 0);
         assert_eq!(sources.iter().map(|(r, s)| (r.clone(), s.kind.as_str())).collect::<Vec<_>>(), [(0..1, "tools"), (1..2, "findings")]);
         let mut toggled = HashSet::new();
-        let card = sources[1].1.message([255; 3], &toggled);
-        let fixes = |m: &Message| m.question.as_ref().unwrap().findings.as_ref().unwrap().iter().map(|f| f.fix).collect::<Vec<_>>();
-        assert_eq!(fixes(&card), [false, true]);
-        assert_eq!(fix_message(card.question.as_ref().unwrap().findings.as_ref().unwrap()).unwrap(), "Fix these findings from your review (skip the other 1):\n\n1. [important] b.rs:9: leak\n   close it\n   in drop");
+        let message = sources[1].1.message([255; 3], &toggled);
+        let q = message.question.as_ref().unwrap();
+        assert_eq!((q.title.as_str(), q.answer.as_str()), ("Review: 2 findings", ""));
+        assert_eq!(q.findings.as_ref().unwrap().iter().map(|f| f.fix).collect::<Vec<_>>(), [false, true]);
+        assert_eq!(fix_message(q.findings.as_ref().unwrap()).unwrap(), "Fix these findings from your review (as you wrote them; skip the other 1):\n\n1. [important] b.rs:9: leak\n````\nclose it\nin ```drop```\n````");
+        assert!(question_texts(q).contains(&"important b.rs:9: leak".to_owned()));
         toggled.insert(fix_key("f1", 1));
         assert_eq!(card_of(&fix_key("f1", 1)), Some("f1"));
         assert_eq!(fix_message(sources[1].1.message([255; 3], &toggled).question.unwrap().findings.as_ref().unwrap()), None);
-        // Refused by loom (a finding it can't show): an ordinary call.
-        let failed = vec![json!({ "id": "f1", "kind": "tool", "tool": "findings", "status": "failed", "input": {} })];
-        assert_eq!(sources_from(&failed, 0)[0].1.kind, "tools");
+        toggled.remove(&fix_key("f1", 1));
+        toggled.insert(fix_key("f1", 0));
+        let all = sources[1].1.message([255; 3], &toggled).question.unwrap().findings.unwrap();
+        assert!(fix_message(&all).unwrap().starts_with("Fix these findings from your review (as you wrote them):"), "nothing skipped: not said");
+        // Any message of the user's after it sends it (after a restart too); the card is made
+        // again when one comes.
+        let (ranges, kept): (Vec<_>, Vec<_>) = sources.into_iter().unzip();
+        items.push(json!({ "id": "u2", "kind": "user", "text": "fix the leak" }));
+        assert_eq!(first_changed(&ranges, &kept, 2), 1);
+        let again = sources_from(&items, 1);
+        assert_eq!(again[0].1.message([255; 3], &HashSet::new()).question.unwrap().answer, "sent");
+        // Under way, refused, empty or a subagent's: an ordinary call.
+        for item in [card("pending", Value::Null), card("failed", Value::Null), card("completed", json!("sub1")), json!({ "id": "f2", "kind": "tool", "tool": "findings", "status": "completed", "input": { "findings": [] } })] {
+            assert_eq!(sources_from(&[item], 0)[0].1.kind, "tools");
+        }
     }
 
     #[test]

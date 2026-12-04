@@ -166,8 +166,8 @@ see how far it is before you work beside it.
 
 When a review is done (a code review, code-critic, an audit), report what it found with
 `loom_findings(findings)`, not as a list in your reply: each finding has a `severity`
-(`important`, `nit` or `pre-existing`), `file` and `line`, a one-line `summary`, and an
-optional `detail`. loom shows them as one card where the user picks Fix or Skip for each,
+(`important`, `nit` or `pre-existing`), `file` and `line`, a one-line `summary` (at most
+300 characters), and an optional `detail`; at most 100 findings. loom shows them as one card where the user picks Fix or Skip for each,
 then sends you the chosen ones in one message. End your turn after the call; fix nothing
 until that message comes.
 
