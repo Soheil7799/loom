@@ -410,7 +410,8 @@ pub(super) fn overlap_words(a: &SideAgent, agents: &[SideAgent]) -> Option<Strin
         }
     }
     let name = |id: u32| agents.iter().find(|x| x.id == id).map_or_else(|| format!("agent {id}"), |x| x.title.clone());
-    (!by.is_empty()).then(|| by.iter().map(|(other, files)| format!("{} also edited {}", name(*other), files.join(", "))).collect::<Vec<_>>().join("; "))
+    let said: Vec<String> = by.iter().map(|(other, files)| format!("{} also edited {}", name(*other), loom_core::aware::named_few(files, ", "))).collect();
+    (!said.is_empty()).then(|| loom_core::aware::named_few(&said, "; "))
 }
 
 /// The files of `a`'s overlaps, each once.
@@ -439,5 +440,7 @@ pub(super) fn overlap_badge(a: &SideAgent, agents: &[SideAgent], theme: &Theme) 
         .text_color(theme.fg)
         .child(crate::icons::icon(crate::icons::CHANGES, theme.wait, 11.))
         .child(overlap_files(a).to_string());
+    // shortcut: the tooltip shows on hover only (the row's label says it to screen readers);
+    // make the badge a tab stop with `tip_focus` if keyboard users ask for it.
     Some(crate::tips::tip(badge, format!("Edits overlap: {words}"), None).into_any_element())
 }

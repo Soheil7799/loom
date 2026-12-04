@@ -382,6 +382,14 @@ pub fn overlapping(open: &[u32]) -> HashMap<u32, Vec<(u32, PathBuf)>> {
     found
 }
 
+/// The first few of `names` (as many as one agent's files named elsewhere here) joined by
+/// `sep`, the rest counted: "a, b, c, d and 3 more". For words shown to people.
+pub fn named_few(names: &[impl AsRef<str>], sep: &str) -> String {
+    let shown: Vec<&str> = names.iter().take(MAX_FILES).map(AsRef::as_ref).collect();
+    let more = names.len().saturating_sub(MAX_FILES);
+    format!("{}{}", shown.join(sep), if more > 0 { format!(" and {more} more") } else { String::new() })
+}
+
 /// Agent `id`'s edits made `by` older (a test's way to age them out).
 #[cfg(test)]
 pub(crate) fn age_edits(id: u32, by: Duration) {
@@ -640,6 +648,8 @@ mod tests {
         assert!(overlapping(&[a.id, c.id]).is_empty(), "b not open: no overlap");
         age_edits(a.id, LATELY);
         assert!(overlapping(&open).is_empty(), "aged out");
+        assert_eq!(named_few(&["a", "b"], ", "), "a, b");
+        assert_eq!(named_few(&["a", "b", "c", "d", "e", "f"], ", "), "a, b, c, d and 2 more");
 
         claim(&b, &[tree.join("docs")], "the guide").unwrap();
         assert!(overlap(a.id, &main.join("docs/guide.md")).unwrap().contains("\"on fix\" claimed docs"), "a claim reaches the other worktree");
