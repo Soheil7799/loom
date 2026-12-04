@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use crate::field::{Input, InputEvent};
 use gpui::Focusable as _;
-use gpui::{Context, Entity, EventEmitter, FontWeight, Hsla, Role, SharedString, Task, Window, div, prelude::*, px};
+use gpui::{Context, Entity, EventEmitter, FontWeight, Hsla, Role, SharedString, Task, Window, accesskit, div, prelude::*, px};
 use loom_core::agent::Status;
 use loom_core::schedule::Schedule;
 use loom_core::window::conn;
@@ -46,12 +46,11 @@ pub struct Overview {
     schedules: Option<Feed>,
     usage: Option<Feed>,
     projects: Option<Feed>,
-    /// Each project's repos as `git_repos` last said, by the project's folder.
-    repos: HashMap<String, Vec<Value>>,
-    /// The agents' places (repo, branch, changes) last seen: one moved, git is read again.
-    places: Vec<String>,
-    /// loomd runs an older build than the one installed (conn::loomd_build_older).
+    pub(crate) branches: crate::branches::Branches,
+    /// loomd runs an older build than the one installed (its `loomd_build`).
     loomd_older: bool,
+    /// Home is in view: only then are git, loomd's build and who is on what asked.
+    shown: bool,
     /// Each agent's todo (`todo/<agent>`), by its id.
     todos: HashMap<u32, Feed>,
     /// Who is on what, as loomd last said (`recent_edits`; Null: nothing known).
@@ -140,6 +139,13 @@ impl Overview {
         // Asked now and then, not followed: loomd keeps it in memory and publishes nothing.
         let edits = cx.spawn(async move |this, cx| {
             loop {
+                if !this.update(cx, |o, _| o.shown).unwrap_or(false) {
+                    if this.upgrade().is_none() {
+                        break;
+                    }
+                    cx.background_executor().timer(EDITS_EVERY).await;
+                    continue;
+                }
                 let (done, answer) = async_channel::bounded::<Value>(1);
                 conn::command_result("loom window", "recent_edits", json!({}), move |result| {
                     let _ = done.try_send(result.unwrap_or(Value::Null));
@@ -156,59 +162,78 @@ impl Overview {
             }
         });
         let repos = cx.spawn(async move |this, cx| {
-            while this.update(cx, |o, cx| {
-                o.ask_repos(cx);
-                o.check_loomd(Duration::ZERO, cx);
-            })
-            .is_ok()
-            {
+            loop {
                 cx.background_executor().timer(REPOS_EVERY).await;
+                let alive = this.update(cx, |o, cx| {
+                    if o.shown {
+                        o.branches.ask_all(cx);
+                        o.check_loomd(cx);
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
             }
         });
-        let mut o = Overview { agents, overview, schedules, usage, projects, repos: HashMap::new(), places: Vec::new(), loomd_older: false, todos: HashMap::new(), edits: Value::Null, wake, asking: None, digest, _follow: follow, _edits: edits, _repos: repos };
+        let mut o = Overview { agents, overview, schedules, usage, projects, branches: Default::default(), loomd_older: false, shown: false, todos: HashMap::new(), edits: Value::Null, wake, asking: None, digest, _follow: follow, _edits: edits, _repos: repos };
         o.follow_todos();
         o
     }
 
-    /// Whether loomd runs an older build, looked at `after` a while, off the UI thread.
-    fn check_loomd(&self, after: Duration, cx: &mut Context<Self>) {
-        let socket = loom_core::api::socket::socket_path(&crate::agents::Agents::app_id());
+    /// Home came into view (git, loomd's build and who is on what asked at once) or went.
+    pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if self.shown == shown {
+            return;
+        }
+        self.shown = shown;
+        if shown {
+            self.branches.ask_all(cx);
+            self.check_loomd(cx);
+            self.ask_edits(cx);
+        }
+    }
+
+    pub fn shown(&self) -> bool {
+        self.shown
+    }
+
+    /// Whether loomd runs an older build: loomd says (its own program's file replaced).
+    pub fn check_loomd(&self, cx: &mut Context<Self>) {
+        let (done, answer) = async_channel::bounded::<bool>(1);
+        conn::command_result("loom window", "loomd_build", json!({}), move |result| {
+            // (an older loomd, without the command, is told by its version already)
+            let _ = done.try_send(result.ok().and_then(|r| r["replaced"].as_bool()).unwrap_or(false));
+        });
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(after).await;
-            let older = cx.background_executor().spawn(async move { conn::loomd_build_older(&socket) }).await;
-            this.update(cx, |o, cx| {
-                if o.loomd_older != older {
-                    o.loomd_older = older;
-                    cx.notify();
-                }
-            })
-            .ok();
+            if let Ok(older) = answer.recv().await {
+                this.update(cx, |o, cx| {
+                    if o.loomd_older != older {
+                        o.loomd_older = older;
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }
         })
         .detach();
     }
 
-    /// Each sidebar project's repos asked of loomd (it reads git off its core's thread).
-    fn ask_repos(&self, cx: &mut Context<Self>) {
-        let projects: Vec<String> = self.projects.as_ref().map(|f| f.items().iter().filter_map(|p| p["id"].as_str().map(str::to_owned)).collect()).unwrap_or_default();
-        for project in projects {
-            let (done, answer) = async_channel::bounded::<Option<Value>>(1);
-            conn::command_result("loom window", "git_repos", json!({ "project": project }), move |result| {
-                let _ = done.try_send(result.ok());
-            });
-            cx.spawn(async move |this, cx| {
-                if let Ok(Some(found)) = answer.recv().await {
-                    this.update(cx, |o, cx| {
-                        let repos = found["repos"].as_array().cloned().unwrap_or_default();
-                        if o.repos.get(&project) != Some(&repos) {
-                            o.repos.insert(project, repos);
-                            cx.notify();
-                        }
-                    })
-                    .ok();
-                }
-            })
-            .detach();
-        }
+    /// Who is on what asked again now.
+    fn ask_edits(&self, cx: &mut Context<Self>) {
+        let (done, answer) = async_channel::bounded::<Value>(1);
+        conn::command_result("loom window", "recent_edits", json!({}), move |result| {
+            let _ = done.try_send(result.unwrap_or(Value::Null));
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(edits) = answer.recv().await {
+                this.update(cx, |o, cx| {
+                    o.edits = edits;
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
     }
 
     /// What came, taken in.
@@ -217,33 +242,17 @@ impl Overview {
             f.update();
         }
         // An agent's files changed (its place moved: loomd read its repo again), or the
-        // projects did: git read again.
-        let places = self.agents.as_ref().map(|f| f.items().iter().filter_map(SideAgent::from).map(|a| a.place).collect::<Vec<_>>()).unwrap_or_default();
-        let ids = self.projects.as_ref().map(|f| f.items().iter().filter_map(|p| p["id"].as_str().map(str::to_owned)).collect::<Vec<_>>()).unwrap_or_default();
-        let places: Vec<String> = places.into_iter().chain(ids).collect();
-        if places != self.places {
-            self.places = places;
-            self.ask_repos(cx);
-        }
+        // projects did: their git read again.
+        let agents: Vec<SideAgent> = self.agents.as_ref().map(|f| f.items().iter().filter_map(SideAgent::from).collect()).unwrap_or_default();
+        let projects = self.projects.as_ref().map(|f| f.items().iter().filter_map(|p| Some((p["id"].as_str()?.to_owned(), p["name"].as_str().unwrap_or_default().to_owned()))).collect()).unwrap_or_default();
+        let shown = self.shown;
+        self.branches.seen(&agents, projects, shown, cx);
         for f in self.todos.values() {
             f.update();
         }
         // An agent closed: who is on what asked again now, not at the next poll.
-        if self.follow_todos() {
-            let (done, answer) = async_channel::bounded::<Value>(1);
-            conn::command_result("loom window", "recent_edits", json!({}), move |result| {
-                let _ = done.try_send(result.unwrap_or(Value::Null));
-            });
-            cx.spawn(async move |this, cx| {
-                if let Ok(edits) = answer.recv().await {
-                    this.update(cx, |o, cx| {
-                        o.edits = edits;
-                        cx.notify();
-                    })
-                    .ok();
-                }
-            })
-            .detach();
+        if self.follow_todos() && self.shown {
+            self.ask_edits(cx);
         }
         cx.notify();
     }
@@ -602,50 +611,21 @@ impl Overview {
         )
     }
 
-    /// Per sidebar project, each repo with something to say in one line: where it is, branch,
-    /// changes, commits not pushed or pulled.
-    fn branches(&self, theme: &Theme) -> Vec<gpui::AnyElement> {
-        let projects: Vec<Value> = self.projects.as_ref().map(|f| f.items().clone()).unwrap_or_default();
-        let mut rows = Vec::new();
-        for project in &projects {
-            let (id, name) = (project["id"].as_str().unwrap_or_default(), project["name"].as_str().unwrap_or_default());
-            for repo in self.repos.get(id).into_iter().flatten() {
-                let Some((line, words)) = repo_line(repo) else { continue };
-                let path = repo["path"].as_str().unwrap_or_default();
-                let place = if path == id { name.to_owned() } else { format!("{name} / {}", repo["name"].as_str().unwrap_or_default()) };
-                rows.push(
-                    div()
-                        .id(SharedString::from(format!("branch-{path}")))
-                        .role(Role::ListItem)
-                        .aria_label(format!("{place}: {words}"))
-                        .flex()
-                        .gap(px(8.))
-                        .min_w_0()
-                        .text_size(px(13.))
-                        .child(div().flex_shrink_0().max_w(px(260.)).truncate().child(place))
-                        .child(div().flex_1().min_w_0().truncate().font(fonts::font(fonts::MONO, FontWeight::NORMAL)).text_size(px(12.)).text_color(theme.quiet).child(line))
-                        .into_any_element(),
-                );
-            }
-        }
-        rows
-    }
-
-    /// loomd isn't the loom installed (another version, or an older build of this one): said,
-    /// with a button that restarts it after asking. None while it is.
+    /// loomd isn't the loom installed (another version, or an older build of this one), or a
+    /// newer loom is installed than this window: said (a screen reader hears it as it comes),
+    /// with a button that restarts it after asking. None while all is current.
     fn loomd_notice(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let (state, _, tip) = conn::loomd_state(env!("CARGO_PKG_VERSION"))?;
-        let said = match state {
-            "blocked" => tip,
-            "done" if self.loomd_older => "loomd runs an older build: restart it.".to_owned(),
+        let (state, _, _) = conn::loomd_state(env!("CARGO_PKG_VERSION"))?;
+        let (said, button) = match state {
+            "blocked" if conn::update_installed() => ("A newer loom is installed: restart loom to use it.", "Restart loom…"),
+            "blocked" => ("loomd runs another version than this window: restart it.", "Restart loomd…"),
+            "done" if self.loomd_older => ("loomd runs an older build: restart it.", "Restart loomd…"),
             _ => return None,
         };
         let this = cx.entity().downgrade();
         Some(
             div()
                 .id("home-loomd")
-                .role(Role::Region)
-                .aria_label(said.clone())
                 .flex()
                 .items_center()
                 .gap(px(8.))
@@ -654,14 +634,22 @@ impl Overview {
                 .rounded(px(6.))
                 .bg(theme.wait.opacity(0.12))
                 .text_size(px(13.))
-                .child(div().flex_1().min_w_0().child(said))
-                .child(small("home-loomd-restart", "Restart loomd…", theme, move |_, cx| {
-                    // looked at again once a restart (within 20 s) is through, not a minute on
-                    this.update(cx, |o, cx| {
-                        cx.emit(RestartLoomd);
-                        o.check_loomd(Duration::from_secs(25), cx);
-                    })
-                    .ok();
+                .child(
+                    div()
+                        .id("home-loomd-said")
+                        .role(Role::Status)
+                        .aria_label(said)
+                        .a11y_synthetic_children(move |b| {
+                            let node = b.parent_node();
+                            node.set_live(accesskit::Live::Polite);
+                            node.set_value(said.to_owned());
+                        })
+                        .flex_1()
+                        .min_w_0()
+                        .child(said),
+                )
+                .child(small("home-loomd-restart", button, theme, move |_, cx| {
+                    this.update(cx, |_, cx| cx.emit(RestartLoomd)).ok();
                 }))
                 .into_any_element(),
         )
@@ -723,24 +711,6 @@ impl Overview {
     }
 }
 
-/// A repo of `git_repos` in a line, when it has something to say (changes, commits not pushed
-/// or pulled, a branch other than main): ("main ●3 ↑1", the same in words); None when not.
-fn repo_line(repo: &Value) -> Option<(String, String)> {
-    let count = |key: &str| repo[key].as_u64().unwrap_or(0) as u32;
-    let changes: Vec<(String, String)> = repo["changes"].as_array().into_iter().flatten().map(|c| (c["code"].as_str().unwrap_or_default().to_owned(), c["file"].as_str().unwrap_or_default().to_owned())).collect();
-    let read = loom_core::repos::Repo { path: Default::default(), branch: repo["branch"].as_str().unwrap_or_default().to_owned(), changes, ahead: count("ahead"), behind: count("behind") };
-    if read.changes.is_empty() && read.ahead == 0 && read.behind == 0 && matches!(read.branch.as_str(), "main" | "master") {
-        return None;
-    }
-    let mut words = vec![format!("branch {}", read.branch)];
-    for (n, one, many) in [(read.changes.len() as u32, "uncommitted change", "uncommitted changes"), (read.ahead, "commit not pushed", "commits not pushed"), (read.behind, "commit not pulled", "commits not pulled")] {
-        if n > 0 {
-            words.push(format!("{n} {}", if n == 1 { one } else { many }));
-        }
-    }
-    Some((read.summary(), words.join(", ")))
-}
-
 /// Each two agents that both edited files lately (their `overlaps`), once: ("auth and docs",
 /// the files), in the agents' order.
 fn overlap_pairs(agents: &[SideAgent]) -> Vec<((u32, u32), String, String)> {
@@ -800,7 +770,7 @@ impl Render for Overview {
             }
         }
         let who = self.who_is_on_what(&agents, &theme);
-        let branches = self.branches(&theme);
+        let branches = self.branches.rows(&theme);
         let notice = self.loomd_notice(&theme, cx);
         let mut take = |key: &str| rows.remove(key).unwrap_or_default();
         let sections: Vec<gpui::AnyElement> = [
@@ -849,15 +819,6 @@ mod tests {
         // Only the higher id's card says it yet: still one warning, the pair the same way round.
         let later = [agent(1, "auth", &[]), agent(2, "docs", &[(1, "a"), (1, "b"), (1, "c"), (1, "d"), (1, "e")])];
         assert_eq!(overlap_pairs(&later), vec![((1, 2), "auth and docs".to_owned(), "a, b, c, d and 1 more".to_owned())]);
-    }
-
-    #[test]
-    fn a_repo_line_says_only_what_is_worth_saying() {
-        assert_eq!(repo_line(&json!({ "branch": "main", "ahead": 0, "behind": 0, "changes": [] })), None, "clean on main");
-        let busy = json!({ "branch": "main", "ahead": 2, "behind": 0, "changes": [{ "code": " M", "file": "a.rs" }] });
-        assert_eq!(repo_line(&busy), Some(("main ●1 ↑2".to_owned(), "branch main, 1 uncommitted change, 2 commits not pushed".to_owned())));
-        let feature = json!({ "branch": "t19", "ahead": 0, "behind": 1, "changes": [] });
-        assert_eq!(repo_line(&feature), Some(("t19 ↓1".to_owned(), "branch t19, 1 commit not pulled".to_owned())));
     }
 
     #[test]

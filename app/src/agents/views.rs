@@ -28,6 +28,9 @@ impl Agents {
         self.overview = None;
         self.ensure_overview(window, cx);
         self.view = View::Overview;
+        if let Some(overview) = self.overview.clone() {
+            overview.update(cx, |o, cx| o.set_shown(true, cx));
+        }
         // A file left open in the workshop isn't the overview's.
         self.files.update(cx, |f, _| f.drop_file());
         // The view's keys work at once (what had the keyboard may have gone with the old view).

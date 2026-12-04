@@ -37,7 +37,7 @@ const WINDOW: &[&str] = &["window"];
 const ALL_BUT_AGENTS: &[&str] = &["window", "cli", "bridge"];
 
 /// Commands only loomd has (the window does these its own way: its Notes view).
-pub const DAEMON_ONLY: &[&str] = &["notes_open", "notes_close", "set_looking", "loomd_stop"];
+pub const DAEMON_ONLY: &[&str] = &["notes_open", "notes_close", "set_looking", "loomd_stop", "loomd_build"];
 
 pub const COMMANDS: &[Command] = &[
     Command {
@@ -171,6 +171,7 @@ pub const COMMANDS: &[Command] = &[
         about: "What happened while the user was away, for each project where something did: the commits in its agents' folders since then (each once, newest first, 50 per folder at most), and each agent that did something: its turns, the files they changed (how many, the first 3 named), its failures (the last one's words), the todo steps it did, its unattended runs' outcomes, and the titles of its questions waiting now. Kept in loomd's memory only (the agents open now, since loomd started).",
     },
     Command { name: "stop", who: &["window", "cli", "bridge"], params: &[("agent", "string", true, "the agent's id")], result: "{}", later: false, about: "Stops the agent's turn." },
+    Command { name: "loomd_build", who: WINDOW, params: &[], result: "{replaced}", later: false, about: "Whether loomd runs an older build than the one installed (its program's file replaced since it started): Home says so." },
     Command { name: "loomd_stop", who: WINDOW, params: &[], result: "{}", later: false, about: "loomd stops, as on SIGTERM: agents stopped (their conversations resume next time), the workspace saved. The window restarts an older loomd with it." },
     Command {
         name: "set_looking",

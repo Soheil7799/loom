@@ -81,6 +81,8 @@ impl Agents {
                     .button("Restart now", move |_, cx| relaunch(cx), cx)
             }),
             "blocked" => cx.new(|cx| {
+                // (the footer's tooltip says "Click to restart"; here the button is beside it)
+                let tip = tip.replace("Click to restart it", "Restarting starts it");
                 loom_ui::dialog::Dialog::new("Restart loomd?", format!("{tip}{stops}"), cx).button("Cancel", |_, _| {}, cx).button("Restart", move |_, cx| {
                     this.update(cx, |a, cx| a.restart_loomd(cx)).ok();
                 }, cx)
@@ -119,6 +121,10 @@ impl Agents {
                     Ok(()) => a.loomd_state(),
                     Err(err) => ("failed", "loomd: failed".to_owned(), err),
                 };
+                // Home's "older build" notice looked at again with the new loomd.
+                if let Some(overview) = a.overview.clone() {
+                    overview.update(cx, |o, cx| o.check_loomd(cx));
+                }
                 cx.notify();
             })
             .ok();
