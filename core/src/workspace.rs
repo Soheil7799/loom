@@ -336,11 +336,11 @@ impl Workspace {
         let agents = self.agents_in_order();
         // (an agent being closed is still alive here: only the listed ones count)
         let open: Vec<u32> = agents.iter().map(|a| a.id).collect();
+        let overlapping = crate::aware::overlapping(&open);
         let cards = agents
             .iter()
             .map(|a| {
-                let found = crate::aware::overlaps(a, &crate::aware::edited_by(a.id));
-                let overlaps: Vec<Value> = found["overlaps"].as_array().into_iter().flatten().filter(|o| o["agent"].as_str().and_then(|id| id.parse().ok()).is_some_and(|id| open.contains(&id))).map(|o| json!({ "agent": o["agent"], "file": o["file"] })).collect();
+                let overlaps: Vec<Value> = overlapping.get(&a.id).into_iter().flatten().map(|(other, file)| json!({ "agent": other.to_string(), "file": file.to_string_lossy() })).collect();
                 json!({ "id": a.id.to_string(), "waiting": a.questions().into_iter().map(|(_, title, _)| title).collect::<Vec<_>>(), "questions": a.questions_json(), "reply": a.last_reply(240), "session": a.session_id(), "overlaps": overlaps })
             })
             .collect();
@@ -1026,6 +1026,13 @@ mod tests {
         assert_eq!(overlaps(a.id), Some(json!([{ "agent": "9952", "file": "src/api.rs" }])));
         assert_eq!(overlaps(b.id), Some(json!([{ "agent": "9951", "file": "src/api.rs" }])));
         assert_eq!(overlaps(c.id), Some(json!([])), "no file in common");
+        // Aged out: gone at the next publish (the 20 s timer's, with no event of its own).
+        crate::aware::age_edits(a.id, Duration::from_secs(31 * 60));
+        ws.publish_agents();
+        assert_eq!(overlaps(b.id), Some(json!([])), "aged out");
+        crate::aware::edited(&a, &p.join("src/api.rs"));
+        ws.publish_agents();
+        assert_eq!(overlaps(b.id), Some(json!([{ "agent": "9951", "file": "src/api.rs" }])), "edited again");
         // Closed (taken out of the workspace, still alive while it goes): no overlap left.
         ws.agents.borrow_mut().retain(|x| x.id != b.id);
         ws.publish_agents();
