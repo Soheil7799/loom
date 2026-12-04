@@ -25,11 +25,14 @@ impl Agents {
         .detach();
         // Review all, above the composer: every change in one view.
         // A file a call worked on: shown in the files panel.
-        cx.subscribe(&chat, |a, _, crate::chat::OpenFile(path): &crate::chat::OpenFile, cx| {
+        cx.subscribe(&chat, |a, _, crate::chat::OpenFile(path, line): &crate::chat::OpenFile, cx| {
             let fg = Theme::of(cx).fg.to_rgb();
             let fg = [fg.r, fg.g, fg.b].map(|c| (c * 255.0).round() as u8);
             let path = PathBuf::from(path);
-            a.files.update(cx, |f, cx| f.show(&path, fg, cx));
+            a.files.update(cx, |f, cx| match line {
+                Some(line) => f.show_at(&path, *line, fg, cx),
+                None => f.show(&path, fg, cx),
+            });
             a.files_open = true;
             a.jobs_open = false;
             cx.notify();

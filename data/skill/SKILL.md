@@ -193,6 +193,15 @@ Files you show with `loom_open` are listed under Made beside your chat. Others y
 for the user to read or use (a report, a script, an export) go there with
 `loom_made(paths)`.
 
+## Review findings
+
+When a review is done (a code review, code-critic, an audit), report what it found with
+`loom_findings(findings)`, not as a list in your reply: each finding has a `severity`
+(`important`, `nit` or `pre-existing`), `file` and `line`, a one-line `summary` (at most
+300 characters), and an optional `detail`; at most 100 findings. loom shows them as one card where the user picks Fix or Skip for each,
+then sends you the chosen ones in one message. End your turn after the call; fix nothing
+until that message comes.
+
 ## The user's own tool servers
 
 Their MCP servers are off until wanted: `loom_mcp_on(server)` switches one on for you when a

@@ -981,6 +981,12 @@ Who: window, cli, bridge. Result: `{}`.
 |---|---|---|
 | `agent` | string | the agent's id |
 
+### `loomd_build`
+
+Whether loomd runs an older build than the one installed (its program's file replaced since it started): Home says so.
+
+Who: window. Result: `{replaced}`.
+
 ### `loomd_stop`
 
 loomd stops, as on SIGTERM: agents stopped (their conversations resume next time), the workspace saved. The window restarts an older loomd with it.

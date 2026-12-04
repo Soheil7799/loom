@@ -19,6 +19,10 @@
 //! - `switchtest:<a.json>,<b.json>`: both chats loaded once, then shown in turn 10 times,
 //!   600 ms apart; prints `SWITCH laps=… p50=…ms max=…ms`, each lap from the switch to the next
 //!   frame presented (the gate: p50 ≤ 40 ms)
+//! - `coldswitch:<a.json>,<b.json>`: as `switchtest`, but each lap builds the chat shown anew
+//!   from its items (an agent's chat opened the first time); prints `COLDSWITCH …`
+//! - `resizetest:<w1>,<w2>`: the window's width set to w1 and w2 in turn, one each frame, 120
+//!   frames drawn at a new width, then back to its width; prints `RESIZE frames=… p50=…ms p95=…ms over25=…%`
 //! - `scrolltest`: scroll the shown chat from its end to its top, 50 px a frame, then print
 //!   `SCROLL frames=… p50=…ms over25=…%` (the perf gate: under 1 % of frames over 25 ms)
 //! - `resize:<width>x<height>`: the window resized (narrow windows' layout)
@@ -43,9 +47,10 @@
 //!   shortcut: gamescope only; implement GPUI's `render_to_image` for Linux to snap anywhere.
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gpui::{AnyWindowHandle, App, AppContext, AsyncApp, Entity, ListState, Window, WindowHandle, point, px};
+use gpui::{AnyWindowHandle, App, AppContext, AsyncApp, Entity, ListState, Pixels, Size, Window, WindowHandle, point, px};
 use loom_core::window::conn;
 
 use crate::agents::Agents;
@@ -277,14 +282,26 @@ fn run_agents(command: &str, argument: &str, window: WindowHandle<Agents>, cx: &
                 })
                 .map_err(|e| e.to_string())?
         }
-        "switchtest" => {
-            let (a, b) = argument.split_once(',').ok_or("switchtest:<a.json>,<b.json>")?;
+        "switchtest" | "coldswitch" => {
+            let (a, b) = argument.split_once(',').ok_or_else(|| format!("{command}:<a.json>,<b.json>"))?;
             let (a, b) = (fixture(Path::new(a))?, fixture(Path::new(b))?);
+            let cold = (command == "coldswitch").then(|| Rc::new([a.clone(), b.clone()]));
             window
                 .update(cx, |agents, window, cx| {
                     let chats = [cx.new(|cx| Chat::fixed(a, cx)), cx.new(|cx| Chat::fixed(b, cx))];
                     agents.show(chats[0].clone(), cx);
-                    switch_lap(cx.entity(), chats, 0, Vec::new(), window, cx);
+                    switch_lap(cx.entity(), chats, cold, 0, Vec::new(), window, cx);
+                })
+                .map_err(|e| e.to_string())
+        }
+        "resizetest" => {
+            let width = |w: &str| w.trim().parse::<f32>().ok().filter(|w| *w > 0.0).map(px);
+            let widths = argument.split_once(',').and_then(|(a, b)| Some([width(a)?, width(b)?]));
+            let widths = widths.ok_or("resizetest:<w1>,<w2> (widths above 0)")?;
+            window
+                .update(cx, |_, window, _| {
+                    let start = window.viewport_size();
+                    window.on_next_frame(move |window, _| resize_frame(widths, start, Vec::new(), None, 0, window));
                 })
                 .map_err(|e| e.to_string())
         }
@@ -365,8 +382,8 @@ fn stream_frame(chat: Entity<Chat>, text: String, shown: usize, mut frames: (Vec
 fn report(what: &str, mut frames: Vec<f64>) {
     frames.sort_by(f64::total_cmp);
     let over = frames.iter().filter(|&&f| f > 25.0).count();
-    let p50 = frames.get(frames.len() / 2).copied().unwrap_or_default();
-    println!("{what} frames={} p50={p50:.2}ms over25={:.2}%", frames.len(), 100.0 * over as f64 / frames.len().max(1) as f64);
+    let at = |q: usize| frames.get(frames.len() * q / 100).copied().unwrap_or_default();
+    println!("{what} frames={} p50={:.2}ms p95={:.2}ms over25={:.2}%", frames.len(), at(50), at(95), 100.0 * over as f64 / frames.len().max(1) as f64);
 }
 
 /// One frame of the scroll test: note the time since the last frame, scroll 50 px up, stop at
@@ -390,25 +407,53 @@ fn scroll_frame(list: ListState, mut frames: Vec<f64>, last: Option<Instant>, wi
     window.on_next_frame(move |window, _| scroll_frame(list, frames, Some(now), window));
 }
 
+/// One frame of the resize test: note the time since the last frame, set the other width.
+/// Only frames drawn at a new width count (a resize the platform hasn't applied yet draws the
+/// old one); after 120 of them, or 600 frames in all, the window gets its width back.
+fn resize_frame(widths: [Pixels; 2], start: Size<Pixels>, mut frames: Vec<f64>, last: Option<(Instant, Pixels)>, drawn: usize, window: &mut Window) {
+    let (now, size) = (Instant::now(), window.viewport_size());
+    if let Some((last, width)) = last
+        && size.width != width
+    {
+        frames.push(now.duration_since(last).as_secs_f64() * 1000.0);
+    }
+    if frames.len() == 120 || drawn == 600 {
+        report("RESIZE", frames);
+        window.resize(start);
+        return;
+    }
+    let next = if size.width == widths[0] { widths[1] } else { widths[0] };
+    window.resize(gpui::size(next, size.height));
+    window.refresh();
+    window.on_next_frame(move |window, _| resize_frame(widths, start, frames, Some((now, size.width)), drawn + 1, window));
+}
+
 /// One lap of the switch test: after 600 ms, show the other chat and time it to the next frame.
-fn switch_lap(agents: Entity<Agents>, chats: [Entity<Chat>; 2], n: usize, mut laps: Vec<f64>, window: &mut Window, cx: &App) {
+/// Cold: the other chat built anew from its items first, inside the time.
+fn switch_lap(agents: Entity<Agents>, mut chats: [Entity<Chat>; 2], cold: Option<Rc<[Vec<serde_json::Value>; 2]>>, n: usize, mut laps: Vec<f64>, window: &mut Window, cx: &App) {
     if n == 10 {
         laps.sort_by(f64::total_cmp);
-        println!("SWITCH laps={} p50={:.2}ms max={:.2}ms", laps.len(), laps[laps.len() / 2], laps[laps.len() - 1]);
+        let what = if cold.is_some() { "COLDSWITCH" } else { "SWITCH" };
+        println!("{what} laps={} p50={:.2}ms max={:.2}ms", laps.len(), laps[laps.len() / 2], laps[laps.len() - 1]);
         return;
     }
     window
         .spawn(cx, async move |cx| {
             cx.background_executor().timer(Duration::from_millis(600)).await;
             let _ = cx.update(|window, cx| {
+                let next = (n + 1) % 2;
+                let items = cold.as_ref().map(|items| items[next].clone());
                 let started = Instant::now();
-                agents.update(cx, |a, cx| a.show(chats[(n + 1) % 2].clone(), cx));
+                if let Some(items) = items {
+                    chats[next] = cx.new(|cx| Chat::fixed(items, cx));
+                }
+                agents.update(cx, |a, cx| a.show(chats[next].clone(), cx));
                 // Next-frame callbacks run before that frame draws: the second one comes once the
                 // frame showing the other chat has been presented (as the toolkit bench timed it).
                 window.on_next_frame(move |window, _| {
                     window.on_next_frame(move |window, cx| {
                         laps.push(started.elapsed().as_secs_f64() * 1000.0);
-                        switch_lap(agents, chats, n + 1, laps, window, cx);
+                        switch_lap(agents, chats, cold, n + 1, laps, window, cx);
                     });
                 });
             });

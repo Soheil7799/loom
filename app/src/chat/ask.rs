@@ -29,9 +29,50 @@ impl Chat {
         }
     }
 
-    /// The waiting question (the last one, if it waits).
+    /// Findings card `entry`'s checked findings sent to the agent as one message of the user's
+    /// (printed for a fixture: `SEND …`), once: the card says Sent when loomd took it (and for
+    /// good once the message is in the conversation); refused, it stays as it was.
+    pub(super) fn fix_findings(&mut self, entry: &str, cx: &mut Context<Self>) {
+        let key = model::sent_key(entry);
+        // On its way: a second press sends nothing more.
+        if self.pressed.get(&key).is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(10)) {
+            return;
+        }
+        let text = {
+            let messages = self.messages.borrow();
+            let Some(q) = messages.iter().find(|m| m.id == entry).and_then(|m| m.question.as_ref()) else { return };
+            if !q.answer.is_empty() {
+                return;
+            }
+            model::fix_message(q.findings.as_deref().unwrap_or_default())
+        };
+        let Some(text) = text else { return conn::tell("No finding is set to Fix") };
+        let Some(agent) = self.agent else {
+            println!("SEND {}", json!(text));
+            return self.toggle(&key, cx);
+        };
+        self.pressed.insert(key.clone(), std::time::Instant::now());
+        // Refused: command_then has told the user why; the card stays to send again.
+        let (done, came) = async_channel::bounded::<bool>(1);
+        conn::command_then("loom window", "send", json!({ "agent": agent.to_string(), "text": text }), move |result| {
+            let _ = done.try_send(result.is_some());
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(sent) = came.recv().await else { return };
+            this.update(cx, |chat, cx| {
+                chat.pressed.remove(&key);
+                if sent && !chat.toggled.contains(&key) {
+                    chat.toggle(&key, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The waiting question (the last one waiting: a findings card after it doesn't hide it).
     pub(super) fn waiting(&self) -> Option<model::Question> {
-        self.messages.borrow().iter().rev().find_map(|m| m.question.clone()).filter(|q| q.waiting)
+        self.messages.borrow().iter().rev().filter_map(|m| m.question.as_ref()).find(|q| q.waiting).cloned()
     }
 
     /// Option `n` (from 1) of the waiting question: a permission's option, or a choice in the

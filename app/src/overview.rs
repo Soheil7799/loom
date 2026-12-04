@@ -1,7 +1,10 @@
 //! Home: what only it shows, calm and in this order, nothing to arrange. While you were away
 //! (what happened during a long absence, until dismissed: digest.rs), Today (each agent's
 //! todo, how far it is, and the prompts scheduled for today; those for later after them), the
-//! plan's usage, and who is on what (the files each agent of a shared project edited lately).
+//! plan's usage, who is on what (the files each agent of a shared project edited lately), and
+//! each project's repos with something to say (branch, changes, commits not pushed: git read
+//! by loomd, again when an agent's files change and every minute). Above it all, a notice
+//! when loomd isn't the loom installed, with a restart that asks first.
 //! What waits for the user, runs or finished is the sidebar's and the needs-you pill's, not
 //! repeated here. A section with nothing in it is left out; with nothing anywhere, one line
 //! says so. A click on an agent goes to it. It is the workshop's empty state too.
@@ -11,7 +14,7 @@ use std::time::Duration;
 
 use crate::field::{Input, InputEvent};
 use gpui::Focusable as _;
-use gpui::{Context, Entity, EventEmitter, FontWeight, Hsla, Role, SharedString, Task, Window, div, prelude::*, px};
+use gpui::{Context, Entity, EventEmitter, FontWeight, Hsla, Role, SharedString, Task, Window, accesskit, div, prelude::*, px};
 use loom_core::agent::Status;
 use loom_core::schedule::Schedule;
 use loom_core::window::conn;
@@ -26,8 +29,16 @@ pub struct Open(pub u32);
 
 impl EventEmitter<Open> for Overview {}
 
+/// The loomd notice's button: restart it (the window asks first).
+pub struct RestartLoomd;
+
+impl EventEmitter<RestartLoomd> for Overview {}
+
 /// How often who is on what is asked again (its "minutes ago" kept true with it).
 const EDITS_EVERY: Duration = Duration::from_secs(30);
+
+/// How often the projects' git (and loomd's build) are read again, beside an agent's change.
+const REPOS_EVERY: Duration = Duration::from_secs(60);
 
 pub struct Overview {
     agents: Option<Feed>,
@@ -36,6 +47,12 @@ pub struct Overview {
     usage: Option<Feed>,
     /// What agents need the user to do (`your_move`), every agent's.
     moves: Option<Feed>,
+    projects: Option<Feed>,
+    pub(crate) branches: crate::branches::Branches,
+    /// loomd runs an older build than the one installed (its `loomd_build`).
+    loomd_older: bool,
+    /// Home is in view: only then are git, loomd's build and who is on what asked.
+    shown: bool,
     /// Each agent's todo (`todo/<agent>`), by its id.
     todos: HashMap<u32, Feed>,
     /// Who is on what, as loomd last said (`recent_edits`; Null: nothing known).
@@ -47,6 +64,7 @@ pub struct Overview {
     digest: Entity<crate::digest::Digest>,
     _follow: Task<()>,
     _edits: Task<()>,
+    _repos: Task<()>,
 }
 
 /// A schedule being made: for which agent (its id and title), the prompt and when, and
@@ -112,7 +130,7 @@ impl Overview {
                 let _ = wake.try_send(());
             })
         };
-        let (agents, overview, schedules, usage, moves) = (feed("agents"), feed("overview"), feed("schedules"), feed("usage"), feed("your_move"));
+        let (agents, overview, schedules, usage, projects, moves) = (feed("agents"), feed("overview"), feed("schedules"), feed("usage"), feed("projects"), feed("your_move"));
         let follow = cx.spawn(async move |this, cx| {
             while woken.recv().await.is_ok() {
                 if this.update(cx, |o, cx| o.update(cx)).is_err() {
@@ -123,6 +141,13 @@ impl Overview {
         // Asked now and then, not followed: loomd keeps it in memory and publishes nothing.
         let edits = cx.spawn(async move |this, cx| {
             loop {
+                if !this.update(cx, |o, _| o.shown).unwrap_or(false) {
+                    if this.upgrade().is_none() {
+                        break;
+                    }
+                    cx.background_executor().timer(EDITS_EVERY).await;
+                    continue;
+                }
                 let (done, answer) = async_channel::bounded::<Value>(1);
                 conn::command_result("loom window", "recent_edits", json!({}), move |result| {
                     let _ = done.try_send(result.unwrap_or(Value::Null));
@@ -138,35 +163,98 @@ impl Overview {
                 cx.background_executor().timer(EDITS_EVERY).await;
             }
         });
-        let mut o = Overview { agents, overview, schedules, usage, moves, todos: HashMap::new(), edits: Value::Null, wake, asking: None, digest, _follow: follow, _edits: edits };
+        let repos = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(REPOS_EVERY).await;
+                let alive = this.update(cx, |o, cx| {
+                    if o.shown {
+                        o.branches.ask_all(cx);
+                        o.check_loomd(cx);
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        });
+        let mut o = Overview { agents, overview, schedules, usage, projects, moves, branches: Default::default(), loomd_older: false, shown: false, todos: HashMap::new(), edits: Value::Null, wake, asking: None, digest, _follow: follow, _edits: edits, _repos: repos };
         o.follow_todos();
         o
     }
 
+    /// Home came into view (git, loomd's build and who is on what asked at once) or went.
+    pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if self.shown == shown {
+            return;
+        }
+        self.shown = shown;
+        if shown {
+            self.branches.ask_all(cx);
+            self.check_loomd(cx);
+            self.ask_edits(cx);
+        }
+    }
+
+    pub fn shown(&self) -> bool {
+        self.shown
+    }
+
+    /// Whether loomd runs an older build: loomd says (its own program's file replaced).
+    pub fn check_loomd(&self, cx: &mut Context<Self>) {
+        let (done, answer) = async_channel::bounded::<bool>(1);
+        conn::command_result("loom window", "loomd_build", json!({}), move |result| {
+            // (an older loomd, without the command, is told by its version already)
+            let _ = done.try_send(result.ok().and_then(|r| r["replaced"].as_bool()).unwrap_or(false));
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(older) = answer.recv().await {
+                this.update(cx, |o, cx| {
+                    if o.loomd_older != older {
+                        o.loomd_older = older;
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Who is on what asked again now.
+    fn ask_edits(&self, cx: &mut Context<Self>) {
+        let (done, answer) = async_channel::bounded::<Value>(1);
+        conn::command_result("loom window", "recent_edits", json!({}), move |result| {
+            let _ = done.try_send(result.unwrap_or(Value::Null));
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(edits) = answer.recv().await {
+                this.update(cx, |o, cx| {
+                    o.edits = edits;
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
     /// What came, taken in.
     fn update(&mut self, cx: &mut Context<Self>) {
-        for f in [&self.agents, &self.overview, &self.schedules, &self.usage, &self.moves].into_iter().flatten() {
+        for f in [&self.agents, &self.overview, &self.schedules, &self.usage, &self.projects, &self.moves].into_iter().flatten() {
             f.update();
         }
+        // An agent's files changed (its place moved: loomd read its repo again), or the
+        // projects did: their git read again.
+        let agents: Vec<SideAgent> = self.agents.as_ref().map(|f| f.items().iter().filter_map(SideAgent::from).collect()).unwrap_or_default();
+        let projects = self.projects.as_ref().map(|f| f.items().iter().filter_map(|p| Some((p["id"].as_str()?.to_owned(), p["name"].as_str().unwrap_or_default().to_owned()))).collect()).unwrap_or_default();
+        let shown = self.shown;
+        self.branches.seen(&agents, projects, shown, cx);
         for f in self.todos.values() {
             f.update();
         }
         // An agent closed: who is on what asked again now, not at the next poll.
-        if self.follow_todos() {
-            let (done, answer) = async_channel::bounded::<Value>(1);
-            conn::command_result("loom window", "recent_edits", json!({}), move |result| {
-                let _ = done.try_send(result.unwrap_or(Value::Null));
-            });
-            cx.spawn(async move |this, cx| {
-                if let Ok(edits) = answer.recv().await {
-                    this.update(cx, |o, cx| {
-                        o.edits = edits;
-                        cx.notify();
-                    })
-                    .ok();
-                }
-            })
-            .detach();
+        if self.follow_todos() && self.shown {
+            self.ask_edits(cx);
         }
         cx.notify();
     }
@@ -525,6 +613,50 @@ impl Overview {
         )
     }
 
+    /// loomd isn't the loom installed (another version, or an older build of this one), or a
+    /// newer loom is installed than this window: said (a screen reader hears it as it comes),
+    /// with a button that restarts it after asking. None while all is current.
+    fn loomd_notice(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let (state, _, _) = conn::loomd_state(env!("CARGO_PKG_VERSION"))?;
+        let (said, button) = match state {
+            "blocked" if conn::update_installed() => ("A newer loom is installed: restart loom to use it.", "Restart loom…"),
+            "blocked" => ("loomd runs another version than this window: restart it.", "Restart loomd…"),
+            "done" if self.loomd_older => ("loomd runs an older build: restart it.", "Restart loomd…"),
+            _ => return None,
+        };
+        let this = cx.entity().downgrade();
+        Some(
+            div()
+                .id("home-loomd")
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(10.))
+                .py(px(6.))
+                .rounded(px(6.))
+                .bg(theme.wait.opacity(0.12))
+                .text_size(px(13.))
+                .child(
+                    div()
+                        .id("home-loomd-said")
+                        .role(Role::Status)
+                        .aria_label(said)
+                        .a11y_synthetic_children(move |b| {
+                            let node = b.parent_node();
+                            node.set_live(accesskit::Live::Polite);
+                            node.set_value(said.to_owned());
+                        })
+                        .flex_1()
+                        .min_w_0()
+                        .child(said),
+                )
+                .child(small("home-loomd-restart", button, theme, move |_, cx| {
+                    this.update(cx, |_, cx| cx.emit(RestartLoomd)).ok();
+                }))
+                .into_any_element(),
+        )
+    }
+
     /// Who is on what: first a warning for each two agents that both edited files lately,
     /// then per shared project, each agent's files edited lately.
     fn who_is_on_what(&self, agents: &[SideAgent], theme: &Theme) -> Vec<gpui::AnyElement> {
@@ -655,11 +787,14 @@ impl Render for Overview {
             })
             .collect();
         let who = self.who_is_on_what(&agents, &theme);
+        let branches = self.branches.rows(&theme);
+        let notice = self.loomd_notice(&theme, cx);
         let mut take = |key: &str| rows.remove(key).unwrap_or_default();
         let sections: Vec<gpui::AnyElement> = [
             block("home-your-move", "Your move", moves, &theme),
             block("home-today", "Today", take("today"), &theme),
             block("home-who", "Who's on what", who, &theme),
+            block("home-branches", "Branches", branches, &theme),
         ]
         .into_iter()
         .flatten()
@@ -672,11 +807,11 @@ impl Render for Overview {
         div()
             .id("overview")
             .role(Role::Region)
-            .aria_label("Home: today, usage and who is on what")
+            .aria_label("Home: today, usage, who is on what and branches")
             .size_full()
             .overflow_y_scroll()
             .p(px(24.))
-            .child(div().max_w(px(720.)).mx_auto().flex().flex_col().gap(px(24.)).children(asking).children(left_off).children(digest).children(quiet).children(sections).children(usage))
+            .child(div().max_w(px(720.)).mx_auto().flex().flex_col().gap(px(24.)).children(notice).children(asking).children(left_off).children(digest).children(quiet).children(sections).children(usage))
     }
 }
 

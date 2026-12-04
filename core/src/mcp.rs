@@ -267,6 +267,19 @@ fn tools(notes: Option<&std::path::Path>) -> Value {
             }, "required": ["step"] }
         },
         {
+            "name": "loom_findings",
+            "description": "Report a review's findings (a code review, an audit, a critique) as one card in the user's chat: grouped by severity, each file:line opening the file, each with a Fix / Skip toggle (Fix preselected for important ones). The user sends you the ones to fix in one message: after calling it, end your turn and fix nothing until then.",
+            "inputSchema": { "type": "object", "properties": {
+                "findings": { "type": "array", "description": "At most 100", "items": { "type": "object", "properties": {
+                    "severity": { "type": "string", "enum": ["important", "nit", "pre-existing"], "description": "important: a bug or risk this change brings; nit: small or style; pre-existing: was there before this change" },
+                    "file": { "type": "string", "description": "Relative to your folder, or absolute" },
+                    "line": { "type": "integer", "description": "From 1" },
+                    "summary": { "type": "string", "description": "What is wrong: one line, at most 300 characters" },
+                    "detail": { "type": "string", "description": "Why, and how to fix it (at most 4 KB)" }
+                }, "required": ["severity", "file", "summary"] } }
+            }, "required": ["findings"] }
+        },
+        {
             "name": "loom_new_agent",
             "description": "Start another loom agent: a full agent in the user's sidebar that stays (they can talk to it), not a subagent that returns. For work that splits off and runs beside yours. New (default): a fresh conversation, so the brief must say everything it needs. fork: a copy of this conversation, compacted first, then given the brief (it knows what you know). The user is asked to allow each one. Follow it with loom_todo(agent).",
             "inputSchema": { "type": "object", "properties": {
@@ -502,7 +515,8 @@ fn note_tool(socket: &str, tool: &str, args: &Value) -> Result<String, String> {
         Some(model) => {
             let texts = index.texts();
             let keys: Vec<(u64, String)> = texts.into_iter().map(|(_, h, t)| (h, t)).collect();
-            match crate::embed::scores_in(&NOTES_MEANING, model, &keys, query) {
+            // (the whole vault: these hashes are what compaction keeps of it)
+            match crate::embed::scores_in(&NOTES_MEANING, model, &vault, &keys, query) {
                 Ok(scores) => index.search_by_meaning(query, &scores, args["folder"].as_str(), limit),
                 Err(why) => {
                     meaning_note = format!("\n\n({why})");
@@ -584,6 +598,46 @@ fn list_or_none(items: &[String]) -> String {
     if items.is_empty() { "none".to_owned() } else { items.join(", ") }
 }
 
+/// The most findings one loom_findings card shows.
+const MOST_FINDINGS: usize = 100;
+
+/// loom_findings's input checked: the card is drawn from it, so a finding it can't show is
+/// refused here, for the agent to send again.
+fn findings(args: &Value) -> Result<String, String> {
+    let Some(all) = args["findings"].as_array() else { return Err("findings must be an array".into()) };
+    if all.is_empty() {
+        return Ok("No findings: nothing is shown. Say so in your reply.".into());
+    }
+    if all.len() > MOST_FINDINGS {
+        return Err(format!("at most {MOST_FINDINGS} findings in one card: keep the ones that matter"));
+    }
+    for (i, f) in all.iter().enumerate() {
+        let n = i + 1;
+        if !matches!(f["severity"].as_str(), Some("important" | "nit" | "pre-existing")) {
+            return Err(format!("finding {n}: severity must be important, nit or pre-existing"));
+        }
+        let (file, summary) = (f["file"].as_str().unwrap_or_default(), f["summary"].as_str().unwrap_or_default());
+        if file.trim().is_empty() || summary.trim().is_empty() {
+            return Err(format!("finding {n}: file and summary are needed"));
+        }
+        if file.len() > 1024 || file.contains("://") || file.starts_with("mailto:") {
+            return Err(format!("finding {n}: file must be a path (under 1 KB), not a link"));
+        }
+        if summary.chars().count() > 300 || summary.contains('\n') {
+            return Err(format!("finding {n}: summary must be one line, at most 300 characters; put the rest in detail"));
+        }
+        if f["detail"].as_str().is_some_and(|d| d.len() > 4096) {
+            return Err(format!("finding {n}: detail must be at most 4 KB"));
+        }
+        if !f["line"].is_null() && f["line"].as_u64().is_none_or(|l| l == 0) {
+            return Err(format!("finding {n}: line is a number from 1"));
+        }
+    }
+    let n = all.len();
+    let plural = if n == 1 { "finding" } else { "findings" };
+    Ok(format!("Shown to the user: {n} {plural}, each with Fix / Skip. End your turn now and fix nothing: the user sends you the ones to fix in one message."))
+}
+
 fn call_tool(socket: &str, params: &Value, cancelled: &AtomicBool) -> Value {
     let args = &params["arguments"];
     let result = match params["name"].as_str().unwrap_or("") {
@@ -620,6 +674,8 @@ fn call_tool(socket: &str, params: &Value, cancelled: &AtomicBool) -> Value {
             let (done, all) = crate::todo::progress(&v);
             format!("Todo kept: {done} of {all} steps done.")
         }),
+        // Shown by loom from the call itself (the chat draws its input): nothing to ask loom.
+        "loom_findings" => findings(args),
         "loom_tell" => call(socket, "tell", args.clone()).map(|v| {
             let when = if v["working"] == true { "it gets it when its turn ends" } else { "it has it now" };
             format!("Sent to {}: {when}.", v["to"].as_str().unwrap_or("the agent"))
@@ -785,6 +841,28 @@ mod tests {
         assert_eq!(out.status.code(), Some(124));
         assert_eq!(super::with_limit(&serde_json::json!({ "command": "ls" }))["command"], "ls");
         assert!(super::with_limit(&serde_json::json!({ "command": "ls", "timeout_seconds": 0 }))["command"].as_str().unwrap().contains(" 1 bash"));
+    }
+
+    #[test]
+    fn findings_the_card_cannot_show_are_refused() {
+        use serde_json::json;
+        let one = |f: serde_json::Value| super::findings(&json!({ "findings": [f] }));
+        assert!(one(json!({ "severity": "important", "file": "src/a.rs", "line": 4, "summary": "x" })).is_ok());
+        assert!(one(json!({ "severity": "nit", "file": "a.rs", "summary": "no line is fine" })).is_ok());
+        assert!(one(json!({ "severity": "blocker", "file": "a.rs", "summary": "x" })).is_err());
+        assert!(one(json!({ "severity": "nit", "file": " ", "summary": "x" })).is_err());
+        assert!(one(json!({ "severity": "nit", "file": "a.rs", "line": 0, "summary": "x" })).is_err());
+        assert!(super::findings(&json!({})).is_err());
+        assert!(super::findings(&json!({ "findings": [] })).unwrap().starts_with("No findings"));
+        assert!(one(json!({ "severity": "nit", "file": "a.rs", "summary": "two\nlines" })).is_err());
+        assert!(one(json!({ "severity": "nit", "file": "a.rs", "summary": "x".repeat(301) })).is_err());
+        assert!(one(json!({ "severity": "nit", "file": "a.rs", "summary": "x", "detail": "d".repeat(4097) })).is_err());
+        assert!(one(json!({ "severity": "nit", "file": "https://x.y/a.rs", "summary": "x" })).is_err());
+        assert!(one(json!({ "severity": "nit", "file": "mailto:a@b", "summary": "x" })).is_err());
+        assert!(one(json!({ "severity": "nit", "file": "a".repeat(1025), "summary": "x" })).is_err());
+        assert!(one(json!({ "severity": "nit", "file": "a.rs", "summary": "x" })).unwrap().contains("1 finding,"));
+        let many: Vec<_> = (0..101).map(|_| json!({ "severity": "nit", "file": "a.rs", "summary": "x" })).collect();
+        assert!(super::findings(&json!({ "findings": many })).is_err());
     }
 
     #[test]

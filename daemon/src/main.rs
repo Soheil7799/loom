@@ -484,6 +484,13 @@ fn commands(daemon: &Rc<Daemon>) {
     let hub = loom_core::api::hub();
     let human = |who: &Principal| matches!(who, Principal::Window | Principal::Cli);
     let weak = Rc::downgrade(daemon);
+    hub.handle("loomd_build", |who, _| {
+        if !matches!(who, Principal::Window) && !(*who == Principal::Cli && loom_core::api::test_instance()) {
+            return Err(Error::Forbidden("loomd's build: loom's window only".into()));
+        }
+        let replaced = std::fs::read_link("/proc/self/exe").is_ok_and(|link| loom_core::window::conn::exe_replaced(&link));
+        Ok(serde_json::json!({ "replaced": replaced }))
+    });
     hub.handle("loomd_stop", move |who, _| {
         if !matches!(who, Principal::Window) && !(*who == Principal::Cli && loom_core::api::test_instance()) {
             return Err(Error::Forbidden("stopping loomd: loom's window only".into()));

@@ -34,6 +34,9 @@ LOOM_APP_ID=… loomd          # another instance's agents and settings, as with
   - the bridges' states (`bridges`), pairing a device (`pairing`, `pair_confirm`: the
     window's rights).
 - Pictures sent from a bridge: PNG, JPEG, WebP or GIF (made PNG).
+- **After upgrading loom, restart loomd** (it restarts the agents' loom tools with it): meaning
+  search's vectors file is now compacted now and then, and a process from an older build
+  would read the rewritten file wrong.
 - Agents' loom tools and the bridges run as the `loom` program installed beside loomd.
 - **Who may do what** is as with the window (`docs/trust.md`): loom's window has the
   window's rights (answering agents' questions above all), `loom api` in a terminal the

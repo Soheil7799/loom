@@ -527,7 +527,6 @@ impl Workspace {
                     _ => return Err(format!("{} agents are named {to}: give its id, from loom_agents", named.len())),
                 };
                 let text = crate::aware::tell(me, &other, params["message"].as_str().unwrap_or_default())?;
-                other.view.notice(&format!("A message from agent \"{}\":", me.title()), "dim");
                 // (read before it is sent: it gets it when its turn ends)
                 let working = other.is_busy();
                 other.submit_with(text, Vec::new());

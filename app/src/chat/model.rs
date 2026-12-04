@@ -34,6 +34,36 @@ pub struct Question {
     pub waiting: bool,
     /// How it was answered.
     pub answer: String,
+    /// A review's findings card (loom_findings) instead of a question: its findings.
+    pub findings: Option<Vec<Finding>>,
+}
+
+/// One finding of a review's card.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Finding {
+    /// important, nit or pre-existing.
+    pub severity: String,
+    pub file: String,
+    pub line: Option<u64>,
+    pub summary: String,
+    pub detail: String,
+    /// Fix (true) or Skip: important ones start as Fix, a click flips it.
+    pub fix: bool,
+}
+
+/// The toggle key of finding `n` of card `entry` (kept in the chat's `toggled`).
+pub fn fix_key(entry: &str, n: usize) -> String {
+    format!("fix:{n}:{entry}")
+}
+
+/// The key marking card `entry`'s findings sent (kept in the chat's `toggled`).
+pub fn sent_key(entry: &str) -> String {
+    format!("sent:{entry}")
+}
+
+/// The card a fix or sent key belongs to.
+pub fn card_of(key: &str) -> Option<&str> {
+    key.strip_prefix("sent:").or_else(|| key.strip_prefix("fix:")?.split_once(':').map(|(_, entry)| entry))
 }
 
 /// A message: who it is from and its blocks; a group of tool calls has its `tools` instead.
@@ -142,18 +172,26 @@ impl Source {
     /// calls, the rest one line. `fg` colours code the highlighter leaves plain; `toggled` holds
     /// the groups and calls the user opened or closed against how they start.
     pub fn message(&self, fg: [u8; 3], toggled: &HashSet<String>) -> Message {
+        self.message_with(fg, toggled, |lang, code| blocks::highlight(lang, code, fg))
+    }
+
+    /// As `message`, code coloured by `colour(lang, code)`.
+    fn message_with(&self, fg: [u8; 3], toggled: &HashSet<String>, colour: impl FnMut(&str, &str) -> Vec<Vec<blocks::Run>>) -> Message {
         if self.kind == "tools" {
             return group(&self.id, &self.text, toggled, fg);
         }
         if self.kind == "question" {
             return question(&self.id, &self.text);
         }
+        if self.kind == "findings" {
+            return findings(&self.id, &self.text, toggled);
+        }
         if self.kind == "thought" {
             return thought(&self.id, &self.text, self.streaming, toggled);
         }
         let button = self.button.clone();
         let id = if button.is_some() { self.id.clone() } else { String::new() };
-        Message { streaming: self.streaming, button, id, images: self.images.clone(), ..message(&self.kind, &self.text, fg) }
+        Message { streaming: self.streaming, button, id, images: self.images.clone(), ..message_with(&self.kind, &self.text, colour) }
     }
 }
 
@@ -165,6 +203,8 @@ pub struct StreamCache {
     fg: [u8; 3],
     cut: usize,
     blocks: Vec<Block>,
+    /// The open tail's code blocks, in order, each highlighted to its last whole line.
+    resumes: Vec<Option<blocks::Resume>>,
 }
 
 /// Where a reply's finished blocks end: just past its last blank line outside a code fence
@@ -185,23 +225,54 @@ pub fn finished_up_to(text: &str) -> usize {
 
 impl Source {
     /// As `message`, but a streaming reply reuses `cache`'s finished blocks and parses only
-    /// the rest (when it is done, `message` makes it whole once more).
+    /// the rest; once it is done, it is parsed whole once more, its code colours kept.
     pub fn message_cached(&self, fg: [u8; 3], toggled: &HashSet<String>, cache: &mut StreamCache) -> Message {
-        if !(self.streaming && matches!(self.kind.as_str(), "agent" | "assistant")) {
+        let agent = matches!(self.kind.as_str(), "agent" | "assistant");
+        if !agent || !self.streaming && (cache.id != self.id || cache.fg != fg) {
             return self.message(fg, toggled);
+        }
+        if !self.streaming {
+            // Done: parsed whole once more, each code block's colours taken from the stream's
+            // (a 30k-character reply's four blocks took 23 ms to highlight again).
+            let StreamCache { blocks: done, resumes, .. } = cache;
+            return self.message_with(fg, toggled, |lang, code| {
+                let kept = done.iter().find_map(|b| match b {
+                    Block::Code { lang: l, code: c, lines } if l == lang && c == code => Some(lines.clone()),
+                    _ => None,
+                });
+                kept.unwrap_or_else(|| match resumes.iter_mut().find(|r| r.as_ref().is_some_and(|r| r.fits(lang, code, fg))) {
+                    Some(resume) => blocks::highlight_resume(resume, lang, code, fg),
+                    None => blocks::highlight(lang, code, fg),
+                })
+            });
         }
         let cut = finished_up_to(&self.text);
         if cache.id != self.id || cache.fg != fg || cut < cache.cut {
-            *cache = StreamCache { id: self.id.clone(), fg, cut: 0, blocks: Vec::new() };
+            *cache = StreamCache { id: self.id.clone(), fg, ..Default::default() };
         }
         if cut > cache.cut {
-            let more = blocks::from_segments(&markdown::segments(&self.text[cache.cut..cut]), fg);
+            // The finished part begins where the open tail did: its code blocks are the tail's.
+            let more = blocks::from_segments_with(&markdown::segments(&self.text[cache.cut..cut]), resumed(&mut cache.resumes, fg));
             join(&mut cache.blocks, more);
             cache.cut = cut;
+            cache.resumes.clear();
         }
         let mut all = cache.blocks.clone();
-        join(&mut all, blocks::from_segments(&markdown::segments(&self.text[cut..]), fg));
+        let open = blocks::from_segments_with(&markdown::segments(&self.text[cut..]), resumed(&mut cache.resumes, fg));
+        join(&mut all, open);
         Message { streaming: true, ..Message::new(Role::Agent, all) }
+    }
+}
+
+/// Colours for one parse's code blocks in order, the n-th kept in `resumes[n]`.
+fn resumed(resumes: &mut Vec<Option<blocks::Resume>>, fg: [u8; 3]) -> impl FnMut(&str, &str) -> Vec<Vec<blocks::Run>> + '_ {
+    let mut n = 0;
+    move |lang, code| {
+        if resumes.len() <= n {
+            resumes.push(None);
+        }
+        n += 1;
+        blocks::highlight_resume(&mut resumes[n - 1], lang, code, fg)
     }
 }
 
@@ -242,6 +313,16 @@ pub fn sources_from(items: &[Value], start: usize) -> Vec<(Range<usize>, Source)
         // Thinking between calls stays in their group, as a row of its own.
         if item["kind"] == "thought" && !group.is_empty() {
             group.push(json!({ "id": item["id"], "thought": item["text"], "status": item["status"] }));
+            continue;
+        }
+        // A review's findings (loom_findings) the agent itself reported, done: a card of its
+        // own (a subagent's can't be answered, so it stays a call). Sent once the user has said
+        // anything after it.
+        if item["kind"] == "tool" && item["tool"] == "findings" && item["status"] == "completed" && item["parent"].is_null() && item["input"]["findings"].as_array().is_some_and(|f| !f.is_empty()) {
+            close(&mut group, group_start, ix, &mut out);
+            let sent = items[ix + 1..].iter().any(|i| i["kind"] == "user");
+            let text = json!({ "title": item["title"], "findings": item["input"]["findings"], "sent": sent }).to_string();
+            out.push((ix..ix + 1, Source { id: item["id"].as_str().unwrap_or_default().to_owned(), kind: "findings".into(), text, streaming: false, button: None, images: Vec::new() }));
             continue;
         }
         if item["kind"] == "tool" {
@@ -292,8 +373,79 @@ fn question(entry: &str, text: &str) -> Message {
         form: q["form"].is_object().then(|| q["form"].clone()),
         waiting: q["status"] == "awaiting_user",
         answer: q["answer"].as_str().unwrap_or_default().to_owned(),
+        findings: None,
     };
     Message { role: Role::Question, blocks: Vec::new(), tools: Vec::new(), folded: false, id: entry.to_owned(), question: Some(question), streaming: false, button: None, images: Vec::new() }
+}
+
+/// A findings card's message from its source text: Fix or Skip as the user left each.
+fn findings(entry: &str, text: &str, toggled: &HashSet<String>) -> Message {
+    let input: Value = serde_json::from_str(text).unwrap_or_default();
+    let findings: Vec<Finding> = input["findings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .map(|(n, f)| {
+            let severity = f["severity"].as_str().unwrap_or("nit").to_owned();
+            Finding {
+                fix: (severity == "important") != toggled.contains(&fix_key(entry, n)),
+                severity,
+                file: f["file"].as_str().unwrap_or_default().to_owned(),
+                line: f["line"].as_u64(),
+                summary: f["summary"].as_str().unwrap_or_default().to_owned(),
+                detail: f["detail"].as_str().unwrap_or_default().to_owned(),
+            }
+        })
+        .collect();
+    let question = Question {
+        entry: entry.to_owned(),
+        title: input["title"].as_str().unwrap_or("Review").to_owned(),
+        detail: String::new(),
+        options: Vec::new(),
+        form: None,
+        waiting: false,
+        answer: if input["sent"] == true || toggled.contains(&sent_key(entry)) { "sent".into() } else { String::new() },
+        findings: Some(findings),
+    };
+    Message { role: Role::Question, blocks: Vec::new(), tools: Vec::new(), folded: false, id: entry.to_owned(), question: Some(question), streaming: false, button: None, images: Vec::new() }
+}
+
+/// The message asking the agent to fix card `findings`'s checked ones (None: none checked).
+/// The agent's own words are quoted as its, its details fenced.
+pub fn fix_message(findings: &[Finding]) -> Option<String> {
+    let chosen: Vec<String> = findings
+        .iter()
+        .filter(|f| f.fix)
+        .enumerate()
+        .map(|(i, f)| {
+            let mut one = format!("{}. [{}] {}: {}", i + 1, f.severity, at(f), f.summary);
+            if !f.detail.is_empty() {
+                let longest = f.detail.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+                let fence = "`".repeat(longest.max(2) + 1);
+                one.push_str(&format!("\n{fence}\n{}\n{fence}", f.detail.trim_end()));
+            }
+            one
+        })
+        .collect();
+    let skipped = match findings.len() - chosen.len() {
+        0 => String::new(),
+        n => format!("; skip the other {n}"),
+    };
+    (!chosen.is_empty()).then(|| format!("Fix these findings from your review (as you wrote them{skipped}):\n\n{}", chosen.join("\n\n")))
+}
+
+/// A finding's place: `file:line`, or the file.
+pub fn at(f: &Finding) -> String {
+    f.line.map(|l| format!("{}:{l}", f.file)).unwrap_or_else(|| f.file.clone())
+}
+
+/// A question's texts for find, copy and screen readers: its line, then a findings card's
+/// findings (place and summary).
+pub fn question_texts(q: &Question) -> Vec<String> {
+    let mut texts = vec![question_line(q)];
+    texts.extend(q.findings.iter().flatten().map(|f| format!("{} {}: {}", f.severity, at(f), f.summary)));
+    texts
 }
 
 /// A question's one line: what it asks, and its answer once given.
@@ -304,9 +456,12 @@ pub fn question_line(q: &Question) -> String {
 /// The first message to make again when the item at `changed` changed (or was added: past
 /// the end): the one covering it. A trailing group of tool calls is made again too when a call
 /// is added after it, since the new call joins it.
+/// A findings card not sent yet is made again too (a message of the user's after it sends it).
 pub fn first_changed(item_ix: &[Range<usize>], sources: &[Source], changed: usize) -> usize {
     let from = item_ix.partition_point(|r| r.end <= changed);
-    if from == sources.len() && sources.last().is_some_and(|s| s.kind == "tools") { from - 1 } else { from }
+    let from = if from == sources.len() && sources.last().is_some_and(|s| s.kind == "tools") { from - 1 } else { from };
+    let unsent = sources[..from].iter().position(|s| s.kind == "findings" && serde_json::from_str::<Value>(&s.text).is_ok_and(|t| t["sent"] == false));
+    unsent.map_or(from, |card| card.min(from))
 }
 
 /// How many more bytes of a streaming reply a frame reveals, `behind` bytes behind what came:
@@ -489,13 +644,26 @@ pub fn ran(ms: u64) -> String {
 }
 
 /// A message of `kind` ("user", "agent", anything else: one line) saying `text`.
+#[cfg(test)]
 pub fn message(kind: &str, text: &str, fg: [u8; 3]) -> Message {
+    message_with(kind, text, |lang, code| blocks::highlight(lang, code, fg))
+}
+
+/// As `message`, code coloured by `colour(lang, code)`.
+fn message_with(kind: &str, text: &str, colour: impl FnMut(&str, &str) -> Vec<Vec<blocks::Run>>) -> Message {
     let (role, segments) = match kind {
+        // Another agent's message (loom_tell): its words under who sent them, not the user's.
+        "user" if let Some((from, said)) = loom_core::aware::told(text) => {
+            // (the title as text, never markup)
+            let mut segments = vec![Segment::Text(format!("<b>{}</b>", escape(&loom_core::aware::told_label(from))))];
+            segments.extend(markdown::typed_segments(said.trim()));
+            (Role::Agent, segments)
+        }
         "user" => (Role::User, markdown::typed_segments(text.trim())),
         "agent" | "assistant" => (Role::Agent, markdown::segments(text)),
         _ => (Role::Tool, vec![Segment::Text(escape(text.lines().next().unwrap_or_default()))]),
     };
-    Message::new(role, blocks::from_segments(&segments, fg))
+    Message::new(role, blocks::from_segments_with(&segments, colour))
 }
 
 fn escape(text: &str) -> String {
@@ -507,7 +675,10 @@ pub fn markdown(sources: &[Source]) -> String {
     let mut out = String::new();
     for s in sources {
         match s.kind.as_str() {
-            "user" => out.push_str(&format!("## You\n\n{}\n\n", s.text.trim())),
+            "user" => match loom_core::aware::told(&s.text) {
+                Some((from, said)) => out.push_str(&format!("## {}\n\n{}\n\n", loom_core::aware::told_label(from), said.trim())),
+                None => out.push_str(&format!("## You\n\n{}\n\n", s.text.trim())),
+            },
             "agent" | "assistant" => out.push_str(&format!("## Agent\n\n{}\n\n", s.text.trim())),
             "tools" => {
                 let calls: Vec<Value> = serde_json::from_str(&s.text).unwrap_or_default();
@@ -532,6 +703,43 @@ pub fn markdown(sources: &[Source]) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_findings_call_is_its_own_card_with_important_ones_set_to_fix() {
+        let findings = json!([
+            { "severity": "nit", "file": "a.rs", "summary": "name" },
+            { "severity": "important", "file": "b.rs", "line": 9, "summary": "leak", "detail": "close it\nin ```drop```" },
+        ]);
+        let card = |status: &str, parent: Value| json!({ "id": "f1", "kind": "tool", "tool": "findings", "title": "Review: 2 findings", "status": status, "parent": parent, "input": { "findings": findings } });
+        let mut items = vec![json!({ "id": "t1", "kind": "tool", "title": "Read a.rs", "status": "completed" }), card("completed", Value::Null)];
+        let sources = sources_from(&items, 0);
+        assert_eq!(sources.iter().map(|(r, s)| (r.clone(), s.kind.as_str())).collect::<Vec<_>>(), [(0..1, "tools"), (1..2, "findings")]);
+        let mut toggled = HashSet::new();
+        let message = sources[1].1.message([255; 3], &toggled);
+        let q = message.question.as_ref().unwrap();
+        assert_eq!((q.title.as_str(), q.answer.as_str()), ("Review: 2 findings", ""));
+        assert_eq!(q.findings.as_ref().unwrap().iter().map(|f| f.fix).collect::<Vec<_>>(), [false, true]);
+        assert_eq!(fix_message(q.findings.as_ref().unwrap()).unwrap(), "Fix these findings from your review (as you wrote them; skip the other 1):\n\n1. [important] b.rs:9: leak\n````\nclose it\nin ```drop```\n````");
+        assert!(question_texts(q).contains(&"important b.rs:9: leak".to_owned()));
+        toggled.insert(fix_key("f1", 1));
+        assert_eq!(card_of(&fix_key("f1", 1)), Some("f1"));
+        assert_eq!(fix_message(sources[1].1.message([255; 3], &toggled).question.unwrap().findings.as_ref().unwrap()), None);
+        toggled.remove(&fix_key("f1", 1));
+        toggled.insert(fix_key("f1", 0));
+        let all = sources[1].1.message([255; 3], &toggled).question.unwrap().findings.unwrap();
+        assert!(fix_message(&all).unwrap().starts_with("Fix these findings from your review (as you wrote them):"), "nothing skipped: not said");
+        // Any message of the user's after it sends it (after a restart too); the card is made
+        // again when one comes.
+        let (ranges, kept): (Vec<_>, Vec<_>) = sources.into_iter().unzip();
+        items.push(json!({ "id": "u2", "kind": "user", "text": "fix the leak" }));
+        assert_eq!(first_changed(&ranges, &kept, 2), 1);
+        let again = sources_from(&items, 1);
+        assert_eq!(again[0].1.message([255; 3], &HashSet::new()).question.unwrap().answer, "sent");
+        // Under way, refused, empty or a subagent's: an ordinary call.
+        for item in [card("pending", Value::Null), card("failed", Value::Null), card("completed", json!("sub1")), json!({ "id": "f2", "kind": "tool", "tool": "findings", "status": "completed", "input": { "findings": [] } })] {
+            assert_eq!(sources_from(&[item], 0)[0].1.kind, "tools");
+        }
+    }
 
     #[test]
     fn many_running_calls_fold_into_one_line() {
@@ -571,6 +779,14 @@ mod tests {
         let item = json!({"id": "e1", "kind": "user", "text": "hi\nthere"});
         let user = Source::of(&item);
         assert_eq!(user.message([255; 3], &HashSet::new()).role, Role::User);
+        // Another agent's message: not drawn as the user's, and said to be whose.
+        let told = Source::of(&json!({"id": "e9", "kind": "user", "text": loom_core::aware::told_text("a<b>", "Keep off src/api.")}));
+        let m = told.message([255; 3], &HashSet::new());
+        assert_eq!(m.role, Role::Agent);
+        let Block::Text(lines) = &m.blocks[0] else { panic!("{m:?}") };
+        assert_eq!(lines[0].spans[0].text, "From agent \u{201c}a<b>\u{201d}", "the title as text, not markup");
+        let told = Source::of(&json!({"id": "e9", "kind": "user", "text": loom_core::aware::told_text("auth", "Keep off src/api.")}));
+        assert_eq!(markdown(&[told]), "## From agent \u{201c}auth\u{201d}\n\nKeep off src/api.\n\n");
         let tool = Source::of(&json!({"id": "e2", "kind": "tool", "title": "Read <a.rs>", "text": "…"}));
         assert_eq!(tool.text, "Read <a.rs>");
         let m = tool.message([255; 3], &HashSet::new());
@@ -718,5 +934,8 @@ mod stream_tests {
             let whole = Message { streaming: true, ..message("agent", &s.text, fg) };
             assert_eq!(cached, whole, "at byte {at}");
         }
+        // Done: the same as parsed whole, its code colours taken from the stream's.
+        let s = Source { id: "r".into(), kind: "agent".into(), text: text.to_owned(), streaming: false, button: None, images: Vec::new() };
+        assert_eq!(s.message_cached(fg, &HashSet::new(), &mut cache), s.message(fg, &HashSet::new()));
     }
 }

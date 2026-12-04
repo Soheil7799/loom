@@ -99,7 +99,7 @@ impl Render for Agents {
                 .bg(sign.opacity(0.12))
                 .cursor_pointer()
                 .hover(|d| d.bg(sign.opacity(0.2)))
-                .on_click(cx.listener(|a, _, window, cx| a.loomd_clicked(window, cx)))
+                .on_click(cx.listener(|a, _, window, cx| a.loomd_clicked(false, window, cx)))
                 .child(words)
         });
         // In calm mode loomd's trouble shows over the island (no sidebar to hold it), and the

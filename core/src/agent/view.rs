@@ -76,7 +76,8 @@ pub trait View {
     /// What the agent said last (None: nothing yet).
     fn last_reply(&self) -> Option<String>;
     fn user(&self, text: &str);
-    fn user_chunk(&self, text: &str);
+    /// A piece of a message read back; `id`: its message's, a new id a new message.
+    fn user_chunk(&self, text: &str, id: Option<&str>);
     fn user_images(&self, pngs: &[Png]);
     fn user_image_data(&self, base64: &str);
     fn agent_text_with(&self, text: &str, id: Option<&str>);

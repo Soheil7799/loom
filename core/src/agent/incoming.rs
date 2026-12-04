@@ -231,7 +231,7 @@ impl Agent {
             // Only a replay echoes what was typed; live, the chat already shows it.
             "user_message_chunk" if self.replaying.get() => match update["content"]["type"].as_str() {
                 Some("image") => self.view.user_image_data(update["content"]["data"].as_str().unwrap_or("")),
-                _ => self.view.user_chunk(text()),
+                _ => self.view.user_chunk(text(), update["messageId"].as_str()),
             },
             "tool_call" | "tool_call_update" => {
                 self.note_activity();

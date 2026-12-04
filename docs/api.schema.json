@@ -2782,6 +2782,19 @@
       },
       "result": "{}"
     },
+    "loomd_build": {
+      "description": "Whether loomd runs an older build than the one installed (its program's file replaced since it started): Home says so.",
+      "who": [
+        "window"
+      ],
+      "later": false,
+      "params": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "result": "{replaced}"
+    },
     "loomd_stop": {
       "description": "loomd stops, as on SIGTERM: agents stopped (their conversations resume next time), the workspace saved. The window restarts an older loomd with it.",
       "who": [

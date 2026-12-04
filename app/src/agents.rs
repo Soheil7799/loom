@@ -535,6 +535,11 @@ impl Agents {
             loop {
                 cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
                 let alive = this.update(cx, |a, cx| {
+                    // Home asks git and loomd only while in view.
+                    let shown = a.view == View::Overview;
+                    if let Some(overview) = a.overview.clone().filter(|o| o.read(cx).shown() != shown) {
+                        overview.update(cx, |o, cx| o.set_shown(shown, cx));
+                    }
                     let sign = a.loomd_state();
                     if !a.restarting && sign != a.loomd_sign {
                         a.loomd_sign = sign;
