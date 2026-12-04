@@ -38,7 +38,7 @@ fn block_len(b: &Block) -> usize {
     match b {
         Block::Text(lines) => lines.len(),
         Block::Code { lines, .. } => lines.len(),
-        Block::Table { rows } => rows.len(),
+        Block::Table { rows, .. } => rows.len(),
         Block::Rule => 0,
     }
 }
@@ -49,7 +49,7 @@ fn segments_in(b: &Block, range: &Range<usize>) -> usize {
     match b {
         Block::Text(_) => range.len(),
         Block::Code { .. } => 1,
-        Block::Table { rows } => rows[range.clone()].iter().map(Vec::len).sum(),
+        Block::Table { rows, .. } => rows[range.clone()].iter().map(Vec::len).sum(),
         Block::Rule => 0,
     }
 }
@@ -115,7 +115,7 @@ pub fn part_texts(m: &Message, p: &Part, out: &mut Vec<String>) {
                 .collect::<Vec<_>>()
                 .join("\n"),
         ),
-        Block::Table { rows } => out.extend(rows[p.range.clone()].iter().flatten().map(|c| spans(c))),
+        Block::Table { rows, .. } => out.extend(rows[p.range.clone()].iter().flatten().map(|c| spans(c))),
         Block::Rule => {}
     }
 }
@@ -136,8 +136,8 @@ pub fn same_part(a: &Message, b: &Message, p: &Part) -> bool {
         (Block::Code { lines: l, lang: la, .. }, Block::Code { lines: m, lang: lb, .. }) => {
             la == lb && l.get(p.range.clone()) == m.get(p.range.clone())
         }
-        (Block::Table { rows: l }, Block::Table { rows: m }) => {
-            l.get(p.range.clone()) == m.get(p.range.clone())
+        (Block::Table { rows: l, rtl: lr }, Block::Table { rows: m, rtl: mr }) => {
+            lr == mr && l.get(p.range.clone()) == m.get(p.range.clone())
         }
         (Block::Rule, Block::Rule) => true,
         _ => false,
@@ -255,7 +255,7 @@ mod tests {
                 Block::Text((0..50).map(|i| text_line(&format!("p{i}"))).collect()),
                 Block::Code { lang: "rs".into(), code: String::new(), lines: code },
                 Block::Rule,
-                Block::Table { rows },
+                Block::Table { rows, rtl: false },
             ]
         )
     }

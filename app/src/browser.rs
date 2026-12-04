@@ -212,37 +212,71 @@ impl BrowserView {
     }
 }
 
+/// CDP's modifier bits.
+const ALT: i32 = 1;
+const CTRL: i32 = 2;
+const META: i32 = 4;
+const SHIFT: i32 = 8;
+
+/// A shortcut's key (Ctrl+A, Ctrl+Shift+Z, Ctrl+/) as CDP names it, with its Windows key code, from
+/// GPUI's name: the US key at that place, so with a Persian layout too (whose typed "ش" has no
+/// key code, and the page would ignore it).
+fn shortcut_key(key: &str, shift: bool) -> Option<(String, i32)> {
+    if let [b] = key.as_bytes()
+        && b.is_ascii_alphabetic()
+    {
+        let upper = b.to_ascii_uppercase();
+        return Some((char::from(if shift { upper } else { *b }).to_string(), i32::from(upper)));
+    }
+    let code = match key {
+        "space" => 32,
+        ";" => 186,
+        "=" => 187,
+        "," => 188,
+        "-" => 189,
+        "." => 190,
+        "/" => 191,
+        "`" => 192,
+        "[" => 219,
+        "\\" => 220,
+        "]" => 221,
+        "'" => 222,
+        _ => return None,
+    };
+    Some((if key == "space" { " " } else { key }.to_owned(), code))
+}
+
 /// A key press as the page gets it (CDP): a key down, with its text when it types one, and up.
 /// `key` is GPUI's name for it; `typed` the text it would type.
 pub fn key_events(key: &str, typed: Option<&str>, modifiers: i32) -> Vec<Value> {
     let special = |name: &str, code: i32, text: &str| (name.to_owned(), code, text.to_owned());
-    let (name, code, text) = match key {
-        "enter" => special("Enter", 13, "\r"),
-        "backspace" => special("Backspace", 8, ""),
-        "tab" => special("Tab", 9, ""),
-        "escape" => special("Escape", 27, ""),
-        "delete" => special("Delete", 46, ""),
-        "left" => special("ArrowLeft", 37, ""),
-        "up" => special("ArrowUp", 38, ""),
-        "right" => special("ArrowRight", 39, ""),
-        "down" => special("ArrowDown", 40, ""),
-        "home" => special("Home", 36, ""),
-        "end" => special("End", 35, ""),
-        "pageup" => special("PageUp", 33, ""),
-        "pagedown" => special("PageDown", 34, ""),
-        // A shortcut (Ctrl+A, Ctrl+Z) from GPUI's name, the US key at that place: with a
-        // Persian layout `typed` is "ش", whose key code would be 0 and the page would ignore it.
-        k if modifiers & 0b111 != 0 && k.len() == 1 && k.as_bytes()[0].is_ascii_alphanumeric() => {
-            (k.to_owned(), k.as_bytes()[0].to_ascii_uppercase() as i32, String::new())
+    let shortcut = (modifiers & (ALT | CTRL) != 0).then(|| shortcut_key(key, modifiers & SHIFT != 0)).flatten();
+    let (name, code, text) = if let Some((name, code)) = shortcut {
+        (name, code, String::new())
+    } else {
+        match key {
+            "enter" => special("Enter", 13, "\r"),
+            "backspace" => special("Backspace", 8, ""),
+            "tab" => special("Tab", 9, ""),
+            "escape" => special("Escape", 27, ""),
+            "delete" => special("Delete", 46, ""),
+            "left" => special("ArrowLeft", 37, ""),
+            "up" => special("ArrowUp", 38, ""),
+            "right" => special("ArrowRight", 39, ""),
+            "down" => special("ArrowDown", 40, ""),
+            "home" => special("Home", 36, ""),
+            "end" => special("End", 35, ""),
+            "pageup" => special("PageUp", 33, ""),
+            "pagedown" => special("PageDown", 34, ""),
+            _ => match typed.and_then(|t| t.chars().next()) {
+                Some(c) if !c.is_control() => {
+                    let text = if modifiers & (ALT | CTRL) != 0 { String::new() } else { c.to_string() };
+                    // A key code only for letters and digits: others' would be an editing key's.
+                    (c.to_string(), if c.is_ascii_alphanumeric() { c.to_ascii_uppercase() as i32 } else { 0 }, text)
+                }
+                _ => return Vec::new(),
+            },
         }
-        _ => match typed.and_then(|t| t.chars().next()) {
-            Some(c) if !c.is_control() => {
-                let text = if modifiers & 2 != 0 || modifiers & 1 != 0 { String::new() } else { c.to_string() };
-                // A key code only for letters and digits: others' would be an editing key's.
-                (c.to_string(), if c.is_ascii_alphanumeric() { c.to_ascii_uppercase() as i32 } else { 0 }, text)
-            }
-            _ => return Vec::new(),
-        },
     };
     let mut down = json!({ "type": if text.is_empty() { "rawKeyDown" } else { "keyDown" }, "key": name, "windowsVirtualKeyCode": code, "modifiers": modifiers });
     if !text.is_empty() {
@@ -390,7 +424,7 @@ impl Render for BrowserView {
             .on_action(cx.listener(|b, _: &Cut, _, _| {
                 // copied out first, then the page cuts it (its own clipboard is out of reach)
                 b.copy();
-                for event in key_events("x", Some("x"), 2) {
+                for event in key_events("x", Some("x"), CTRL) {
                     b.send("Input.dispatchKeyEvent", event);
                 }
             }))
@@ -407,7 +441,8 @@ impl Render for BrowserView {
                 if !to_page(&e.keystroke.key, &m) {
                     return;
                 }
-                let modifiers = i32::from(m.alt) | (i32::from(m.control) << 1) | (i32::from(m.platform) << 2) | (i32::from(m.shift) << 3);
+                let bit = |on: bool, bit: i32| if on { bit } else { 0 };
+                let modifiers = bit(m.alt, ALT) | bit(m.control, CTRL) | bit(m.platform, META) | bit(m.shift, SHIFT);
                 for event in key_events(&e.keystroke.key, e.keystroke.key_char.as_deref(), modifiers) {
                     b.send("Input.dispatchKeyEvent", event);
                 }
@@ -502,6 +537,15 @@ mod tests {
             assert_eq!((ctrl_a[0]["key"].as_str(), ctrl_a[0]["windowsVirtualKeyCode"].as_i64()), (Some("a"), Some(65)), "Persian layout, or no text: still Ctrl+A");
             assert!(ctrl_a[0].get("text").is_none());
         }
+        let undo = key_events("z", None, 2 | 8);
+        assert_eq!((undo[0]["key"].as_str(), undo[0]["windowsVirtualKeyCode"].as_i64()), (Some("Z"), Some(90)), "Ctrl+Shift+Z keeps Shift");
+        // Ctrl+/ [ ] Space: GPUI names them the same with a Persian layout (the US key there).
+        for (key, typed, name, code) in [("/", Some("/"), "/", 191), ("[", Some("ج"), "[", 219), ("]", None, "]", 221), ("space", Some(" "), " ", 32)] {
+            let e = key_events(key, typed, 2);
+            assert_eq!((e[0]["key"].as_str(), e[0]["windowsVirtualKeyCode"].as_i64()), (Some(name), Some(code)), "Ctrl+{key}");
+            assert!(e[0].get("text").is_none());
+        }
+        assert_eq!(key_events("1", Some("1"), 2)[0]["windowsVirtualKeyCode"].as_i64(), Some(49), "Latin digits as before");
         assert!(key_events("f13", None, 0).is_empty());
     }
 }
