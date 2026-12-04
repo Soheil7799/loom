@@ -94,6 +94,9 @@ const COMPACTING_STUCK: i64 = 15 * 60;
 /// should have gone `after` ago, a compaction past any usual length. The API's `stalled` and
 /// the window's status line both ask this.
 pub fn is_stalled(kind: &str, since: Option<i64>, until: Option<i64>, heard: Option<i64>, now: i64, after: Duration) -> bool {
+    if !can_stall(kind) {
+        return false;
+    }
     let after = after.as_secs() as i64;
     match kind {
         "thinking" | "writing" | "api" | "autonomous" => heard.is_some_and(|h| now - h >= after),
@@ -101,6 +104,12 @@ pub fn is_stalled(kind: &str, since: Option<i64>, until: Option<i64>, heard: Opt
         "compacting" => since.is_some_and(|s| now - s >= COMPACTING_STUCK.max(after)),
         _ => false,
     }
+}
+
+/// Whether a phase of `kind` can turn into a stall as time passes (`is_stalled`): a view
+/// saying stalls watches the clock only while one can.
+pub fn can_stall(kind: &str) -> bool {
+    matches!(kind, "thinking" | "writing" | "api" | "autonomous" | "retrying" | "compacting")
 }
 
 /// What a phase is worked out from (times in Unix seconds).
@@ -295,5 +304,6 @@ mod tests {
         assert!(is_stalled("retrying", Some(0), Some(100), None, 280, after), "long past its retry");
         assert!(!is_stalled("compacting", Some(0), None, None, 600, after));
         assert!(is_stalled("compacting", Some(0), None, None, COMPACTING_STUCK, after));
+        assert!(!can_stall("tool") && !can_stall("background") && !can_stall("blocked") && can_stall("thinking") && can_stall("retrying"));
     }
 }

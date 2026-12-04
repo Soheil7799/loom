@@ -35,7 +35,7 @@ mod turns;
 mod ui;
 pub mod view;
 
-pub use phase::{Kind as PhaseKind, Phase, is_stalled, stalled_after};
+pub use phase::{Kind as PhaseKind, Phase, can_stall, is_stalled, stalled_after};
 use view::{Card, Crew, Form, Png, View, Workflow};
 
 /// How a file the agent wrote is marked.
