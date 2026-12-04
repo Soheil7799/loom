@@ -5,7 +5,7 @@
 //! no longer runs.
 
 mod tools;
-mod transcripts;
+pub(crate) mod transcripts;
 
 /// See `provider::search`.
 pub fn search(sessions: &[String], query: &str, limit: usize) -> Vec<(String, String)> {

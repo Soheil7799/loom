@@ -140,8 +140,7 @@ fn said(v: &Value) -> Vec<Said> {
     };
     match v["type"].as_str() {
         Some("user") if v["isMeta"].as_bool() != Some(true) && v["isCompactSummary"].as_bool() != Some(true) => {
-            const WRAPPED: [&str; 7] = ["<command-", "<local-command-", "<system-reminder>", "<task-notification>", "<bash-", "<user-prompt-submit-hook>", "[Request interrupted"];
-            let words: Vec<&str> = blocks.into_iter().map(str::trim).filter(|t| !WRAPPED.iter().any(|w| t.starts_with(w))).collect();
+            let words: Vec<&str> = blocks.into_iter().map(str::trim).filter(|t| !t.is_empty() && !crate::provider::not_said(t)).collect();
             crate::aware::parts(&words).into_iter().map(|(_, text)| Said::User(text.to_owned())).collect()
         }
         Some("assistant") => {
