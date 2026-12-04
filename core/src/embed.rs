@@ -13,9 +13,9 @@
 //! Nothing is indexed ahead: a project's or vault's first search starts it (and answers by
 //! words until it is done), so an agent that never searches never wakes the model.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -30,6 +30,13 @@ const IDLE_PER_BUSY: u32 = 3;
 const MAX_IDLE: Duration = Duration::from_secs(45);
 /// The Ollama loomd started is stopped after this long without a search.
 const IDLE_STOP: Duration = Duration::from_secs(5 * 60);
+/// A project's or vault's vectors are kept while it was searched this recently; compaction
+/// waits this long after the first search marked its pieces live (older sets had no mark).
+const KEEP_UNUSED: Duration = Duration::from_secs(14 * 24 * 3600);
+/// The vectors file is compacted from this size, once 30 % or more of it is dead records.
+const COMPACT_FROM: u64 = 32 << 20;
+/// How often a process looks whether the vectors file is worth compacting.
+const COMPACT_CHECK: Duration = Duration::from_secs(3600);
 
 /// How this process gets Ollama running before it asks it: loomd starts it itself, an agent's
 /// tools ask loomd (`embed_wake`). None: nothing to wake (the call fails as it would).
@@ -320,10 +327,16 @@ impl Vectors {
     }
 
     /// Where the vectors appended since the last look are (a record still being written
-    /// waits): only their headers are read, the floats skipped.
+    /// waits): only their headers are read, the floats skipped. A file compacted meanwhile
+    /// (another file at the path now) is read anew: the old offsets mean nothing in it.
     pub fn reload(&mut self) {
-        if self.file.is_none() {
+        use std::os::unix::fs::MetadataExt;
+        let id = |m: std::fs::Metadata| (m.dev(), m.ino());
+        let on_disk = std::fs::metadata(&self.path).ok().map(id);
+        if on_disk.is_none() || on_disk != self.file.as_ref().and_then(|f| f.metadata().ok()).map(id) {
             self.file = std::fs::File::open(&self.path).ok();
+            self.at.clear();
+            self.read_to = 0;
         }
         let Some(file) = &self.file else { return };
         let Ok(length) = file.metadata().map(|m| m.len()) else { return };
@@ -378,6 +391,108 @@ impl Vectors {
         self.reload();
         Ok(())
     }
+
+    /// Where each searched set's piece hashes are kept (one file per project or vault).
+    fn live_dir(&self) -> PathBuf {
+        self.path.with_extension("live")
+    }
+
+    /// `hashes` are the pieces of `set` (a project's folder, a vault) now: their vectors are
+    /// kept by compaction (written before any is embedded, so none made is dropped).
+    fn mark_live(&self, set: &Path, hashes: impl Iterator<Item = u64>) -> Result<(), String> {
+        let dir = self.live_dir();
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        // (create_new: the first mark's time stays, compaction waits from it)
+        let _ = std::fs::OpenOptions::new().write(true).create_new(true).open(dir.join(".since"));
+        let name = format!("{:016x}", hash(&set.to_string_lossy()));
+        let bytes: Vec<u8> = hashes.flat_map(u64::to_le_bytes).collect();
+        let temp = dir.join(format!("{name}.{}.tmp", std::process::id()));
+        std::fs::write(&temp, bytes).and_then(|_| std::fs::rename(&temp, dir.join(name))).map_err(|e| e.to_string())
+    }
+
+    /// The hashes of every set searched within `keep` (sets not searched since are forgotten);
+    /// None while marks are younger than `keep` (sets searched less often have none yet).
+    fn live(&self, keep: Duration) -> Option<HashSet<u64>> {
+        let dir = self.live_dir();
+        let age = |path: &Path| std::fs::metadata(path).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+        let old = |path: &Path| age(path).is_none_or(|age| age >= keep);
+        if age(&dir.join(".since"))? < keep {
+            return None;
+        }
+        let mut live = HashSet::new();
+        for entry in std::fs::read_dir(&dir).ok()?.flatten() {
+            let path = entry.path();
+            if entry.file_name() == ".since" {
+                continue;
+            }
+            if old(&path) {
+                let _ = std::fs::remove_file(&path);
+            } else if !entry.file_name().to_string_lossy().contains('.') {
+                let bytes = std::fs::read(&path).ok()?;
+                live.extend(bytes.as_chunks::<8>().0.iter().map(|b| u64::from_le_bytes(*b)));
+            }
+        }
+        Some(live)
+    }
+
+    /// The bytes the records of `live`'s hashes take.
+    fn live_bytes(&self, live: &HashSet<u64>) -> u64 {
+        self.at.iter().filter(|(h, _)| live.contains(h)).map(|(_, (_, n))| 12 + u64::from(*n) * 4).sum()
+    }
+
+    /// The records of `live`'s hashes (each once) written to `to`, synced to disk.
+    fn write_kept(&self, live: &HashSet<u64>, to: &Path) -> Result<(), String> {
+        use std::os::unix::fs::FileExt;
+        let file = self.file.as_ref().ok_or("no vectors file")?;
+        let mut kept: Vec<(u64, u64, u32)> = self.at.iter().filter(|(h, _)| live.contains(h)).map(|(h, (at, n))| (*at, *h, *n)).collect();
+        kept.sort_unstable();
+        let out = std::fs::File::create(to).map_err(|e| e.to_string())?;
+        let mut writer = std::io::BufWriter::with_capacity(1 << 20, &out);
+        let mut floats = Vec::new();
+        for (at, hash, n) in kept {
+            floats.resize(n as usize * 4, 0);
+            file.read_exact_at(&mut floats, at).map_err(|e| e.to_string())?;
+            writer.write_all(&hash.to_le_bytes()).and_then(|_| writer.write_all(&n.to_le_bytes())).and_then(|_| writer.write_all(&floats)).map_err(|e| e.to_string())?;
+        }
+        writer.flush().map_err(|e| e.to_string())?;
+        drop(writer);
+        out.sync_all().map_err(|e| e.to_string())
+    }
+
+    /// The file rewritten with only `live`'s vectors (a new file renamed over it: a crash
+    /// leaves the old one whole). Under the turn lock: nothing is appended meanwhile.
+    fn compact(&mut self, live: &HashSet<u64>) -> Result<(), String> {
+        let temp = self.path.with_extension("compact");
+        self.write_kept(live, &temp)?;
+        std::fs::rename(&temp, &self.path).map_err(|e| e.to_string())?;
+        self.reload();
+        Ok(())
+    }
+}
+
+/// Worth rewriting: big enough, and 30 % or more of it dead records.
+fn worth_compacting(length: u64, live_bytes: u64) -> bool {
+    length >= COMPACT_FROM && length.saturating_sub(live_bytes) * 10 >= length * 3
+}
+
+/// The vectors file at `path` compacted if worth it (dead vectors are those no set searched
+/// within `keep` has). Run under the turn lock. Ok(true): it was rewritten.
+fn compact_if_worth(path: &Path, keep: Duration) -> Result<bool, String> {
+    // Its own index: the searches' one isn't held meanwhile (it sees the new file at its
+    // next reload).
+    let mut vectors = Vectors::at(path.to_path_buf());
+    let Some(live) = vectors.live(keep) else { return Ok(false) };
+    if !worth_compacting(vectors.read_to, vectors.live_bytes(&live)) {
+        return Ok(false);
+    }
+    vectors.compact(&live).map(|_| true)
+}
+
+/// The lock file indexing and compaction take turns by, for the vectors at `path`.
+fn lock_file(path: &Path) -> Option<std::fs::File> {
+    let path = path.with_extension("lock");
+    let _ = path.parent().map(std::fs::create_dir_all);
+    std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).ok()
 }
 
 /// A turn at indexing: the lock file held until dropped.
@@ -398,6 +513,8 @@ pub struct Meaning {
     failed: Arc<Mutex<Option<String>>>,
     /// Set when this search is dropped (another model chosen): its indexing stops.
     gone: Arc<AtomicBool>,
+    /// Each set's pieces as last marked live (a digest of their hashes), and when.
+    marked: Mutex<HashMap<PathBuf, (u64, std::time::Instant)>>,
 }
 
 impl Drop for Meaning {
@@ -409,21 +526,61 @@ impl Drop for Meaning {
 impl Meaning {
     pub fn new(model: Model) -> Meaning {
         let vectors = Arc::new(Mutex::new(Vectors::open(&model.name)));
-        Meaning { model, vectors, busy: Arc::default(), failed: Arc::default(), gone: Arc::default() }
+        Meaning { model, vectors, busy: Arc::default(), failed: Arc::default(), gone: Arc::default(), marked: Mutex::default() }
     }
 
     pub fn model(&self) -> &Model {
         &self.model
     }
 
+    /// `set`'s pieces marked live (when they changed, or daily), so compaction keeps them.
+    fn mark_live(&self, set: &Path, pieces: &[(u64, String)]) {
+        let digest = pieces.iter().fold(0xcbf2_9ce4_8422_2325, |d: u64, (h, _)| (d ^ h).wrapping_mul(0x0100_0000_01b3));
+        let mut marked = self.marked.lock().unwrap_or_else(|e| e.into_inner());
+        if marked.get(set).is_some_and(|(d, when)| *d == digest && when.elapsed() < Duration::from_secs(24 * 3600)) {
+            return;
+        }
+        let vectors = self.vectors.lock().unwrap_or_else(|e| e.into_inner());
+        match vectors.mark_live(set, pieces.iter().map(|(h, _)| *h)) {
+            Ok(()) => {
+                marked.insert(set.to_path_buf(), (digest, std::time::Instant::now()));
+            }
+            Err(why) => eprintln!("loom: meaning search couldn't mark {}'s pieces live: {why}", set.display()),
+        }
+    }
+
+    /// Now and then (hourly at most), the vectors file compacted in the background if worth it.
+    fn compact_now_and_then(&self) {
+        static NEXT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+        {
+            let mut next = NEXT.lock().unwrap_or_else(|e| e.into_inner());
+            if next.is_some_and(|at| std::time::Instant::now() < at) {
+                return;
+            }
+            *next = Some(std::time::Instant::now() + COMPACT_CHECK);
+        }
+        let path = self.vectors.lock().unwrap_or_else(|e| e.into_inner()).path.clone();
+        std::thread::spawn(move || {
+            // No lock file: no turns, so no compaction (an append could be lost).
+            let Some(lock) = lock_file(&path) else { return };
+            let Some(_turn) = lock.lock().ok().map(|_| Turn(&lock)) else { return };
+            if let Err(why) = compact_if_worth(&path, KEEP_UNUSED) {
+                eprintln!("loom: meaning search couldn't compact {}: {why}", path.display());
+            }
+        });
+    }
+
     /// Each piece's likeness to `query` (cosine, -1 to 1), in the pieces' order; Err says why
     /// not yet (indexing, so many done) or not at all. Starts the indexing when pieces lack
-    /// a vector.
-    pub fn scores(&self, pieces: &[(u64, String)], query: &str) -> Result<Vec<f32>, String> {
+    /// a vector. `set` names where the pieces are from (a project's folder, a vault).
+    pub fn scores(&self, set: &Path, pieces: &[(u64, String)], query: &str) -> Result<Vec<f32>, String> {
+        self.mark_live(set, pieces);
         let missing: Vec<(u64, String)> = {
             let mut vectors = self.vectors.lock().unwrap_or_else(|e| e.into_inner());
             vectors.reload();
-            pieces.iter().filter(|(h, _)| !vectors.has(*h)).cloned().collect()
+            // each text once (the same code in several worktrees or files is one vector)
+            let mut seen = HashSet::new();
+            pieces.iter().filter(|(h, _)| !vectors.has(*h) && seen.insert(*h)).cloned().collect()
         };
         if !missing.is_empty() {
             if let Some(why) = self.failed.lock().unwrap_or_else(|e| e.into_inner()).take() {
@@ -436,9 +593,7 @@ impl Meaning {
                     // One process embeds a chunk at a time, rest included (several agents would
                     // embed the same pieces side by side): the others wait their turn, then skip
                     // what it made.
-                    let path = vectors.lock().unwrap_or_else(|e| e.into_inner()).path.with_extension("lock");
-                    let _ = path.parent().map(std::fs::create_dir_all);
-                    let turn = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).ok();
+                    let turn = lock_file(&vectors.lock().unwrap_or_else(|e| e.into_inner()).path);
                     let chunks = missing.chunks(BATCH * 4);
                     let last = chunks.len().saturating_sub(1);
                     for (i, chunk) in chunks.enumerate() {
@@ -485,20 +640,21 @@ impl Meaning {
             }
             return Err(format!("meaning search is indexing: {total} pieces left to embed (once); words alone until then"));
         }
+        self.compact_now_and_then();
         let q = self.model.embed(&[query.to_owned()], true)?.remove(0);
         let vectors = self.vectors.lock().unwrap_or_else(|e| e.into_inner());
         Ok(pieces.iter().map(|(h, _)| vectors.get(*h).map_or(-1.0, |v| v.iter().zip(&q).map(|(a, b)| a * b).sum())).collect())
     }
 }
 
-/// Scores by meaning for `pieces`, from the search `held` (made anew for another model): Err
-/// says why words alone answer this time.
-pub fn scores_in(held: &Mutex<Option<Meaning>>, model: Model, pieces: &[(u64, String)], query: &str) -> Result<Vec<f32>, String> {
+/// Scores by meaning for `set`'s `pieces`, from the search `held` (made anew for another
+/// model): Err says why words alone answer this time.
+pub fn scores_in(held: &Mutex<Option<Meaning>>, model: Model, set: &Path, pieces: &[(u64, String)], query: &str) -> Result<Vec<f32>, String> {
     let mut held = held.lock().unwrap_or_else(|e| e.into_inner());
     if held.as_ref().is_none_or(|m| *m.model() != model) {
         *held = Some(Meaning::new(model));
     }
-    held.as_ref().ok_or("no meaning search")?.scores(pieces, query)
+    held.as_ref().ok_or("no meaning search")?.scores(set, pieces, query)
 }
 
 /// The model for the notes when meaning search for them is on and ready (loomd's last check),
@@ -714,6 +870,95 @@ mod tests {
         other.reload();
         assert_eq!(other.get(hash("fn c")), Some(vec![0.5]));
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// A vectors file in a test folder of its own (removed when dropped).
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Scratch {
+            let dir = std::env::temp_dir().join(format!("loom-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Scratch(dir)
+        }
+
+        fn vec(&self) -> PathBuf {
+            self.0.join("model.vec")
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn compaction_keeps_live_vectors_and_another_reader_finds_them_after() {
+        let scratch = Scratch::new("compact");
+        let mut writer = Vectors::at(scratch.vec());
+        let mut reader = Vectors::at(scratch.vec());
+        writer.add(vec![(1, vec![0.1]), (2, vec![0.2, 0.3]), (3, vec![0.4])]).unwrap();
+        // the same piece embedded twice (two processes raced): kept once
+        writer.add(vec![(1, vec![0.1]), (4, vec![0.5])]).unwrap();
+        reader.reload();
+        writer.mark_live(Path::new("/project"), [1, 3].into_iter()).unwrap();
+        writer.mark_live(Path::new("/vault"), [4].into_iter()).unwrap();
+        let hour = Duration::from_secs(3600);
+        assert!(writer.live(hour).is_none(), "marks too young: no compaction yet");
+        let since = std::fs::File::options().write(true).open(writer.live_dir().join(".since")).unwrap();
+        since.set_modified(std::time::SystemTime::now() - 2 * hour).unwrap();
+        let live = writer.live(hour).unwrap();
+        assert_eq!(live, HashSet::from([1, 3, 4]));
+        let before = std::fs::metadata(scratch.vec()).unwrap().len();
+        writer.compact(&live).unwrap();
+        assert_eq!(std::fs::metadata(scratch.vec()).unwrap().len(), writer.live_bytes(&live));
+        assert!(std::fs::metadata(scratch.vec()).unwrap().len() < before);
+        assert_eq!((writer.get(1), writer.get(2), writer.get(3), writer.get(4)), (Some(vec![0.1]), None, Some(vec![0.4]), Some(vec![0.5])));
+        // the reader's offsets were into the old file: it sees the rewrite and reads anew
+        reader.reload();
+        assert_eq!((reader.get(1), reader.get(2), reader.get(3), reader.get(4)), (Some(vec![0.1]), None, Some(vec![0.4]), Some(vec![0.5])));
+        // and what is appended after the rewrite reaches it too
+        writer.add(vec![(5, vec![0.6])]).unwrap();
+        reader.reload();
+        assert_eq!(reader.get(5), Some(vec![0.6]));
+    }
+
+    #[test]
+    fn a_crash_mid_compaction_leaves_the_old_file_whole() {
+        let scratch = Scratch::new("compact-crash");
+        let mut vectors = Vectors::at(scratch.vec());
+        vectors.add(vec![(1, vec![0.1, 0.2]), (2, vec![0.3]), (3, vec![0.4])]).unwrap();
+        let before = std::fs::read(scratch.vec()).unwrap();
+        let live = HashSet::from([1, 3]);
+        // the new file half written when the process died (never renamed over the old)
+        let temp = scratch.vec().with_extension("compact");
+        vectors.write_kept(&live, &temp).unwrap();
+        let half = std::fs::metadata(&temp).unwrap().len() / 2;
+        std::fs::OpenOptions::new().write(true).open(&temp).unwrap().set_len(half).unwrap();
+        assert_eq!(std::fs::read(scratch.vec()).unwrap(), before);
+        let mut reader = Vectors::at(scratch.vec());
+        reader.reload();
+        assert_eq!((reader.get(1), reader.get(2), reader.get(3)), (Some(vec![0.1, 0.2]), Some(vec![0.3]), Some(vec![0.4])));
+        // the next compaction writes over the leftover
+        vectors.compact(&live).unwrap();
+        assert_eq!((vectors.get(1), vectors.get(2), vectors.get(3)), (Some(vec![0.1, 0.2]), None, Some(vec![0.4])));
+    }
+
+    #[test]
+    fn compaction_waits_for_a_big_file_mostly_dead_and_forgets_sets_unsearched() {
+        assert!(!worth_compacting(COMPACT_FROM - 1, 0), "too small to bother");
+        assert!(worth_compacting(COMPACT_FROM, COMPACT_FROM * 7 / 10));
+        assert!(!worth_compacting(COMPACT_FROM, COMPACT_FROM * 8 / 10), "under 30 % dead");
+        let scratch = Scratch::new("compact-old");
+        let vectors = Vectors::at(scratch.vec());
+        vectors.mark_live(Path::new("/old"), [7].into_iter()).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(vectors.live(Duration::from_millis(10)), Some(HashSet::new()), "a set unsearched for longer than kept");
+        assert!(!vectors.live_dir().join(format!("{:016x}", hash("/old"))).exists());
+        // the small file isn't rewritten
+        assert_eq!(compact_if_worth(&scratch.vec(), Duration::ZERO), Ok(false));
     }
 
     #[test]

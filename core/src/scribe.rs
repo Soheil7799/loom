@@ -458,7 +458,7 @@ fn candidates(vault: &Path, index: &crate::notes::Index, topic: &Topic, about: &
     // month's note is found by its date), else by words.
     let by_meaning = crate::embed::notes_model().and_then(|model| {
         let keys: Vec<(u64, String)> = index.texts().into_iter().map(|(_, h, t)| (h, t)).collect();
-        let scores = crate::embed::scores_in(&MEANING, model, &keys, about).ok()?;
+        let scores = crate::embed::scores_in(&MEANING, model, vault, &keys, about).ok()?;
         Some(index.search_by_meaning(about, &scores, Some(&topic.folder), CANDIDATES))
     });
     let found = by_meaning.unwrap_or_else(|| index.search(about, Some(&topic.folder), CANDIDATES));

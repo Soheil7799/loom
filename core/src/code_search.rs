@@ -596,7 +596,7 @@ pub fn find(root: &Path, project: &Path, query: &str, limit: usize, model: Optio
     index.refresh();
     let (found, note) = match model {
         None => (index.search(query, limit), None),
-        Some(model) => match crate::embed::scores_in(&MEANING, model, &index.texts(), query) {
+        Some(model) => match crate::embed::scores_in(&MEANING, model, root, &index.texts(), query) {
             Ok(scores) => (index.search_by_meaning(query, &scores, limit), None),
             Err(why) => (index.search(query, limit), Some(why)),
         },
