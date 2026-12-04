@@ -78,7 +78,7 @@ snapshot is always empty.
 |---|---|---|
 | `hello` | | `{settings, agents}`: this bridge's settings and every agent |
 | `agents` | | the agents, in the sidebar's order |
-| `your_move` | | what agents ask the user to do, not yet done, oldest first: `{id, agent, text, eta, at}` (never the command or path to copy: that stays in loom) |
+| `your_move` | | what agents ask the user to do, not yet done, oldest first: the API's `your_move` items as written (`{id, agent, text, eta, copy, at, done}`, `done` always false), as replies are |
 | `send` | `agent`, `text`, `images` (base64, any format) | the agent; `!` commands are refused |
 | `save` | `agent`, `name`, `data` (base64) | where it was saved (`<agent folder>/<bridge>-files/`; a Notes chat's: `.loom/files/` in the vault, from its root, until a note links it) |
 | `answer` | `agent`, `serial`, `option` | `{answered, agent}`; "allow for this session" is refused |

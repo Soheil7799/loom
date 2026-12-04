@@ -34,7 +34,7 @@ pub struct Link {
     settings: Value,
     agents: RefCell<Mirror>,
     agents_sub: RefCell<String>,
-    /// What agents ask the user to do (`your_move`, without `copy`: loom keeps that home).
+    /// What agents ask the user to do (`your_move`).
     moves: RefCell<Mirror>,
     moves_sub: RefCell<String>,
     /// Each agent's conversation: its subscription and copy.
@@ -78,7 +78,11 @@ impl Link {
         });
         let sub = link.subscribe("agents")?;
         *link.agents_sub.borrow_mut() = sub;
-        *link.moves_sub.borrow_mut() = link.subscribe("your_move")?;
+        // Best effort: a loomd that refuses it (older) leaves the list empty, the bridge going on.
+        match link.subscribe("your_move") {
+            Ok(sub) => *link.moves_sub.borrow_mut() = sub,
+            Err(why) => crate::log::write("bridges", &format!("{name}: your_move not followed: {why}")),
+        }
         let weak = Rc::downgrade(&link);
         crate::rt::spawn_local(async move {
             while let Ok(message) = incoming.recv().await {

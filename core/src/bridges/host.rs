@@ -383,17 +383,7 @@ impl Host {
         let result = match method {
             "hello" => Ok(json!({ "settings": super::find(bridge).and_then(|b| b.settings(&crate::settings::get())), "agents": agents() })),
             "agents" => Ok(agents()),
-            // Read as this bridge: the API leaves out what bridges don't get (`copy`).
-            "your_move" => {
-                let mut moves = crate::api::Mirror::default();
-                let sub = crate::api::hub().connect(crate::api::Principal::Bridge(bridge.to_owned())).subscribe("your_move", || {}).map_err(|e| e.to_string());
-                sub.map(|sub| {
-                    for m in sub.drain() {
-                        moves.apply(&m);
-                    }
-                    crate::lists::open_moves(&moves.items)
-                })
-            }
+            "your_move" => open_moves_for(bridge),
             // A message (pictures as pasted ones) and a file for the agent: the core API's own
             // `send` and `save`, as this bridge, so their checks (no `!` commands from a bridge,
             // files saved under <bridge>-files/ without following links) live in one place.
@@ -554,6 +544,17 @@ fn respond(reply: &async_channel::Sender<Value>, result: Result<Value, String>) 
 }
 
 /// The bridges whose events are followed (`bridge/<name>`).
+/// What agents asked the user to do and isn't done, read as bridge `bridge` (the API's rule
+/// for who may read it).
+fn open_moves_for(bridge: &str) -> Result<Value, String> {
+    let sub = crate::api::hub().connect(crate::api::Principal::Bridge(bridge.to_owned())).subscribe("your_move", || {}).map_err(|e| e.to_string())?;
+    let mut moves = crate::api::Mirror::default();
+    for m in sub.drain() {
+        moves.apply(&m);
+    }
+    Ok(crate::lists::open_moves(&moves.items))
+}
+
 fn followers() -> Vec<crate::api::Store> {
     let hub = crate::api::hub();
     ALL.iter().filter_map(|b| hub.existing(&format!("bridge/{}", b.name()))).filter(crate::api::Store::followed).collect()
@@ -670,6 +671,18 @@ mod tests {
         let events: Vec<serde_json::Value> = ops.iter().filter_map(|op| match op { Op::Upsert { item } => Some(item["event"].clone()), _ => None }).collect();
         assert_eq!(events, [serde_json::json!({ "event": "done", "agent": { "id": 1 } })]);
         assert!(hub.store("bridge/remote").items().is_empty(), "a snapshot holds no old events");
+    }
+
+    /// The `your_move` request: the items not ticked off, as the API gives this bridge.
+    #[test]
+    fn a_bridge_reads_the_open_moves() {
+        let moves = crate::api::hub().store("your_move");
+        moves.upsert(serde_json::json!({ "id": "m1", "agent": "3", "text": "Log in", "done": false }));
+        moves.upsert(serde_json::json!({ "id": "m2", "agent": "3", "text": "Sign", "done": true }));
+        let open = super::open_moves_for("telegram").unwrap();
+        assert_eq!(open, serde_json::json!([{ "id": "m1", "agent": "3", "text": "Log in", "done": false }]));
+        crate::api::hub().close("your_move");
+        assert!(super::open_moves_for("remote").is_err(), "no list: said, not taken as empty");
     }
 
     #[test]

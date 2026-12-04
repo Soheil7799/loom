@@ -1099,7 +1099,7 @@
       }
     },
     "your_move": {
-      "description": "What agents need the user to do (`loom_your_move`), every agent's, oldest first; `your_move_done` ticks one off. Bridges read it without `copy`.",
+      "description": "What agents need the user to do (`loom_your_move`), every agent's, oldest first; `your_move_done` ticks one off. The user's own bridges read it too, items as written (as they read agents' replies).",
       "who": [
         "window",
         "cli",
@@ -1126,7 +1126,7 @@
           },
           "copy": {
             "type": "string",
-            "description": "a command or path to copy, as the agent gave it (empty: none); never sent to a bridge"
+            "description": "a command or path to copy, as the agent gave it (empty: none)"
           },
           "at": {
             "type": "string",

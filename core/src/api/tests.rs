@@ -35,26 +35,17 @@ fn principals_read_what_they_may() {
 }
 
 #[test]
-fn the_users_bridges_read_your_move_without_what_to_copy() {
+fn the_users_bridges_read_your_move_and_agents_dont() {
     let hub = Hub::manual(Limits::default());
-    let moves = hub.store("your_move");
-    moves.upsert(json!({ "id": "m1", "agent": "3", "text": "Log in to the registry", "copy": "npm login" }));
+    hub.store("your_move").upsert(json!({ "id": "m1", "agent": "3", "text": "Log in to the registry", "copy": "npm login" }));
     let agent = hub.connect(Principal::Agent("3".into()));
     assert_eq!(agent.subscribe("your_move", || {}).err(), Some(Error::NotFound("your_move".into())), "never an agent's");
     let bridge = hub.connect(Principal::Bridge("telegram".into())).subscribe("your_move", || {}).unwrap();
-    let window = hub.connect(Principal::Window).subscribe("your_move", || {}).unwrap();
-    moves.upsert(json!({ "id": "m2", "agent": "3", "text": "Sign the form", "copy": "~/form.pdf" }));
-    moves.flush();
     let mut seen = Mirror::default();
     for m in bridge.drain() {
         seen.apply(&m);
     }
-    assert_eq!(seen.items, [json!({ "id": "m1", "agent": "3", "text": "Log in to the registry" }), json!({ "id": "m2", "agent": "3", "text": "Sign the form" })], "the snapshot and a change alike");
-    let mut all = Mirror::default();
-    for m in window.drain() {
-        all.apply(&m);
-    }
-    assert_eq!(all.items[1]["copy"], "~/form.pdf", "the window gets it whole");
+    assert_eq!(seen.items, [json!({ "id": "m1", "agent": "3", "text": "Log in to the registry", "copy": "npm login" })], "as written");
 }
 
 #[test]

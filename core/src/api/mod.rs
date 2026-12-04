@@ -136,12 +136,6 @@ pub fn reads_only(method: &str, params: &Value) -> bool {
     }
 }
 
-/// The item field `who` doesn't get of `resource` (it may read the rest): a `your_move`
-/// item's command or path to copy stays on this machine's own screens.
-fn hidden_from(who: &Principal, resource: &str) -> Option<&'static str> {
-    (resource == "your_move" && matches!(who, Principal::Bridge(_))).then_some("copy")
-}
-
 /// May `who` read `resource`?
 fn may_read(who: &Principal, resource: &str) -> bool {
     // The notes vault: the window, the CLI and the paired devices (not the Telegram bot).
@@ -155,7 +149,7 @@ fn may_read(who: &Principal, resource: &str) -> bool {
     if resource == "bridges" || resource == "closed" || resource == "inputs" || resource == "overview" || resource == "made" || resource == "decisions" {
         return matches!(who, Principal::Window | Principal::Cli);
     }
-    // What agents ask of the user: the user's own bridges too (without `copy`, `hidden_from`).
+    // What agents ask of the user: the user's own bridges too, as written (as agents' replies).
     if resource == "your_move" {
         return !matches!(who, Principal::Agent(_));
     }
@@ -375,11 +369,7 @@ impl Client {
             return Err(Error::NotFound(resource.to_string()));
         };
         self.next.set(self.next.get() + 1);
-        let sub = store.subscribe(format!("s{}", self.next.get()), Box::new(ready));
-        if let Some(field) = hidden_from(&self.who, resource) {
-            sub.hide(field);
-        }
-        Ok(sub)
+        Ok(store.subscribe(format!("s{}", self.next.get()), Box::new(ready)))
     }
 
     /// Does command `method` (`id`: made by the client, unique to it). Sent again with an id

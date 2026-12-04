@@ -36,12 +36,12 @@ thread_local! {
 /// The longest `copy` kept (a command or path; longer is refused, never cut).
 const MAX_COPY: usize = 2000;
 
-/// Both resources there from the start (Home follows them before anything is in them), and
 /// The `your_move` items not ticked off yet, oldest first: what a bridge's `your_move` answers.
 pub fn open_moves(items: &[Value]) -> Value {
     items.iter().filter(|i| i["done"] != true).cloned().collect()
 }
 
+/// Both resources there from the start (Home follows them before anything is in them), and
 /// `your_move_done {id}`: the user did it (for people).
 pub fn serve() {
     let hub = crate::api::hub();
@@ -242,6 +242,13 @@ pub fn existing(cwd: &Path, params: &Value) -> Result<Vec<PathBuf>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A link's `your_move` answer (its mirror's items): the ticked-off ones left out.
+    #[test]
+    fn only_moves_not_done_are_open() {
+        let items = [json!({ "id": "a", "done": false }), json!({ "id": "b", "done": true }), json!({ "id": "c" })];
+        assert_eq!(open_moves(&items), json!([{ "id": "a", "done": false }, { "id": "c" }]));
+    }
 
     #[test]
     fn the_users_moves_are_added_once_ticked_off_and_told() {

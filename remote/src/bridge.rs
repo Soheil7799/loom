@@ -419,6 +419,15 @@ fn reach(ip: IpAddr) -> Option<u8> {
 mod tests {
     use super::*;
 
+    /// What a paired device may ask, as docs/bridges.md says it (`your_move` among them).
+    #[test]
+    fn passed_requests_are_the_documented_ones() {
+        let docs = include_str!("../../docs/bridges.md");
+        let listed = docs.split("**Paired devices** may send ").nth(1).and_then(|rest| rest.split("(passed to loom").next()).unwrap();
+        let documented: BTreeSet<&str> = listed.split('`').skip(1).step_by(2).collect();
+        assert_eq!(documented, PASSED.iter().copied().collect::<BTreeSet<_>>());
+    }
+
     #[test]
     fn a_ticket_carries_the_likely_addresses() {
         let relay: RelayUrl = "http://localhost:3340".parse().unwrap();

@@ -374,7 +374,8 @@ impl Bot {
     /// The menu: agents, what needs you (how many), and for the agent written to: stop it,
     /// its last reply. The input says who a message goes to.
     fn menu(&self) -> Value {
-        let waiting: usize = self.agents.borrow().iter().map(|a| a.questions.len()).sum();
+        // Questions and what agents asked the user to do: both are in Needs me.
+        let waiting = self.agents.borrow().iter().map(|a| a.questions.len()).sum::<usize>() + self.moves().map_or(0, |m| m.len());
         let needs = if waiting > 0 { format!("{NEEDS} ({waiting})") } else { NEEDS.to_owned() };
         let to = match self.talking_to.get().and_then(|id| self.agent(id)) {
             Some(agent) => format!("To {}", agent.title()),
@@ -461,12 +462,17 @@ impl Bot {
             }
         }
         // What agents asked the user to do (loom_your_move), after their questions.
-        let moves = self.loom("your_move", json!({})).unwrap_or_default();
-        match moves_text(moves.as_array().map(Vec::as_slice).unwrap_or_default(), &agents) {
-            Some(text) => self.say(&text, About::Nothing),
-            None if !any => self.say("Nothing needs you right now.", About::Nothing),
-            None => {}
+        match self.moves().map(|moves| moves_text(&moves, &agents)) {
+            Ok(Some(text)) => self.say(&text, About::Nothing),
+            Ok(None) if !any => self.say("Nothing needs you right now.", About::Nothing),
+            Ok(None) => {}
+            Err(_) => self.say("What agents asked you to do couldn't be read from loom.", About::Nothing),
         }
+    }
+
+    /// What agents asked the user to do and isn't done (`your_move` items).
+    fn moves(&self) -> Result<Vec<Value>, String> {
+        Ok(self.loom("your_move", json!({}))?.as_array().cloned().unwrap_or_default())
     }
 
     /// "typing…" while `agent` works on what was sent from here (Telegram shows it 5 s a time).

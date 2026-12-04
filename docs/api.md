@@ -311,7 +311,7 @@ Who: window, cli, bridge.
 
 ### `your_move`
 
-What agents need the user to do (`loom_your_move`), every agent's, oldest first; `your_move_done` ticks one off. Bridges read it without `copy`.
+What agents need the user to do (`loom_your_move`), every agent's, oldest first; `your_move_done` ticks one off. The user's own bridges read it too, items as written (as they read agents' replies).
 
 Who: window, cli, bridge.
 
@@ -321,7 +321,7 @@ Who: window, cli, bridge.
 | `agent` | string | whose (its id) |
 | `text` | string | what only the user can do |
 | `eta` | string | the user's time it takes (empty: not said) |
-| `copy` | string | a command or path to copy, as the agent gave it (empty: none); never sent to a bridge |
+| `copy` | string | a command or path to copy, as the agent gave it (empty: none) |
 | `at` | string | when it was asked |
 | `done` | boolean | ticked off, the agent not told yet (a UI hides it) |
 
