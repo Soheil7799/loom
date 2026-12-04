@@ -443,7 +443,7 @@ impl Bot {
         self.refresh();
         let mut any = false;
         let agents = self.agents.borrow().clone();
-        for agent in agents {
+        for agent in &agents {
             for serial in agent.open_questions() {
                 any = true;
                 let told = self.told.borrow().get(&(agent.id, serial)).and_then(|(message, _)| *message);
@@ -456,12 +456,16 @@ impl Bot {
                         });
                         self.call("sendMessage", body, About::Agent(agent.id));
                     }
-                    None => self.tell(&agent, serial),
+                    None => self.tell(agent, serial),
                 }
             }
         }
-        if !any {
-            self.say("Nothing needs you right now.", About::Nothing);
+        // What agents asked the user to do (loom_your_move), after their questions.
+        let moves = self.loom("your_move", json!({})).unwrap_or_default();
+        match moves_text(moves.as_array().map(Vec::as_slice).unwrap_or_default(), &agents) {
+            Some(text) => self.say(&text, About::Nothing),
+            None if !any => self.say("Nothing needs you right now.", About::Nothing),
+            None => {}
         }
     }
 
@@ -1057,9 +1061,24 @@ impl Bot {
 }
 
 const HELP: &str = "🧭 Agents: pick the agent you write to. A reply to one of its messages goes to it too.\n\
-🟠 Needs me: every question waiting for you.\n\
+🟠 Needs me: every question waiting for you, and what agents asked you to do.\n\
 ⏹ Stop and 📄 Last reply: for the agent you write to.\n\
 Questions and permission requests come with buttons; \"Allow for this session\" is only offered in loom.";
+
+/// What agents asked the user to do (`your_move` items), one line each with whose it is and
+/// the time it takes; None when nothing is asked.
+fn moves_text(moves: &[Value], agents: &[View]) -> Option<String> {
+    if moves.is_empty() {
+        return None;
+    }
+    let mut lines = vec!["📋 Your move:".to_owned()];
+    for item in moves {
+        let whose = item["agent"].as_str().and_then(|id| id.parse::<u32>().ok()).and_then(|id| agents.iter().find(|a| a.id == id)).map_or_else(|| "An agent".to_owned(), View::title);
+        let eta = item["eta"].as_str().filter(|e| !e.is_empty()).map(|e| format!(" ({e})")).unwrap_or_default();
+        lines.push(format!("• {whose}: {}{eta}", item["text"].as_str().unwrap_or_default()));
+    }
+    Some(lines.join("\n"))
+}
 
 fn describe(agent: &View) -> (&'static str, &'static str) {
     match agent.status() {
@@ -1592,6 +1611,14 @@ mod tests {
     fn a_guardrail_stop_names_the_run_and_why() {
         let agent = View::from(&json!({ "id": 4, "title": "Nightly review", "project": "loom" })).unwrap();
         assert_eq!(guarded_text(&agent, "unattended run stopped at its time cap (30 minutes)"), "🛑 loom · Nightly review: unattended run stopped at its time cap (30 minutes).");
+    }
+
+    #[test]
+    fn your_move_items_say_whose_and_how_long() {
+        let agents = [View::from(&json!({ "id": 3, "title": "Release" })).unwrap()];
+        let moves = [json!({ "id": "m1", "agent": "3", "text": "Log in to the registry", "eta": "~2 min" }), json!({ "id": "m2", "agent": "9", "text": "Sign the form", "eta": "" })];
+        assert_eq!(moves_text(&moves, &agents).as_deref(), Some("📋 Your move:\n• Release: Log in to the registry (~2 min)\n• An agent: Sign the form"));
+        assert_eq!(moves_text(&[], &agents), None);
     }
 
     #[test]

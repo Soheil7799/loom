@@ -383,6 +383,17 @@ impl Host {
         let result = match method {
             "hello" => Ok(json!({ "settings": super::find(bridge).and_then(|b| b.settings(&crate::settings::get())), "agents": agents() })),
             "agents" => Ok(agents()),
+            // Read as this bridge: the API leaves out what bridges don't get (`copy`).
+            "your_move" => {
+                let mut moves = crate::api::Mirror::default();
+                let sub = crate::api::hub().connect(crate::api::Principal::Bridge(bridge.to_owned())).subscribe("your_move", || {}).map_err(|e| e.to_string());
+                sub.map(|sub| {
+                    for m in sub.drain() {
+                        moves.apply(&m);
+                    }
+                    crate::lists::open_moves(&moves.items)
+                })
+            }
             // A message (pictures as pasted ones) and a file for the agent: the core API's own
             // `send` and `save`, as this bridge, so their checks (no `!` commands from a bridge,
             // files saved under <bridge>-files/ without following links) live in one place.

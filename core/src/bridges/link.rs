@@ -23,6 +23,7 @@ use serde_json::{Value, json};
 use crate::agent::form::FormModel;
 use crate::api::shared::Shared;
 use crate::api::{Applied, Message, Mirror};
+use crate::lists::open_moves;
 
 /// What comes together is worked out together (a turn's end touches both resources).
 const SETTLE: Duration = Duration::from_millis(60);
@@ -33,6 +34,9 @@ pub struct Link {
     settings: Value,
     agents: RefCell<Mirror>,
     agents_sub: RefCell<String>,
+    /// What agents ask the user to do (`your_move`, without `copy`: loom keeps that home).
+    moves: RefCell<Mirror>,
+    moves_sub: RefCell<String>,
     /// Each agent's conversation: its subscription and copy.
     chats: RefCell<HashMap<String, (String, Mirror)>>,
     /// Forms being filled in: (agent, serial).
@@ -60,6 +64,8 @@ impl Link {
             settings,
             agents: RefCell::default(),
             agents_sub: RefCell::default(),
+            moves: RefCell::default(),
+            moves_sub: RefCell::default(),
             chats: RefCell::default(),
             forms: RefCell::default(),
             before: RefCell::default(),
@@ -72,6 +78,7 @@ impl Link {
         });
         let sub = link.subscribe("agents")?;
         *link.agents_sub.borrow_mut() = sub;
+        *link.moves_sub.borrow_mut() = link.subscribe("your_move")?;
         let weak = Rc::downgrade(&link);
         crate::rt::spawn_local(async move {
             while let Ok(message) = incoming.recv().await {
@@ -95,6 +102,12 @@ impl Link {
     fn apply(&self, message: &Message) {
         let applied = if *self.agents_sub.borrow() == message.sub {
             self.agents.borrow_mut().apply(message)
+        } else if *self.moves_sub.borrow() == message.sub {
+            // Asked for (`your_move`), never told: nothing to work out.
+            if self.moves.borrow_mut().apply(message) == Applied::Gap {
+                let _ = self.api.call("resync", json!({ "sub": message.sub }));
+            }
+            return;
         } else {
             let mut chats = self.chats.borrow_mut();
             let Some((_, mirror)) = chats.values_mut().find(|(sub, _)| *sub == message.sub) else { return };
@@ -287,6 +300,7 @@ impl Link {
                 self.view(&agent)
             }
             "last_reply" => Ok(self.last_reply(&agent)),
+            "your_move" => Ok(open_moves(&self.moves.borrow().items)),
             "answer" => {
                 let entry = self.questions_of(&agent).into_iter().find(|(s, _)| *s == serial).map(|(_, e)| e);
                 let Some(entry) = entry else { return Ok(json!({ "answered": false, "agent": self.view(&agent)? })) };

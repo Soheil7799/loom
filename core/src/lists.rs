@@ -37,6 +37,11 @@ thread_local! {
 const MAX_COPY: usize = 2000;
 
 /// Both resources there from the start (Home follows them before anything is in them), and
+/// The `your_move` items not ticked off yet, oldest first: what a bridge's `your_move` answers.
+pub fn open_moves(items: &[Value]) -> Value {
+    items.iter().filter(|i| i["done"] != true).cloned().collect()
+}
+
 /// `your_move_done {id}`: the user did it (for people).
 pub fn serve() {
     let hub = crate::api::hub();
