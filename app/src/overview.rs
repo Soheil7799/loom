@@ -34,6 +34,8 @@ pub struct Overview {
     overview: Option<Feed>,
     schedules: Option<Feed>,
     usage: Option<Feed>,
+    /// What agents need the user to do (`your_move`), every agent's.
+    moves: Option<Feed>,
     /// Each agent's todo (`todo/<agent>`), by its id.
     todos: HashMap<u32, Feed>,
     /// Who is on what, as loomd last said (`recent_edits`; Null: nothing known).
@@ -110,7 +112,7 @@ impl Overview {
                 let _ = wake.try_send(());
             })
         };
-        let (agents, overview, schedules, usage) = (feed("agents"), feed("overview"), feed("schedules"), feed("usage"));
+        let (agents, overview, schedules, usage, moves) = (feed("agents"), feed("overview"), feed("schedules"), feed("usage"), feed("your_move"));
         let follow = cx.spawn(async move |this, cx| {
             while woken.recv().await.is_ok() {
                 if this.update(cx, |o, cx| o.update(cx)).is_err() {
@@ -136,14 +138,14 @@ impl Overview {
                 cx.background_executor().timer(EDITS_EVERY).await;
             }
         });
-        let mut o = Overview { agents, overview, schedules, usage, todos: HashMap::new(), edits: Value::Null, wake, asking: None, digest, _follow: follow, _edits: edits };
+        let mut o = Overview { agents, overview, schedules, usage, moves, todos: HashMap::new(), edits: Value::Null, wake, asking: None, digest, _follow: follow, _edits: edits };
         o.follow_todos();
         o
     }
 
     /// What came, taken in.
     fn update(&mut self, cx: &mut Context<Self>) {
-        for f in [&self.agents, &self.overview, &self.schedules, &self.usage].into_iter().flatten() {
+        for f in [&self.agents, &self.overview, &self.schedules, &self.usage, &self.moves].into_iter().flatten() {
             f.update();
         }
         for f in self.todos.values() {
@@ -637,9 +639,24 @@ impl Render for Overview {
                 rows.entry("today").or_default().push(self.schedule_row(i, s, &theme).into_any_element());
             }
         }
+        // Your move: what every agent needs of the user, newest first, each going to its agent.
+        let me = cx.entity().downgrade();
+        let open: crate::todo::OpenAgent = std::rc::Rc::new(move |id, _, cx| {
+            me.update(cx, |_, cx| cx.emit(Open(id))).ok();
+        });
+        let moves: Vec<Value> = self.moves.as_ref().map(|f| f.items().clone()).unwrap_or_default();
+        let moves: Vec<gpui::AnyElement> = moves
+            .iter()
+            .rev()
+            .filter_map(|m| {
+                let agent = agents.iter().find(|a| m["agent"].as_str() == Some(a.id.to_string().as_str()))?;
+                Some(crate::todo::move_row(m, Some((agent.id, agent.title.clone())), &theme, open.clone()))
+            })
+            .collect();
         let who = self.who_is_on_what(&agents, &theme);
         let mut take = |key: &str| rows.remove(key).unwrap_or_default();
         let sections: Vec<gpui::AnyElement> = [
+            block("home-your-move", "Your move", moves, &theme),
             block("home-today", "Today", take("today"), &theme),
             block("home-who", "Who's on what", who, &theme),
         ]

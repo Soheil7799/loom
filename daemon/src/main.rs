@@ -325,6 +325,7 @@ async fn run() -> u8 {
         loom_core::log::write("notes", &format!("vault {}: {err}", vault.display()));
     }
     loom_core::asks::serve();
+    loom_core::lists::serve();
     loom_core::library::serve();
     loom_core::project_files::serve();
     loom_core::board::serve();

@@ -28,6 +28,7 @@ pub mod hub;
 pub mod jobs;
 pub mod jobs_api;
 pub mod library;
+pub mod lists;
 pub mod journal;
 pub mod lanes;
 pub mod log;

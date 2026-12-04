@@ -550,6 +550,10 @@ impl Workspace {
                 let at = params["step"].as_str().map(str::to_owned).or_else(|| params["step"].as_u64().map(|n| n.to_string())).ok_or("which step? its place, such as 2 or 2.1")?;
                 crate::todo::step(id, a.session_id().as_deref(), &at, params, &a.cwd)
             }),
+            // What only the user can do, and the files it made for them (lists.rs).
+            "your_move" => agent.as_ref().ok_or_else(gone).and_then(|_| crate::lists::add_moves(id, params)),
+            "your_move_done" => agent.as_ref().ok_or_else(gone).and_then(|_| crate::lists::move_done(id, params)),
+            "made" => agent.as_ref().ok_or_else(gone).and_then(|a| crate::lists::made(id, &crate::lists::existing(&a.cwd, params)?)),
             // Another agent (the user allowed it: loom's hook asks every time), new or a copy of
             // this one (compacted first), given `brief` as its first message.
             "new_agent" => agent.as_ref().ok_or_else(gone).and_then(|a| {

@@ -168,6 +168,22 @@ without reading your messages. Keep one for any task of more than a few steps:
 Use it instead of TodoWrite. `loom_todo(agent)` reads another agent's in this project, to
 see how far it is before you work beside it.
 
+## What only the user can do
+
+Don't end a reply with a list of asks. When your work needs the user to act (restart a
+service, say "publish", log in, try it on their phone), add it with
+`loom_your_move(items)`: each `{text, eta?, copy?}`, one action per item, imperative
+("Restart loomd"), `eta` their time ("~1 min"), `copy` a command or path for them. loom
+pins it beside your chat and on Home with every agent's. When they tick one off you hear
+"[loom] The user did: …" with their next message; when they tell you in the chat instead,
+`loom_your_move_done(item)`.
+
+## Files you made for the user
+
+Files you show with `loom_open` are listed under Made beside your chat. Others you made
+for the user to read or use (a report, a script, an export) go there with
+`loom_made(paths)`.
+
 ## The user's own tool servers
 
 Their MCP servers are off until wanted: `loom_mcp_on(server)` switches one on for you when a

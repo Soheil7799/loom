@@ -63,6 +63,12 @@ fn file(session: &str) -> Option<PathBuf> {
     safe.then(|| DIR.get().map(|dir| dir.join(format!("{session}.json")))).flatten()
 }
 
+/// The file a conversation's `kind` list is kept in beside its todo (`<session>.<kind>.json`:
+/// lists.rs).
+pub(crate) fn file_beside(session: &str, kind: &str) -> Option<PathBuf> {
+    file(session).map(|f| f.with_extension(format!("{kind}.json")))
+}
+
 /// The resource agent `id`'s todo is published as.
 pub fn resource(id: u32) -> String {
     format!("todo/{id}")
@@ -93,6 +99,7 @@ fn publish(id: u32, doc: &Value) {
 /// A todo set before the conversation had an id is kept: saved under the id it now has (a
 /// conversation started afresh, as /clear does, starts with no todo).
 pub fn show(id: u32, session: Option<&str>) {
+    crate::lists::show(id, session);
     let doc = session.and_then(file).and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|d| normalize(&d).ok());
     if doc.is_none() && session.is_some() && UNSAVED.with_borrow_mut(|u| u.remove(&id)) {
         let kept = get(id);
@@ -227,7 +234,7 @@ fn save(session: Option<&str>, doc: &Value) -> Result<(), String> {
     std::fs::write(&path, serde_json::to_string_pretty(doc).expect("json")).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-fn clip(text: &str) -> String {
+pub(crate) fn clip(text: &str) -> String {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     match line.char_indices().nth(MAX_TEXT) {
         Some((at, _)) => format!("{}…", &line[..at]),

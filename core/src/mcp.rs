@@ -307,6 +307,31 @@ fn tools(notes: Option<&std::path::Path>) -> Value {
             "inputSchema": { "type": "object", "properties": {
                 "agent": { "type": "string", "description": "The agent's title; none: yours" }
             } }
+        },
+        {
+            "name": "loom_your_move",
+            "description": "What only the user can do for your work to go on (restart a service, say a word to release, log in, test on their phone), pinned beside your chat and gathered on loom's Home with every agent's: use it instead of ending a reply with asks. Each item is added to your open ones; when the user ticks one off you hear it with their next message.",
+            "inputSchema": { "type": "object", "properties": {
+                "items": { "type": "array", "items": { "type": "object", "properties": {
+                    "text": { "type": "string", "description": "One thing to do, imperative: Restart loomd" },
+                    "eta": { "type": "string", "description": "The user's time it takes: ~1 min" },
+                    "copy": { "type": "string", "description": "A command or path for them to copy" }
+                }, "required": ["text"] } }
+            }, "required": ["items"] }
+        },
+        {
+            "name": "loom_your_move_done",
+            "description": "One of your open loom_your_move items done (the user said so in the chat, or it no longer applies): it goes from their list.",
+            "inputSchema": { "type": "object", "properties": {
+                "item": { "type": "string", "description": "Its text, or its number from 1" }
+            }, "required": ["item"] }
+        },
+        {
+            "name": "loom_made",
+            "description": "Files you made for the user to read or use (a report, a script, an export, a screenshot), listed under Made beside your chat so they find them later. Files you show with loom_open are listed already.",
+            "inputSchema": { "type": "object", "properties": {
+                "paths": { "type": "array", "items": { "type": "string" }, "description": "Absolute, or relative to your folder" }
+            }, "required": ["paths"] }
         }
     ]);
     // The user's own tool servers, off until an agent wants one (Settings: mcp_on_demand).
@@ -580,6 +605,8 @@ fn call_tool(socket: &str, params: &Value, cancelled: &AtomicBool) -> Value {
         "loom_new_agent" => call(socket, "new_agent", args.clone()).map(|v| format!("Started: {}. It shows in the user's sidebar; follow it with loom_todo.", v["started"].as_str().unwrap_or("the agent"))),
         "loom_schedule" => call(socket, "schedule", args.clone()).map(|_| "Scheduled: it is on the user's overview.".to_owned()),
         "loom_todo" => call(socket, "todo", args.clone()).map(|v| if v.is_null() { "No todo.".to_owned() } else { pretty(&v) }),
+        tool @ ("loom_your_move" | "loom_your_move_done") => call(socket, &tool["loom_".len()..], args.clone()).map(|v| format!("Kept: {} open for the user.", v["open"])),
+        "loom_made" => call(socket, "made", args.clone()).map(|v| format!("Listed: {} files made.", v["made"])),
         tool @ ("loom_todo_set" | "loom_todo_step") => call(socket, &tool["loom_".len()..], args.clone()).map(|v| {
             let (done, all) = crate::todo::progress(&v);
             format!("Todo kept: {done} of {all} steps done.")

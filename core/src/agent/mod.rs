@@ -452,6 +452,7 @@ pub fn close_resources(id: u32) {
     crate::api::close(&format!("crew/{id}"));
     crate::api::close(&format!("plan/{id}"));
     crate::api::close(&crate::todo::resource(id));
+    crate::lists::closed(id);
     crate::api::close(&format!("workflows/{id}"));
     crate::api::close_under(&format!("subagent/{id}/"));
 }

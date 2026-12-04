@@ -17,6 +17,10 @@ pub struct OpenFile(pub PathBuf);
 impl gpui::EventEmitter<OpenFile> for Todos {}
 
 pub struct Todos {
+    /// Every agent's asks of the user (`your_move`) and files made for them (`made`): the
+    /// focused agent's pinned over the cards.
+    moves: Option<Feed>,
+    made: Option<Feed>,
     /// Where loomd keeps the steps' pictures (their evidence).
     pictures: PathBuf,
     agents: Option<Feed>,
@@ -50,10 +54,13 @@ impl Todos {
             }
         });
         let (wake, woken) = async_channel::bounded::<()>(1);
-        let agents_wake = wake.clone();
-        let agents = Feed::new("agents", move || {
-            let _ = agents_wake.try_send(());
-        });
+        let feed = |resource: &str| {
+            let wake = wake.clone();
+            Feed::new(resource, move || {
+                let _ = wake.try_send(());
+            })
+        };
+        let (agents, moves, made) = (feed("agents"), feed("your_move"), feed("made"));
         let follow = cx.spawn(async move |this, cx| {
             while woken.recv().await.is_ok() {
                 if this.update(cx, |t, cx| t.update(cx)).is_err() {
@@ -62,7 +69,7 @@ impl Todos {
             }
         });
         let pictures = loom_core::todo::folder(&std::env::var("LOOM_APP_ID").unwrap_or_else(|_| crate::APP_ID.to_owned()));
-        Todos { pictures, agents, tray, feeds: HashMap::new(), project: None, focused: None, open: HashSet::new(), wake, _follow: follow, _tick: tick }
+        Todos { moves, made, pictures, agents, tray, feeds: HashMap::new(), project: None, focused: None, open: HashSet::new(), wake, _follow: follow, _tick: tick }
     }
 
     /// The widget shows `project`'s agents from now on, `focused` first.
@@ -83,7 +90,7 @@ impl Todos {
     fn refresh(&mut self, anew: bool, cx: &mut Context<Self>) {
         use loom_core::window::feed::Changed;
         let mut changed = anew;
-        if let Some(f) = &self.agents {
+        for f in [&self.agents, &self.moves, &self.made].into_iter().flatten() {
             changed |= f.update() != Changed::Nothing;
         }
         for feed in self.feeds.values() {
@@ -148,6 +155,18 @@ impl Todos {
             })
             .collect();
         let empty = cards.is_empty();
+        // The focused agent's asks of the user and what it made, pinned on top.
+        let focused = self.focused.and_then(|id| self.mine().into_iter().find(|a| a.id == id));
+        let pinned: Vec<gpui::AnyElement> = focused
+            .map(|a| {
+                let of = |feed: &Option<Feed>| -> Vec<Value> { feed.as_ref().map(|f| f.items().iter().filter(|i| i["agent"].as_str() == Some(a.id.to_string().as_str())).cloned().collect()).unwrap_or_default() };
+                let me = cx.entity().downgrade();
+                let open: OpenAgent = std::rc::Rc::new(|_, _, _| {});
+                let moves: Vec<gpui::AnyElement> = of(&self.moves).iter().rev().map(|m| move_row(m, None, &theme, open.clone())).collect();
+                let made: Vec<gpui::AnyElement> = of(&self.made).iter().rev().map(|m| made_row(m, &me, &theme)).collect();
+                [section("todo-your-move", &format!("Your move for {}", a.title), moves, &theme), section("todo-made", "Made", made, &theme)].into_iter().flatten().collect()
+            })
+            .unwrap_or_default();
         div()
             .id("todos")
             .size_full()
@@ -165,6 +184,7 @@ impl Todos {
                     .child(div().text_size(px(14.)).text_color(theme.fg).child("Todo"))
                     .child(div().text_size(px(12.)).text_color(theme.quiet).child("Where each agent is")),
             )
+            .children(pinned)
             .when(self.project.is_none(), |d| d.child(quiet("Open an agent: its project's todos show here.", &theme)))
             .when(self.project.is_some() && empty, |d| d.child(quiet("No agent here keeps a todo yet. Agents start one for any task of more than a few steps.", &theme)))
             .children(cards)
@@ -173,6 +193,127 @@ impl Todos {
                 d.child(quiet(&format!("No todo: {}", names.join(", ")), &theme))
             })
     }
+}
+
+/// Goes to an agent (its id): Home's rows open their agent; the widget's are its own.
+pub type OpenAgent = std::rc::Rc<dyn Fn(u32, &mut gpui::Window, &mut gpui::App)>;
+
+/// A list under its name (None when empty).
+fn section(id: &'static str, name: &str, rows: Vec<gpui::AnyElement>, theme: &Theme) -> Option<gpui::AnyElement> {
+    if rows.is_empty() {
+        return None;
+    }
+    Some(div().id(id).role(Role::List).aria_label(name.to_owned()).flex().flex_col().gap(px(6.)).pb(px(4.)).child(div().text_size(px(12.)).text_color(theme.quiet).child(name.to_owned())).children(rows).into_any_element())
+}
+
+/// One thing an agent asked the user to do (a `your_move` item): its box to tick off, its
+/// text, the user's time, its agent (`agent`: on Home, going to it) and what to copy.
+pub fn move_row(item: &Value, agent: Option<(u32, String)>, theme: &Theme, open: OpenAgent) -> gpui::AnyElement {
+    let id = item["id"].as_str().unwrap_or_default().to_owned();
+    let said = |field: &str| item[field].as_str().unwrap_or_default().to_owned();
+    let (text, eta, copy) = (said("text"), said("eta"), said("copy"));
+    let tick = id.clone();
+    div()
+        .id(SharedString::from(format!("move-{id}")))
+        .role(Role::ListItem)
+        .flex()
+        .gap(px(8.))
+        .text_size(px(13.))
+        .child(
+            loom_ui::focus::ring(div(), theme)
+                .id(SharedString::from(format!("move-tick-{id}")))
+                .role(Role::CheckBox)
+                .aria_label(format!("Done: {text}"))
+                .aria_toggled(gpui::Toggled::False)
+                .tab_index(0)
+                .mt(px(1.))
+                .size(px(16.))
+                .flex_shrink_0()
+                .rounded(px(4.))
+                .bg(theme.fg.opacity(0.08))
+                .cursor_pointer()
+                .hover(|d| d.bg(theme.accent.opacity(0.3)))
+                .on_click(move |_, _, _| loom_core::window::conn::command("loom window", "your_move_done", serde_json::json!({ "id": tick }))),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(3.))
+                .min_w_0()
+                .flex_1()
+                .child(div().text_color(theme.fg).child(text))
+                .when(!eta.is_empty() || agent.is_some(), |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .text_size(px(12.))
+                            .text_color(theme.quiet)
+                            .when(!eta.is_empty(), |d| d.child(eta))
+                            .when_some(agent, |d, (agent, title)| {
+                                d.child(loom_ui::button::small(SharedString::from(format!("move-agent-{id}")), title.clone(), theme, move |window, cx| open(agent, window, cx)).aria_label(format!("Go to {title}")))
+                            }),
+                    )
+                })
+                .when(!copy.is_empty(), |d| {
+                    let copied = copy.clone();
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .min_w_0()
+                            .child(div().flex_1().min_w_0().truncate().px(px(6.)).py(px(2.)).rounded(px(4.)).bg(theme.fg.opacity(0.06)).font(loom_ui::fonts::font(loom_ui::fonts::MONO, gpui::FontWeight::NORMAL)).text_size(px(12.)).child(copy.clone()))
+                            .child(loom_ui::button::small(SharedString::from(format!("move-copy-{id}")), "Copy", theme, move |_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(copied.clone()))).aria_label(format!("Copy {copy}"))),
+                    )
+                }),
+        )
+        .into_any_element()
+}
+
+/// A file the agent made for the user: its name, folder and when; a click opens it in loom's
+/// viewer (a folder in the file manager), Folder opens where it is. Gone: struck out.
+fn made_row(item: &Value, me: &gpui::WeakEntity<Todos>, theme: &Theme) -> gpui::AnyElement {
+    let path = PathBuf::from(item["path"].as_str().unwrap_or_default());
+    let id = item["id"].as_str().unwrap_or_default().to_owned();
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
+    let folder = path.parent().map(Path::to_path_buf).unwrap_or_default();
+    let when = loom_core::api::seconds(&item["at"]).map(|at| loom_core::paths::ago(loom_core::state::now().saturating_sub(at.max(0) as u64))).unwrap_or_default();
+    let there = path.exists();
+    let (me, open) = (me.clone(), path.clone());
+    let row = loom_ui::focus::ring(div(), theme)
+        .id(SharedString::from(format!("made-{id}")))
+        .role(Role::Button)
+        .aria_label(if there { format!("Open {name}, made {when}") } else { format!("{name}, made {when}, no longer there") })
+        .tab_index(0)
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .px(px(4.))
+        .rounded(px(4.))
+        .when(there, |d| {
+            d.cursor_pointer().hover(|d| d.bg(theme.fg.opacity(0.06))).on_click(move |_, _, cx| {
+                if open.is_dir() {
+                    cx.open_with_system(&open);
+                } else {
+                    me.update(cx, |_, cx| cx.emit(OpenFile(open.clone()))).ok();
+                }
+            })
+        })
+        .child(div().text_size(px(13.)).truncate().text_color(if there { theme.fg } else { theme.quiet }).when(!there, |d| d.line_through()).child(name))
+        .child(div().text_size(px(11.)).truncate().text_color(theme.quiet).child(format!("{} · {when}", folder.display())));
+    div()
+        .id(SharedString::from(format!("made-row-{id}")))
+        .role(Role::ListItem)
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .child(row)
+        .when(folder.is_dir(), |d| d.child(loom_ui::button::small(SharedString::from(format!("made-folder-{id}")), "Folder", theme, move |_, cx| cx.open_with_system(&folder)).aria_label("Open its folder in the file manager")))
+        .into_any_element()
 }
 
 fn quiet(text: &str, theme: &Theme) -> impl IntoElement + use<> {
