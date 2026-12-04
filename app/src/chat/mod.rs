@@ -54,7 +54,7 @@ actions!(
     [
         CopySelection, Allow, Deny, SendForm, Stop, SendNow, NextMode, TakeSuggestion, Older, Newer, Top, End, PageUp,
         PageDown, PreviousMine, NextMine, NextAttention, PreviousAttention, BackToInput, Find, FindNext, FindPrevious,
-        CloseFind, CompleteUp, CompleteDown, CompleteTake, CompleteClose
+        CloseFind, CompleteUp, CompleteDown, CompleteTake, CompleteClose, LinkMenu
     ]
 );
 
@@ -96,10 +96,15 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-f8", PreviousAttention, Some("Chat")),
         KeyBinding::new("ctrl-l", BackToInput, Some("Chat")),
         KeyBinding::new("ctrl-f", Find, Some("Chat")),
+        KeyBinding::new("menu", LinkMenu, Some("Chat")),
+        KeyBinding::new("shift-f10", LinkMenu, Some("Chat")),
         // At the find box itself, ahead of the text input's own Enter (send) and Shift+Enter.
         KeyBinding::new("enter", FindNext, Some("Find > Input")),
         KeyBinding::new("shift-enter", FindPrevious, Some("Find > Input")),
         KeyBinding::new("escape", CloseFind, Some("Find")),
+        // The found link's menu; elsewhere (no link found) the box's own menu.
+        KeyBinding::new("menu", LinkMenu, Some("Find > Input")),
+        KeyBinding::new("shift-f10", LinkMenu, Some("Find > Input")),
         // While a completion list is open, at the composer itself: ahead of its own keys.
         KeyBinding::new("up", CompleteUp, Some("Completing > Input")),
         KeyBinding::new("down", CompleteDown, Some("Completing > Input")),
@@ -127,9 +132,25 @@ pub struct Rewind(pub u32, pub String);
 impl gpui::EventEmitter<Rewind> for Chat {}
 
 /// A file asked to be shown (a call worked on it, a link): its path, and the line to show.
-pub struct OpenFile(pub String, pub Option<usize>);
+pub struct OpenFile(pub std::path::PathBuf, pub Option<usize>);
 
 impl gpui::EventEmitter<OpenFile> for Chat {}
+
+/// A file or folder asked to be selected in the Files panel's tree (a link's menu).
+pub struct RevealFile(pub std::path::PathBuf);
+
+impl gpui::EventEmitter<RevealFile> for Chat {}
+
+/// A web address asked to be opened in loom's browser (a link's menu): the chat's agent (its
+/// project's browser), and the address.
+pub struct OpenInBrowser(pub Option<u32>, pub String);
+
+impl gpui::EventEmitter<OpenInBrowser> for Chat {}
+
+/// A file that runs a program asked to be opened with its app (a link's menu): asked first.
+pub struct ConfirmOpen(pub std::path::PathBuf);
+
+impl gpui::EventEmitter<ConfirmOpen> for Chat {}
 
 /// Pressed somewhere in the chat (split view: its pane comes in front).
 pub struct Pressed;
@@ -230,6 +251,9 @@ pub struct Chat {
     _copied: Option<Task<()>>,
     /// When each notice button was last pressed here (a second click within 2 s is dropped).
     pressed: std::collections::HashMap<String, std::time::Instant>,
+    /// Its owner opens files, folders and pages for its links (`OpenFile`, `RevealFile`,
+    /// `OpenInBrowser`, `ConfirmOpen`): a link's menu offers those only then.
+    pub opens_links: bool,
 }
 
 impl Chat {
@@ -328,7 +352,11 @@ impl Render for Chat {
         let chat = cx.entity().downgrade();
         let act: render::Do = Rc::new(move |act, window, cx| {
             chat.update(cx, |chat, cx| match act {
-                render::Act::Menu(n, at) => chat.message_menu(n, at, window, cx),
+                render::Act::Menu(n, at) => {
+                    if !chat.link_menu(n, at, window, cx) {
+                        chat.message_menu(n, at, window, cx);
+                    }
+                }
                 act => chat.act(act, cx),
             })
             .ok();
@@ -487,6 +515,7 @@ impl Render for Chat {
                 }
             }))
             .on_action(cx.listener(|c, _: &Find, window, cx| c.open_find(window, cx)))
+            .on_action(cx.listener(|c, _: &LinkMenu, window, cx| c.keyed_link_menu(window, cx)))
             .on_action(cx.listener(|c, _: &CompleteUp, _, cx| c.complete_step(-1, cx)))
             .on_action(cx.listener(|c, _: &CompleteDown, _, cx| c.complete_step(1, cx)))
             .on_action(cx.listener(|c, _: &CompleteTake, _, cx| c.complete_take(cx)))

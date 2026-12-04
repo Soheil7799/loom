@@ -28,16 +28,44 @@ impl Agents {
         cx.subscribe(&chat, |a, _, crate::chat::OpenFile(path, line): &crate::chat::OpenFile, cx| {
             let fg = Theme::of(cx).fg.to_rgb();
             let fg = [fg.r, fg.g, fg.b].map(|c| (c * 255.0).round() as u8);
-            let path = PathBuf::from(path);
             a.files.update(cx, |f, cx| match line {
-                Some(line) => f.show_at(&path, *line, fg, cx),
-                None => f.show(&path, fg, cx),
+                Some(line) => f.show_at(path, *line, fg, cx),
+                None => f.show(path, fg, cx),
             });
             a.files_open = true;
             a.jobs_open = false;
             cx.notify();
         })
         .detach();
+        // A link (a folder's, or its menu's Show in the Files panel): selected in the tree, when
+        // it is in the panel's project.
+        cx.subscribe(&chat, |a, _, crate::chat::RevealFile(path): &crate::chat::RevealFile, cx| {
+            if !a.files.read(cx).project_dir().is_some_and(|root| path.starts_with(root)) {
+                return a.show_toast("Not in this project's files".into(), cx);
+            }
+            a.files.update(cx, |f, cx| f.reveal_in_tree(path, cx));
+            a.files_open = true;
+            a.jobs_open = false;
+            cx.notify();
+        })
+        .detach();
+        cx.subscribe_in(&chat, window, |a, _, crate::chat::OpenInBrowser(agent, url): &crate::chat::OpenInBrowser, window, cx| {
+            a.open_browser(*agent, Some(url.clone()), window, cx);
+        })
+        .detach();
+        // A link's file that runs a program, to open with its app: asked first.
+        cx.subscribe_in(&chat, window, |a, _, crate::chat::ConfirmOpen(path): &crate::chat::ConfirmOpen, window, cx| {
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let path = path.clone();
+            let dialog = cx.new(|cx| {
+                loom_ui::dialog::Dialog::new(format!("This runs a program: {name}. Open it?"), "An agent named this file. Open it only if you trust it.", cx)
+                    .button("Cancel", |_, _| {}, cx)
+                    .button("Open it", move |_, cx| cx.open_with_system(&path), cx)
+            });
+            a.show_dialog(dialog, window, cx);
+        })
+        .detach();
+        chat.update(cx, |c, _| c.opens_links = true);
         // A subagent's conversation, opened from the crew strip: shown in place of the chat.
         // Back (or Esc) returns to the agent's chat.
         cx.subscribe_in(&chat, window, |a, _, crate::chat::OpenSubagent(agent, id, name): &crate::chat::OpenSubagent, window, cx| {

@@ -156,6 +156,16 @@ impl BrowserView {
         }
     }
 
+    /// Whether its connection to the browser ended (the browser stopped).
+    pub fn ended(&self) -> bool {
+        self.ended.is_some()
+    }
+
+    /// The page goes to `url` (queued until the view has connected).
+    pub fn navigate(&self, url: &str) {
+        self.send("Page.navigate", json!({ "url": url }));
+    }
+
     fn reload_or_stop(&self) {
         if self.loading { self.send("Page.stopLoading", json!({})) } else { self.send("Page.reload", json!({})) }
     }
