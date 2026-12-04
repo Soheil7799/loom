@@ -186,8 +186,9 @@ impl Agents {
         cx.notify();
     }
 
-    /// The focused agent's project's browser: started if it isn't running, then shown.
-    pub(super) fn open_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The focused agent's project's browser: started if it isn't running, then shown (at `url`,
+    /// when given).
+    pub(super) fn open_browser(&mut self, url: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(project) = self.focused.and_then(|id| self.agents().iter().find(|a| a.id == id).map(|a| a.project.clone())) else {
             return self.show_toast("Open an agent first: the browser is its project's".into(), cx);
         };
@@ -199,7 +200,13 @@ impl Agents {
         });
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(true) = answer.recv().await {
-                this.update_in(cx, |a, window, cx| a.show_browser(loom_core::browser::port_of(&project), window, cx)).ok();
+                this.update_in(cx, |a, window, cx| {
+                    a.show_browser(loom_core::browser::port_of(&project), window, cx);
+                    if let (Some(url), Some(view)) = (&url, a.page.clone().and_then(|p| p.downcast::<crate::browser::BrowserView>().ok())) {
+                        view.read(cx).navigate(url);
+                    }
+                })
+                .ok();
             }
         })
         .detach();

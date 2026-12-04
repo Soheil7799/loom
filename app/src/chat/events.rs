@@ -87,7 +87,7 @@ impl Chat {
                 self.redraw_question(&entry, cx);
             }
             Act::Send { entry, skip } => self.send_form(&entry, skip),
-            Act::OpenFile(path) => cx.emit(OpenFile(path)),
+            Act::OpenFile(path) => cx.emit(OpenFile(path, None)),
             Act::Rewind(n) => {
                 if let (Some(agent), Some(source)) = (self.agent, self.sources.get(n)) {
                     cx.emit(Rewind(agent, source.id.clone()));

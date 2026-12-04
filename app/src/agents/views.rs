@@ -341,7 +341,7 @@ impl Agents {
             .child(
                 strip_button("strip-browser".into(), crate::icons::GLOBE, "The project's browser".to_owned(), "", false, false, None, theme, cx)
                     .role(Role::Button)
-                    .on_click(cx.listener(|a, _, window, cx| a.open_browser(window, cx))),
+                    .on_click(cx.listener(|a, _, window, cx| a.open_browser(None, window, cx))),
             )
             .child(foot(cx, "strip-terminal", crate::icons::TERMINAL, "Scratch terminal", "Ctrl+`", || Box::new(ToggleTerminal)))
             .child(foot(cx, "strip-run", crate::icons::RUN, "Run a command", "Ctrl+J", || Box::new(jobs::RunCommand)))
