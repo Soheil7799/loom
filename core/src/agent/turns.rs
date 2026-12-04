@@ -390,12 +390,16 @@ impl Agent {
         }
         self.show_waiting();
         let text = waiting.iter().map(|(t, _)| t.as_str()).filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n");
-        let images: Vec<Png> = waiting.into_iter().flat_map(|(_, i)| i).collect();
-        self.recorded.message_starts();
-        if !text.is_empty() {
-            self.view.user(&text);
+        // Sent as one, shown each as it came: another agent's message stays apart from the
+        // user's (the view tells them apart).
+        for (said, images) in &waiting {
+            self.recorded.message_starts();
+            if !said.is_empty() {
+                self.view.user(said);
+            }
+            self.view.user_images(images);
         }
-        self.view.user_images(&images);
+        let images: Vec<Png> = waiting.into_iter().flat_map(|(_, i)| i).collect();
         Some((text, images))
     }
 

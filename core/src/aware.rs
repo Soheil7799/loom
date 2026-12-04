@@ -466,7 +466,16 @@ pub fn tell(from: &Agent, to: &Agent, message: &str) -> Result<String, String> {
 const HOP: Duration = Duration::from_secs(10 * 60);
 
 /// How a message from another agent starts (no title is taken from one: agent/mod.rs).
-const TOLD_HEAD: &str = "[loom] A message from agent";
+pub(crate) const TOLD_HEAD: &str = "[loom] A message from agent";
+
+/// A message `tell` made, read back from the conversation: who sent it, and its words. None
+/// for any other text (the user's own).
+pub fn told(text: &str) -> Option<(&str, &str)> {
+    let rest = text.strip_prefix(TOLD_HEAD)?.strip_prefix(" \"")?;
+    // (the title has no quotes: line() made them single)
+    let (from, rest) = rest.split_once('"')?;
+    Some((from, rest.split_once("\n\n")?.1))
+}
 
 /// Agent `id` closed: nothing kept of it here.
 pub fn closed(id: u32) {
@@ -716,6 +725,8 @@ mod tests {
         let (a, b, c, d) = (awake(9_401, p, "auth", "default"), awake(9_402, p, "docs", "default"), awake(9_403, p, "tests", "default"), awake(9_404, q, "elsewhere", "default"));
         let told = tell(&a, &b, " Don't touch src/api. ").unwrap();
         assert!(told.starts_with("[loom] A message from agent \"auth\"") && told.ends_with("\n\nDon't touch src/api."), "{told}");
+        assert_eq!(super::told(&told), Some(("auth", "Don't touch src/api.")), "read back as the sender's");
+        assert_eq!(super::told("Don't touch src/api."), None, "the user's own");
         TOLD_TO.with_borrow_mut(|t| t.remove(&b.id));
         assert!(tell(&b, &a, "ok").is_err(), "the pair, either way, waits a minute");
         assert!(tell(&a, &c, "and you").is_ok(), "another pair");

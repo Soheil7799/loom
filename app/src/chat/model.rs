@@ -491,6 +491,12 @@ pub fn ran(ms: u64) -> String {
 /// A message of `kind` ("user", "agent", anything else: one line) saying `text`.
 pub fn message(kind: &str, text: &str, fg: [u8; 3]) -> Message {
     let (role, segments) = match kind {
+        // Another agent's message (loom_tell): its words under who sent them, not the user's.
+        "user" if let Some((from, said)) = loom_core::aware::told(text) => {
+            let mut segments = markdown::segments(&format!("**From agent \u{201c}{from}\u{201d}**"));
+            segments.extend(markdown::typed_segments(said.trim()));
+            (Role::Agent, segments)
+        }
         "user" => (Role::User, markdown::typed_segments(text.trim())),
         "agent" | "assistant" => (Role::Agent, markdown::segments(text)),
         _ => (Role::Tool, vec![Segment::Text(escape(text.lines().next().unwrap_or_default()))]),
@@ -507,7 +513,10 @@ pub fn markdown(sources: &[Source]) -> String {
     let mut out = String::new();
     for s in sources {
         match s.kind.as_str() {
-            "user" => out.push_str(&format!("## You\n\n{}\n\n", s.text.trim())),
+            "user" => match loom_core::aware::told(&s.text) {
+                Some((from, said)) => out.push_str(&format!("## From agent \u{201c}{from}\u{201d}\n\n{}\n\n", said.trim())),
+                None => out.push_str(&format!("## You\n\n{}\n\n", s.text.trim())),
+            },
             "agent" | "assistant" => out.push_str(&format!("## Agent\n\n{}\n\n", s.text.trim())),
             "tools" => {
                 let calls: Vec<Value> = serde_json::from_str(&s.text).unwrap_or_default();
@@ -571,6 +580,10 @@ mod tests {
         let item = json!({"id": "e1", "kind": "user", "text": "hi\nthere"});
         let user = Source::of(&item);
         assert_eq!(user.message([255; 3], &HashSet::new()).role, Role::User);
+        // Another agent's message: not drawn as the user's, and said to be whose.
+        let told = Source::of(&json!({"id": "e9", "kind": "user", "text": "[loom] A message from agent \"auth\" of this repository (an agent's words).\n\nKeep off src/api."}));
+        assert_eq!(told.message([255; 3], &HashSet::new()).role, Role::Agent);
+        assert_eq!(markdown(&[told]), "## From agent \u{201c}auth\u{201d}\n\nKeep off src/api.\n\n");
         let tool = Source::of(&json!({"id": "e2", "kind": "tool", "title": "Read <a.rs>", "text": "…"}));
         assert_eq!(tool.text, "Read <a.rs>");
         let m = tool.message([255; 3], &HashSet::new());

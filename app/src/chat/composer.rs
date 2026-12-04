@@ -78,7 +78,7 @@ impl Chat {
     /// what was being typed.
     pub(super) fn recall(&mut self, older: bool, cx: &mut Context<Self>) {
         let Some(composer) = self.composer.clone() else { return cx.propagate() };
-        let history: Vec<String> = self.sources.iter().filter(|s| s.kind == "user").map(|s| s.text.clone()).collect();
+        let history: Vec<String> = self.sources.iter().filter(|s| s.kind == "user" && loom_core::aware::told(&s.text).is_none()).map(|s| s.text.clone()).collect();
         if history.is_empty() {
             return;
         }
@@ -147,7 +147,10 @@ impl Chat {
         let agent = self.agent?;
         let input = self.mine(&self.inputs);
         let me = self.mine(&self.agents);
-        let queued: Vec<String> = input.as_ref().and_then(|i| i["queued"].as_array().cloned()).unwrap_or_default().iter().map(|q| q.as_str().or(q["text"].as_str()).unwrap_or_default().to_owned()).collect();
+        let queued: Vec<String> = input.as_ref().and_then(|i| i["queued"].as_array().cloned()).unwrap_or_default().iter().map(|q| q.as_str().or(q["text"].as_str()).unwrap_or_default()).map(|q| match loom_core::aware::told(q) {
+            Some((from, said)) => format!("From agent \u{201c}{from}\u{201d}: {said}"),
+            None => q.to_owned(),
+        }).collect();
         let busy = me.as_ref().is_some_and(|m| m["busy"].as_bool().unwrap_or(false));
         // The hint bar says the keys already: then only the state.
         // (calm mode hides the hint bar: the keys are said here then)

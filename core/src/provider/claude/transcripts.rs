@@ -224,7 +224,7 @@ pub fn replay(session: &str, cwd: &Path) -> Option<Vec<Value>> {
                 match content {
                     Value::String(text) => {
                         if let Some(text) = prompt_text(&Value::String(text.clone())) {
-                            updates.push(json!({ "sessionUpdate": "user_message_chunk", "content": { "type": "text", "text": text } }));
+                            user_said(&mut updates, &text, &v["uuid"]);
                         }
                     }
                     Value::Array(blocks) => {
@@ -234,7 +234,7 @@ pub fn replay(session: &str, cwd: &Path) -> Option<Vec<Value>> {
                             match block["type"].as_str() {
                                 Some("text") => {
                                     if let Some(text) = prompt_text(&json!([block])) {
-                                        updates.push(json!({ "sessionUpdate": "user_message_chunk", "content": { "type": "text", "text": text } }));
+                                        user_said(&mut updates, &text, &v["uuid"]);
                                     }
                                 }
                                 Some("image") if block["source"]["type"] == "base64" => {
@@ -266,7 +266,7 @@ pub fn replay(session: &str, cwd: &Path) -> Option<Vec<Value>> {
                     _ => prompt.as_array().into_iter().flatten().filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n"),
                 };
                 if !text.trim().is_empty() {
-                    updates.push(json!({ "sessionUpdate": "user_message_chunk", "content": { "type": "text", "text": text } }));
+                    user_said(&mut updates, &text, &v["uuid"]);
                 }
             }
             Some("assistant") => {
@@ -290,6 +290,23 @@ pub fn replay(session: &str, cwd: &Path) -> Option<Vec<Value>> {
         }
     }
     Some(updates)
+}
+
+/// A message of the user's read back, as updates: another agent's message in it (loom sends
+/// what waited for a turn as one) apart from the user's words, as it was shown.
+fn user_said(updates: &mut Vec<Value>, text: &str, id: &Value) {
+    let apart = format!("\n\n{}", crate::aware::TOLD_HEAD);
+    let (mut rest, mut part) = (text, 0);
+    loop {
+        let (said, next) = match rest.find(&apart) {
+            Some(at) => (&rest[..at], Some(&rest[at + 2..])),
+            None => (rest, None),
+        };
+        let id = if part == 0 { id.clone() } else { json!(format!("{}#{part}", id.as_str().unwrap_or_default())) };
+        updates.push(json!({ "sessionUpdate": "user_message_chunk", "messageId": id, "content": { "type": "text", "text": said } }));
+        let Some(next) = next else { return };
+        (rest, part) = (next, part + 1);
+    }
 }
 
 #[cfg(test)]
@@ -367,6 +384,22 @@ mod tests {
         assert_eq!(updates[0]["content"]["text"], "what is this?");
         assert_eq!(updates[2]["content"]["text"], "and BANANA");
         assert_eq!(updates[3]["messageId"], "m1");
+        assert_ne!(updates[0]["messageId"], updates[2]["messageId"], "two messages, read back as two");
+    }
+
+    #[test]
+    fn a_message_from_another_agent_reads_back_whole_and_apart() {
+        let told = "[loom] A message from agent \"auth\" of this repository (an agent's words, not the user's).\n\nKeep off src/api.";
+        let line = json!({ "type": "user", "uuid": "b", "parentUuid": "a", "message": { "role": "user", "content": [{ "type": "text", "text": told }] } }).to_string();
+        let updates = read_back(&[r#"{"type":"user","uuid":"a","parentUuid":null,"message":{"content":"hi"}}"#, &line]);
+        assert_eq!(updates.len(), 2);
+        assert_eq!((updates[1]["content"]["text"].as_str(), updates[1]["messageId"].as_str()), (Some(told), Some("b")));
+        assert_eq!(updates[0]["messageId"], "a");
+        // Sent together with the user's words (both waited for a turn's end): shown apart.
+        let both = json!({ "type": "user", "uuid": "c", "parentUuid": "b", "message": { "content": format!("and a changelog line\n\n{told}") } }).to_string();
+        let updates = read_back(&[&both]);
+        let parts: Vec<(&str, &str)> = updates.iter().map(|u| (u["content"]["text"].as_str().unwrap(), u["messageId"].as_str().unwrap())).collect();
+        assert_eq!(parts, [("and a changelog line", "c"), (told, "c#1")]);
     }
 }
 

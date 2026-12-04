@@ -282,8 +282,8 @@ impl View for Recorded {
         transcript.said = Some(i);
         drop(transcript);
     }
-    fn user_chunk(&self, text: &str) {
-        self.transcript.borrow_mut().chunk("user", text, None);
+    fn user_chunk(&self, text: &str, id: Option<&str>) {
+        self.transcript.borrow_mut().chunk("user", text, id);
     }
     fn user_images(&self, pngs: &[Png]) {
         self.transcript.borrow_mut().pictures(pngs.iter().map(|png| crate::api::blobs::put(png.clone())).collect());
