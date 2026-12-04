@@ -166,7 +166,8 @@ impl Todos {
                 let of = |feed: &Option<Feed>| -> Vec<Value> { feed.as_ref().map(|f| f.items().iter().filter(|i| i["agent"].as_str() == Some(a.id.to_string().as_str())).cloned().collect()).unwrap_or_default() };
                 let me = cx.entity().downgrade();
                 let open: OpenAgent = std::rc::Rc::new(|_, _, _| {});
-                let moves: Vec<gpui::AnyElement> = of(&self.moves).iter().rev().map(|m| move_row(m, None, &theme, open.clone())).collect();
+                // (in the agent's order: loom_your_move_done numbers them so)
+                let moves: Vec<gpui::AnyElement> = of(&self.moves).iter().map(|m| move_row(m, None, &theme, open.clone())).collect();
                 let made: Vec<gpui::AnyElement> = of(&self.made).iter().rev().map(|m| made_row(m, &me, &theme)).collect();
                 // (its conversation: the `overview` card's, people's alone)
                 let id = a.id.to_string();

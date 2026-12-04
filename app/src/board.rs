@@ -61,6 +61,7 @@ pub struct Board {
     past: Vec<Value>,
     /// Every project's decisions (`decisions`), read with the board: this project's listed.
     decisions: Option<loom_core::window::feed::Feed>,
+    _follow: Task<()>,
     /// The lane a card is being added to, and the box its title is typed in.
     adding: Option<(String, Entity<Input>)>,
     /// Each card's focus, kept by its id: moved to another lane it keeps the focus, so
@@ -95,8 +96,19 @@ impl Board {
             }
         });
         let paired = loom_core::worktrees::paired_from(&project).is_some();
-        let decisions = loom_core::window::feed::Feed::new("decisions", || {});
-        let board = Board { project, name, lanes: Vec::new(), past: Vec::new(), decisions, adding: None, card_focus: Default::default(), options, trying: None, tries: Vec::new(), compared: None, paired, _reread: reread };
+        let (wake, woken) = async_channel::bounded::<()>(1);
+        let decisions = loom_core::window::feed::Feed::new("decisions", move || {
+            let _ = wake.try_send(());
+        });
+        let follow = cx.spawn(async move |this, cx| {
+            while woken.recv().await.is_ok() {
+                let changed = |b: &mut Board| b.decisions.as_ref().is_some_and(|f| f.update() != loom_core::window::feed::Changed::Nothing);
+                if this.update(cx, |b, cx| if changed(b) { cx.notify() }).is_err() {
+                    break;
+                }
+            }
+        });
+        let board = Board { project, name, lanes: Vec::new(), past: Vec::new(), decisions, _follow: follow, adding: None, card_focus: Default::default(), options, trying: None, tries: Vec::new(), compared: None, paired, _reread: reread };
         board.read_past(cx);
         board
     }
@@ -105,9 +117,6 @@ impl Board {
     /// few seconds, e.g. from an older loomd), the tries compared at most every RECOMPARE.
     fn reread(&mut self, cx: &mut Context<Self>) {
         let due = self.compared.is_none_or(|at| at.elapsed() >= RECOMPARE);
-        if self.decisions.as_ref().is_some_and(|f| f.update() != loom_core::window::feed::Changed::Nothing) {
-            cx.notify();
-        }
         self.read_lanes(cx);
         if due {
             self.read_tries(cx);
