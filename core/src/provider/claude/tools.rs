@@ -378,21 +378,21 @@ fn patch_diffs(response: &Value) -> Option<(Vec<Value>, Vec<Value>)> {
     (!content.is_empty()).then_some((content, locations))
 }
 
-/// A tool result's content as loom's content blocks (an error's text fenced).
-fn content_update(content: &Value, error: bool) -> Option<Vec<Value>> {
-    let fence = |text: &str| if error { format!("```\n{text}\n```") } else { text.to_owned() };
+/// A tool result's content as loom's content blocks (an error as plain text: the window
+/// draws tool text as code already, and the row's failed status marks it).
+fn content_update(content: &Value) -> Option<Vec<Value>> {
     match content {
-        Value::String(text) if !text.is_empty() => Some(vec![text_content(&fence(text))]),
+        Value::String(text) if !text.is_empty() => Some(vec![text_content(text)]),
         Value::Array(blocks) if !blocks.is_empty() => Some(
             blocks
                 .iter()
                 .map(|block| match block["type"].as_str() {
-                    Some("text") => text_content(&fence(block["text"].as_str().unwrap_or(""))),
+                    Some("text") => text_content(block["text"].as_str().unwrap_or("")),
                     Some("image") if block["source"]["type"] == "base64" => {
                         json!({ "type": "content", "content": { "type": "image", "data": block["source"]["data"], "mimeType": block["source"]["media_type"] } })
                     }
                     Some("tool_reference") => text_content(&format!("Tool: {}", block["tool_name"].as_str().unwrap_or(""))),
-                    _ => text_content(&fence(&block.to_string())),
+                    _ => text_content(&block.to_string()),
                 })
                 .collect(),
         ),
@@ -501,7 +501,7 @@ pub fn result_updates(tool: &ToolUse, result: &Value, structured: &Value) -> Vec
     } else {
         fields.insert("status".into(), if error { "failed" } else { "completed" }.into());
         let shown = if has_error_text {
-            content_update(content, true)
+            content_update(content)
         } else {
             match tool.name.as_str() {
                 "Read" => read_content(result, structured),
@@ -529,7 +529,7 @@ pub fn result_updates(tool: &ToolUse, result: &Value, structured: &Value) -> Vec
                                 .collect(),
                         })
                         .collect();
-                    if hits.is_empty() { content_update(content, false) } else { Some(vec![text_content(&hits.join("\n"))]) }
+                    if hits.is_empty() { content_update(content) } else { Some(vec![text_content(&hits.join("\n"))]) }
                 }
                 // Their diff came with the call and the edit's own result.
                 "Edit" | "Write" | "Skill" => None,
@@ -537,7 +537,7 @@ pub fn result_updates(tool: &ToolUse, result: &Value, structured: &Value) -> Vec
                     fields.insert("title".into(), "Exited Plan Mode".into());
                     None
                 }
-                _ => content_update(content, false),
+                _ => content_update(content),
             }
         };
         // A message to another agent: its words stay shown, above loom's answer.
@@ -584,7 +584,7 @@ fn read_content(result: &Value, structured: &Value) -> Option<Vec<Value>> {
                 .iter()
                 .map(|b| match b["type"].as_str() {
                     Some("text") => text_content(&markdown_escape(b["text"].as_str().unwrap_or(""))),
-                    _ => content_update(&json!([b]), false).and_then(|mut c| c.pop()).unwrap_or_else(|| text_content("")),
+                    _ => content_update(&json!([b])).and_then(|mut c| c.pop()).unwrap_or_else(|| text_content("")),
                 })
                 .collect(),
         ),
@@ -882,6 +882,17 @@ mod tests {
         let answered = result_updates(&tool("mcp__loom__loom_tell", json!({ "agent": "docs", "message": "Keep off src/api." })), &json!({ "content": [{ "type": "text", "text": "Sent to docs." }], "is_error": false }), &Value::Null);
         let shown = &answered.last().unwrap()["content"];
         assert_eq!((shown[0]["content"]["text"].as_str(), shown[1]["content"]["text"].as_str()), (Some("Keep off src/api."), Some("Sent to docs.")), "{shown}");
+    }
+
+    #[test]
+    fn a_failed_tool_shows_its_error_without_fences() {
+        let error = "<tool_use_error>File does not exist.</tool_use_error>";
+        for content in [json!(error), json!([{ "type": "text", "text": error }])] {
+            let updates = result_updates(&tool("Read", json!({ "file_path": "/x" })), &json!({ "content": content, "is_error": true }), &Value::Null);
+            let last = updates.last().unwrap();
+            assert_eq!(last["status"], "failed");
+            assert_eq!(last["content"][0]["content"]["text"], error, "{last}");
+        }
     }
 
     #[test]
