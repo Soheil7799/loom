@@ -396,6 +396,8 @@ fn timing(job: &Value, now: i64) -> String {
     let at = |key: &str| loom_core::api::seconds(&job[key]);
     let (started, ended) = (at("started"), at("ended"));
     match job["status"].as_str().unwrap_or_default() {
+        // Behind a lock (a shared build's): it hasn't started, though its process runs.
+        "running" if job["queued"] == true => started.map_or_else(|| "queued: waiting for a lock".to_owned(), |s| format!("queued: waiting for a lock {}", took(now - s))),
         "running" => started.map_or_else(|| "running".to_owned(), |s| format!("running {}", took(now - s))),
         "exited" => {
             let how = match job["exit_code"].as_i64() {
@@ -575,6 +577,7 @@ mod tests {
         let t = |s: i64| loom_core::api::time(s);
         let running = serde_json::json!({ "status": "running", "started": t(1000) });
         assert_eq!(timing(&running, 1192), "running 3m 12s");
+        assert_eq!(timing(&serde_json::json!({ "status": "running", "queued": true, "started": t(1000) }), 1192), "queued: waiting for a lock 3m 12s");
         let done = serde_json::json!({ "status": "exited", "exit_code": 0, "started": t(1000), "ended": t(1125) });
         let said = timing(&done, 2000);
         assert!(said.starts_with("finished ") && said.ends_with(" · took 2m 05s"), "{said}");

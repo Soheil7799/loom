@@ -230,6 +230,11 @@ pub struct Chat {
     _copied: Option<Task<()>>,
     /// When each notice button was last pressed here (a second click within 2 s is dropped).
     pressed: std::collections::HashMap<String, std::time::Instant>,
+    /// Keep waiting pressed on a stall: the agent's `heard` then (no stall said again until
+    /// it speaks).
+    kept_waiting: Option<String>,
+    /// The crew strip folded away (its subagents' count in the status line opens it again).
+    crew_hidden: bool,
 }
 
 impl Chat {
@@ -344,8 +349,10 @@ impl Render for Chat {
         // The rail down the left: from the user's first message to the end.
         let first_turn = self.messages.borrow().iter().position(|m| m.role == model::Role::User);
         let working = self.mine(&self.agents).is_some_and(|me| matches!(me["status"].as_str(), Some("working" | "starting")));
-        // A call under way (among the last messages): drawn again in a second, for its time.
-        let calling = working && self.messages.borrow().iter().rev().take(4).any(|m| m.tools.iter().any(|t| model::running(&t.status)));
+        // A call under way (among the last messages), or the status line's time: drawn again
+        // in a second.
+        let line = self.status_line();
+        let calling = line.is_some() || working && self.messages.borrow().iter().rev().take(4).any(|m| m.tools.iter().any(|t| model::running(&t.status)));
         if calling && !self.ticking {
             self.ticking = true;
             cx.spawn(async move |this, cx| {
@@ -358,7 +365,8 @@ impl Render for Chat {
             })
             .detach();
         }
-        let reduce = cx.reduce_motion();
+        // Gone quiet: what breathes stops (it is not at work).
+        let reduce = cx.reduce_motion() || line.as_ref().is_some_and(|l| l.stalled);
         let cwd = self.agent_cwd();
         let rows = list(self.list.clone(), move |ix, _window, _cx| {
             render::drawing(chat_id);
@@ -508,7 +516,7 @@ impl Render for Chat {
             .text_size(px(render::font_px()))
             .line_height(relative(LINE_HEIGHT))
             .text_color(theme.fg)
-            .children(self.header(&theme, cx.reduce_motion()))
+            .children(self.header(&theme, reduce))
             .children(self.finding.clone().map(|input| {
                 let count = if self.found.is_empty() { "No matches".to_owned() } else { format!("{} of {}", self.found_at + 1, self.found.len()) };
                 div()
@@ -596,7 +604,7 @@ impl Render for Chat {
             })
             .children(self.plan_card(&theme))
             .children(self.crew_strip(&theme, cx))
-            .children(self.input_bar(&theme, window))
+            .children(self.input_bar(&theme, window, cx))
             .children(self.option_menu.as_ref().map(|(menu, at)| loom_ui::popover::place(*at, menu.clone())))
             .children(self.composer.clone().map(|composer| {
                 let completing = self.completion.is_some();

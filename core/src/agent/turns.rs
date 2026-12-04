@@ -449,6 +449,10 @@ impl Agent {
         self.turn.set(true);
         self.read_turn_changes();
         self.last_heard.set(Instant::now());
+        self.turn_since.set(Instant::now());
+        self.lull.set((phase::Lull::Api, Instant::now()));
+        self.retry.take();
+        self.compacting.take();
         self.done_owed.set(false);
         if let Some(timer) = self.owed_timer.take() {
             timer.remove();

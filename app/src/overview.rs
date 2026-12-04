@@ -812,7 +812,7 @@ mod tests {
 
     #[test]
     fn two_agents_overlapping_make_one_warning_with_their_files() {
-        let agent = |id: u32, title: &str, overlaps: &[(u32, &str)]| SideAgent { id, title: title.into(), project: Default::default(), project_name: String::new(), status: Status::Idle, unseen: false, used: 0, place: String::new(), edited: 0, awake: false, failed: String::new(), questions: 0, overlaps: overlaps.iter().map(|(o, f)| (*o, (*f).to_owned())).collect() };
+        let agent = |id: u32, title: &str, overlaps: &[(u32, &str)]| SideAgent { id, title: title.into(), project: Default::default(), project_name: String::new(), status: Status::Idle, unseen: false, used: 0, place: String::new(), edited: 0, awake: false, failed: String::new(), questions: 0, overlaps: overlaps.iter().map(|(o, f)| (*o, (*f).to_owned())).collect(), doing: None, stalled: false };
         let agents = [agent(1, "auth", &[(2, "src/api.rs"), (2, "README.md")]), agent(2, "docs", &[(1, "src/api.rs"), (1, "README.md")]), agent(3, "alone", &[])];
         assert_eq!(overlap_pairs(&agents), vec![((1, 2), "auth and docs".to_owned(), "src/api.rs, README.md".to_owned())]);
         assert!(overlap_pairs(&agents[2..]).is_empty());

@@ -391,7 +391,9 @@ pub const RESOURCES: &[Resource] = &[
             ("awake", "boolean", true, "kept from resting"),
             ("options", "array", false, "the session's settings (configOptions: {id, name, category, currentValue, options: [{value, name} or groups]}): model, effort…; `set_option`"),
             ("chosen", "array", false, "the ids of the settings among `options` the agent has a choice of its own for (kept for it, applied whenever it starts); the rest follow the settings' defaults"),
-            ("stalled", "boolean", false, "a turn quiet for 3 minutes, no tool running"),
+            ("stalled", "boolean", false, "a turn quiet for 3 minutes, nothing accounting for it (a tool, subagents, a question)"),
+            ("phase", "object", false, "what it does now, null when idle: {kind (starting, blocked, limited, retrying, compacting, tool, background, thinking, writing, api, autonomous), text (one line: \"Running cargo test\"), since and until (RFC 3339 or null), count (subagents waited for), stalls (a long quiet in it is a stall)}"),
+            ("heard", "string", false, "when it last said anything (RFC 3339; told at least every 20 s while it changes)"),
             ("looking", "boolean", false, "the user has it in front of them in loom"),
             ("mode", "string", false, "its permission mode"),
             ("modes", "array", false, "the modes it can take (`set_mode`)"),
@@ -444,7 +446,7 @@ pub const RESOURCES: &[Resource] = &[
     Resource {
         name: "jobs",
         who: ALL_BUT_AGENTS,
-        item: &[("id", "string", true, ""), ("project_id", "string", true, ""), ("name", "string", true, ""), ("command", "string", true, ""), ("status", "string", true, "running, restarting, exited"), ("exit_code", "integer", false, ""), ("agent", "integer", false, "the agent that started it (none: the user)"), ("runs", "integer", true, "runs started"), ("started", "string", false, "when its last run started"), ("ended", "string", false, "when its last run ended (none while it runs)")],
+        item: &[("id", "string", true, ""), ("project_id", "string", true, ""), ("name", "string", true, ""), ("command", "string", true, ""), ("status", "string", true, "running, restarting, exited"), ("exit_code", "integer", false, ""), ("agent", "integer", false, "the agent that started it (none: the user)"), ("runs", "integer", true, "runs started"), ("started", "string", false, "when its last run started"), ("ended", "string", false, "when its last run ended (none while it runs)"), ("queued", "boolean", true, "running, but its command waits for a lock first (a `flock` that has started nothing yet)")],
         about: "Every project's jobs, oldest first.",
     },
     Resource {

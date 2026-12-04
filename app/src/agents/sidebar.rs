@@ -109,7 +109,12 @@ impl Agents {
     /// What an agent is doing, in a few words (the Running list's second line).
     pub(super) fn doing(a: &SideAgent) -> String {
         match Mark::of(a) {
-            Mark::Working => "Working…".into(),
+            // The status line's words, cut to the row (a stall said as such).
+            Mark::Working if a.stalled => "No word from Claude".into(),
+            Mark::Working => a.doing.as_deref().map_or_else(|| "Working…".into(), |doing| match doing.char_indices().nth(24) {
+                Some((at, _)) => format!("{}…", doing[..at].trim_end()),
+                None => doing.to_owned(),
+            }),
             Mark::Starting => "Starting…".into(),
             Mark::Blocked => "Waiting for you".into(),
             Mark::Asked => "Asks you a question".into(),

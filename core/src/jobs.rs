@@ -22,6 +22,10 @@ const DRAIN: Duration = Duration::from_millis(500);
 
 pub type Id = u64;
 
+/// How a `loom_wait` call's title begins ("Waiting for job test · until 'ok'"): the chat
+/// folds the same wait made again and again into one row.
+pub const WAIT_TITLE: &str = "Waiting for job ";
+
 /// Ids for jobs, unique across projects (the core API names jobs by them alone).
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
@@ -254,6 +258,13 @@ impl Jobs {
         text(&mut state.screen, lines)
     }
 
+    /// Job `id` is queued: its command waits for a lock before it starts (a `flock` in its
+    /// process tree that has started nothing yet), and prints nothing meanwhile.
+    pub fn queued(&self, id: Id) -> bool {
+        let pid = self.get(id).and_then(|job| job.state.lock().unwrap().run.as_ref().and_then(|r| r.pid));
+        pid.is_some_and(waits_for_lock)
+    }
+
     fn get(&self, id: Id) -> Option<Arc<Job>> {
         self.inner.jobs.lock().unwrap().iter().find(|job| job.id == id).cloned()
     }
@@ -435,6 +446,23 @@ fn terminate(job: &Arc<Job>) {
     let _ = run.killer.kill();
 }
 
+/// Process `pid`, or one under it, is `flock` with no child: waiting for its lock (`flock`
+/// starts the command it guards once it holds the lock). Read from /proc (Linux).
+fn waits_for_lock(pid: u32) -> bool {
+    let children = |pid: u32| -> Vec<u32> { std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")).unwrap_or_default().split_whitespace().filter_map(|p| p.parse().ok()).collect() };
+    let mut todo = vec![pid];
+    // (a tree this deep is not one queued behind a lock: a bound, not a walk of everything)
+    for _ in 0..64 {
+        let Some(pid) = todo.pop() else { break };
+        let under = children(pid);
+        if under.is_empty() && std::fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|c| c.trim() == "flock") {
+            return true;
+        }
+        todo.extend(under);
+    }
+    false
+}
+
 fn info(job: &Job) -> Info {
     let state = job.state.lock().unwrap();
     Info {
@@ -559,6 +587,25 @@ mod tests {
         assert_eq!(seen.last(), Some(&Event::Exited(first, Some(0))));
         assert_eq!(jobs.output(first, 5), "again");
         assert_eq!(jobs.list().len(), 1);
+    }
+
+    #[test]
+    fn a_job_behind_a_lock_is_queued_until_it_holds_it() {
+        let (jobs, rx) = jobs();
+        let lock = std::env::temp_dir().join(format!("loom-queued-{}.lock", std::process::id()));
+        let lock = lock.display();
+        let holder = jobs.run_named("holder", &format!("flock {lock} sleep 30"), false, None, None).unwrap();
+        until(&rx, |e| *e == Event::Started(holder));
+        // (its flock takes the lock first)
+        std::thread::sleep(Duration::from_millis(300));
+        let queued = jobs.run_named("queued", &format!("echo waiting; flock {lock} sleep 30"), false, None, None).unwrap();
+        let soon = |test: &dyn Fn() -> bool| (0..200).any(|_| test() || { std::thread::sleep(Duration::from_millis(20)); false });
+        assert!(soon(&|| jobs.queued(queued)), "behind the holder");
+        assert!(!jobs.queued(holder), "holds it: runs");
+        jobs.stop(holder);
+        assert!(soon(&|| !jobs.queued(queued)), "its turn came");
+        jobs.stop(queued);
+        until(&rx, |e| *e == Event::Exited(queued, None));
     }
 
     #[test]

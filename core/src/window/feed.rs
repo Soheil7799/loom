@@ -120,6 +120,9 @@ pub struct SideAgent {
     /// The files it and another open agent both edited lately, with that agent's id
     /// (`overview`'s `overlaps`: filled by `with_overlaps`, empty from `agents` alone).
     pub overlaps: Vec<(u32, String)>,
+    /// What it does now (its phase's words; None: idle), and whether it went quiet (`stalled`).
+    pub doing: Option<String>,
+    pub stalled: bool,
 }
 
 impl SideAgent {
@@ -138,6 +141,8 @@ impl SideAgent {
             failed: item["failed"]["why"].as_str().unwrap_or_default().to_owned(),
             questions: item["questions"].as_u64().unwrap_or(0) as usize,
             overlaps: Vec::new(),
+            doing: item["phase"]["text"].as_str().map(str::to_owned),
+            stalled: item["stalled"] == true,
         })
     }
 

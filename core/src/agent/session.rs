@@ -356,11 +356,6 @@ impl Agent {
         self.waiting.borrow().iter().map(|(t, _)| t.clone()).collect()
     }
 
-    /// A turn under way that has said nothing for `quiet` (a tool running is not quiet).
-    pub fn stalled(&self, quiet: Duration) -> bool {
-        self.is_busy() && self.last_heard.get().elapsed() >= quiet && !crate::api::hub().store(&conversation(self.id)).items().iter().any(|e| e["kind"] == "tool" && matches!(e["status"].as_str(), Some("pending" | "streaming")))
-    }
-
     /// The user's choice of a session setting: kept as this agent's own (back at the settings'
     /// default, it follows the default again), and applied now if it runs, else when it starts.
     pub fn set_option(self: &Rc<Self>, id: &str, value: &str) {

@@ -24,6 +24,7 @@ pub mod commands;
 pub mod form;
 mod incoming;
 mod lifecycle;
+mod phase;
 mod questions;
 mod rewind;
 mod session;
@@ -34,6 +35,7 @@ mod turns;
 mod ui;
 pub mod view;
 
+pub use phase::{Phase, stalled_after};
 use view::{Card, Crew, Form, Png, View, Workflow};
 
 /// How a file the agent wrote is marked.
@@ -412,6 +414,16 @@ pub struct Agent {
     pub last_active: Cell<Instant>,
     /// When the agent last said anything (any session update): how long a turn has been quiet.
     pub last_heard: Cell<Instant>,
+    /// When the turn under way began.
+    turn_since: Cell<Instant>,
+    /// What its own stream is at between tool calls, since when.
+    lull: Cell<(phase::Lull, Instant)>,
+    /// An API request being retried: what it says, since when, and when it goes again (Unix s).
+    retry: RefCell<Option<(String, Instant, Option<i64>)>>,
+    /// Compacting since.
+    compacting: Cell<Option<Instant>>,
+    /// Its phase as last told (`phase_check`).
+    phase_told: RefCell<String>,
     /// When a turn last ended (or the agent was opened): how long it has been quiet.
     pub last_turn: Cell<Instant>,
     /// How long the last turn took (seconds).
@@ -551,6 +563,11 @@ impl Agent {
             unseen: Cell::new(false),
             last_active: Cell::new(Instant::now()),
             last_heard: Cell::new(Instant::now()),
+            turn_since: Cell::new(Instant::now()),
+            lull: Cell::new((phase::Lull::Api, Instant::now())),
+            retry: RefCell::default(),
+            compacting: Cell::new(None),
+            phase_told: RefCell::default(),
             last_turn: Cell::new(Instant::now()),
             last_took: Cell::new(0),
             turns_ended: Cell::new(0),

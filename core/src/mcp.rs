@@ -770,15 +770,26 @@ fn keys_set(template: &str, text: &str) -> String {
 }
 
 fn describe_job(job: Value) -> String {
-    let state = if job["running"].as_bool().unwrap_or(false) {
-        "running".to_owned()
+    let running = job["running"].as_bool().unwrap_or(false);
+    let output = job["output"].as_str().unwrap_or("");
+    let state = if running {
+        // A job that says nothing: why, so a wait that sees nothing doesn't look dead.
+        let took = job["seconds"].as_u64().map(|s| format!(" ({})", crate::paths::elapsed(s))).unwrap_or_default();
+        let command = job["command"].as_str().and_then(|c| c.lines().next()).map(|c| format!("\nIts command: {c}")).unwrap_or_default();
+        if job["queued"] == true {
+            format!("running, queued: waiting for a lock{took}; its command starts once it holds it{command}")
+        } else if output.trim().is_empty() {
+            format!("running, no output yet{took}{command}")
+        } else {
+            "running".to_owned()
+        }
     } else {
         match job["exit_code"].as_i64() {
             Some(code) => format!("exited with {code}"),
             None => "ended".to_owned(),
         }
     };
-    format!("Job {}: {state}\n--- output ---\n{}", job["name"].as_str().unwrap_or("?"), job["output"].as_str().unwrap_or(""))
+    format!("Job {}: {state}\n--- output ---\n{output}", job["name"].as_str().unwrap_or("?"))
 }
 
 fn pretty(value: &Value) -> String {
@@ -787,6 +798,20 @@ fn pretty(value: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_silent_job_says_why() {
+        use serde_json::json;
+        let job = |more: serde_json::Value| {
+            let mut job = json!({ "name": "test", "running": true, "output": "", "command": "cargo test\n--all", "seconds": 1020 });
+            job.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            super::describe_job(job)
+        };
+        assert_eq!(job(json!({})), "Job test: running, no output yet (17m 00s)\nIts command: cargo test\n--- output ---\n");
+        assert!(job(json!({ "queued": true, "output": "waiting for the build lock" })).starts_with("Job test: running, queued: waiting for a lock (17m 00s);"));
+        assert_eq!(job(json!({ "output": "ok" })), "Job test: running\n--- output ---\nok");
+        assert_eq!(job(json!({ "running": false, "exit_code": 0 })), "Job test: exited with 0\n--- output ---\n");
+    }
+
     #[test]
     fn hard_limit_stops_the_job() {
         let args = super::with_limit(&serde_json::json!({ "command": "echo 'it''s'; sleep 5", "timeout_seconds": 1 }));

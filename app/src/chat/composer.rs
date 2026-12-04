@@ -141,9 +141,17 @@ impl Chat {
         loom_ui::kbd::binding_in(action, &self.focus_handle, window).unwrap_or_else(|| fallback.to_owned())
     }
 
-    /// Above the composer: the messages queued for when the turn ends (× takes one back), the
-    /// suggestion, and the mode chip.
-    pub(super) fn input_bar(&self, theme: &Theme, window: &Window) -> Option<impl IntoElement + use<>> {
+    /// The agent's status line now (loom_core::window::status), with Keep waiting's choice.
+    pub(super) fn status_line(&self) -> Option<loom_core::window::status::Line> {
+        let me = self.mine(&self.agents)?;
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        loom_core::window::status::line(&me, now, self.kept_waiting.as_deref())
+    }
+
+    /// Above the composer: the messages queued for when the turn ends (× takes one back), and
+    /// the status line: what the agent does, how long, a stall (Stop, Keep waiting), its
+    /// subagents' strip shown or not.
+    pub(super) fn input_bar(&self, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let agent = self.agent?;
         let input = self.mine(&self.inputs);
         let me = self.mine(&self.agents);
@@ -157,7 +165,62 @@ impl Chat {
         let settings = loom_core::settings::get();
         // Asking: the turn waits on a question, not on the model.
         let asking = me.as_ref().is_some_and(|m| m["status"] == "blocked" || m["questions"].as_u64().unwrap_or(0) > 0);
-        let working = if asking { "Waiting for your answer".to_owned() } else if settings.hint_bar && !settings.calm { "Working…".to_owned() } else { format!("Working · {} stops · {} sends now", self.key_of(&Stop, "Esc", window), self.key_of(&SendNow, "Ctrl+Enter", window)) };
+        let line = self.status_line();
+        let said = line.as_ref().map_or_else(|| if asking { "Waiting for your answer".to_owned() } else { "Working…".to_owned() }, |l| l.text.clone());
+        let keys = (!asking && !(settings.hint_bar && !settings.calm)).then(|| format!("{} stops · {} sends now", self.key_of(&Stop, "Esc", window), self.key_of(&SendNow, "Ctrl+Enter", window)));
+        let stalled = line.as_ref().is_some_and(|l| l.stalled);
+        let background = line.as_ref().is_some_and(|l| l.background);
+        let spoken = line.as_ref().map(|l| gpui::SharedString::from(l.spoken.clone()));
+        let heard = me.as_ref().and_then(|m| m["heard"].as_str().map(str::to_owned));
+        let this = cx.entity().downgrade();
+        let crew_hidden = self.crew_hidden;
+        let working = div()
+            .flex()
+            .flex_wrap()
+            .gap(px(8.))
+            .items_center()
+            .min_w_0()
+            .child(div().min_w_0().truncate().when(stalled, |d| d.text_color(theme.wait)).child(said))
+            // Its subagents: the strip, folded or not.
+            .when(background && !stalled, |d| {
+                let this = this.clone();
+                d.child(loom_ui::button::small("crew-toggle", if crew_hidden { "▸ show" } else { "▾ hide" }, theme, move |_, cx| {
+                    this.update(cx, |c, cx| {
+                        c.crew_hidden = !c.crew_hidden;
+                        cx.notify();
+                    })
+                    .ok();
+                }).aria_label(if crew_hidden { "Show the subagents" } else { "Hide the subagents" }))
+            })
+            .when(stalled, |d| {
+                let keep = this.clone();
+                d.child(loom_ui::button::small("stall-stop", "Stop", theme, move |_, _| {
+                    conn::command("loom window", "stop", json!({ "agent": agent.to_string() }));
+                }).aria_label("Stop the turn"))
+                .child(loom_ui::button::small("stall-keep", "Keep waiting", theme, move |_, cx| {
+                    keep.update(cx, |c, cx| {
+                        c.kept_waiting = heard.clone();
+                        cx.notify();
+                    })
+                    .ok();
+                }).aria_label("Keep waiting"))
+            })
+            .children(keys.filter(|_| !stalled).map(|k| div().child(k)))
+            // The phase for a screen reader, said as it changes (no seconds: once per change).
+            .children(spoken.map(|spoken| {
+                div()
+                    .id("status-line")
+                    .role(A11yRole::Status)
+                    .aria_label(spoken.clone())
+                    .a11y_synthetic_children(move |b| {
+                        let node = b.parent_node();
+                        node.set_live(gpui::accesskit::Live::Polite);
+                        node.set_value(spoken.to_string());
+                    })
+                    .absolute()
+                    .size_0()
+                    .overflow_hidden()
+            }));
         Some(
             div().w_full().flex().justify_center().px(px(CHAT_PADDING[1])).pb(px(6.)).child(
                 div()
@@ -198,8 +261,9 @@ impl Chat {
                             .flex_wrap()
                             .gap(px(8.))
                             .items_center()
+                            .relative()
                             .text_color(theme.quiet)
-                            .when(busy, |d| d.child(working)),
+                            .when(busy || line.is_some(), |d| d.child(working)),
                     ),
             ),
         )
@@ -300,7 +364,7 @@ impl Chat {
                             .ok();
                     })
                     .child(if busy {
-                        loom_ui::motion::breathing(crate::icons::MARK_SQUARE, theme.fg, 10., cx.reduce_motion()).into_any_element()
+                        loom_ui::motion::breathing(crate::icons::MARK_SQUARE, theme.fg, 10., cx.reduce_motion() || self.status_line().is_some_and(|l| l.stalled)).into_any_element()
                     } else {
                         crate::icons::icon(crate::icons::UP, if empty { theme.quiet } else { theme.on_accent }, 16.).into_any_element()
                     }),

@@ -37,7 +37,8 @@ pub enum Act {
     Remove,
 }
 
-/// A turn quiet this long, no tool running, is stalled (the UI says so).
+/// A turn quiet this long, nothing accounting for it (a tool, subagents, a question), is
+/// stalled (the UI says so; `agent::stalled_after`).
 pub const STALLED: Duration = Duration::from_secs(180);
 
 /// Whether the user has an agent in front of them (the UI's answer).
@@ -270,7 +271,8 @@ impl Workspace {
     /// An agent: `id`, `title`, `project` (its name), `project_id`, `status` (`suspended`,
     /// `starting`, `idle`, `working`, `blocked`, `failed`), `unseen`, `busy`, `questions` (how
     /// many wait for an answer), `used` (when it was last used), `place` (where it works:
-    /// repo, branch, changes), `edited` (files it changed), `awake` (never suspended).
+    /// repo, branch, changes), `edited` (files it changed), `awake` (never suspended), `phase`
+    /// (what it does now: agent/phase.rs) and `heard` (when it last said anything).
     /// A project: `id`, `name`, `collapsed`.
     pub fn publish_agents(&self) {
         let projects = self
@@ -300,7 +302,11 @@ impl Workspace {
                     "quiet": agent.quiet.get(),
                     "options": agent.options(),
                     "chosen": agent.chosen_options(),
-                    "stalled": agent.stalled(STALLED),
+                    "stalled": agent.stalled(crate::agent::stalled_after()),
+                    // What it does now, and when it last said anything (the status line says
+                    // how long; published at least every 20 s, see `open`).
+                    "phase": agent.phase().map(|p| p.json()),
+                    "heard": crate::api::time(crate::state::now() as i64 - agent.last_heard.get().elapsed().as_secs() as i64),
                     "looking": self.looking.borrow().as_ref().is_some_and(|f| f(agent)),
                     "mode": agent.modes().0,
                     "modes": agent.modes().1,
@@ -483,7 +489,10 @@ impl Workspace {
                 let name = name()?;
                 let job = job(agent, &name)?;
                 let lines = params["lines"].as_u64().unwrap_or(60).clamp(1, 2000) as usize;
-                Ok(json!({ "name": name, "running": job.running, "exit_code": job.exit_code, "output": agent.jobs.output(job.id, lines) }))
+                // How long its run has gone on, and whether it waits for a lock: a waiter is
+                // told why a job says nothing.
+                let seconds = crate::jobs_api::started(job.id).map(|at| (crate::state::now() as i64 - at).max(0));
+                Ok(json!({ "name": name, "running": job.running, "exit_code": job.exit_code, "output": agent.jobs.output(job.id, lines), "command": job.command, "seconds": seconds, "queued": job.running && agent.jobs.queued(job.id) }))
             })(),
             "stop_job" => (|| {
                 let agent = agent.as_ref().ok_or_else(gone)?;

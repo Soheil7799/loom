@@ -312,7 +312,15 @@
           },
           "stalled": {
             "type": "boolean",
-            "description": "a turn quiet for 3 minutes, no tool running"
+            "description": "a turn quiet for 3 minutes, nothing accounting for it (a tool, subagents, a question)"
+          },
+          "phase": {
+            "type": "object",
+            "description": "what it does now, null when idle: {kind (starting, blocked, limited, retrying, compacting, tool, background, thinking, writing, api, autonomous), text (one line: \"Running cargo test\"), since and until (RFC 3339 or null), count (subagents waited for), stalls (a long quiet in it is a stall)}"
+          },
+          "heard": {
+            "type": "string",
+            "description": "when it last said anything (RFC 3339; told at least every 20 s while it changes)"
           },
           "looking": {
             "type": "boolean",
@@ -615,6 +623,10 @@
           "ended": {
             "type": "string",
             "description": "when its last run ended (none while it runs)"
+          },
+          "queued": {
+            "type": "boolean",
+            "description": "running, but its command waits for a lock first (a `flock` that has started nothing yet)"
           }
         },
         "required": [
@@ -623,7 +635,8 @@
           "name",
           "command",
           "status",
-          "runs"
+          "runs",
+          "queued"
         ]
       }
     },

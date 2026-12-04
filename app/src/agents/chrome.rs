@@ -393,7 +393,8 @@ pub(super) fn status_mark(a: &SideAgent, theme: &Theme, reduce: bool) -> gpui::A
     let (path, colour) = (mark.icon(), mark.colour(theme));
     let base = div().flex_shrink_0().size(px(9.)).flex().items_center().justify_center();
     if mark == Mark::Working {
-        return base.child(loom_ui::motion::breathing(path, colour, 9., reduce)).into_any_element();
+        // Gone quiet: still (what breathes is at work).
+        return base.child(loom_ui::motion::breathing(path, colour, 9., reduce || a.stalled)).into_any_element();
     }
     // (the dot drawn smaller: a full 9 px disc would read as louder than the rest)
     base.child(crate::icons::icon(path, colour, if mark == Mark::Idle { 6. } else { 9. })).into_any_element()
