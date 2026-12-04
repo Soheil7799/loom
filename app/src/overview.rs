@@ -149,14 +149,32 @@ impl Overview {
         for f in self.todos.values() {
             f.update();
         }
-        self.follow_todos();
+        // An agent closed: who is on what asked again now, not at the next poll.
+        if self.follow_todos() {
+            let (done, answer) = async_channel::bounded::<Value>(1);
+            conn::command_result("loom window", "recent_edits", json!({}), move |result| {
+                let _ = done.try_send(result.unwrap_or(Value::Null));
+            });
+            cx.spawn(async move |this, cx| {
+                if let Ok(edits) = answer.recv().await {
+                    this.update(cx, |o, cx| {
+                        o.edits = edits;
+                        cx.notify();
+                    })
+                    .ok();
+                }
+            })
+            .detach();
+        }
         cx.notify();
     }
 
-    /// Each agent's todo followed; a closed one's dropped.
-    fn follow_todos(&mut self) {
+    /// Each agent's todo followed; a closed one's dropped (true: one was).
+    fn follow_todos(&mut self) -> bool {
         let ids: Vec<u32> = self.agents.as_ref().map(|f| f.items().iter().filter_map(SideAgent::from).map(|a| a.id).collect()).unwrap_or_default();
+        let known = self.todos.len();
         self.todos.retain(|id, _| ids.contains(id));
+        let gone = self.todos.len() < known;
         for id in ids {
             if !self.todos.contains_key(&id) {
                 let wake = self.wake.clone();
@@ -167,6 +185,7 @@ impl Overview {
                 }
             }
         }
+        gone
     }
 
     fn todo_of(&self, id: u32) -> Option<Value> {
@@ -504,10 +523,30 @@ impl Overview {
         )
     }
 
-    /// Who is on what: per shared project, each agent's files edited lately.
+    /// Who is on what: first a warning for each two agents that both edited files lately,
+    /// then per shared project, each agent's files edited lately.
     fn who_is_on_what(&self, agents: &[SideAgent], theme: &Theme) -> Vec<gpui::AnyElement> {
+        let warnings = overlap_pairs(agents).into_iter().map(|((a, b), said, files)| {
+            div()
+                .id(SharedString::from(format!("who-overlap-{a}-{b}")))
+                .role(Role::ListItem)
+                .aria_label(format!("Warning: {said} both edited {files}"))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .min_w_0()
+                .px(px(10.))
+                .py(px(6.))
+                .rounded(px(6.))
+                .bg(theme.wait.opacity(0.12))
+                .text_size(px(13.))
+                .child(crate::icons::icon(crate::icons::CHANGES, theme.wait, 14.))
+                .child(div().flex_shrink_0().max_w(px(260.)).truncate().child(format!("{said} both edited")))
+                .child(div().flex_1().min_w_0().truncate().font(fonts::font(fonts::MONO, FontWeight::NORMAL)).text_size(px(12.)).child(files))
+                .into_any_element()
+        });
         let projects = self.edits["projects"].as_array().map(Vec::as_slice).unwrap_or_default();
-        projects
+        warnings.chain(projects
             .iter()
             .filter_map(|p| {
                 let edits = p["edits"].as_array().filter(|e| !e.is_empty())?;
@@ -535,9 +574,28 @@ impl Overview {
                         }))
                         .into_any_element(),
                 )
-            })
+            }))
             .collect()
     }
+}
+
+/// Each two agents that both edited files lately (their `overlaps`), once: ("auth and docs",
+/// the files), in the agents' order.
+fn overlap_pairs(agents: &[SideAgent]) -> Vec<((u32, u32), String, String)> {
+    let mut pairs: Vec<((u32, u32), Vec<&str>)> = Vec::new();
+    // (from both sides: a card may say it before the other's does)
+    for a in agents {
+        for (other, file) in &a.overlaps {
+            let pair = (a.id.min(*other), a.id.max(*other));
+            match pairs.iter_mut().find(|(p, _)| *p == pair) {
+                Some((_, files)) if !files.contains(&file.as_str()) => files.push(file),
+                Some(_) => {}
+                None => pairs.push((pair, vec![file])),
+            }
+        }
+    }
+    let title = |id: u32| agents.iter().find(|a| a.id == id).map_or_else(|| format!("agent {id}"), |a| a.title.clone());
+    pairs.into_iter().map(|((a, b), files)| ((a, b), format!("{} and {}", title(a), title(b)), loom_core::aware::named_few(&files, ", "))).collect()
 }
 
 /// A section of the home: its name over its rows; None when it has none.
@@ -553,7 +611,11 @@ fn block(id: &'static str, name: &'static str, rows: Vec<gpui::AnyElement>, them
 impl Render for Overview {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx);
-        let agents: Vec<SideAgent> = self.agents.as_ref().map(|f| f.items().iter().filter_map(SideAgent::from).collect()).unwrap_or_default();
+        let agents: Vec<SideAgent> = {
+            let cards = self.overview.as_ref().map(|f| f.items());
+            let cards = cards.as_deref().map(Vec::as_slice).unwrap_or_default();
+            self.agents.as_ref().map(|f| f.items().iter().filter_map(SideAgent::from).map(|a| a.with_overlaps(cards)).collect()).unwrap_or_default()
+        };
         // Today: every agent's todo (what waits, runs or finished is the sidebar's and the
         // needs-you pill's: not repeated here).
         let mut rows: HashMap<&'static str, Vec<gpui::AnyElement>> = HashMap::new();
@@ -611,6 +673,17 @@ mod tests {
         assert_eq!(todo_line(&json!({ "goal": "Ship", "now": " ", "steps": [] })).as_deref(), Some("Ship"));
         assert_eq!(todo_line(&json!({ "goal": "", "now": "", "steps": steps })).as_deref(), Some("1/3 done"));
         assert_eq!(todo_line(&json!({ "goal": "", "now": "", "steps": [] })), None);
+    }
+
+    #[test]
+    fn two_agents_overlapping_make_one_warning_with_their_files() {
+        let agent = |id: u32, title: &str, overlaps: &[(u32, &str)]| SideAgent { id, title: title.into(), project: Default::default(), project_name: String::new(), status: Status::Idle, unseen: false, used: 0, place: String::new(), edited: 0, awake: false, failed: String::new(), questions: 0, overlaps: overlaps.iter().map(|(o, f)| (*o, (*f).to_owned())).collect() };
+        let agents = [agent(1, "auth", &[(2, "src/api.rs"), (2, "README.md")]), agent(2, "docs", &[(1, "src/api.rs"), (1, "README.md")]), agent(3, "alone", &[])];
+        assert_eq!(overlap_pairs(&agents), vec![((1, 2), "auth and docs".to_owned(), "src/api.rs, README.md".to_owned())]);
+        assert!(overlap_pairs(&agents[2..]).is_empty());
+        // Only the higher id's card says it yet: still one warning, the pair the same way round.
+        let later = [agent(1, "auth", &[]), agent(2, "docs", &[(1, "a"), (1, "b"), (1, "c"), (1, "d"), (1, "e")])];
+        assert_eq!(overlap_pairs(&later), vec![((1, 2), "auth and docs".to_owned(), "a, b, c, d and 1 more".to_owned())]);
     }
 
     #[test]

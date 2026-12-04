@@ -313,7 +313,6 @@ pub fn overlap(id: u32, file: &Path) -> Option<String> {
 }
 
 /// Another open agent's edit of a file (`edited_lately`).
-// shortcut: private while its callers are here (`overlap`, `overlaps`); make it pub for T12's badge.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Overlap {
     /// The agent that edited it.
@@ -356,6 +355,45 @@ pub fn overlaps(agent: &Agent, files: &[PathBuf]) -> Value {
         })
         .collect();
     json!({ "worktree": crate::worktrees::made_from(&agent.cwd).is_some(), "overlaps": found })
+}
+
+/// Each of the `open` agents' overlapping edits: the files it edited lately that another of
+/// them, in the same repository, edited lately too, as `(that agent, file in the repository's
+/// folder)`, newest first. Read from the edits kept alone (their repository was found when
+/// recorded): no file or git read, as loomd's loop calls it on every change it publishes.
+pub fn overlapping(open: &[u32]) -> HashMap<u32, Vec<(u32, PathBuf)>> {
+    let mut found: HashMap<u32, Vec<(u32, PathBuf)>> = HashMap::new();
+    EDITS.with_borrow(|edits| {
+        // Each (repository, file)'s editors, newest first, each once.
+        let mut editors: Vec<((&PathBuf, &PathBuf), Vec<u32>)> = Vec::new();
+        for e in edits.iter().rev().filter(|e| e.at.elapsed() < LATELY && open.contains(&e.agent)) {
+            match editors.iter_mut().find(|(key, _)| *key == (&e.repo, &e.file)) {
+                Some((_, who)) if !who.contains(&e.agent) => who.push(e.agent),
+                Some(_) => {}
+                None => editors.push(((&e.repo, &e.file), vec![e.agent])),
+            }
+        }
+        for ((_, file), who) in editors.iter().filter(|(_, who)| who.len() > 1) {
+            for a in who {
+                found.entry(*a).or_default().extend(who.iter().filter(|b| *b != a).map(|b| (*b, (*file).clone())));
+            }
+        }
+    });
+    found
+}
+
+/// The first few of `names` (as many as one agent's files named elsewhere here) joined by
+/// `sep`, the rest counted: "a, b, c, d and 3 more". For words shown to people.
+pub fn named_few(names: &[impl AsRef<str>], sep: &str) -> String {
+    let shown: Vec<&str> = names.iter().take(MAX_FILES).map(AsRef::as_ref).collect();
+    let more = names.len().saturating_sub(MAX_FILES);
+    format!("{}{}", shown.join(sep), if more > 0 { format!(" and {more} more") } else { String::new() })
+}
+
+/// Agent `id`'s edits made `by` older (a test's way to age them out).
+#[cfg(test)]
+pub(crate) fn age_edits(id: u32, by: Duration) {
+    EDITS.with_borrow_mut(|edits| edits.iter_mut().filter(|e| e.agent == id).for_each(|e| e.at = e.at.checked_sub(by).expect("an instant that far back")));
 }
 
 /// `agent` claims `paths` (files or folders, absolute or in its folder) for `why`, for two
@@ -596,6 +634,22 @@ mod tests {
         assert_eq!(overlap(a.id, &main.join("src/api.rs")), None, "another repository's edit");
         assert_eq!(news(a.id), None, "nothing from another repository");
         assert_eq!(overlap(c.id, &other.join("src/api.rs")), None);
+        let open = [a.id, b.id, c.id];
+        assert!(overlapping(&open).is_empty(), "only a's edit: no overlap yet");
+        // b (in src/ of its worktree) edits the same file, and one a didn't.
+        edited(&b, Path::new("api.rs"));
+        edited(&b, Path::new("lib.rs"));
+        edited(&b, Path::new("api.rs"));
+        edited(&c, &other.join("src/lib.rs"));
+        let found = overlapping(&open);
+        assert_eq!(found.get(&a.id), Some(&vec![(b.id, PathBuf::from("src/api.rs"))]), "a sees b's edit of the same file, once");
+        assert_eq!(found.get(&b.id), Some(&vec![(a.id, PathBuf::from("src/api.rs"))]), "and b sees a's");
+        assert_eq!(found.get(&c.id), None, "another repository's edits never overlap");
+        assert!(overlapping(&[a.id, c.id]).is_empty(), "b not open: no overlap");
+        age_edits(a.id, LATELY);
+        assert!(overlapping(&open).is_empty(), "aged out");
+        assert_eq!(named_few(&["a", "b"], ", "), "a, b");
+        assert_eq!(named_few(&["a", "b", "c", "d", "e", "f"], ", "), "a, b, c, d and 2 more");
 
         claim(&b, &[tree.join("docs")], "the guide").unwrap();
         assert!(overlap(a.id, &main.join("docs/guide.md")).unwrap().contains("\"on fix\" claimed docs"), "a claim reaches the other worktree");

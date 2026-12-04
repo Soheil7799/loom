@@ -108,6 +108,8 @@ impl Workspace {
         let _ = crate::rt::every(Duration::from_secs(20), move || {
             let Some(ws) = weak.upgrade() else { return false };
             ws.send_due();
+            // An overlap of edits (`overview`'s) ages out with no event of its own.
+            ws.publish_agents();
             true
         });
         layout
@@ -329,11 +331,18 @@ impl Workspace {
             })
             .collect();
         crate::api::hub().store("inputs").set(inputs);
-        // What the overview's cards show: people's too (an agent's words, its questions).
-        let cards = self
-            .agents_in_order()
+        // What the overview's cards show: people's too (an agent's words, its questions, the
+        // files it and another open agent both edited lately).
+        let agents = self.agents_in_order();
+        // (an agent being closed is still alive here: only the listed ones count)
+        let open: Vec<u32> = agents.iter().map(|a| a.id).collect();
+        let overlapping = crate::aware::overlapping(&open);
+        let cards = agents
             .iter()
-            .map(|a| json!({ "id": a.id.to_string(), "waiting": a.questions().into_iter().map(|(_, title, _)| title).collect::<Vec<_>>(), "questions": a.questions_json(), "reply": a.last_reply(240), "session": a.session_id() }))
+            .map(|a| {
+                let overlaps: Vec<Value> = overlapping.get(&a.id).into_iter().flatten().map(|(other, file)| json!({ "agent": other.to_string(), "file": file.to_string_lossy() })).collect();
+                json!({ "id": a.id.to_string(), "waiting": a.questions().into_iter().map(|(_, title, _)| title).collect::<Vec<_>>(), "questions": a.questions_json(), "reply": a.last_reply(240), "session": a.session_id(), "overlaps": overlaps })
+            })
             .collect();
         crate::api::hub().store("overview").set(cards);
     }
@@ -1000,5 +1009,33 @@ mod tests {
         settings::adopt(settings::Settings { agent_messages: true, ..settings::get() });
         assert_eq!(call("tell", json!({ "agent": "twin", "message": "hi" })).unwrap_err(), "2 agents are named twin: give its id, from loom_agents");
         assert!(call("tell", json!({ "agent": "nobody", "message": "hi" })).unwrap_err().contains("no other agent named nobody"));
+    }
+
+    #[test]
+    fn overview_cards_name_the_files_two_open_agents_both_edited_lately() {
+        let ws = Workspace::new("loom-test");
+        let p = Path::new("/nonexistent/loom-ws-overlap/p");
+        let agent = |id: u32| Agent::new(id, Saved::new(p.to_owned()), p.to_owned(), Jobs::new(p.to_owned()).0);
+        let (a, b, c) = (agent(9_951), agent(9_952), agent(9_953));
+        ws.agents.borrow_mut().extend([a.clone(), b.clone(), c.clone()]);
+        crate::aware::edited(&a, &p.join("src/api.rs"));
+        crate::aware::edited(&b, &p.join("src/api.rs"));
+        crate::aware::edited(&c, &p.join("README.md"));
+        ws.publish_agents();
+        let overlaps = |id: u32| crate::api::hub().store("overview").get(&id.to_string()).map(|card| card["overlaps"].clone());
+        assert_eq!(overlaps(a.id), Some(json!([{ "agent": "9952", "file": "src/api.rs" }])));
+        assert_eq!(overlaps(b.id), Some(json!([{ "agent": "9951", "file": "src/api.rs" }])));
+        assert_eq!(overlaps(c.id), Some(json!([])), "no file in common");
+        // Aged out: gone at the next publish (the 20 s timer's, with no event of its own).
+        crate::aware::age_edits(a.id, Duration::from_secs(31 * 60));
+        ws.publish_agents();
+        assert_eq!(overlaps(b.id), Some(json!([])), "aged out");
+        crate::aware::edited(&a, &p.join("src/api.rs"));
+        ws.publish_agents();
+        assert_eq!(overlaps(b.id), Some(json!([{ "agent": "9951", "file": "src/api.rs" }])), "edited again");
+        // Closed (taken out of the workspace, still alive while it goes): no overlap left.
+        ws.agents.borrow_mut().retain(|x| x.id != b.id);
+        ws.publish_agents();
+        assert_eq!(overlaps(a.id), Some(json!([])));
     }
 }
