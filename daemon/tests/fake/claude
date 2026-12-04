@@ -7,6 +7,8 @@ loom drives it, playing turns for loomd's tests (this folder goes first on PATH)
 - "plan": writes its plan (two steps).
 - "bus": says whether the session bus can be reached.
 - "write": writes made.txt as a shell command would.
+- "tool <name> <json>" lines (or parts split by " ;; "): calls those loom tools (as its MCP server would, on loom's
+  socket: `tool` in the core API) and says what each answered.
 - "ask": asks a question (AskUserQuestion, as Claude Code asks loom through can_use_tool) and,
   once answered, says what it was told.
 Anything else ends the turn with nothing said."""
@@ -58,7 +60,32 @@ QUESTION = {"questions": [{"question": "Which cache?", "header": "Cache", "multi
     "options": [{"label": "LRU", "description": "Least recently used goes first"}, {"label": "TTL", "description": "Entries expire"}]}]}
 
 
+def loom_tool(name, params):
+    with socket.socket(socket.AF_UNIX) as s:
+        s.connect(os.environ["LOOM_SOCKET"])
+        f = s.makefile("rw")
+
+        def call(i, method, p):
+            f.write(json.dumps({"jsonrpc": "2.0", "id": i, "method": method, "params": p}) + "\n")
+            f.flush()
+            while True:
+                m = json.loads(f.readline())
+                if m.get("id") == i:
+                    return m.get("result", m.get("error"))
+
+        call(1, "initialize", {"protocol": {"min": 1, "max": 1}, "client": {"name": "fake claude", "version": "0"}, "capabilities": {}})
+        return call(f"tool{next(ids)}", "tool", {"name": name, "params": params})
+
+
 def turn(prompt):
+    if prompt.startswith("tool "):
+        answers = []
+        for line in prompt.replace(" ;; ", "\n").splitlines():
+            name, _, params = line.strip()[len("tool "):].partition(" ")
+            answers.append(json.dumps(loom_tool(name, json.loads(params or "{}"))))
+        say("\n".join(answers))
+        result()
+        return
     if "ask" in prompt:
         assistant({"type": "tool_use", "id": "ask1", "name": "AskUserQuestion", "input": QUESTION})
         send({"type": "control_request", "request_id": "ask-1", "request": {"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "tool_use_id": "ask1", "input": QUESTION}})
