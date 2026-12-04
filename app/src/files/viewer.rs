@@ -224,7 +224,8 @@ impl Files {
                     .font(mono.clone())
                     .text_size(px(12.))
                     .child(div().w(px(44.)).flex_shrink_0().text_color(number).child(format!("{}", i + 1)))
-                    .child(div().flex_1().min_w_0().whitespace_normal().child(libnevis::select::SelectableText::new(text.into(), text_runs, Vec::new(), i, sel.clone(), highlight)))
+                    // Code reads left to right, even a line that starts with a Persian comment.
+                    .child(div().flex_1().min_w_0().whitespace_normal().text_direction(gpui::TextDirection::Ltr).child(libnevis::select::SelectableText::new(text.into(), text_runs, Vec::new(), i, sel.clone(), highlight)))
                     .into_any_element()
             })
             .w_full()

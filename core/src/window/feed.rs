@@ -120,15 +120,17 @@ pub struct SideAgent {
     /// The files it and another open agent both edited lately, with that agent's id
     /// (`overview`'s `overlaps`: filled by `with_overlaps`, empty from `agents` alone).
     pub overlaps: Vec<(u32, String)>,
-    /// What it does now (its phase's words; None: idle), and whether it stalled (the status
-    /// line's, Keep waiting and all).
+    /// What it does now (its phase's words; None: idle), whether it stalled (the status
+    /// line's, Keep waiting and all), and whether its phase can turn into a stall as time
+    /// passes (the sidebar then makes its rows again each second, as the composer does).
     pub doing: Option<String>,
     pub stalled: bool,
+    pub can_stall: bool,
 }
 
 impl SideAgent {
     pub fn from(item: &Value) -> Option<SideAgent> {
-        // (as at this update: loomd tells `stalled` as it turns, so a stall comes with one)
+        // (as at now: a stall that begins later shows when the rows are made again, `can_stall`)
         let line = super::status::line_now(item, crate::state::now() as i64);
         Some(SideAgent {
             id: item["id"].as_str()?.parse().ok()?,
@@ -146,6 +148,7 @@ impl SideAgent {
             overlaps: Vec::new(),
             doing: line.as_ref().map(|l| l.phase.clone()),
             stalled: line.is_some_and(|l| l.stalled),
+            can_stall: crate::agent::can_stall(item["phase"]["kind"].as_str().unwrap_or_default()),
         })
     }
 
@@ -167,6 +170,15 @@ fn overlaps_in(id: u32, cards: &[Value]) -> Vec<(u32, String)> {
 /// reply streaming, don't count).
 pub fn overlaps_moved(agents: &[SideAgent], cards: &[Value]) -> bool {
     agents.iter().any(|a| overlaps_in(a.id, cards) != a.overlaps)
+}
+
+/// Whether any of `agents` that can stall has turned (a stall begun, or ended by Keep
+/// waiting) as `items` (the `agents` resource's) say now: only those are worked out again.
+pub fn stalls_turned(agents: &[SideAgent], items: &[Value]) -> bool {
+    agents.iter().filter(|a| a.can_stall).any(|a| {
+        let item = items.iter().find(|i| i["id"].as_str().and_then(|id| id.parse::<u32>().ok()) == Some(a.id));
+        item.and_then(SideAgent::from).is_some_and(|now| now.stalled != a.stalled)
+    })
 }
 
 /// A project as the sidebar draws it (the `projects` resource's item).
@@ -212,6 +224,24 @@ mod tests {
         let cards = [json!({ "id": "6", "overlaps": [{ "agent": "7", "file": "x" }] }), json!({ "id": "7", "overlaps": [{ "agent": "6", "file": "src/api.rs" }, { "agent": "?", "file": "y" }] })];
         assert_eq!(a.clone().with_overlaps(&cards).overlaps, vec![(6, "src/api.rs".to_owned())], "its own card's, a bad id dropped");
         assert!(a.with_overlaps(&[]).overlaps.is_empty(), "no card yet");
+    }
+
+    #[test]
+    fn an_agent_says_its_stall_from_its_phase_not_from_loomd() {
+        let now = crate::state::now() as i64;
+        let thinking = |heard: i64| json!({ "id": "7", "project_id": "/p", "phase": { "kind": "thinking", "text": "Thinking", "since": crate::api::time(now - 5000) }, "heard": crate::api::time(heard) });
+        let quiet = SideAgent::from(&thinking(now - 5000)).unwrap();
+        assert!(quiet.stalled && quiet.can_stall, "quiet past the limit: a stall, though loomd hasn't said `stalled`");
+        let speaking = SideAgent::from(&thinking(now)).unwrap();
+        assert!(!speaking.stalled && speaking.can_stall, "heard just now: none yet, but one may come");
+        let tool = SideAgent::from(&json!({ "id": "7", "project_id": "/p", "phase": { "kind": "tool", "text": "Running ls", "since": crate::api::time(now - 5000) } })).unwrap();
+        assert!(!tool.stalled && !tool.can_stall, "a tool never stalls: nothing to watch");
+        assert!(!SideAgent::from(&json!({ "id": "7", "project_id": "/p" })).unwrap().can_stall, "idle");
+        // As drawn a moment ago (not yet stalled), the same item now quiet past the limit.
+        let drawn = [SideAgent { stalled: false, ..quiet.clone() }];
+        assert!(stalls_turned(&drawn, &[thinking(now - 5000)]), "a stall began");
+        assert!(!stalls_turned(&[quiet], &[thinking(now - 5000)]), "no change: no redraw");
+        assert!(!stalls_turned(&[SideAgent { can_stall: false, ..speaking }], &[thinking(now - 5000)]), "one that can't stall isn't looked at");
     }
 
     #[test]

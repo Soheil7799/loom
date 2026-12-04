@@ -18,8 +18,8 @@ fn principals_read_what_they_may() {
     hub.store("overview");
     assert!(agent.subscribe("inputs", || {}).is_err());
     assert!(agent.subscribe("overview", || {}).is_err());
-    // what agents made for and ask of the user, and the decisions: people's alone
-    for resource in ["made", "your_move", "decisions"] {
+    // what agents made for the user, and the decisions: people's alone
+    for resource in ["made", "decisions"] {
         hub.store(resource);
         assert!(hub.connect(Principal::Bridge("telegram".into())).subscribe(resource, || {}).is_err());
         assert!(agent.subscribe(resource, || {}).is_err());
@@ -32,6 +32,20 @@ fn principals_read_what_they_may() {
     assert_eq!(window.subscribe("weather", || {}).err(), Some(Error::NotFound("weather".into())));
     let phone = hub.connect(Principal::Bridge("phone".into()));
     assert!(phone.subscribe("conversation/a2", || {}).is_ok());
+}
+
+#[test]
+fn the_users_bridges_read_your_move_and_agents_dont() {
+    let hub = Hub::manual(Limits::default());
+    hub.store("your_move").upsert(json!({ "id": "m1", "agent": "3", "text": "Log in to the registry", "copy": "npm login" }));
+    let agent = hub.connect(Principal::Agent("3".into()));
+    assert_eq!(agent.subscribe("your_move", || {}).err(), Some(Error::NotFound("your_move".into())), "never an agent's");
+    let bridge = hub.connect(Principal::Bridge("telegram".into())).subscribe("your_move", || {}).unwrap();
+    let mut seen = Mirror::default();
+    for m in bridge.drain() {
+        seen.apply(&m);
+    }
+    assert_eq!(seen.items, [json!({ "id": "m1", "agent": "3", "text": "Log in to the registry", "copy": "npm login" })], "as written");
 }
 
 #[test]

@@ -44,19 +44,6 @@ fn str_of<'a>(input: &'a Value, key: &str) -> Option<&'a str> {
     input[key].as_str().filter(|s| !s.is_empty())
 }
 
-/// Text fenced as code, with a fence longer than any inside it.
-pub fn markdown_escape(text: &str) -> String {
-    let mut fence = "```".to_owned();
-    for line in text.lines() {
-        let ticks = line.chars().take_while(|c| *c == '`').count();
-        while ticks >= 3 && ticks >= fence.len() {
-            fence.push('`');
-        }
-    }
-    let end = if text.ends_with('\n') { "" } else { "\n" };
-    format!("{fence}\n{text}{end}{fence}")
-}
-
 fn facts(name: &str, input: &Value, cwd: &Path) -> Facts {
     match name {
         "Agent" | "Task" => {
@@ -378,21 +365,21 @@ fn patch_diffs(response: &Value) -> Option<(Vec<Value>, Vec<Value>)> {
     (!content.is_empty()).then_some((content, locations))
 }
 
-/// A tool result's content as loom's content blocks (an error's text fenced).
-fn content_update(content: &Value, error: bool) -> Option<Vec<Value>> {
-    let fence = |text: &str| if error { format!("```\n{text}\n```") } else { text.to_owned() };
+/// A tool result's content as loom's content blocks (an error as plain text: the window
+/// draws tool text as code already, and the row's failed status marks it).
+fn content_update(content: &Value) -> Option<Vec<Value>> {
     match content {
-        Value::String(text) if !text.is_empty() => Some(vec![text_content(&fence(text))]),
+        Value::String(text) if !text.is_empty() => Some(vec![text_content(text)]),
         Value::Array(blocks) if !blocks.is_empty() => Some(
             blocks
                 .iter()
                 .map(|block| match block["type"].as_str() {
-                    Some("text") => text_content(&fence(block["text"].as_str().unwrap_or(""))),
+                    Some("text") => text_content(block["text"].as_str().unwrap_or("")),
                     Some("image") if block["source"]["type"] == "base64" => {
                         json!({ "type": "content", "content": { "type": "image", "data": block["source"]["data"], "mimeType": block["source"]["media_type"] } })
                     }
                     Some("tool_reference") => text_content(&format!("Tool: {}", block["tool_name"].as_str().unwrap_or(""))),
-                    _ => text_content(&fence(&block.to_string())),
+                    _ => text_content(&block.to_string()),
                 })
                 .collect(),
         ),
@@ -501,7 +488,7 @@ pub fn result_updates(tool: &ToolUse, result: &Value, structured: &Value) -> Vec
     } else {
         fields.insert("status".into(), if error { "failed" } else { "completed" }.into());
         let shown = if has_error_text {
-            content_update(content, true)
+            content_update(content)
         } else {
             match tool.name.as_str() {
                 "Read" => read_content(result, structured),
@@ -529,7 +516,7 @@ pub fn result_updates(tool: &ToolUse, result: &Value, structured: &Value) -> Vec
                                 .collect(),
                         })
                         .collect();
-                    if hits.is_empty() { content_update(content, false) } else { Some(vec![text_content(&hits.join("\n"))]) }
+                    if hits.is_empty() { content_update(content) } else { Some(vec![text_content(&hits.join("\n"))]) }
                 }
                 // Their diff came with the call and the edit's own result.
                 "Edit" | "Write" | "Skill" => None,
@@ -537,7 +524,7 @@ pub fn result_updates(tool: &ToolUse, result: &Value, structured: &Value) -> Vec
                     fields.insert("title".into(), "Exited Plan Mode".into());
                     None
                 }
-                _ => content_update(content, false),
+                _ => content_update(content),
             }
         };
         // A message to another agent: its words stay shown, above loom's answer.
@@ -575,21 +562,9 @@ fn read_content(result: &Value, structured: &Value) -> Option<Vec<Value>> {
             };
             numbered.push_str(&format!("\n[File truncated{detail}]"));
         }
-        return Some(vec![text_content(&markdown_escape(&numbered))]);
+        return Some(vec![text_content(&numbered)]);
     }
-    match &result["content"] {
-        Value::String(text) if !text.is_empty() => Some(vec![text_content(&markdown_escape(text))]),
-        Value::Array(blocks) if !blocks.is_empty() => Some(
-            blocks
-                .iter()
-                .map(|b| match b["type"].as_str() {
-                    Some("text") => text_content(&markdown_escape(b["text"].as_str().unwrap_or(""))),
-                    _ => content_update(&json!([b]), false).and_then(|mut c| c.pop()).unwrap_or_else(|| text_content("")),
-                })
-                .collect(),
-        ),
-        _ => None,
-    }
+    content_update(&result["content"])
 }
 
 /// The todo list Claude keeps, as plan entries (TodoWrite's input).
@@ -882,6 +857,26 @@ mod tests {
         let answered = result_updates(&tool("mcp__loom__loom_tell", json!({ "agent": "docs", "message": "Keep off src/api." })), &json!({ "content": [{ "type": "text", "text": "Sent to docs." }], "is_error": false }), &Value::Null);
         let shown = &answered.last().unwrap()["content"];
         assert_eq!((shown[0]["content"]["text"].as_str(), shown[1]["content"]["text"].as_str()), (Some("Keep off src/api."), Some("Sent to docs.")), "{shown}");
+    }
+
+    #[test]
+    fn a_failed_tool_shows_its_error_without_fences() {
+        let error = "<tool_use_error>File does not exist.</tool_use_error>";
+        for content in [json!(error), json!([{ "type": "text", "text": error }])] {
+            let updates = result_updates(&tool("Read", json!({ "file_path": "/x" })), &json!({ "content": content, "is_error": true }), &Value::Null);
+            let last = updates.last().unwrap();
+            assert_eq!(last["status"], "failed");
+            assert_eq!(last["content"][0]["content"]["text"], error, "{last}");
+        }
+    }
+
+    #[test]
+    fn a_read_shows_its_numbered_lines_without_fences() {
+        let read = tool("Read", json!({ "file_path": "/x" }));
+        let structured = json!({ "type": "text", "file": { "content": "fn a() {}\n```\n", "startLine": 4 } });
+        let text = |result: Value, structured: &Value| result_updates(&read, &result, structured).last().unwrap()["content"][0]["content"]["text"].clone();
+        assert_eq!(text(json!({ "content": "ignored", "is_error": false }), &structured), "4\tfn a() {}\n5\t```");
+        assert_eq!(text(json!({ "content": "a picture", "is_error": false }), &Value::Null), "a picture");
     }
 
     #[test]

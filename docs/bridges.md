@@ -78,6 +78,7 @@ snapshot is always empty.
 |---|---|---|
 | `hello` | | `{settings, agents}`: this bridge's settings and every agent |
 | `agents` | | the agents, in the sidebar's order |
+| `your_move` | | what agents ask the user to do, not yet done, oldest first: the API's `your_move` items as written (`{id, agent, text, eta, copy, at, done}`, `done` always false), as replies are |
 | `send` | `agent`, `text`, `images` (base64, any format) | the agent; `!` commands are refused |
 | `save` | `agent`, `name`, `data` (base64) | where it was saved (`<agent folder>/<bridge>-files/`; a Notes chat's: `.loom/files/` in the vault, from its root, until a note links it) |
 | `answer` | `agent`, `serial`, `option` | `{answered, agent}`; "allow for this session" is refused |
@@ -175,7 +176,7 @@ finishes. `subscribe` stays open and carries loom's events, one per line.
   `{"addr": <the endpoint's address>, "code": "…"}`. The device connects and sends
   `pair {code, name}`; the user sees it in Settings and pairs it or refuses. Only then is it
   added to `devices`, and only then is the answer `ok`.
-- **Paired devices** may send `agents`, `send`, `save`, `answer`, `form`, `stop`,
+- **Paired devices** may send `agents`, `your_move`, `send`, `save`, `answer`, `form`, `stop`,
   `last_reply`, `history`, `files`, `file`, `usage`, `notes`, `notes_open`, `notes_list`,
   `note_read`, `notes_search`, `transcribe`
   (passed to loom as they are),

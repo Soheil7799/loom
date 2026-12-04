@@ -311,9 +311,9 @@ Who: window, cli, bridge.
 
 ### `your_move`
 
-What agents need the user to do (`loom_your_move`), every agent's, oldest first; `your_move_done` ticks one off. People's alone.
+What agents need the user to do (`loom_your_move`), every agent's, oldest first; `your_move_done` ticks one off. The user's own bridges read it too, items as written (as they read agents' replies).
 
-Who: window, cli.
+Who: window, cli, bridge.
 
 | Field | Type | |
 |---|---|---|

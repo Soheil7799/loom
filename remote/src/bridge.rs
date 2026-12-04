@@ -23,7 +23,7 @@ use crate::loom::Loom;
 use loom_link::wire::{self, ALPN, LIMIT, Ticket};
 
 /// The bridge requests a paired device may make, passed to loom as they are.
-const PASSED: &[&str] = &["agents", "send", "save", "answer", "form", "stop", "last_reply", "history", "files", "file", "usage", "notes", "notes_open", "notes_list", "note_read", "notes_search", "transcribe"];
+const PASSED: &[&str] = &["agents", "your_move", "send", "save", "answer", "form", "stop", "last_reply", "history", "files", "file", "usage", "notes", "notes_open", "notes_list", "note_read", "notes_search", "transcribe"];
 
 /// How long loom waits for the user to confirm a device.
 const CONFIRM: Duration = Duration::from_secs(300);
@@ -418,6 +418,15 @@ fn reach(ip: IpAddr) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a paired device may ask, as docs/bridges.md says it (`your_move` among them).
+    #[test]
+    fn passed_requests_are_the_documented_ones() {
+        let docs = include_str!("../../docs/bridges.md");
+        let listed = docs.split("**Paired devices** may send ").nth(1).and_then(|rest| rest.split("(passed to loom").next()).unwrap();
+        let documented: BTreeSet<&str> = listed.split('`').skip(1).step_by(2).collect();
+        assert_eq!(documented, PASSED.iter().copied().collect::<BTreeSet<_>>());
+    }
 
     #[test]
     fn a_ticket_carries_the_likely_addresses() {
