@@ -18,6 +18,12 @@ const KEPT: Duration = Duration::from_secs(30 * 86_400);
 
 static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
+thread_local! {
+    /// Agents whose todo was set before their conversation had an id (so kept in memory only):
+    /// saved under the conversation's id as soon as it has one, instead of being lost.
+    static UNSAVED: std::cell::RefCell<std::collections::HashSet<u32>> = Default::default();
+}
+
 /// The folder for `app_id` (a test instance keeps its own), set once at start.
 pub fn init(app_id: &str) {
     let name = crate::state::suffix(app_id).map_or("todos".to_owned(), |s| format!("todos-{s}"));
@@ -70,15 +76,29 @@ fn publish(id: u32, doc: &Value) {
 
 /// Agent `id`'s conversation is now `session`: its todo (that conversation's, if it kept one)
 /// published.
+/// A todo set before the conversation had an id is kept: saved under the id it now has (a
+/// conversation started afresh, as /clear does, starts with no todo).
 pub fn show(id: u32, session: Option<&str>) {
     let doc = session.and_then(file).and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|d| normalize(&d).ok());
+    if doc.is_none() && session.is_some() && UNSAVED.with_borrow_mut(|u| u.remove(&id)) {
+        let kept = get(id);
+        if !kept.is_null() && save(session, &kept).is_ok() {
+            return publish(id, &kept);
+        }
+    }
     publish(id, &doc.unwrap_or(Value::Null));
+}
+
+/// What `save` did for agent `id`: a todo without a conversation yet is remembered to save later.
+fn mark_saved(id: u32, session: Option<&str>) {
+    UNSAVED.with_borrow_mut(|u| if session.and_then(file).is_some() { u.remove(&id) } else { u.insert(id) });
 }
 
 /// A new todo for agent `id` (its whole document, checked), kept for `session`.
 pub fn set(id: u32, session: Option<&str>, doc: &Value) -> Result<Value, String> {
     let doc = normalize(doc)?;
     save(session, &doc)?;
+    mark_saved(id, session);
     note_done(id, &get(id), &doc);
     publish(id, &doc);
     Ok(doc)
@@ -114,6 +134,7 @@ pub fn step(id: u32, session: Option<&str>, at: &str, status: Option<&str>, note
     }
     let doc = normalize(&doc)?;
     save(session, &doc)?;
+    mark_saved(id, session);
     note_done(id, &get(id), &doc);
     publish(id, &doc);
     Ok(doc)
@@ -218,6 +239,22 @@ mod tests {
         assert!(step(id, None, "1.1", Some("done"), None, None).is_err());
         assert!(step(id, None, "0", None, None, None).is_err());
         assert!(step(id, None, "1", Some("later"), None, None).is_err());
+    }
+
+    #[test]
+    fn a_todo_set_before_the_first_reply_is_kept_once_the_conversation_has_an_id() {
+        init("dev.shirvani.LoomTodoTest");
+        let id = 999_002;
+        let (first, fresh) = (format!("t{}", crate::rt::uuid()), format!("t{}", crate::rt::uuid()));
+        set(id, None, &json!({ "goal": "Ship", "steps": ["One"] })).unwrap();
+        show(id, Some(&first));
+        assert_eq!(get(id)["goal"], "Ship", "not wiped when the conversation gets its id");
+        assert!(file(&first).unwrap().is_file(), "and saved under that id");
+        show(id, Some(&fresh));
+        assert!(get(id).is_null(), "a fresh conversation (/clear) starts with no todo");
+        show(id, Some(&first));
+        assert_eq!(get(id)["goal"], "Ship", "back with its conversation");
+        let _ = std::fs::remove_file(file(&first).unwrap());
     }
 
     #[test]
