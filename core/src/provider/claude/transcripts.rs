@@ -109,8 +109,29 @@ fn prompt_text(content: &Value) -> Option<String> {
         _ => return None,
     };
     let text = text.trim();
-    const WRAPPED: [&str; 6] = ["<command-", "<local-command-", "<system-reminder>", "<task-notification>", "<bash-", "[Request interrupted"];
-    (!text.is_empty() && !WRAPPED.iter().any(|w| text.starts_with(w))).then(|| text.to_owned())
+    (!text.is_empty() && !not_said(text)).then(|| text.to_owned())
+}
+
+/// How text Claude Code puts in a user's turn itself starts (a command's wrapping, a hook's or
+/// a subagent's notice, another session's message): never shown as the user's words.
+const WRAPPED: [&str; 11] = [
+    "<command-",
+    "<local-command-",
+    "<system-reminder>",
+    "<task-notification>",
+    "<agent-message",
+    "<cross-session-message",
+    "Another Claude session sent a message",
+    "[SYSTEM NOTIFICATION",
+    "<bash-",
+    "<user-prompt-submit-hook>",
+    "[Request interrupted",
+];
+
+/// Whether `text` is Claude Code's own, not the user's (see WRAPPED).
+pub(crate) fn not_said(text: &str) -> bool {
+    let text = text.trim_start();
+    WRAPPED.iter().any(|w| text.starts_with(w))
 }
 
 /// Deletes a conversation's file (and its folder of subagents and tool results).
@@ -254,7 +275,11 @@ pub fn replay(session: &str, cwd: &Path) -> Option<Vec<Value>> {
                     Value::String(text) => vec![text.as_str()],
                     _ => prompt.as_array().into_iter().flatten().filter_map(|b| b["text"].as_str()).collect(),
                 };
-                user_said(&mut updates, &texts, Vec::new(), id);
+                // (a subagent's notice or another session's message comes this way too)
+                let texts: Vec<&str> = texts.into_iter().filter(|t| !t.trim().is_empty() && !not_said(t)).collect();
+                if !texts.is_empty() {
+                    user_said(&mut updates, &texts, Vec::new(), id);
+                }
             }
             Some("assistant") => {
                 let id = v["message"]["id"].as_str().unwrap_or("");
@@ -373,6 +398,20 @@ mod tests {
         assert_eq!(updates[2]["content"]["text"], "and BANANA");
         assert_eq!(updates[3]["messageId"], "m1");
         assert_ne!(updates[0]["messageId"], updates[2]["messageId"], "two messages, read back as two");
+    }
+
+    #[test]
+    fn claude_codes_own_notices_are_never_read_back_as_the_users() {
+        let updates = read_back(&[
+            r#"{"type":"user","uuid":"a","parentUuid":null,"message":{"content":"hi"}}"#,
+            r#"{"type":"attachment","uuid":"b","parentUuid":"a","attachment":{"type":"queued_command","prompt":"<task-notification>\n<task-id>x</task-id>\n</task-notification>"}}"#,
+            r#"{"type":"attachment","uuid":"c","parentUuid":"b","attachment":{"type":"queued_command","prompt":"<agent-message from=\"x\">\n[Subagent hand-back] a report\n</agent-message>"}}"#,
+            r#"{"type":"user","uuid":"d","parentUuid":"c","message":{"content":[{"type":"text","text":"Another Claude session sent a message:\n<cross-session-message from=\"y\">hello</cross-session-message>"}]}}"#,
+            r#"{"type":"attachment","uuid":"e","parentUuid":"d","attachment":{"type":"queued_command","prompt":"and this"}}"#,
+            r#"{"type":"assistant","uuid":"f","parentUuid":"e","message":{"id":"m1","content":[{"type":"text","text":"ok"}]}}"#,
+        ]);
+        let said: Vec<&str> = updates.iter().filter(|u| u["sessionUpdate"] == "user_message_chunk").filter_map(|u| u["content"]["text"].as_str()).collect();
+        assert_eq!(said, ["hi", "and this"]);
     }
 
     #[test]
