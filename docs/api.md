@@ -306,6 +306,50 @@ Who: window, cli, bridge.
 | `status` | string | pending, in_progress, completed |
 | `priority` | string? |  |
 
+### `your_move`
+
+What agents need the user to do (`loom_your_move`), every agent's, oldest first; `your_move_done` ticks one off.
+
+Who: window, cli, bridge.
+
+| Field | Type | |
+|---|---|---|
+| `id` | string |  |
+| `agent` | string | whose (its id) |
+| `text` | string | what only the user can do |
+| `eta` | string | the user's time it takes (empty: not said) |
+| `copy` | string | a command or path to copy (empty: none) |
+| `at` | string | when it was asked |
+
+### `decisions`
+
+Lasting decisions agents settled with the user (`loom_decision`), every project's, newest first (100 a project): people's alone.
+
+Who: window, cli.
+
+| Field | Type | |
+|---|---|---|
+| `id` | string |  |
+| `project` | string | its project's folder |
+| `agent` | string | the title of the agent that kept it |
+| `session` | string? | its conversation |
+| `what` | string | the decision |
+| `why` | string | why (empty: not said) |
+| `at` | string |  |
+
+### `made`
+
+Files agents made for the user (`loom_open`, `loom_made`), every agent's, newest last: people's alone.
+
+Who: window, cli.
+
+| Field | Type | |
+|---|---|---|
+| `id` | string |  |
+| `agent` | string | whose (its id) |
+| `path` | string | the file (or folder), absolute |
+| `at` | string | when it was made or shown |
+
 ### `todo/<agent>`
 
 The agent's todo, as it keeps it with its loom tools (loom_todo_set, loom_todo_step); no item: it has none.
@@ -318,7 +362,7 @@ Who: window, cli, bridge.
 | `goal` | string |  |
 | `now` | string | what it does now |
 | `blocked` | string | what stops it (empty: nothing) |
-| `steps` | array | {title, status (todo, doing, done, blocked, skipped), note, steps (the same, one level deep)} |
+| `steps` | array | {title, status (todo, doing, done, blocked, skipped), note, eta (how long it takes: ~10 min), who (whose time: agent, user or empty), job (the tray job it waits on), started (a doing step: when it began, unix seconds; else null), evidence ({numbers: {label: value}, images: [a picture's file name in loom's todos folder]}), steps (the same, one level deep)} |
 
 ### `workflows/<agent>`
 
@@ -1661,6 +1705,16 @@ Who: window, cli. Result: `{}`.
 |---|---|---|
 | `project` | string |  |
 | `card` | integer |  |
+
+### `your_move_done`
+
+The user did what an agent asked of them: the item goes, and the agent is told with its next message.
+
+Who: window, cli. Result: `{}`.
+
+| Param | Type | |
+|---|---|---|
+| `id` | string | a `your_move` item |
 
 ### `ask_done`
 
