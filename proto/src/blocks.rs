@@ -74,8 +74,8 @@ pub enum Block {
     Text(Vec<Line>),
     /// `lines`: the code a line at a time, each as coloured runs.
     Code { lang: String, code: String, lines: Vec<Vec<Run>> },
-    /// The first row is the header.
-    Table { rows: Vec<Vec<Vec<Span>>> },
+    /// The first row is the header; `rtl` its direction (`table_rtl`).
+    Table { rows: Vec<Vec<Vec<Span>>>, rtl: bool },
     Rule,
 }
 
@@ -86,7 +86,10 @@ pub fn from_segments(segments: &[Segment], fg: [u8; 3]) -> Vec<Block> {
         .map(|s| match s {
             Segment::Text(markup) => Block::Text(lines(markup)),
             Segment::Code { lang, code } => Block::Code { lang: lang.clone(), code: code.clone(), lines: highlight(lang, code, fg) },
-            Segment::Table(rows) => Block::Table { rows: rows.iter().map(|r| r.iter().map(|c| spans(c)).collect()).collect() },
+            Segment::Table(rows) => {
+                let rows: Vec<Vec<Vec<Span>>> = rows.iter().map(|r| r.iter().map(|c| spans(c)).collect()).collect();
+                Block::Table { rtl: table_rtl(&rows), rows }
+            }
             Segment::Rule => Block::Rule,
         })
         .collect()
@@ -262,6 +265,16 @@ pub fn unescape(text: &str) -> String {
     out
 }
 
+/// A table's direction: its first strong character, in whichever cell it is (a first column of
+/// numbers or "#" says nothing).
+pub fn table_rtl(rows: &[Vec<Vec<Span>>]) -> bool {
+    rows.iter()
+        .flatten()
+        .flatten()
+        .find(|s| s.text.chars().any(char::is_alphabetic))
+        .is_some_and(|s| first_strong_rtl(&s.text))
+}
+
 /// Pango's rule for a paragraph's direction: its first strong character.
 pub fn first_strong_rtl(text: &str) -> bool {
     for c in text.chars() {
@@ -331,6 +344,15 @@ mod tests {
         assert!(!lines("۱۲۳ apples")[0].rtl);
         assert!(lines("۱۲۳ سیب")[0].rtl);
         assert!(!lines("؟ why")[0].rtl);
+    }
+
+    #[test]
+    fn a_table_takes_its_direction_from_its_first_letter() {
+        let row = |cells: &[&str]| cells.iter().map(|t| vec![Span { text: (*t).into(), style: Style::default() }]).collect::<Vec<_>>();
+        assert!(table_rtl(&[row(&["#", "نام"])]), "a # column first");
+        assert!(table_rtl(&[row(&["#", "۱"]), row(&["1", "نام"])]), "the first letter in row 2");
+        assert!(!table_rtl(&[row(&["1", "name", "نام"])]));
+        assert!(!table_rtl(&[row(&["", "۲"])]), "no letter at all");
     }
 
     #[test]

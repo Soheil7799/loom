@@ -359,17 +359,12 @@ pub(super) fn code_block(
 /// rounding split between the first and last chunk.
 fn table(
     rows: &[Vec<Vec<Span>>],
+    rtl: bool,
     part: &Part,
     label: SharedString,
     text_color: Hsla,
     segs: &mut Segs,
 ) -> AnyElement {
-    let rtl = rows
-        .iter()
-        .flatten()
-        .flatten()
-        .next()
-        .is_some_and(|s| loom_proto::blocks::first_strong_rtl(&s.text));
     let (first, last) = (part.first_chunk(), part.last_chunk());
     let mut boxed = div()
         .id("table")
@@ -880,9 +875,9 @@ pub fn row_body(m: &Message, part: &Part, first: bool, last: bool, segs: &mut Se
                 Some(Block::Code { lang, code, lines }) => {
                     code_block(lang, code, &lines[part.range.clone()], part, segs, act)
                 }
-                Some(Block::Table { rows }) => {
+                Some(Block::Table { rows, rtl }) => {
                     let label = if part.first_chunk() { "Table" } else { "Table, continued" };
-                    table(rows, part, label.into(), text_color, segs)
+                    table(rows, *rtl, part, label.into(), text_color, segs)
                 }
                 Some(Block::Rule) => div()
                     .my(px(8.0))
