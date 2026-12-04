@@ -291,6 +291,7 @@ Who: window, cli.
 | `questions` | array | those questions: {entry, title, options: [{id, name, kind}], form} (`answer`; a form in its conversation) |
 | `reply` | string? | the start of its last reply (240 characters, one line) |
 | `session` | string? | its conversation (a schedule's `session`) |
+| `overlaps` | array? | {agent, file}: the files it edited in the last 30 minutes that another open agent of its repository (its folder or a worktree of it) edited then too, each with that agent's id (newest first; `file` in its repository's folder) |
 
 ### `plan/<agent>`
 

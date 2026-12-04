@@ -1038,6 +1038,10 @@
           "session": {
             "type": "string",
             "description": "its conversation (a schedule's `session`)"
+          },
+          "overlaps": {
+            "type": "array",
+            "description": "{agent, file}: the files it edited in the last 30 minutes that another open agent of its repository (its folder or a worktree of it) edited then too, each with that agent's id (newest first; `file` in its repository's folder)"
           }
         },
         "required": [
