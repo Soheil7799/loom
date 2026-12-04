@@ -608,6 +608,13 @@ pub fn ran(ms: u64) -> String {
 /// A message of `kind` ("user", "agent", anything else: one line) saying `text`.
 pub fn message(kind: &str, text: &str, fg: [u8; 3]) -> Message {
     let (role, segments) = match kind {
+        // Another agent's message (loom_tell): its words under who sent them, not the user's.
+        "user" if let Some((from, said)) = loom_core::aware::told(text) => {
+            // (the title as text, never markup)
+            let mut segments = vec![Segment::Text(format!("<b>{}</b>", escape(&loom_core::aware::told_label(from))))];
+            segments.extend(markdown::typed_segments(said.trim()));
+            (Role::Agent, segments)
+        }
         "user" => (Role::User, markdown::typed_segments(text.trim())),
         "agent" | "assistant" => (Role::Agent, markdown::segments(text)),
         _ => (Role::Tool, vec![Segment::Text(escape(text.lines().next().unwrap_or_default()))]),
@@ -624,7 +631,10 @@ pub fn markdown(sources: &[Source]) -> String {
     let mut out = String::new();
     for s in sources {
         match s.kind.as_str() {
-            "user" => out.push_str(&format!("## You\n\n{}\n\n", s.text.trim())),
+            "user" => match loom_core::aware::told(&s.text) {
+                Some((from, said)) => out.push_str(&format!("## {}\n\n{}\n\n", loom_core::aware::told_label(from), said.trim())),
+                None => out.push_str(&format!("## You\n\n{}\n\n", s.text.trim())),
+            },
             "agent" | "assistant" => out.push_str(&format!("## Agent\n\n{}\n\n", s.text.trim())),
             "tools" => {
                 let calls: Vec<Value> = serde_json::from_str(&s.text).unwrap_or_default();
@@ -725,6 +735,14 @@ mod tests {
         let item = json!({"id": "e1", "kind": "user", "text": "hi\nthere"});
         let user = Source::of(&item);
         assert_eq!(user.message([255; 3], &HashSet::new()).role, Role::User);
+        // Another agent's message: not drawn as the user's, and said to be whose.
+        let told = Source::of(&json!({"id": "e9", "kind": "user", "text": loom_core::aware::told_text("a<b>", "Keep off src/api.")}));
+        let m = told.message([255; 3], &HashSet::new());
+        assert_eq!(m.role, Role::Agent);
+        let Block::Text(lines) = &m.blocks[0] else { panic!("{m:?}") };
+        assert_eq!(lines[0].spans[0].text, "From agent \u{201c}a<b>\u{201d}", "the title as text, not markup");
+        let told = Source::of(&json!({"id": "e9", "kind": "user", "text": loom_core::aware::told_text("auth", "Keep off src/api.")}));
+        assert_eq!(markdown(&[told]), "## From agent \u{201c}auth\u{201d}\n\nKeep off src/api.\n\n");
         let tool = Source::of(&json!({"id": "e2", "kind": "tool", "title": "Read <a.rs>", "text": "…"}));
         assert_eq!(tool.text, "Read <a.rs>");
         let m = tool.message([255; 3], &HashSet::new());

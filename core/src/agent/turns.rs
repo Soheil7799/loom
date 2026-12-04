@@ -320,7 +320,8 @@ impl Agent {
             prompt.push(json!({ "type": "image", "mimeType": "image/png", "data": data_encoding::BASE64.encode(png) }));
         }
         if !text.is_empty() || prompt.is_empty() {
-            prompt.push(json!({ "type": "text", "text": text }));
+            // Messages that waited together: a block each (read back, each is shown as itself).
+            prompt.extend(text.split(APART).map(|part| json!({ "type": "text", "text": part })));
         }
         prompt
     }
@@ -333,7 +334,7 @@ impl Agent {
             return;
         }
         if let Some(session) = self.session_id.borrow().as_deref() {
-            crate::journal::append(session, role, text, &self.title(), &self.cwd);
+            crate::journal::append(session, role, &text.replace(APART, "\n\n"), &self.title(), &self.cwd);
         }
     }
 
@@ -382,20 +383,25 @@ impl Agent {
         self.emit(Event::Changed);
     }
 
-    /// What waited for the turn, as one message: (text, images).
+    /// What waited for the turn, as one message: (text, images), each message's text apart
+    /// (APART: a prompt block each).
     pub(super) fn take_waiting(self: &Rc<Self>) -> Option<(String, Vec<Png>)> {
         let waiting: Vec<_> = self.waiting.borrow_mut().drain(..).collect();
         if waiting.is_empty() {
             return None;
         }
         self.show_waiting();
-        let text = waiting.iter().map(|(t, _)| t.as_str()).filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n");
-        let images: Vec<Png> = waiting.into_iter().flat_map(|(_, i)| i).collect();
-        self.recorded.message_starts();
-        if !text.is_empty() {
-            self.view.user(&text);
+        let text = waiting.iter().map(|(t, _)| t.as_str()).filter(|t| !t.is_empty()).collect::<Vec<_>>().join(APART);
+        // Sent as one, shown each as it came: another agent's message stays apart from the
+        // user's (the view tells them apart).
+        for (said, images) in &waiting {
+            self.recorded.message_starts();
+            if !said.is_empty() {
+                self.view.user(said);
+            }
+            self.view.user_images(images);
         }
-        self.view.user_images(&images);
+        let images: Vec<Png> = waiting.into_iter().flat_map(|(_, i)| i).collect();
         Some((text, images))
     }
 

@@ -261,7 +261,8 @@ impl Chat {
 
     /// The user's last message's entry, if the conversation has one.
     pub fn last_user_entry(&self) -> Option<String> {
-        self.sources.iter().rev().find(|s| s.kind == "user").map(|s| s.id.clone())
+        // (another agent's message is not the user's to edit)
+        self.sources.iter().rev().find(|s| s.kind == "user" && loom_core::aware::told(&s.text).is_none()).map(|s| s.id.clone())
     }
 
     /// The conversation as markdown (see `model::markdown`).

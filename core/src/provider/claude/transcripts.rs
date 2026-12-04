@@ -215,59 +215,46 @@ pub fn replay(session: &str, cwd: &Path) -> Option<Vec<Value>> {
     for line in chain {
         let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
         let v = &v;
+        // (every line of the chain has its id)
+        let id = v["uuid"].as_str().unwrap_or_default();
         let content = &v["message"]["content"];
         match v["type"].as_str() {
             Some("user") => {
                 if v["isMeta"].as_bool() == Some(true) || v["isCompactSummary"].as_bool() == Some(true) {
                     continue;
                 }
-                match content {
-                    Value::String(text) => {
-                        if let Some(text) = prompt_text(&Value::String(text.clone())) {
-                            updates.push(json!({ "sessionUpdate": "user_message_chunk", "content": { "type": "text", "text": text } }));
-                        }
+                let blocks = match content {
+                    Value::String(text) => vec![json!({ "type": "text", "text": text })],
+                    Value::Array(blocks) => blocks.clone(),
+                    _ => Vec::new(),
+                };
+                let texts: Vec<String> = blocks.iter().filter(|b| b["type"] == "text").filter_map(|b| prompt_text(&json!([b]))).collect();
+                let pictures = blocks
+                    .iter()
+                    .filter(|b| b["type"] == "image" && b["source"]["type"] == "base64")
+                    .map(|b| json!({ "sessionUpdate": "user_message_chunk", "content": { "type": "image", "data": b["source"]["data"], "mimeType": b["source"]["media_type"] } }))
+                    .collect();
+                user_said(&mut updates, &texts.iter().map(String::as_str).collect::<Vec<_>>(), pictures, id);
+                for block in blocks.iter().filter(|b| b["type"] == "tool_result") {
+                    let Some(tool) = block["tool_use_id"].as_str().and_then(|id| tools.get(id)) else { continue };
+                    let structured = &v["toolUseResult"];
+                    if structured.is_object() {
+                        updates.push(tools::response_update(tool, structured));
                     }
-                    Value::Array(blocks) => {
-                        // Its words first, then its pictures (as it was shown when sent).
-                        let (words, rest): (Vec<&Value>, Vec<&Value>) = blocks.iter().partition(|b| b["type"] == "text");
-                        for block in words.into_iter().chain(rest) {
-                            match block["type"].as_str() {
-                                Some("text") => {
-                                    if let Some(text) = prompt_text(&json!([block])) {
-                                        updates.push(json!({ "sessionUpdate": "user_message_chunk", "content": { "type": "text", "text": text } }));
-                                    }
-                                }
-                                Some("image") if block["source"]["type"] == "base64" => {
-                                    updates.push(json!({ "sessionUpdate": "user_message_chunk", "content": { "type": "image", "data": block["source"]["data"], "mimeType": block["source"]["media_type"] } }));
-                                }
-                                Some("tool_result") => {
-                                    let Some(tool) = block["tool_use_id"].as_str().and_then(|id| tools.get(id)) else { continue };
-                                    let structured = &v["toolUseResult"];
-                                    if structured.is_object() {
-                                        updates.push(tools::response_update(tool, structured));
-                                    }
-                                    updates.extend(tools::result_updates(tool, block, structured));
-                                    if tool.name == "TodoWrite" {
-                                        updates.push(json!({ "sessionUpdate": "plan", "entries": tools::todo_entries(&tool.input) }));
-                                    }
-                                }
-                                _ => {}
-                            }
-                        }
+                    updates.extend(tools::result_updates(tool, block, structured));
+                    if tool.name == "TodoWrite" {
+                        updates.push(json!({ "sessionUpdate": "plan", "entries": tools::todo_entries(&tool.input) }));
                     }
-                    _ => {}
                 }
             }
             // A message sent into a running turn (Ctrl+Enter).
             Some("attachment") if v["attachment"]["type"] == "queued_command" => {
                 let prompt = &v["attachment"]["prompt"];
-                let text = match prompt {
-                    Value::String(text) => text.clone(),
-                    _ => prompt.as_array().into_iter().flatten().filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n"),
+                let texts: Vec<&str> = match prompt {
+                    Value::String(text) => vec![text.as_str()],
+                    _ => prompt.as_array().into_iter().flatten().filter_map(|b| b["text"].as_str()).collect(),
                 };
-                if !text.trim().is_empty() {
-                    updates.push(json!({ "sessionUpdate": "user_message_chunk", "content": { "type": "text", "text": text } }));
-                }
+                user_said(&mut updates, &texts, Vec::new(), id);
             }
             Some("assistant") => {
                 let id = v["message"]["id"].as_str().unwrap_or("");
@@ -290,6 +277,24 @@ pub fn replay(session: &str, cwd: &Path) -> Option<Vec<Value>> {
         }
     }
     Some(updates)
+}
+
+/// A message of the user's read back (`id`), as updates: each part a message of its own,
+/// another agent's apart from the user's words (as they were shown when sent), its pictures
+/// with the user's first part.
+fn user_said(updates: &mut Vec<Value>, texts: &[&str], mut pictures: Vec<Value>, id: &str) {
+    let chunk = |text: &str, id: String| json!({ "sessionUpdate": "user_message_chunk", "messageId": id, "content": { "type": "text", "text": text } });
+    for (n, (told, text)) in crate::aware::parts(texts).into_iter().enumerate() {
+        updates.push(chunk(text, if n == 0 { id.to_owned() } else { format!("{id}#{n}") }));
+        if !told {
+            updates.append(&mut pictures);
+        }
+    }
+    // Pictures with no words of the user's: a message of their own.
+    if !pictures.is_empty() {
+        updates.push(chunk("", format!("{id}#pictures")));
+        updates.append(&mut pictures);
+    }
 }
 
 #[cfg(test)]
@@ -367,6 +372,32 @@ mod tests {
         assert_eq!(updates[0]["content"]["text"], "what is this?");
         assert_eq!(updates[2]["content"]["text"], "and BANANA");
         assert_eq!(updates[3]["messageId"], "m1");
+        assert_ne!(updates[0]["messageId"], updates[2]["messageId"], "two messages, read back as two");
+    }
+
+    #[test]
+    fn a_message_from_another_agent_reads_back_whole_and_apart() {
+        let told = crate::aware::told_text("auth", "Keep off src/api.");
+        let parts = |updates: &[Value]| updates.iter().map(|u| (u["content"]["type"].as_str().unwrap().to_owned(), u["content"]["text"].as_str().unwrap_or("").to_owned(), u["messageId"].as_str().unwrap_or("").to_owned())).collect::<Vec<_>>();
+        let part = |kind: &str, text: &str, id: &str| (kind.to_owned(), text.to_owned(), id.to_owned());
+        let line = |uuid: &str, content: Value| json!({ "type": "user", "uuid": uuid, "parentUuid": "a", "message": { "content": content } }).to_string();
+        let picture = json!({ "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": "AA" } });
+        // Alone, after the user's message.
+        let updates = read_back(&[r#"{"type":"user","uuid":"a","parentUuid":null,"message":{"content":"hi"}}"#, &line("b", json!([{ "type": "text", "text": told }]))]);
+        assert_eq!(parts(&updates), [part("text", "hi", "a"), part("text", &told, "b")]);
+        // Sent with the user's words that waited too: a block each, in either order; the
+        // picture with the user's words, never with the agent's.
+        let updates = read_back(&[&line("c", json!([{ "type": "text", "text": told }, { "type": "text", "text": "and mine" }, picture]))]);
+        assert_eq!(parts(&updates), [part("text", &told, "c"), part("text", "and mine", "c#1"), part("image", "", "")]);
+        let updates = read_back(&[&line("d", json!([{ "type": "text", "text": "mine" }, { "type": "text", "text": told }]))]);
+        assert_eq!(parts(&updates), [part("text", "mine", "d"), part("text", &told, "d#1")]);
+        // A command's output sent with it stays out; a picture with no words of the user's is
+        // its own message.
+        let updates = read_back(&[&line("e", json!([{ "type": "text", "text": "<bash-input>ls</bash-input>" }, picture, { "type": "text", "text": told }]))]);
+        assert_eq!(parts(&updates), [part("text", &told, "e"), part("text", "", "e#pictures"), part("image", "", "")]);
+        // An older loom's one block of both, split where the told message starts.
+        let updates = read_back(&[&line("f", json!(format!("and a changelog line\n\n{told}")))]);
+        assert_eq!(parts(&updates), [part("text", "and a changelog line", "f"), part("text", &told, "f#1")]);
     }
 
     #[test]

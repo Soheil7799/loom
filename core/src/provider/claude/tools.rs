@@ -181,6 +181,13 @@ fn facts(name: &str, input: &Value, cwd: &Path) -> Facts {
                 ..Facts::default()
             }
         }
+        // What one agent tells another, shown in the sender's chat: to whom, and the words.
+        "mcp__loom__loom_tell" => Facts {
+            title: str_of(input, "agent").map(|a| format!("Message to agent \"{a}\"")).unwrap_or_else(|| "Message to an agent".to_owned()),
+            kind: "other",
+            display: str_of(input, "message").map(|m| vec![text_content(m)]).unwrap_or_default(),
+            ..Facts::default()
+        },
         "Skill" => Facts { title: str_of(input, "skill").map(|s| format!("Load skill: {s}")).unwrap_or_else(|| "Load skill".to_owned()), kind: "other", ..Facts::default() },
         "ReportFindings" => {
             let findings = input["findings"].as_array().cloned().unwrap_or_default();
@@ -527,6 +534,11 @@ pub fn result_updates(tool: &ToolUse, result: &Value, structured: &Value) -> Vec
                 _ => content_update(content, false),
             }
         };
+        // A message to another agent: its words stay shown, above loom's answer.
+        let shown = match str_of(&tool.input, "message").filter(|_| tool.name == "mcp__loom__loom_tell") {
+            Some(said) => Some([vec![text_content(said)], shown.unwrap_or_default()].concat()),
+            None => shown,
+        };
         if let Some(shown) = shown {
             fields.insert("content".into(), shown.into());
         }
@@ -856,6 +868,12 @@ mod tests {
         assert_eq!(bash["content"][0]["type"], "terminal");
         let findings = tool_call(&tool("mcp__loom__loom_findings", json!({ "findings": [{}, {}] })), cwd);
         assert_eq!((findings["title"].as_str(), findings["kind"].as_str()), (Some("Review: 2 findings"), Some("findings")));
+        let tell = tool_call(&tool("mcp__loom__loom_tell", json!({ "agent": "docs", "message": "Keep off src/api." })), cwd);
+        assert_eq!(tell["title"], "Message to agent \"docs\"");
+        assert_eq!(tell["content"][0]["content"]["text"], "Keep off src/api.");
+        let answered = result_updates(&tool("mcp__loom__loom_tell", json!({ "agent": "docs", "message": "Keep off src/api." })), &json!({ "content": [{ "type": "text", "text": "Sent to docs." }], "is_error": false }), &Value::Null);
+        let shown = &answered.last().unwrap()["content"];
+        assert_eq!((shown[0]["content"]["text"].as_str(), shown[1]["content"]["text"].as_str()), (Some("Keep off src/api."), Some("Sent to docs.")), "{shown}");
     }
 
     #[test]
