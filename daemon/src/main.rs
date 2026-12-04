@@ -314,6 +314,7 @@ async fn run() -> u8 {
     loom_core::plugin::init(&app_id);
     loom_core::journal::init(&app_id);
     loom_core::todo::init(&app_id);
+    loom_core::decisions::init(&app_id);
     loom_core::usage_history::init(&app_id);
     // Sessions' settings files (env values) a crash left behind: none of them runs now.
     loom_core::provider::clean_flag_files();
@@ -325,6 +326,7 @@ async fn run() -> u8 {
         loom_core::log::write("notes", &format!("vault {}: {err}", vault.display()));
     }
     loom_core::asks::serve();
+    loom_core::lists::serve();
     loom_core::library::serve();
     loom_core::project_files::serve();
     loom_core::board::serve();

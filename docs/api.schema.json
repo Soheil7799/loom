@@ -1085,6 +1085,152 @@
         ]
       }
     },
+    "your_move": {
+      "description": "What agents need the user to do (`loom_your_move`), every agent's, oldest first; `your_move_done` ticks one off. People's alone.",
+      "who": [
+        "window",
+        "cli"
+      ],
+      "item": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": ""
+          },
+          "agent": {
+            "type": "string",
+            "description": "whose (its id)"
+          },
+          "text": {
+            "type": "string",
+            "description": "what only the user can do"
+          },
+          "eta": {
+            "type": "string",
+            "description": "the user's time it takes (empty: not said)"
+          },
+          "copy": {
+            "type": "string",
+            "description": "a command or path to copy, as the agent gave it (empty: none)"
+          },
+          "at": {
+            "type": "string",
+            "description": "when it was asked"
+          },
+          "done": {
+            "type": "boolean",
+            "description": "ticked off, the agent not told yet (a UI hides it)"
+          }
+        },
+        "required": [
+          "id",
+          "agent",
+          "text",
+          "eta",
+          "copy",
+          "at",
+          "done"
+        ]
+      }
+    },
+    "decisions": {
+      "description": "Lasting decisions agents settled with the user (`loom_decision`), every project's, newest first (100 a project): people's alone. `decision_confirm`, `decision_remove`.",
+      "who": [
+        "window",
+        "cli"
+      ],
+      "item": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": ""
+          },
+          "project": {
+            "type": "string",
+            "description": "its project's folder"
+          },
+          "agent": {
+            "type": "string",
+            "description": "the title of the agent that kept it"
+          },
+          "session": {
+            "type": "string",
+            "description": "its conversation"
+          },
+          "project_name": {
+            "type": "string",
+            "description": ""
+          },
+          "cwd": {
+            "type": "string",
+            "description": "the agent's folder"
+          },
+          "what": {
+            "type": "string",
+            "description": "the decision"
+          },
+          "why": {
+            "type": "string",
+            "description": "why (empty: not said)"
+          },
+          "state": {
+            "type": "string",
+            "description": "proposed (by the agent), or confirmed (by the user: then in the project's notes)"
+          },
+          "at": {
+            "type": "string",
+            "description": ""
+          }
+        },
+        "required": [
+          "id",
+          "project",
+          "agent",
+          "project_name",
+          "cwd",
+          "what",
+          "why",
+          "state",
+          "at"
+        ]
+      }
+    },
+    "made": {
+      "description": "Files agents made for the user (`loom_open`, `loom_made`), every agent's, newest last: people's alone.",
+      "who": [
+        "window",
+        "cli"
+      ],
+      "item": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": ""
+          },
+          "agent": {
+            "type": "string",
+            "description": "whose (its id)"
+          },
+          "path": {
+            "type": "string",
+            "description": "the file (or folder), absolute"
+          },
+          "at": {
+            "type": "string",
+            "description": "when it was made or shown"
+          }
+        },
+        "required": [
+          "id",
+          "agent",
+          "path",
+          "at"
+        ]
+      }
+    },
     "todo/<agent>": {
       "description": "The agent's todo, as it keeps it with its loom tools (loom_todo_set, loom_todo_step); no item: it has none.",
       "who": [
@@ -1113,7 +1259,7 @@
           },
           "steps": {
             "type": "array",
-            "description": "{title, status (todo, doing, done, blocked, skipped), note, steps (the same, one level deep)}"
+            "description": "{title, status (todo, doing, done, blocked, skipped), note, eta (how long it takes: ~10 min), who (whose time: agent, user or empty), job (the tray job it waits on), started (a doing step: when it began, unix seconds; else null), evidence ({numbers: {label: value}, images: [a picture's file name in loom's todos folder]}), steps (the same, one level deep)}"
           }
         },
         "required": [
@@ -4318,6 +4464,69 @@
         "required": [
           "project",
           "card"
+        ]
+      },
+      "result": "{}"
+    },
+    "decision_confirm": {
+      "description": "The user confirms a decision an agent proposed: kept, and handed to Scribe for the project's notes.",
+      "who": [
+        "window",
+        "cli"
+      ],
+      "later": false,
+      "params": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "a `decisions` item"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "result": "{}"
+    },
+    "decision_remove": {
+      "description": "A decision dropped (proposed) or taken away (confirmed).",
+      "who": [
+        "window",
+        "cli"
+      ],
+      "later": false,
+      "params": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "a `decisions` item"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "result": "{}"
+    },
+    "your_move_done": {
+      "description": "The user did what an agent asked of them: the item goes, and the agent is told with its next message.",
+      "who": [
+        "window",
+        "cli"
+      ],
+      "later": false,
+      "params": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "a `your_move` item"
+          }
+        },
+        "required": [
+          "id"
         ]
       },
       "result": "{}"

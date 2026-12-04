@@ -1358,7 +1358,7 @@ impl Link {
                 self.answer_control(&request_id, response);
             }
             Some("hook_callback") if request["callback_id"] == "loom-aware" => {
-                let response = match self.agent.and_then(crate::aware::news) {
+                let response = match self.agent.and_then(crate::lists::context) {
                     Some(text) => json!({ "hookSpecificOutput": { "hookEventName": "UserPromptSubmit", "additionalContext": text } }),
                     None => json!({}),
                 };

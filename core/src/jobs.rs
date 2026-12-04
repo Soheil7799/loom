@@ -491,9 +491,36 @@ fn text(parser: &mut vt100::Parser, lines: usize) -> String {
     all[start..].iter().map(|line| line.trim_end()).collect::<Vec<_>>().join("\n")
 }
 
+/// A job's progress as its last lines show it: cargo's `Building [===> ] 494/866` (as
+/// `494/866`), else the last percentage (`45%`). None: nothing that reads as progress.
+pub fn progress(lines: &[String]) -> Option<String> {
+    let count = |line: &str| {
+        let after = line.split_once("] ")?.1;
+        let word = after.split(|c: char| c == ':' || c.is_whitespace()).next()?;
+        let (done, all) = word.split_once('/')?;
+        (done.parse::<u64>().is_ok() && all.parse::<u64>().is_ok()).then(|| word.to_owned())
+    };
+    let percent = |line: &str| {
+        line.split_whitespace().rev().find_map(|word| {
+            let n = word.trim_matches(|c: char| !c.is_ascii_digit() && c != '.' && c != '%').strip_suffix('%')?;
+            n.parse::<f64>().is_ok_and(|p| (0.0..=100.0).contains(&p)).then(|| format!("{n}%"))
+        })
+    };
+    lines.iter().rev().find_map(|line| count(line).or_else(|| percent(line)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn progress_is_read_from_cargo_and_percentages() {
+        let lines = |l: &[&str]| l.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(progress(&lines(&["   Compiling serde v1.0", "    Building [=======>   ] 494/866: loom-core, gpui"])).as_deref(), Some("494/866"));
+        assert_eq!(progress(&lines(&["Downloading (45%)", "eta 2 min"])).as_deref(), Some("45%"));
+        assert_eq!(progress(&lines(&["50% done", "now 12.5% of the second"])).as_deref(), Some("12.5%"), "the newest line first");
+        assert_eq!(progress(&lines(&["test a ... ok", "[x] 3/x", "200% sure"])), None);
+    }
 
     /// Events until `stop` says enough (or 10 s pass).
     fn until(rx: &async_channel::Receiver<Event>, stop: impl Fn(&Event) -> bool) -> Vec<Event> {
