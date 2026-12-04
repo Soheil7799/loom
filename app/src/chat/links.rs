@@ -13,14 +13,14 @@ impl Chat {
 
     /// A link in the chat clicked: a web address in the browser; a file (`loom-file:` a path,
     /// `file://`, or a relative link: from the agent's folder; `~/` from home) in the files
-    /// panel, its `:line` dropped.
+    /// panel, at its `:line`.
     pub(super) fn open_link(&mut self, link: &str, cx: &mut Context<Self>) {
         if link.starts_with("http://") || link.starts_with("https://") || link.starts_with("mailto:") {
             return cx.open_url(link);
         }
         let cwd = self.agent_cwd();
-        if let Some(path) = file_link(link, cwd.as_deref()) {
-            cx.emit(OpenFile(path.to_string_lossy().into_owned()));
+        if let Some((path, line)) = file_link(link, cwd.as_deref()) {
+            cx.emit(OpenFile(path.to_string_lossy().into_owned(), line));
         }
     }
 }
@@ -53,27 +53,29 @@ pub(super) fn pasted_files(text: &str) -> Option<Vec<std::path::PathBuf>> {
     (!paths.is_empty() && paths.iter().all(|p| p.exists())).then_some(paths)
 }
 
-/// The file a chat link names, absolute: `loom-file:src/a.rs:42`, `file:///x`, a plain
-/// relative or absolute path; relative ones from `cwd`, `~/` from home. None: not a file link
-/// (another scheme), or relative with no folder to start from.
-pub(super) fn file_link(link: &str, cwd: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+/// The file a chat link names, absolute, and its line: `loom-file:src/a.rs:42`, `file:///x`, a
+/// plain relative or absolute path; relative ones from `cwd`, `~/` from home. None: not a file
+/// link (another scheme), or relative with no folder to start from.
+pub(super) fn file_link(link: &str, cwd: Option<&std::path::Path>) -> Option<(std::path::PathBuf, Option<usize>)> {
     let path = link.strip_prefix("loom-file:").or_else(|| link.strip_prefix("file://")).unwrap_or(link);
     if path.contains("://") || path.starts_with("mailto:") {
         return None;
     }
-    // `src/a.rs:42:7`: the line and column dropped.
-    let mut path = path;
+    // `src/a.rs:42:7`: line 42 (the first number after the path), the column dropped.
+    let (mut path, mut line) = (path, None);
     while let Some((head, tail)) = path.rsplit_once(':') {
         if tail.is_empty() || !tail.chars().all(|c| c.is_ascii_digit()) {
             break;
         }
+        line = tail.parse::<usize>().ok().filter(|l| *l > 0);
         path = head;
     }
     let path = std::path::Path::new(path);
     if let Ok(rest) = path.strip_prefix("~") {
-        return Some(loom_core::paths::home().join(rest));
+        return Some((loom_core::paths::home().join(rest), line));
     }
-    if path.is_absolute() { Some(path.to_path_buf()) } else { cwd.map(|c| c.join(path)) }
+    let path = if path.is_absolute() { path.to_path_buf() } else { cwd?.join(path) };
+    Some((path, line))
 }
 
 #[cfg(test)]
@@ -84,14 +86,15 @@ mod link_tests {
     #[test]
     fn a_chat_link_names_its_file() {
         let cwd = Some(Path::new("/w/p"));
-        assert_eq!(file_link("loom-file:src/a.rs:42", cwd), Some(PathBuf::from("/w/p/src/a.rs")));
-        assert_eq!(file_link("loom-file:src/a.rs:42:7", cwd), Some(PathBuf::from("/w/p/src/a.rs")));
-        assert_eq!(file_link("loom-file:/etc/hosts", cwd), Some(PathBuf::from("/etc/hosts")));
-        assert_eq!(file_link("file:///tmp/x.md", cwd), Some(PathBuf::from("/tmp/x.md")));
-        assert_eq!(file_link("../b.rs", cwd), Some(PathBuf::from("/w/p/../b.rs")));
+        assert_eq!(file_link("loom-file:src/a.rs:42", cwd), Some((PathBuf::from("/w/p/src/a.rs"), Some(42))));
+        assert_eq!(file_link("loom-file:src/a.rs:42:7", cwd), Some((PathBuf::from("/w/p/src/a.rs"), Some(42))));
+        assert_eq!(file_link("loom-file:/etc/hosts", cwd), Some((PathBuf::from("/etc/hosts"), None)));
+        assert_eq!(file_link("file:///tmp/x.md", cwd), Some((PathBuf::from("/tmp/x.md"), None)));
+        assert_eq!(file_link("../b.rs", cwd), Some((PathBuf::from("/w/p/../b.rs"), None)));
+        assert_eq!(file_link("a.rs:0", cwd), Some((PathBuf::from("/w/p/a.rs"), None)));
         assert_eq!(file_link("docs/a.md", None), None);
         assert_eq!(file_link("ftp://x/y", cwd), None);
-        assert!(file_link("loom-file:~/n.md", cwd).unwrap().ends_with("n.md"));
+        assert!(file_link("loom-file:~/n.md", cwd).unwrap().0.ends_with("n.md"));
     }
 
     #[test]

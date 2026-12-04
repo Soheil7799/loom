@@ -126,8 +126,8 @@ pub struct Rewind(pub u32, pub String);
 
 impl gpui::EventEmitter<Rewind> for Chat {}
 
-/// A file asked to be shown (a call worked on it): its path.
-pub struct OpenFile(pub String);
+/// A file asked to be shown (a call worked on it, a link): its path, and the line to show.
+pub struct OpenFile(pub String, pub Option<usize>);
 
 impl gpui::EventEmitter<OpenFile> for Chat {}
 
@@ -358,6 +358,7 @@ impl Render for Chat {
             .detach();
         }
         let reduce = cx.reduce_motion();
+        let cwd = self.agent_cwd();
         let rows = list(self.list.clone(), move |ix, _window, _cx| {
             render::drawing(chat_id);
             let index = index.borrow();
@@ -412,7 +413,7 @@ impl Render for Chat {
                         .children(rail)
                         .w_full()
                         .max_w(px(COLUMN_MAX))
-                        .child(render::row_body(&messages[*msg], part, ix == mine.start, message_end, &mut segs, &render::Ctx { act: &act, forms: &forms, diagrams: &diagrams, pictures: &pictures, form_boxes: &form_boxes, msg: *msg, toggled: &toggled }))
+                        .child(render::row_body(&messages[*msg], part, ix == mine.start, message_end, &mut segs, &render::Ctx { act: &act, forms: &forms, diagrams: &diagrams, pictures: &pictures, form_boxes: &form_boxes, msg: *msg, toggled: &toggled, cwd: cwd.as_deref() }))
                         // A finished reply: its text copied whole (as markdown).
                         .when(message_end && messages[*msg].role == model::Role::Agent && !messages[*msg].streaming, |d| d.child(render::copy_button(*msg, &act)))
                         // One of the user's messages, of an agent (not a read-only one): edit from there.

@@ -13,7 +13,7 @@ use loom_ui::fonts::{MONO, PERSIAN, SANS, by_script};
 use loom_ui::theme::Theme;
 
 use super::diagram::{Diagrams, diagram_key, diagram_row, drawable};
-use super::model::{Detail, Message, Question, Role, Tool, question_line, tool_line};
+use super::model::{self, Detail, Message, Question, Role, Tool, question_line, tool_line};
 use super::rows::{self, Part};
 use super::select::{Links, SelText, SharedSel};
 
@@ -449,7 +449,7 @@ pub fn row_a11y(m: &Message, part: &Part, first: bool) -> (Option<A11yRole>, Opt
         return (Some(A11yRole::Group), None, prefix + &tool_line(m, part.block));
     }
     if let Some(q) = &m.question {
-        return (Some(A11yRole::Group), None, prefix + &question_line(q));
+        return (Some(A11yRole::Group), None, prefix + &model::question_texts(q).join("\n"));
     }
     let mut texts = Vec::new();
     rows::part_texts(m, part, &mut texts);
@@ -500,6 +500,10 @@ pub enum Act {
     Reveal(usize),
     /// Press notice `entry`'s button.
     Press(String),
+    /// Open a link (a file's `path:line`, as a chat link).
+    Link(String),
+    /// Send findings card `entry`'s checked findings to the agent.
+    FixFindings(String),
 }
 
 /// How a row reaches the chat.
@@ -686,7 +690,10 @@ fn card_button(id: SharedString, label: String, selected: bool, act: &Do, what: 
 }
 
 /// A question's row: waiting, its card (options, or the form's choices); answered, one line.
-fn question_row(q: &Question, act: &Do, forms: &Forms, boxes: &FormBoxes) -> AnyElement {
+fn question_row(q: &Question, act: &Do, forms: &Forms, boxes: &FormBoxes, cwd: Option<&std::path::Path>) -> AnyElement {
+    if let Some(findings) = &q.findings {
+        return findings_card(q, findings, cwd, act);
+    }
     if !q.waiting {
         return div().px(px(8.0)).py(px(2.0)).font_family(MONO).text_size(px(font_px() * 0.92)).text_color(fg(TOOL_ALPHA)).child(question_line(q)).into_any_element();
     }
@@ -765,6 +772,121 @@ fn question_row(q: &Question, act: &Do, forms: &Forms, boxes: &FormBoxes) -> Any
     card.into_any_element()
 }
 
+/// A review's findings card: grouped by severity, each with its file:line (shown from the
+/// agent's folder `cwd`, opening the file there) and a Fix box; "Fix the checked ones" sends
+/// the checked ones once. Sent, the boxes and the button are plain text.
+fn findings_card(q: &Question, findings: &[model::Finding], cwd: Option<&std::path::Path>, act: &Do) -> AnyElement {
+    let sent = !q.answer.is_empty();
+    let mut card = div()
+        .id(SharedString::from(format!("findings-{}", q.entry)))
+        .role(A11yRole::Group)
+        .aria_label(q.title.clone())
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .p(px(12.0))
+        .rounded(px(8.0))
+        .bg(theme().pane)
+        .border_1()
+        .border_color(fg(0.18))
+        .child(div().font_weight(FontWeight::BOLD).child(q.title.clone()));
+    for (severity, heading, color) in [("important", "Important", theme().err), ("nit", "Nits", theme().quiet), ("pre-existing", "Pre-existing", theme().wait)] {
+        let group: Vec<(usize, &model::Finding)> = findings.iter().enumerate().filter(|(_, f)| f.severity == severity).collect();
+        if group.is_empty() {
+            continue;
+        }
+        card = card.child(div().pt(px(4.0)).font_weight(FontWeight::MEDIUM).text_color(color).child(format!("{heading} · {}", group.len())));
+        for (n, f) in group {
+            let link = model::at(f);
+            // Shown from the project (shorter); opened by what the agent wrote.
+            let shown = cwd.and_then(|c| std::path::Path::new(&link).strip_prefix(c).ok()).map_or_else(|| link.clone(), |rest| rest.to_string_lossy().into_owned());
+            let label = format!("{shown}: {}", f.summary);
+            let fix = if sent {
+                fix_box(f.fix).into_any_element()
+            } else {
+                let key = model::fix_key(&q.entry, n);
+                let on_click = act.clone();
+                fix_box(f.fix)
+                    .id(SharedString::from(format!("fix-{n}-{}", q.entry)))
+                    .role(A11yRole::CheckBox)
+                    .aria_label(format!("Fix {label}"))
+                    .aria_toggled(if f.fix { gpui::Toggled::True } else { gpui::Toggled::False })
+                    .tab_index(0)
+                    .cursor_pointer()
+                    .hover(|d| d.bg(fg(0.05)))
+                    .focus_visible(|d| d.border_color(accent(0.7)))
+                    .on_click(move |_, window, cx| on_click(Act::Toggle(key.clone()), window, cx))
+                    .into_any_element()
+            };
+            let on_open = act.clone();
+            let file = div()
+                .id(SharedString::from(format!("finding-file-{n}-{}", q.entry)))
+                .role(A11yRole::Link)
+                .aria_label(format!("Open {shown}"))
+                .tab_index(0)
+                .font_family(MONO)
+                .text_size(px(font_px() * 0.88))
+                .text_color(accent(1.0))
+                .cursor_pointer()
+                .hover(|d| d.underline())
+                .focus_visible(|d| d.underline())
+                .on_click(move |_, window, cx| on_open(Act::Link(link.clone()), window, cx))
+                .child(shown);
+            card = card.child(
+                div()
+                    .flex()
+                    .gap(px(10.0))
+                    .items_start()
+                    .child(fix)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(file)
+                            .child(div().child(f.summary.clone()))
+                            .when(!f.detail.is_empty(), |d| d.child(div().text_size(px(font_px() * 0.88)).text_color(quiet()).child(f.detail.clone()))),
+                    ),
+            );
+        }
+    }
+    let button = if sent {
+        div().text_color(quiet()).child("Sent").into_any_element()
+    } else {
+        let entry = q.entry.clone();
+        card_button(format!("fix-send-{}", q.entry).into(), "Fix the checked ones".into(), true, act, move || Act::FixFindings(entry.clone())).into_any_element()
+    };
+    card.child(div().pt(px(4.0)).flex().child(button)).into_any_element()
+}
+
+/// A finding's Fix box: its mark (ticked: Fix; empty: Skip) and "Fix".
+fn fix_box(on: bool) -> gpui::Div {
+    let mark = div()
+        .flex_shrink_0()
+        .size(px(14.0))
+        .rounded(px(3.0))
+        .border_1()
+        .border_color(if on { accent(1.0) } else { fg(0.35) })
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(on, |d| d.child(div().size(px(8.0)).rounded(px(1.0)).bg(accent(1.0))));
+    div()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .px(px(6.0))
+        .py(px(2.0))
+        .rounded(px(6.0))
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .child(mark)
+        .child("Fix")
+}
+
 /// Whether `heading` says nothing `title` doesn't: the same words, or a part of them
 /// ("Cache" in "Which cache?"), whatever the case.
 fn said_in(title: &str, heading: &str) -> bool {
@@ -836,6 +958,8 @@ pub struct Ctx<'a> {
     pub msg: usize,
     /// Groups, calls and diagrams the user flipped.
     pub toggled: &'a std::collections::HashSet<String>,
+    /// The agent's folder (paths shown from it).
+    pub cwd: Option<&'a std::path::Path>,
 }
 
 pub fn row_body(m: &Message, part: &Part, first: bool, last: bool, segs: &mut Segs, ctx: &Ctx) -> AnyElement {
@@ -843,7 +967,7 @@ pub fn row_body(m: &Message, part: &Part, first: bool, last: bool, segs: &mut Se
     match m.role {
         Role::Tool => tool_row(m, part, segs, act),
         Role::Question => match &m.question {
-            Some(q) => question_row(q, act, forms, ctx.form_boxes),
+            Some(q) => question_row(q, act, forms, ctx.form_boxes, ctx.cwd),
             None => div().into_any_element(),
         },
         Role::User | Role::Agent => {
