@@ -564,7 +564,7 @@ impl Agents {
         let (agents_changed, projects_changed) = (changed(&self.feeds.agents), changed(&self.feeds.projects));
         let (closed_changed, asks_changed, settings_changed) = (changed(&self.feeds.closed), changed(&self.feeds.asks), changed(&self.feeds.settings));
         // The rows' overlap badges come from it; a card's other changes (a reply) redraw nothing.
-        let overview_changed = changed(&self.feeds.overview) && *self.side_agents != self.read_side_agents();
+        let overview_changed = changed(&self.feeds.overview) && self.feeds.overview.as_ref().is_some_and(|f| loom_core::window::feed::overlaps_moved(&self.side_agents, &f.items()));
         if !(agents_changed || projects_changed || closed_changed || asks_changed || settings_changed || overview_changed) && !self.side_agents.is_empty() && self.open_restored {
             return;
         }
@@ -637,8 +637,9 @@ impl Agents {
 
     /// The sidebar's agents as the feeds say now, each with its overlaps.
     fn read_side_agents(&self) -> Vec<SideAgent> {
-        let cards = self.feeds.overview.as_ref().map(|f| f.items().clone()).unwrap_or_default();
-        self.feeds.agents.as_ref().map(|f| f.items().iter().filter_map(SideAgent::from).map(|a| a.with_overlaps(&cards)).collect()).unwrap_or_default()
+        let cards = self.feeds.overview.as_ref().map(|f| f.items());
+        let cards = cards.as_deref().map(Vec::as_slice).unwrap_or_default();
+        self.feeds.agents.as_ref().map(|f| f.items().iter().filter_map(SideAgent::from).map(|a| a.with_overlaps(cards)).collect()).unwrap_or_default()
     }
 
     /// What quitting would stop, said for a question: the agents working or waiting on one,

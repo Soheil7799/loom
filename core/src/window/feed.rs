@@ -143,12 +143,22 @@ impl SideAgent {
 
     /// With its overlapping edits as `cards` (the `overview` resource's items) say.
     pub fn with_overlaps(mut self, cards: &[Value]) -> SideAgent {
-        let id = self.id.to_string();
-        let card = cards.iter().find(|c| c["id"].as_str() == Some(&id));
-        let overlaps = card.and_then(|c| c["overlaps"].as_array()).map(Vec::as_slice).unwrap_or_default();
-        self.overlaps = overlaps.iter().filter_map(|o| Some((o["agent"].as_str()?.parse().ok()?, o["file"].as_str()?.to_owned()))).collect();
+        self.overlaps = overlaps_in(self.id, cards);
         self
     }
+}
+
+/// Agent `id`'s overlaps as its card among `cards` says (none without one).
+fn overlaps_in(id: u32, cards: &[Value]) -> Vec<(u32, String)> {
+    let card = cards.iter().find(|c| c["id"].as_str().and_then(|i| i.parse::<u32>().ok()) == Some(id));
+    let overlaps = card.and_then(|c| c["overlaps"].as_array()).map(Vec::as_slice).unwrap_or_default();
+    overlaps.iter().filter_map(|o| Some((o["agent"].as_str()?.parse().ok()?, o["file"].as_str()?.to_owned()))).collect()
+}
+
+/// Whether `cards` give any of `agents` other overlaps than it has (a card's other changes, a
+/// reply streaming, don't count).
+pub fn overlaps_moved(agents: &[SideAgent], cards: &[Value]) -> bool {
+    agents.iter().any(|a| overlaps_in(a.id, cards) != a.overlaps)
 }
 
 /// A project as the sidebar draws it (the `projects` resource's item).
@@ -194,5 +204,15 @@ mod tests {
         let cards = [json!({ "id": "6", "overlaps": [{ "agent": "7", "file": "x" }] }), json!({ "id": "7", "overlaps": [{ "agent": "6", "file": "src/api.rs" }, { "agent": "?", "file": "y" }] })];
         assert_eq!(a.clone().with_overlaps(&cards).overlaps, vec![(6, "src/api.rs".to_owned())], "its own card's, a bad id dropped");
         assert!(a.with_overlaps(&[]).overlaps.is_empty(), "no card yet");
+    }
+
+    #[test]
+    fn only_a_change_of_overlaps_moves_them() {
+        let card = |reply: &str, overlaps: Value| json!({ "id": "7", "reply": reply, "overlaps": overlaps });
+        let before = [card("hel", json!([{ "agent": "6", "file": "a.rs" }]))];
+        let agents = [SideAgent::from(&json!({ "id": "7", "project_id": "/p" })).unwrap().with_overlaps(&before)];
+        assert!(!overlaps_moved(&agents, &[card("hello, streaming on", json!([{ "agent": "6", "file": "a.rs" }]))]), "a reply streaming: nothing to redraw");
+        assert!(overlaps_moved(&agents, &[card("hel", json!([]))]), "aged out");
+        assert!(overlaps_moved(&agents, &[card("hel", json!([{ "agent": "6", "file": "a.rs" }, { "agent": "8", "file": "a.rs" }]))]), "another agent");
     }
 }

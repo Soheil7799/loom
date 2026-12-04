@@ -590,8 +590,11 @@ fn block(id: &'static str, name: &'static str, rows: Vec<gpui::AnyElement>, them
 impl Render for Overview {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx);
-        let cards: Vec<Value> = self.overview.as_ref().map(|f| f.items().clone()).unwrap_or_default();
-        let agents: Vec<SideAgent> = self.agents.as_ref().map(|f| f.items().iter().filter_map(SideAgent::from).map(|a| a.with_overlaps(&cards)).collect()).unwrap_or_default();
+        let agents: Vec<SideAgent> = {
+            let cards = self.overview.as_ref().map(|f| f.items());
+            let cards = cards.as_deref().map(Vec::as_slice).unwrap_or_default();
+            self.agents.as_ref().map(|f| f.items().iter().filter_map(SideAgent::from).map(|a| a.with_overlaps(cards)).collect()).unwrap_or_default()
+        };
         // Today: every agent's todo (what waits, runs or finished is the sidebar's and the
         // needs-you pill's: not repeated here).
         let mut rows: HashMap<&'static str, Vec<gpui::AnyElement>> = HashMap::new();
