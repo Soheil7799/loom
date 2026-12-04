@@ -142,6 +142,11 @@ impl Source {
     /// calls, the rest one line. `fg` colours code the highlighter leaves plain; `toggled` holds
     /// the groups and calls the user opened or closed against how they start.
     pub fn message(&self, fg: [u8; 3], toggled: &HashSet<String>) -> Message {
+        self.message_with(fg, toggled, |lang, code| blocks::highlight(lang, code, fg))
+    }
+
+    /// As `message`, code coloured by `colour(lang, code)`.
+    fn message_with(&self, fg: [u8; 3], toggled: &HashSet<String>, colour: impl FnMut(&str, &str) -> Vec<Vec<blocks::Run>>) -> Message {
         if self.kind == "tools" {
             return group(&self.id, &self.text, toggled, fg);
         }
@@ -153,7 +158,7 @@ impl Source {
         }
         let button = self.button.clone();
         let id = if button.is_some() { self.id.clone() } else { String::new() };
-        Message { streaming: self.streaming, button, id, images: self.images.clone(), ..message(&self.kind, &self.text, fg) }
+        Message { streaming: self.streaming, button, id, images: self.images.clone(), ..message_with(&self.kind, &self.text, colour) }
     }
 }
 
@@ -165,6 +170,8 @@ pub struct StreamCache {
     fg: [u8; 3],
     cut: usize,
     blocks: Vec<Block>,
+    /// The open tail's code blocks, in order, each highlighted to its last whole line.
+    resumes: Vec<Option<blocks::Resume>>,
 }
 
 /// Where a reply's finished blocks end: just past its last blank line outside a code fence
@@ -185,23 +192,54 @@ pub fn finished_up_to(text: &str) -> usize {
 
 impl Source {
     /// As `message`, but a streaming reply reuses `cache`'s finished blocks and parses only
-    /// the rest (when it is done, `message` makes it whole once more).
+    /// the rest; once it is done, it is parsed whole once more, its code colours kept.
     pub fn message_cached(&self, fg: [u8; 3], toggled: &HashSet<String>, cache: &mut StreamCache) -> Message {
-        if !(self.streaming && matches!(self.kind.as_str(), "agent" | "assistant")) {
+        let agent = matches!(self.kind.as_str(), "agent" | "assistant");
+        if !agent || !self.streaming && (cache.id != self.id || cache.fg != fg) {
             return self.message(fg, toggled);
+        }
+        if !self.streaming {
+            // Done: parsed whole once more, each code block's colours taken from the stream's
+            // (a 30k-character reply's four blocks took 23 ms to highlight again).
+            let StreamCache { blocks: done, resumes, .. } = cache;
+            return self.message_with(fg, toggled, |lang, code| {
+                let kept = done.iter().find_map(|b| match b {
+                    Block::Code { lang: l, code: c, lines } if l == lang && c == code => Some(lines.clone()),
+                    _ => None,
+                });
+                kept.unwrap_or_else(|| match resumes.iter_mut().find(|r| r.as_ref().is_some_and(|r| r.fits(lang, code, fg))) {
+                    Some(resume) => blocks::highlight_resume(resume, lang, code, fg),
+                    None => blocks::highlight(lang, code, fg),
+                })
+            });
         }
         let cut = finished_up_to(&self.text);
         if cache.id != self.id || cache.fg != fg || cut < cache.cut {
-            *cache = StreamCache { id: self.id.clone(), fg, cut: 0, blocks: Vec::new() };
+            *cache = StreamCache { id: self.id.clone(), fg, ..Default::default() };
         }
         if cut > cache.cut {
-            let more = blocks::from_segments(&markdown::segments(&self.text[cache.cut..cut]), fg);
+            // The finished part begins where the open tail did: its code blocks are the tail's.
+            let more = blocks::from_segments_with(&markdown::segments(&self.text[cache.cut..cut]), resumed(&mut cache.resumes, fg));
             join(&mut cache.blocks, more);
             cache.cut = cut;
+            cache.resumes.clear();
         }
         let mut all = cache.blocks.clone();
-        join(&mut all, blocks::from_segments(&markdown::segments(&self.text[cut..]), fg));
+        let open = blocks::from_segments_with(&markdown::segments(&self.text[cut..]), resumed(&mut cache.resumes, fg));
+        join(&mut all, open);
         Message { streaming: true, ..Message::new(Role::Agent, all) }
+    }
+}
+
+/// Colours for one parse's code blocks in order, the n-th kept in `resumes[n]`.
+fn resumed(resumes: &mut Vec<Option<blocks::Resume>>, fg: [u8; 3]) -> impl FnMut(&str, &str) -> Vec<Vec<blocks::Run>> + '_ {
+    let mut n = 0;
+    move |lang, code| {
+        if resumes.len() <= n {
+            resumes.push(None);
+        }
+        n += 1;
+        blocks::highlight_resume(&mut resumes[n - 1], lang, code, fg)
     }
 }
 
@@ -489,13 +527,19 @@ pub fn ran(ms: u64) -> String {
 }
 
 /// A message of `kind` ("user", "agent", anything else: one line) saying `text`.
+#[cfg(test)]
 pub fn message(kind: &str, text: &str, fg: [u8; 3]) -> Message {
+    message_with(kind, text, |lang, code| blocks::highlight(lang, code, fg))
+}
+
+/// As `message`, code coloured by `colour(lang, code)`.
+fn message_with(kind: &str, text: &str, colour: impl FnMut(&str, &str) -> Vec<Vec<blocks::Run>>) -> Message {
     let (role, segments) = match kind {
         "user" => (Role::User, markdown::typed_segments(text.trim())),
         "agent" | "assistant" => (Role::Agent, markdown::segments(text)),
         _ => (Role::Tool, vec![Segment::Text(escape(text.lines().next().unwrap_or_default()))]),
     };
-    Message::new(role, blocks::from_segments(&segments, fg))
+    Message::new(role, blocks::from_segments_with(&segments, colour))
 }
 
 fn escape(text: &str) -> String {
@@ -718,5 +762,8 @@ mod stream_tests {
             let whole = Message { streaming: true, ..message("agent", &s.text, fg) };
             assert_eq!(cached, whole, "at byte {at}");
         }
+        // Done: the same as parsed whole, its code colours taken from the stream's.
+        let s = Source { id: "r".into(), kind: "agent".into(), text: text.to_owned(), streaming: false, button: None, images: Vec::new() };
+        assert_eq!(s.message_cached(fg, &HashSet::new(), &mut cache), s.message(fg, &HashSet::new()));
     }
 }
