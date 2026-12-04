@@ -404,7 +404,7 @@ fn timing(job: &Value, now: i64) -> String {
     let (started, ended) = (at("started"), at("ended"));
     match job["status"].as_str().unwrap_or_default() {
         // Behind a lock (a shared build's): it hasn't started, though its process runs.
-        "running" if job["queued"] == true => started.map_or_else(|| "queued: waiting for a lock".to_owned(), |s| format!("queued: waiting for a lock {}", took(now - s))),
+        "running" if job["queued"] == true => started.map_or_else(|| loom_core::jobs::QUEUED.to_owned(), |s| format!("{} {}", loom_core::jobs::QUEUED, took(now - s))),
         "running" => started.map_or_else(|| "running".to_owned(), |s| format!("running {}", took(now - s))),
         "exited" => {
             let how = match job["exit_code"].as_i64() {

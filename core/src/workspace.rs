@@ -285,6 +285,7 @@ impl Workspace {
             .agents_in_order()
             .iter()
             .map(|agent| {
+                let phase = agent.phase();
                 json!({
                     "id": agent.id.to_string(),
                     "title": agent.title(),
@@ -302,11 +303,11 @@ impl Workspace {
                     "quiet": agent.quiet.get(),
                     "options": agent.options(),
                     "chosen": agent.chosen_options(),
-                    "stalled": agent.stalled(crate::agent::stalled_after()),
-                    // What it does now, and when it last said anything (the status line says
-                    // how long; published at least every 20 s, see `open`).
-                    "phase": agent.phase().map(|p| p.json()),
-                    "heard": crate::api::time(crate::state::now() as i64 - agent.last_heard.get().elapsed().as_secs() as i64),
+                    "stalled": agent.stalled(phase.as_ref()),
+                    // What it does now, and when it last said anything: only while a quiet
+                    // can be a stall (else it would change with every word, for nothing).
+                    "heard": phase.as_ref().filter(|p| p.kind.stalls()).map(|_| crate::api::time(agent.heard())),
+                    "phase": phase.map(|p| p.json()),
                     "looking": self.looking.borrow().as_ref().is_some_and(|f| f(agent)),
                     "mode": agent.modes().0,
                     "modes": agent.modes().1,

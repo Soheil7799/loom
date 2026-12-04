@@ -169,7 +169,7 @@ impl Chat {
                 .ok();
             });
         });
-        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, scale: 1.0, sel: SharedSel::default(), drag: Rc::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, hint_shown: gpui::SharedString::default(), agent: None, forms: Rc::default(), diagrams: Rc::default(), pictures: Rc::default(), form_boxes: Rc::default(), form_of: Default::default(), plan: None, crew: None, usage: None, draft_seen: String::new(), inputs: None, agents: None, history_at: None, history_draft: String::new(), ticking: false, completion: None, completing: None, completed_at: (String::new(), 0), send_focus: cx.focus_handle().tab_stop(true), jump_focus: cx.focus_handle().tab_stop(true), option_menu: None, images: Vec::new(), finding: None, found: Vec::new(), found_at: 0, found_query: String::new(), _follow: None, pace: None, stream_cache: Default::default(), visible: false, marked: false, _pacer: None, fresh: Rc::default(), _copied: None, pressed: Default::default(), opens_links: false, kept_waiting: None, crew_hidden: false }
+        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, scale: 1.0, sel: SharedSel::default(), drag: Rc::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, hint_shown: gpui::SharedString::default(), agent: None, forms: Rc::default(), diagrams: Rc::default(), pictures: Rc::default(), form_boxes: Rc::default(), form_of: Default::default(), plan: None, crew: None, usage: None, draft_seen: String::new(), inputs: None, agents: None, history_at: None, history_draft: String::new(), ticking: false, completion: None, completing: None, completed_at: (String::new(), 0), send_focus: cx.focus_handle().tab_stop(true), jump_focus: cx.focus_handle().tab_stop(true), option_menu: None, images: Vec::new(), finding: None, found: Vec::new(), found_at: 0, found_query: String::new(), _follow: None, pace: None, stream_cache: Default::default(), visible: false, marked: false, _pacer: None, fresh: Rc::default(), _copied: None, pressed: Default::default(), opens_links: false, crew_hidden: false, said_aloud: RefCell::default() }
     }
 
     /// Applies what loomd sent: compared from the first message it changed.
@@ -178,6 +178,10 @@ impl Chat {
             if side.update() != Changed::Nothing {
                 cx.notify();
             }
+        }
+        // No subagents left: the next ones show (folding was for those).
+        if self.crew_hidden && self.crew.as_ref().is_none_or(|c| c.items().iter().all(|c| !c["ended"].is_null())) {
+            self.crew_hidden = false;
         }
         for side in [&self.inputs, &self.agents].into_iter().flatten() {
             if side.update() != Changed::Nothing {

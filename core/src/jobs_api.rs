@@ -145,9 +145,9 @@ pub fn started(id: Id) -> Option<i64> {
 fn requeue(jobs: &Jobs) {
     let store = crate::api::hub().store("jobs");
     for job in jobs.list().into_iter().filter(|j| j.running) {
-        let told = store.get(&job.id.to_string()).is_some_and(|i| i["queued"] == true);
-        if told != jobs.queued(job.id) {
-            item(jobs, job.id, false);
+        let Some(told) = store.get(&job.id.to_string()) else { continue };
+        if (told["queued"] == true) != jobs.queued(job.id) {
+            item(jobs, job.id, told["status"] == "restarting");
         }
     }
 }

@@ -44,9 +44,9 @@ Who: window, cli, bridge, agent.
 | `awake` | boolean | kept from resting |
 | `options` | array? | the session's settings (configOptions: {id, name, category, currentValue, options: [{value, name} or groups]}): model, effort…; `set_option` |
 | `chosen` | array? | the ids of the settings among `options` the agent has a choice of its own for (kept for it, applied whenever it starts); the rest follow the settings' defaults |
-| `stalled` | boolean? | a turn quiet for 3 minutes, nothing accounting for it (a tool, subagents, a question) |
+| `stalled` | boolean? | a turn quiet for 3 minutes with nothing accounting for it (a tool, subagents, a question), a retry 3 minutes overdue, or a compaction past 15 minutes |
 | `phase` | object? | what it does now, null when idle: {kind (starting, blocked, limited, retrying, compacting, tool, background, thinking, writing, api, autonomous), text (one line: "Running cargo test"), since and until (RFC 3339 or null), count (subagents waited for), stalls (a long quiet in it is a stall)} |
-| `heard` | string? | when it last said anything (RFC 3339; told at least every 20 s while it changes) |
+| `heard` | string? | when it last said anything (RFC 3339), while its phase `stalls` (else null) |
 | `looking` | boolean? | the user has it in front of them in loom |
 | `mode` | string? | its permission mode |
 | `modes` | array? | the modes it can take (`set_mode`) |

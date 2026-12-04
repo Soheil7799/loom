@@ -25,6 +25,10 @@ pub type Id = u64;
 /// How a `loom_wait` call's title begins ("Waiting for job test · until 'ok'"): the chat
 /// folds the same wait made again and again into one row.
 pub const WAIT_TITLE: &str = "Waiting for job ";
+/// What a job that prints nothing is said to be at (loom_wait's answer, the tray, the chat's
+/// wait row): waiting for a lock before its command starts, or not printing yet.
+pub const QUEUED: &str = "queued: waiting for a lock";
+pub const NO_OUTPUT: &str = "no output yet";
 
 /// Ids for jobs, unique across projects (the core API names jobs by them alone).
 static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -619,20 +623,25 @@ mod tests {
     #[test]
     fn a_job_behind_a_lock_is_queued_until_it_holds_it() {
         let (jobs, rx) = jobs();
-        let lock = std::env::temp_dir().join(format!("loom-queued-{}.lock", std::process::id()));
-        let lock = lock.display();
+        // (no flock here: nothing to test)
+        if std::process::Command::new("flock").arg("--version").output().is_err() {
+            return;
+        }
+        let lock_path = std::env::temp_dir().join(format!("loom-queued-{}.lock", std::process::id()));
+        let lock = lock_path.display();
         let holder = jobs.run_named("holder", &format!("flock {lock} sleep 30"), false, None, None).unwrap();
-        until(&rx, |e| *e == Event::Started(holder));
-        // (its flock takes the lock first)
-        std::thread::sleep(Duration::from_millis(300));
+        let soon = |test: &dyn Fn() -> bool| (0..250).any(|_| test() || { std::thread::sleep(Duration::from_millis(20)); false });
+        // (taken once `flock -n` can't have it)
+        let held = || std::process::Command::new("flock").arg("-n").arg(&lock_path).arg("true").status().is_ok_and(|s| !s.success());
+        assert!(soon(&held), "the holder holds the lock");
         let queued = jobs.run_named("queued", &format!("echo waiting; flock {lock} sleep 30"), false, None, None).unwrap();
-        let soon = |test: &dyn Fn() -> bool| (0..200).any(|_| test() || { std::thread::sleep(Duration::from_millis(20)); false });
         assert!(soon(&|| jobs.queued(queued)), "behind the holder");
         assert!(!jobs.queued(holder), "holds it: runs");
         jobs.stop(holder);
         assert!(soon(&|| !jobs.queued(queued)), "its turn came");
         jobs.stop(queued);
         until(&rx, |e| *e == Event::Exited(queued, None));
+        let _ = std::fs::remove_file(&lock_path);
     }
 
     #[test]

@@ -9,7 +9,7 @@ impl Agent {
             return;
         }
         // quiet from now, not since it last spoke before resting (stalled)
-        self.last_heard.set(Instant::now());
+        self.last_heard.set(phase::now());
         crate::log::debug!(format!("agent {}", self.id), "start in {} (session {:?})", self.cwd.display(), self.session_id());
         // A read-back under way is not this start's: its replay mark goes with it (the start
         // sets its own when it replays; one that fails here leaves none behind).

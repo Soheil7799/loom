@@ -823,9 +823,9 @@ fn describe_job(job: Value) -> String {
         let took = job["seconds"].as_u64().map(|s| format!(" ({})", crate::paths::elapsed(s))).unwrap_or_default();
         let command = job["command"].as_str().and_then(|c| c.lines().next()).map(|c| format!("\nIts command: {c}")).unwrap_or_default();
         if job["queued"] == true {
-            format!("running, queued: waiting for a lock{took}; its command starts once it holds it{command}")
+            format!("running, {}{took}; its command starts once it holds it{command}", crate::jobs::QUEUED)
         } else if output.trim().is_empty() {
-            format!("running, no output yet{took}{command}")
+            format!("running, {}{took}{command}", crate::jobs::NO_OUTPUT)
         } else {
             "running".to_owned()
         }

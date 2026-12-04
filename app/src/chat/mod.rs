@@ -251,11 +251,11 @@ pub struct Chat {
     _copied: Option<Task<()>>,
     /// When each notice button was last pressed here (a second click within 2 s is dropped).
     pressed: std::collections::HashMap<String, std::time::Instant>,
-    /// Keep waiting pressed on a stall: the agent's `heard` then (no stall said again until
-    /// it speaks).
-    kept_waiting: Option<String>,
-    /// The crew strip folded away (its subagents' count in the status line opens it again).
+    /// The crew strip folded away (the status line's ▸ show opens it again).
     crew_hidden: bool,
+    /// What the status line's live region says: changed only when the line is worth saying
+    /// (`Line::announce`).
+    said_aloud: RefCell<gpui::SharedString>,
     /// Its owner opens files, folders and pages for its links (`OpenFile`, `RevealFile`,
     /// `OpenInBrowser`, `ConfirmOpen`): a link's menu offers those only then.
     pub opens_links: bool,
@@ -377,14 +377,15 @@ impl Render for Chat {
         // The rail down the left: from the user's first message to the end.
         let first_turn = self.messages.borrow().iter().position(|m| m.role == model::Role::User);
         let working = self.mine(&self.agents).is_some_and(|me| matches!(me["status"].as_str(), Some("working" | "starting")));
-        // A call under way (among the last messages), or the status line's time: drawn again
-        // in a second.
+        // Drawn again when a time shown can change: a call under way (among the last messages)
+        // each second, the status line as its `tick` says.
         let line = self.status_line();
-        let calling = line.is_some() || working && self.messages.borrow().iter().rev().take(4).any(|m| m.tools.iter().any(|t| model::running(&t.status)));
-        if calling && !self.ticking {
+        let calling = working && self.messages.borrow().iter().rev().take(4).any(|m| m.tools.iter().any(|t| model::running(&t.status)));
+        let tick = if calling { Some(1) } else { line.as_ref().and_then(|l| l.tick) };
+        if let Some(tick) = tick.filter(|_| !self.ticking) {
             self.ticking = true;
             cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+                cx.background_executor().timer(std::time::Duration::from_secs(tick)).await;
                 this.update(cx, |c, cx| {
                     c.ticking = false;
                     cx.notify();
@@ -394,7 +395,8 @@ impl Render for Chat {
             .detach();
         }
         // Gone quiet: what breathes stops (it is not at work).
-        let reduce = cx.reduce_motion() || line.as_ref().is_some_and(|l| l.stalled);
+        let stalled = line.as_ref().is_some_and(|l| l.stalled);
+        let reduce = cx.reduce_motion() || stalled;
         let cwd = self.agent_cwd();
         let rows = list(self.list.clone(), move |ix, _window, _cx| {
             render::drawing(chat_id);
@@ -633,12 +635,12 @@ impl Render for Chat {
             })
             .children(self.plan_card(&theme))
             .children(self.crew_strip(&theme, cx))
-            .children(self.input_bar(&theme, window, cx))
+            .children(self.input_bar(&theme, window, line.as_ref(), cx))
             .children(self.option_menu.as_ref().map(|(menu, at)| loom_ui::popover::place(*at, menu.clone())))
             .children(self.composer.clone().map(|composer| {
                 let completing = self.completion.is_some();
                 let focused = composer.read(cx).is_focused(window);
-                let controls = self.agent.map(|_| self.composer_controls(&theme, window, cx));
+                let controls = self.agent.map(|_| self.composer_controls(&theme, window, stalled, cx));
                 let pictures = self.pictures(&theme, cx);
                 div()
                     .w_full()

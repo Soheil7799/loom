@@ -187,7 +187,7 @@ impl Agent {
     }
 
     pub(super) fn update(self: &Rc<Self>, update: &Value) {
-        self.last_heard.set(Instant::now());
+        self.last_heard.set(phase::now());
         let kind = update["sessionUpdate"].as_str().unwrap_or("");
         let lull = self.lull.get().0;
         // Words or a call: the request went through (a retry is over).
@@ -228,14 +228,14 @@ impl Agent {
                 self.view.notice(&line, class);
                 // An API retry: the phase says it until the request goes through.
                 if let Some(said) = update["_meta"]["loom/retry"]["phase"].as_str().filter(|_| !self.replaying.get()) {
-                    let until = update["_meta"]["loom/retry"]["delay_ms"].as_i64().map(|ms| crate::state::now() as i64 + (ms + 999) / 1000);
-                    *self.retry.borrow_mut() = Some((said.to_owned(), Instant::now(), until));
+                    let until = update["_meta"]["loom/retry"]["delay_ms"].as_i64().map(|ms| phase::now() + (ms + 999) / 1000);
+                    *self.retry.borrow_mut() = Some((said.to_owned(), phase::now(), until));
                 }
             }
             "compaction_update" => match update["status"].as_str() {
                 Some("in_progress") => {
                     if !self.replaying.get() && self.compacting.get().is_none() {
-                        self.compacting.set(Some(Instant::now()));
+                        self.compacting.set(Some(phase::now()));
                     }
                     self.view.notice("Compacting the conversation…", "dim");
                     self.emit(Event::Compacting);

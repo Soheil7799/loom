@@ -312,7 +312,7 @@
           },
           "stalled": {
             "type": "boolean",
-            "description": "a turn quiet for 3 minutes, nothing accounting for it (a tool, subagents, a question)"
+            "description": "a turn quiet for 3 minutes with nothing accounting for it (a tool, subagents, a question), a retry 3 minutes overdue, or a compaction past 15 minutes"
           },
           "phase": {
             "type": "object",
@@ -320,7 +320,7 @@
           },
           "heard": {
             "type": "string",
-            "description": "when it last said anything (RFC 3339; told at least every 20 s while it changes)"
+            "description": "when it last said anything (RFC 3339), while its phase `stalls` (else null)"
           },
           "looking": {
             "type": "boolean",

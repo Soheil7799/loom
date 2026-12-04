@@ -35,7 +35,7 @@ mod turns;
 mod ui;
 pub mod view;
 
-pub use phase::{Phase, stalled_after};
+pub use phase::{Kind as PhaseKind, Phase, is_stalled, stalled_after};
 use view::{Card, Crew, Form, Png, View, Workflow};
 
 /// How a file the agent wrote is marked.
@@ -259,6 +259,8 @@ pub struct Sub {
     /// "running", "requires_action", "idle" (None: not said yet).
     state: RefCell<Option<String>>,
     started: Instant,
+    /// When it started, Unix seconds (published: kept, not worked out again).
+    since: i64,
     ended: Cell<Option<Instant>>,
     at: Cell<Instant>,
     step: RefCell<String>,
@@ -413,17 +415,21 @@ pub struct Agent {
     pub unseen: Cell<bool>,
     pub last_active: Cell<Instant>,
     /// When the agent last said anything (any session update): how long a turn has been quiet.
-    pub last_heard: Cell<Instant>,
+    /// (Unix seconds, kept as it happened: these times are published, and a publish must say
+    /// the same as the last unless something happened.)
+    last_heard: Cell<i64>,
     /// When the turn under way began.
-    turn_since: Cell<Instant>,
+    turn_since: Cell<i64>,
+    /// When the turn Claude started by itself began (with `autonomous`).
+    autonomous_since: Cell<i64>,
     /// What its own stream is at between tool calls, since when.
-    lull: Cell<(phase::Lull, Instant)>,
-    /// An API request being retried: what it says, since when, and when it goes again (Unix s).
-    retry: RefCell<Option<(String, Instant, Option<i64>)>>,
+    lull: Cell<(phase::Lull, i64)>,
+    /// An API request being retried: what it says, since when, and when it goes again.
+    retry: RefCell<Option<(String, i64, Option<i64>)>>,
     /// Compacting since.
-    compacting: Cell<Option<Instant>>,
+    compacting: Cell<Option<i64>>,
     /// Its phase as last told (`phase_check`).
-    phase_told: RefCell<String>,
+    phase_told: RefCell<Option<Phase>>,
     /// When a turn last ended (or the agent was opened): how long it has been quiet.
     pub last_turn: Cell<Instant>,
     /// How long the last turn took (seconds).
@@ -563,9 +569,10 @@ impl Agent {
             planned: RefCell::default(),
             unseen: Cell::new(false),
             last_active: Cell::new(Instant::now()),
-            last_heard: Cell::new(Instant::now()),
-            turn_since: Cell::new(Instant::now()),
-            lull: Cell::new((phase::Lull::Api, Instant::now())),
+            last_heard: Cell::new(phase::now()),
+            turn_since: Cell::new(phase::now()),
+            autonomous_since: Cell::new(phase::now()),
+            lull: Cell::new((phase::Lull::Api, phase::now())),
             retry: RefCell::default(),
             compacting: Cell::new(None),
             phase_told: RefCell::default(),
@@ -844,6 +851,34 @@ mod tests {
     fn users(agent: &Agent) -> Vec<String> {
         let shown = agent.recorded.transcript.borrow().since("", 0);
         shown["entries"].as_array().into_iter().flatten().filter(|e| e["kind"] == "user").map(|e| e["text"].as_str().unwrap_or_default().to_owned()).collect()
+    }
+
+    #[test]
+    fn a_phase_is_told_once_and_its_times_stay_as_they_happened() {
+        let agent = test_agent(9_101);
+        let told = Rc::new(Cell::new(0));
+        let count = told.clone();
+        agent.on_event(move |_, event| if matches!(event, Event::Changed) { count.set(count.get() + 1) });
+        let long_ago = phase::now() - 600;
+        agent.turn.set(true);
+        agent.turn_since.set(long_ago);
+        agent.lull.set((phase::Lull::Api, long_ago));
+        agent.last_heard.set(long_ago);
+        agent.phase_check();
+        let first = agent.phase().unwrap();
+        assert_eq!((first.kind, first.since), (PhaseKind::Api, Some(long_ago)));
+        // Published again and again (a second later, a minute later): the same, never told again.
+        for _ in 0..3 {
+            agent.phase_check();
+            assert_eq!(agent.phase().as_ref(), Some(&first));
+            assert_eq!(agent.heard(), long_ago);
+        }
+        assert_eq!(told.get(), 1);
+        assert!(agent.stalled(Some(&first)), "ten minutes quiet, nothing running");
+        // A question waits: that is what it does, and no stall.
+        agent.status.set(Status::Blocked);
+        let asked = agent.phase().unwrap();
+        assert!(asked.kind == PhaseKind::Blocked && !agent.stalled(Some(&asked)));
     }
 
     #[test]
