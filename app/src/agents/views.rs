@@ -105,6 +105,7 @@ impl Agents {
             let digest = self.digest.clone();
             let overview = cx.new(|cx| Overview::new(digest, cx));
             cx.subscribe_in(&overview, window, |a, _, Open(id), window, cx| a.focus(*id, window, cx)).detach();
+            cx.subscribe_in(&overview, window, |a, _, crate::overview::RestartLoomd, window, cx| a.loomd_clicked(true, window, cx)).detach();
             self.overview = Some(overview);
         }
     }

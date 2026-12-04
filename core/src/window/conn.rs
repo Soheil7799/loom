@@ -190,6 +190,19 @@ pub fn update_installed() -> bool {
     std::fs::read_link("/proc/self/exe").is_ok_and(|p| p.to_string_lossy().ends_with(" (deleted)"))
 }
 
+/// loomd at `socket` runs an older build than the one installed (its program's file replaced
+/// since it started), while this window doesn't (then restarting both says so already).
+/// Read from /proc, nothing started. Blocks on the socket: call off the UI thread.
+pub fn loomd_build_older(socket: &Path) -> bool {
+    !update_installed()
+        && crate::api::socket::server_pid(socket).is_some_and(|pid| {
+            std::fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|p| {
+                let p = p.to_string_lossy();
+                p.ends_with(" (deleted)") && p.contains("loomd")
+            })
+        })
+}
+
 /// loomd's `hello` against this window (version `mine`): None if they match; else how many of
 /// the commands this window uses loomd lacks (0: only the version differs).
 pub fn loomd_differs(hello: &Value, mine: &str) -> Option<usize> {
