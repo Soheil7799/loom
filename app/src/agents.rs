@@ -271,6 +271,8 @@ pub struct Agents {
     tray: Entity<Tray>,
     /// The Widgets panel (the Widgets tool): what the agents of the project in front keep for the user.
     todos: Entity<crate::widgets::Todos>,
+    /// Whether the Widgets panel showed at the last frame.
+    widgets_shown: bool,
     /// Pieces drawn as views of their own, cached (redrawn only when their entity notifies):
     /// the sidebar's list, the right panel's jobs, todos and Notes tools, the file read.
     sidebar: Entity<crate::part::Part<Agents>>,
@@ -427,7 +429,7 @@ impl Agents {
         let me = cx.entity();
         let sidebar = cx.new(|cx| crate::part::Part::new(&me, Agents::side_list, cx));
         let jobs_panel = cx.new(|cx| crate::part::Part::new(&tray, |t, _, cx| t.panel(cx).into_any_element(), cx));
-        let todo_panel = cx.new(|cx| crate::part::Part::new(&todos, |t, _, cx| t.panel(cx).into_any_element(), cx));
+        let todo_panel = cx.new(|cx| crate::part::Part::new(&todos, |t, window, cx| t.panel(window, cx).into_any_element(), cx));
         let files = cx.new(Files::new);
         let file_reader = cx.new(|cx| crate::part::Part::new(&files, |f, window, cx| f.file_reader(&Theme::of(cx), window, cx).unwrap_or_else(|| div().into_any_element()), cx));
         let app_id = Self::app_id();
@@ -488,6 +490,7 @@ impl Agents {
         project_icons: HashMap::new(),
         icons_asked: false,
         running_folded: false,
+        widgets_shown: false,
         projects_folded: false,
         sidebar_width: SIDEBAR_WIDTH,
         notes_width: crate::files::PANEL_WIDTH,

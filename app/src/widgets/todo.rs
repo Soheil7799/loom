@@ -88,13 +88,6 @@ fn evidence(s: &Value, place: &str, thumbs: bool, look: &Look, theme: &Theme) ->
     let chip = || div().flex().gap(px(4.)).px(px(6.)).py(px(1.)).rounded(px(4.)).bg(theme.fg.opacity(0.06)).text_size(px(11.));
     let chips = numbers.into_iter().flatten().map(|(label, value)| {
         chip()
-            .flex()
-            .gap(px(4.))
-            .px(px(6.))
-            .py(px(1.))
-            .rounded(px(4.))
-            .bg(theme.fg.opacity(0.06))
-            .text_size(px(11.))
             .child(div().text_color(theme.quiet).child(label.clone()))
             .child(div().text_color(theme.fg).child(value.as_str().unwrap_or_default().to_owned()))
     });
@@ -124,10 +117,10 @@ fn evidence(s: &Value, place: &str, thumbs: bool, look: &Look, theme: &Theme) ->
     Some(div().flex().flex_wrap().gap(px(4.)).pt(px(2.)).children(chips).children(pictures).children(thumbs))
 }
 
-/// The focused agent's todo, in its box: the progress bar, goal, now, what blocks it, its done
-/// steps in one "✓ 5 done" row (`done_shown`: listed under it), then the step being done and
-/// those to come. Thumbnails only on the step being done (else the last one done); the other
-/// steps say how many pictures they have.
+/// The focused agent's todo, in its box: the progress bar, goal, now, what blocks it, its
+/// finished steps in one "✓ 5 done" row (`done_shown`: listed under it), then the step being
+/// done (with none, the last one done) and those to come. Thumbnails only on that step; the
+/// other steps say how many pictures they have.
 pub(super) fn body(agent: u32, todo: &Value, done_shown: bool, theme: &Theme, look: &Look) -> Vec<gpui::AnyElement> {
     let progress = |job: &str| look.progress.get(&(agent, job.to_owned())).cloned();
     let text = |field: &str| todo[field].as_str().unwrap_or_default().to_owned();
@@ -156,7 +149,7 @@ pub(super) fn body(agent: u32, todo: &Value, done_shown: bool, theme: &Theme, lo
                     .min_w_0()
                     .child(super::rows::text(s["title"].as_str().unwrap_or_default().to_owned()).text_color(if status == "doing" { theme.fg } else if finished(s) { theme.quiet } else { theme.fg.opacity(0.85) }).when(status == "skipped", |d| d.line_through()))
                     .when(!time.is_empty(), |d| d.child(div().text_size(px(12.)).text_color(if status == "doing" { theme.accent } else { theme.quiet }).child(time)))
-                    .when(!note.is_empty(), |d| d.child(super::rows::text(note).text_size(px(12.)).text_color(theme.quiet)))
+                    .when(!note.is_empty(), |d| d.child(super::rows::text(note).line_clamp(3).text_size(px(12.)).text_color(theme.quiet)))
                     .children(evidence(s, &format!("{agent}-{place}"), thumbs, look, theme)),
             )
             .into_any_element()
@@ -171,22 +164,22 @@ pub(super) fn body(agent: u32, todo: &Value, done_shown: bool, theme: &Theme, lo
     if !blocked.is_empty() {
         rows.push(super::rows::text(format!("Blocked: {blocked}")).text_size(px(12.)).text_color(theme.wait).into_any_element());
     }
-    if done > 0 {
+    if let Some(label) = super::state::done_label(todo) {
         let me = look.me.clone();
-        let label = format!("✓ {done} done");
         rows.push(
-            loom_ui::button::small(SharedString::from(format!("todo-done-{agent}")), label, theme, move |_, cx| {
+            loom_ui::button::small(SharedString::from(format!("todo-done-{agent}")), label.clone(), theme, move |_, cx| {
                 me.update(cx, |t, cx| t.toggle_more(Kind::Todo(agent), cx)).ok();
             })
             .self_start()
             .text_size(px(12.))
             .text_color(theme.ok)
-            .aria_label(format!("{} {done} done steps", if done_shown { "Hide the" } else { "Show the" }))
+            .aria_label(format!("{} the finished steps: {}", if done_shown { "Hide" } else { "Show" }, label.trim_start_matches("✓ ")))
             .aria_expanded(done_shown)
             .into_any_element(),
         );
     }
-    for (i, s) in steps.iter().enumerate().filter(|(_, s)| done_shown || !finished(s)) {
+    // (with no step being done, the last one done stays out with its pictures)
+    for (i, s) in steps.iter().enumerate().filter(|(i, s)| done_shown || !finished(s) || Some(*i) == current) {
         rows.push(step_row(s, format!("{}", i + 1), false, Some(i) == current));
         for (j, inner) in s["steps"].as_array().into_iter().flatten().enumerate() {
             rows.push(step_row(inner, format!("{}.{}", i + 1, j + 1), true, inner["status"] == "doing"));

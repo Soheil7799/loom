@@ -11,14 +11,14 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use gpui::{AnyElement, Context, KeyBinding, Role, SharedString, Task, accesskit, actions, div, prelude::*, px};
+use gpui::{AnyElement, Context, FocusHandle, KeyBinding, Role, SharedString, Task, accesskit, actions, div, prelude::*, px};
 use loom_core::agent::Status;
 use loom_core::window::feed::{Feed, SideAgent};
 use loom_ui::theme::Theme;
 use serde_json::Value;
 
 pub use rows::{OpenAgent, decision_row, move_row};
-use state::{Folds, Kind, Seen};
+use state::{Folds, Kind, Lists, Model, Watch};
 
 actions!(
     widgets,
@@ -60,6 +60,7 @@ const MADE_SHOWN: usize = 3;
 const FADE_MS: u64 = 180;
 const FRESH: Duration = Duration::from_secs(1);
 
+
 pub struct Todos {
     /// Every agent's asks of the user (`your_move`) and files made for them (`made`).
     moves: Option<Feed>,
@@ -83,29 +84,30 @@ pub struct Todos {
     /// folder there), by path.
     made_state: HashMap<String, (bool, bool, bool)>,
     _look: Option<Task<()>>,
+    /// What the boxes hold, built when a list changes (not at each redraw).
+    model: Model,
     /// The folded boxes and those showing every row: this session only.
     folds: Folds,
-    /// Each box's content as last drawn, as a print (a fold keeps it to mark what came since).
-    prints: HashMap<Kind, u64>,
-    /// The asks, proposed decisions and made files seen so far: what comes after is new.
-    seen_moves: Seen,
-    seen_proposed: Seen,
-    seen_made: Seen,
+    /// What was seen of the lists: what comes after is new.
+    watch: Watch,
     /// When each new row came (it fades in).
     arrived: HashMap<String, Instant>,
-    /// The last announcement of new asks, numbered: each a new live node, heard once.
+    /// Each box's focus handles: the box's (the focus inside it) and its header's.
+    handles: HashMap<Kind, (FocusHandle, FocusHandle)>,
+    /// The panel's own: the focus goes there when its box goes.
+    focus: FocusHandle,
+    /// Whether the panel shows: new asks are announced only then.
+    shown: bool,
+    /// The announcement of new asks, numbered (each a new live node, heard once), cleared
+    /// after a few seconds.
     said: Option<(usize, String)>,
+    _said: Option<Task<()>>,
 }
 
 /// How often the widget is redrawn for running and waiting times.
 const TICK: Duration = Duration::from_secs(30);
-
-/// A box's header: its name, a live summary, and its count on the right.
-struct Head {
-    title: &'static str,
-    summary: String,
-    count: String,
-}
+/// How long an announcement stays in the tree.
+const SAID: Duration = Duration::from_secs(5);
 
 impl Todos {
     pub fn new(tray: gpui::Entity<crate::jobs::Tray>, cx: &mut Context<Self>) -> Todos {
@@ -116,8 +118,7 @@ impl Todos {
                 cx.background_executor().timer(TICK).await;
                 let alive = this.update(cx, |t, cx| {
                     t.look_at_made(cx);
-                    let asks = t.moves.as_ref().is_some_and(|f| f.items().iter().any(|m| m["done"] != true));
-                    if asks || t.feeds.values().any(|f| f.items().first().is_some_and(todo::doing)) {
+                    if !t.model.asks.is_empty() || t.model.todo.as_ref().is_some_and(|(_, todo)| todo::doing(todo)) {
                         cx.notify();
                     }
                 });
@@ -157,20 +158,22 @@ impl Todos {
             _tick: tick,
             made_state: HashMap::new(),
             _look: None,
+            model: Model::default(),
             folds: Folds::default(),
-            prints: HashMap::new(),
-            seen_moves: Seen::default(),
-            seen_proposed: Seen::default(),
-            seen_made: Seen::default(),
+            watch: Watch::default(),
             arrived: HashMap::new(),
+            handles: HashMap::new(),
+            focus: cx.focus_handle(),
+            shown: false,
             said: None,
+            _said: None,
         }
     }
 
     /// Whether the made files are (still) there, looked at off the UI thread; redrawn if that
     /// changed.
     fn look_at_made(&mut self, cx: &mut Context<Self>) {
-        let paths: Vec<String> = self.made.as_ref().map(|f| f.items().iter().filter_map(|i| i["path"].as_str().map(str::to_owned)).collect()).unwrap_or_default();
+        let paths: Vec<String> = self.model.made.iter().filter_map(|i| i["path"].as_str().map(str::to_owned)).collect();
         let look = cx.background_spawn(async move {
             paths
                 .into_iter()
@@ -202,17 +205,21 @@ impl Todos {
         }
     }
 
-    /// What came, taken in; redrawn only when an agent or a list changed (`anew`: the project
-    /// or the focus changed).
+    /// Whether the panel shows (the window tells): hidden, nothing is announced.
+    pub fn set_shown(&mut self, shown: bool) {
+        self.shown = shown;
+        if !shown {
+            self.said = None;
+        }
+    }
+
+    /// What came, taken in; the boxes built again only when an agent or a list changed
+    /// (`anew`: the project or the focus changed).
     fn refresh(&mut self, anew: bool, cx: &mut Context<Self>) {
         use loom_core::window::feed::Changed;
         let mut changed = anew;
-        for f in [&self.agents, &self.moves, &self.decisions].into_iter().flatten() {
+        for f in [&self.agents, &self.moves, &self.decisions, &self.made].into_iter().flatten() {
             changed |= f.update() != Changed::Nothing;
-        }
-        if self.made.as_ref().is_some_and(|f| f.update() != Changed::Nothing) || anew {
-            changed = true;
-            self.look_at_made(cx);
         }
         for feed in self.feeds.values() {
             changed |= feed.update() != Changed::Nothing;
@@ -220,59 +227,53 @@ impl Todos {
         if !changed {
             return;
         }
+        let agents = self.mine();
         // Each agent of the project followed; the others' feeds dropped.
-        let ids: Vec<u32> = self.mine().iter().map(|a| a.id).collect();
-        self.feeds.retain(|id, _| ids.contains(id));
-        for id in ids {
-            if !self.feeds.contains_key(&id) {
+        self.feeds.retain(|id, _| agents.iter().any(|a| a.id == *id));
+        for a in &agents {
+            if !self.feeds.contains_key(&a.id) {
                 let wake = self.wake.clone();
-                if let Some(feed) = Feed::new(&format!("todo/{id}"), move || {
+                if let Some(feed) = Feed::new(&format!("todo/{}", a.id), move || {
                     let _ = wake.try_send(());
                 }) {
-                    self.feeds.insert(id, feed);
+                    self.feeds.insert(a.id, feed);
                 }
             }
         }
-        self.take_news();
-        cx.notify();
-    }
-
-    /// What arrived since last looked: new rows fade in; a new proposed decision reopens its
-    /// box; new asks and decisions of the project in front are announced, with their agents.
-    fn take_news(&mut self) {
-        let ids = |feed: &Option<Feed>, keep: fn(&Value) -> bool| feed.as_ref().filter(|f| f.synced()).map(|f| f.items().iter().filter(|i| keep(i)).filter_map(|i| i["id"].as_str().map(str::to_owned)).collect::<Vec<_>>());
-        let new_moves = self.seen_moves.news(ids(&self.moves, |m| m["done"] != true));
-        let new_proposed = self.seen_proposed.news(ids(&self.decisions, |d| d["state"] != "confirmed"));
-        let new_made = self.seen_made.news(ids(&self.made, |_| true));
+        let project = self.project.as_ref().map(|p| p.to_string_lossy().into_owned());
+        let todos: HashMap<u32, Value> = self.feeds.iter().filter_map(|(id, f)| Some((*id, f.items().first()?.clone()))).collect();
+        fn synced(f: &Option<Feed>) -> Option<std::cell::Ref<'_, Vec<Value>>> {
+            f.as_ref().filter(|f| f.synced()).map(Feed::items)
+        }
+        let (moves, decisions, made) = (synced(&self.moves), synced(&self.decisions), synced(&self.made));
+        let lists = Lists { agents: &agents, focused: self.focused, project: project.as_deref(), moves: moves.as_deref().map(Vec::as_slice), decisions: decisions.as_deref().map(Vec::as_slice), made: made.as_deref().map(Vec::as_slice), todos: &todos };
+        let news = self.watch.take(&lists);
+        self.model = state::build(&lists);
+        drop((moves, decisions, made));
         self.arrived.retain(|_, at| at.elapsed() < FRESH);
         let now = Instant::now();
-        for id in new_moves.iter().chain(&new_proposed).chain(&new_made) {
-            self.arrived.insert(id.clone(), now);
+        for id in news.fresh {
+            self.arrived.insert(id, now);
         }
-        let mine = self.mine();
-        let project = self.project.as_ref().map(|p| p.to_string_lossy().into_owned());
-        // How many new by agent, the project's own only.
-        let by = |feed: &Option<Feed>, new: &[String], agent: &dyn Fn(&Value) -> Option<String>| {
-            let mut by: Vec<(String, usize)> = Vec::new();
-            let items = feed.as_ref().map(|f| f.items().clone()).unwrap_or_default();
-            for name in items.iter().filter(|i| i["id"].as_str().is_some_and(|id| new.iter().any(|n| n == id))).filter_map(agent) {
-                match by.iter_mut().find(|(n, _)| *n == name) {
-                    Some((_, count)) => *count += 1,
-                    None => by.push((name, 1)),
-                }
-            }
-            by
-        };
-        let moves_by = by(&self.moves, &new_moves, &|m| mine.iter().find(|a| m["agent"].as_str() == Some(a.id.to_string().as_str())).map(|a| a.title.clone()));
-        let decisions_by = by(&self.decisions, &new_proposed, &|d| (d["project"].as_str() == project.as_deref()).then(|| d["agent"].as_str().unwrap_or("an agent").to_owned()));
-        if !decisions_by.is_empty() {
-            self.folds.unfold(Kind::Decisions);
+        if news.reopen_decisions
+            && let Some(decisions) = self.model.shown.iter().find(|s| matches!(s.kind, Kind::Decisions(_)))
+        {
+            self.folds.unfold(decisions.kind);
         }
-        let said: Vec<String> = [state::announcement("Your move", &moves_by), state::announcement("Decisions", &decisions_by)].into_iter().flatten().collect();
-        if !said.is_empty() {
+        if let Some(said) = news.said.filter(|_| self.shown) {
             let number = self.said.as_ref().map_or(0, |(n, _)| n + 1);
-            self.said = Some((number, said.join("; ")));
+            self.said = Some((number, said));
+            self._said = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(SAID).await;
+                this.update(cx, |t, cx| {
+                    t.said = None;
+                    cx.notify();
+                })
+                .ok();
+            }));
         }
+        self.look_at_made(cx);
+        cx.notify();
     }
 
     /// The project's agents, the focused one first, then the working, then the rest.
@@ -283,18 +284,12 @@ impl Todos {
         agents
     }
 
-    fn todo_of(&self, id: u32) -> Option<Value> {
-        self.feeds.get(&id)?.items().first().cloned()
-    }
-
-    /// The items of `feed` agent `id` keeps.
-    fn of_agent(feed: &Option<Feed>, id: u32) -> Vec<Value> {
-        let id = id.to_string();
-        feed.as_ref().map(|f| f.items().iter().filter(|i| i["agent"].as_str() == Some(id.as_str())).cloned().collect()).unwrap_or_default()
+    fn print_of(&self, kind: Kind) -> u64 {
+        self.model.shown.iter().find(|s| s.kind == kind).map_or(0, |s| s.print)
     }
 
     fn toggle(&mut self, kind: Kind, cx: &mut Context<Self>) {
-        self.folds.toggle(kind, self.prints.get(&kind).copied().unwrap_or_default());
+        self.folds.toggle(kind, self.print_of(kind));
         cx.notify();
     }
 
@@ -309,11 +304,11 @@ impl Todos {
         cx.notify();
     }
 
-    /// Every box shown folded (Your move stays open), or every one unfolded.
+    /// Every box folded (Your move stays open), or every one unfolded.
     pub fn fold_all(&mut self, folded: bool, cx: &mut Context<Self>) {
         if folded {
-            for (&kind, &print) in &self.prints {
-                self.folds.fold(kind, print);
+            for s in &self.model.shown {
+                self.folds.fold(s.kind, s.print);
             }
         } else {
             self.folds.unfold_all();
@@ -342,126 +337,40 @@ impl Todos {
         .into_any_element()
     }
 
-    pub fn panel(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// The focus kept in sight: inside a box that folded, to its header; inside a box that
+    /// went, to the panel. (as last drawn; moved once this frame is done)
+    fn keep_focus(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        let mut to = None;
+        for (kind, (inside, head)) in &self.handles {
+            let gone = !self.model.shown.iter().any(|s| s.kind == *kind);
+            if !inside.contains_focused(window, cx) || head.is_focused(window) {
+                continue;
+            }
+            if gone {
+                to = Some(self.focus.clone());
+            } else if self.folds.folded(*kind) {
+                to = Some(head.clone());
+            }
+        }
+        if let Some(to) = to {
+            window.defer(cx, move |window, cx| to.focus(window, cx));
+        }
+        let shown: Vec<Kind> = self.model.shown.iter().map(|s| s.kind).collect();
+        self.handles.retain(|kind, _| shown.contains(kind));
+        for kind in shown {
+            self.handles.entry(kind).or_insert_with(|| (cx.focus_handle(), cx.focus_handle().tab_stop(true)));
+        }
+    }
+
+    pub fn panel(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = Theme::of(cx);
-        // Each job the todos' steps wait on, its progress (read before the boxes: they take cx).
-        // (by agent and job name: the agent's own job of that name)
-        let progress: HashMap<(u32, String), String> = {
-            let tray = self.tray.read(cx);
-            let todos: Vec<(u32, Value)> = self.feeds.iter().filter_map(|(id, f)| Some((*id, f.items().first().cloned()?))).collect();
-            let jobs = todos.iter().flat_map(|(id, t)| t["steps"].as_array().into_iter().flatten().flat_map(|s| std::iter::once(s).chain(s["steps"].as_array().into_iter().flatten())).map(move |s| (*id, s)));
-            jobs.filter_map(|(id, s)| s["job"].as_str().filter(|j| !j.is_empty()).map(|j| (id, j))).filter_map(|(id, j)| Some(((id, j.to_owned()), tray.progress(id, j)?))).collect()
-        };
-        let pictures = self.pictures.clone();
-        let look = todo::Look { now: loom_core::state::now(), progress: &progress, pictures: &pictures, me: cx.entity().downgrade() };
-        let agents = self.mine();
-        let focused = self.focused.and_then(|id| agents.iter().find(|a| a.id == id).cloned());
-        let mut boxes: Vec<(Kind, Head, Vec<AnyElement>, u64)> = Vec::new();
-
-        // Your move: every agent's open asks, the focused agent's first, under each agent's name.
-        let asks: Vec<(&SideAgent, Vec<Value>)> = agents.iter().map(|a| (a, Self::of_agent(&self.moves, a.id).into_iter().filter(|m| m["done"] != true).collect::<Vec<_>>())).filter(|(_, m)| !m.is_empty()).collect();
-        let open: usize = asks.iter().map(|(_, m)| m.len()).sum();
-        if open > 0 {
-            let all = self.folds.more(Kind::YourMove);
-            let (mut left, hidden) = state::capped(open, MOVES_SHOWN, all);
-            let noop: OpenAgent = std::rc::Rc::new(|_, _, _| {});
-            let mut rows = Vec::new();
-            for (a, moves) in &asks {
-                if left == 0 {
-                    break;
-                }
-                rows.push(rows::text(a.title.clone()).pt(px(2.)).text_size(px(12.)).text_color(theme.quiet).into_any_element());
-                for m in moves.iter().take(left) {
-                    rows.push(self.fresh(m["id"].as_str().unwrap_or_default(), move_row(m, None, &theme, noop.clone())));
-                }
-                left = left.saturating_sub(moves.len());
-            }
-            if hidden > 0 || (all && open > MOVES_SHOWN) {
-                rows.push(self.more_row(Kind::YourMove, hidden, &theme, cx));
-            }
-            let summary = state::total_eta(asks.iter().flat_map(|(_, m)| m.iter().filter_map(|m| m["eta"].as_str()))).unwrap_or_default();
-            let ids: Vec<&str> = asks.iter().flat_map(|(_, m)| m.iter().filter_map(|m| m["id"].as_str())).collect();
-            boxes.push((Kind::YourMove, Head { title: "Your move", summary, count: format!("{open} open") }, rows, state::print(&ids)));
-        }
-
-        // Decisions: the project's; the proposed listed, the confirmed in one row.
-        let here = self.project.as_ref().map(|p| p.to_string_lossy().into_owned());
-        let decisions: Vec<Value> = self.decisions.as_ref().map(|f| f.items().iter().filter(|d| here.is_some() && d["project"].as_str() == here.as_deref()).cloned().collect()).unwrap_or_default();
-        if !decisions.is_empty() {
-            let (proposed, confirmed): (Vec<&Value>, Vec<&Value>) = decisions.iter().partition(|d| d["state"] != "confirmed");
-            let mut rows: Vec<AnyElement> = proposed.iter().map(|d| self.fresh(d["id"].as_str().unwrap_or_default(), decision_row(d, true, &theme))).collect();
-            if !confirmed.is_empty() {
-                let shown = self.folds.more(Kind::Decisions);
-                let me = cx.entity().downgrade();
-                rows.push(
-                    loom_ui::button::small("decisions-confirmed", format!("{} confirmed", confirmed.len()), &theme, move |_, cx| {
-                        me.update(cx, |t, cx| t.toggle_more(Kind::Decisions, cx)).ok();
-                    })
-                    .self_start()
-                    .text_size(px(12.))
-                    .aria_label(format!("{} the {} confirmed decisions", if shown { "Hide" } else { "Show" }, confirmed.len()))
-                    .aria_expanded(shown)
-                    .into_any_element(),
-                );
-                if shown {
-                    rows.extend(confirmed.iter().map(|d| decision_row(d, true, &theme)));
-                }
-            }
-            let (summary, count) = match proposed.first() {
-                Some(d) => (d["what"].as_str().unwrap_or_default().to_owned(), format!("{} to confirm", proposed.len())),
-                None => (String::new(), format!("{} confirmed", confirmed.len())),
-            };
-            let print = state::print(&decisions.iter().map(|d| (d["id"].as_str(), d["state"].as_str())).collect::<Vec<_>>());
-            boxes.push((Kind::Decisions, Head { title: "Decisions", summary, count }, rows, print));
-        }
-
-        // Todo: the focused agent's.
-        if let Some(a) = &focused
-            && let Some(t) = self.todo_of(a.id)
-        {
-            let (count, summary) = state::todo_head(&t);
-            let rows = todo::body(a.id, &t, self.folds.more(Kind::Todo(a.id)), &theme, &look);
-            boxes.push((Kind::Todo(a.id), Head { title: "Todo", summary, count }, rows, state::print(&t.to_string())));
-        }
-
-        // Made: the focused agent's files, the newest first.
-        if let Some(a) = &focused {
-            let made: Vec<Value> = Self::of_agent(&self.made, a.id).into_iter().rev().collect();
-            if !made.is_empty() {
-                let all = self.folds.more(Kind::Made);
-                let (shown, hidden) = state::capped(made.len(), MADE_SHOWN, all);
-                let me = cx.entity().downgrade();
-                let mut rows: Vec<AnyElement> = made.iter().take(shown).map(|m| self.fresh(m["id"].as_str().unwrap_or_default(), rows::made_row(m, self.made_state.get(m["path"].as_str().unwrap_or_default()).copied(), &me, &theme))).collect();
-                if hidden > 0 || (all && made.len() > MADE_SHOWN) {
-                    rows.push(self.more_row(Kind::Made, hidden, &theme, cx));
-                }
-                let newest = made.first().and_then(|m| Path::new(m["path"].as_str()?).file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default();
-                let ids: Vec<&str> = made.iter().filter_map(|m| m["id"].as_str()).collect();
-                boxes.push((Kind::Made, Head { title: "Made", summary: newest, count: state::count(made.len(), "file", "files") }, rows, state::print(&ids)));
-            }
-        }
-
-        // Other agents: one row each with a todo; the rest named on one line.
-        let others: Vec<(&SideAgent, Option<Value>)> = agents.iter().filter(|a| Some(a.id) != self.focused).map(|a| (a, self.todo_of(a.id))).collect();
-        if !others.is_empty() {
-            let mut rows: Vec<AnyElement> = others.iter().filter_map(|(a, t)| Some(self.other_row(a, t.as_ref()?, &theme, cx))).collect();
-            let idle: Vec<&str> = others.iter().filter(|(_, t)| t.is_none()).map(|(a, _)| a.title.as_str()).collect();
-            if !idle.is_empty() {
-                rows.push(rows::text(format!("Idle: {}", idle.join(", "))).text_size(px(12.)).text_color(theme.quiet).into_any_element());
-            }
-            let working = others.iter().filter(|(a, _)| matches!(a.status, Status::Working | Status::Starting)).count();
-            let summary = if working > 0 { format!("{working} working") } else { String::new() };
-            let print = state::print(&others.iter().map(|(a, t)| (a.id, t.as_ref().map(Value::to_string))).collect::<Vec<_>>());
-            boxes.push((Kind::Others, Head { title: "Other agents", summary, count: state::count(others.len(), "agent", "agents") }, rows, print));
-        }
-
-        boxes.sort_by_key(|(kind, ..)| kind.rank());
-        self.prints = boxes.iter().map(|(kind, _, _, print)| (*kind, *print)).collect();
+        self.keep_focus(window, cx);
+        let boxes: Vec<AnyElement> = (0..self.model.shown.len()).map(|i| self.widget_box(i, &theme, cx)).collect();
         let empty = boxes.is_empty();
-        let boxes: Vec<AnyElement> = boxes.into_iter().map(|(kind, head, rows, print)| self.widget_box(kind, head, rows, print, &theme, cx)).collect();
         div()
             .id("widgets")
             .key_context("Widgets")
+            .track_focus(&self.focus)
             .on_action(cx.listener(|t, _: &FoldWidgets, _, cx| t.fold_all(true, cx)))
             .on_action(cx.listener(|t, _: &UnfoldWidgets, _, cx| t.fold_all(false, cx)))
             .size_full()
@@ -490,11 +399,96 @@ impl Todos {
             }))
     }
 
-    /// One widget's box: its header (folding it, but Your move's), then its rows unless folded.
-    fn widget_box(&self, kind: Kind, head: Head, rows: Vec<AnyElement>, print: u64, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    /// The rows of box `kind`, as lists (a screen reader hears each one's name and size).
+    fn body(&self, kind: Kind, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let list = |id: SharedString, name: String, rows: Vec<AnyElement>| div().id(id).role(Role::List).aria_label(name).flex().flex_col().gap(px(6.)).children(rows).into_any_element();
+        let mut body = Vec::new();
+        match kind {
+            // Each agent's asks under its name; the focused agent's first.
+            Kind::YourMove => {
+                let all = self.folds.more(kind);
+                let sizes: Vec<usize> = self.model.asks.iter().map(|(_, _, a)| a.len()).collect();
+                let (shown, hidden) = state::cap_asks(&sizes, MOVES_SHOWN, all);
+                let noop: OpenAgent = std::rc::Rc::new(|_, _, _| {});
+                for ((id, title, asks), take) in self.model.asks.iter().zip(shown).filter(|(_, take)| *take > 0) {
+                    let rtl = rows::rtl(title);
+                    body.push(div().id(("asks-of", *id as usize)).role(Role::Heading).pt(px(2.)).text_size(px(12.)).text_color(theme.quiet).when(rtl, |d| d.text_right()).child(title.clone()).into_any_element());
+                    let rows = asks.iter().take(take).map(|m| self.fresh(m["id"].as_str().unwrap_or_default(), move_row(m, None, theme, noop.clone()))).collect();
+                    body.push(list(SharedString::from(format!("asks-{id}")), format!("{title}'s asks"), rows));
+                }
+                if hidden > 0 || (all && sizes.iter().sum::<usize>() > MOVES_SHOWN) {
+                    body.push(self.more_row(kind, hidden, theme, cx));
+                }
+            }
+            // The proposed listed; the confirmed behind one row.
+            Kind::Decisions(_) => {
+                let (proposed, confirmed): (Vec<&Value>, Vec<&Value>) = self.model.decisions.iter().partition(|d| d["state"] != "confirmed");
+                if !proposed.is_empty() {
+                    body.push(list("decisions-proposed".into(), "Proposed decisions".to_owned(), proposed.iter().map(|d| self.fresh(d["id"].as_str().unwrap_or_default(), decision_row(d, true, theme))).collect()));
+                }
+                if !confirmed.is_empty() {
+                    let shown = self.folds.more(kind);
+                    let me = cx.entity().downgrade();
+                    body.push(
+                        loom_ui::button::small("decisions-confirmed", format!("{} confirmed", confirmed.len()), theme, move |_, cx| {
+                            me.update(cx, |t, cx| t.toggle_more(kind, cx)).ok();
+                        })
+                        .self_start()
+                        .text_size(px(12.))
+                        .aria_label(format!("{} the {} confirmed decisions", if shown { "Hide" } else { "Show" }, confirmed.len()))
+                        .aria_expanded(shown)
+                        .into_any_element(),
+                    );
+                    if shown {
+                        body.push(list("decisions-confirmed-list".into(), "Confirmed decisions".to_owned(), confirmed.iter().map(|d| decision_row(d, true, theme)).collect()));
+                    }
+                }
+            }
+            Kind::Todo(id) => {
+                if let Some((_, todo)) = &self.model.todo {
+                    // Each job its steps wait on, its progress.
+                    let tray = self.tray.read(cx);
+                    let steps = todo["steps"].as_array().into_iter().flatten().flat_map(|s| std::iter::once(s).chain(s["steps"].as_array().into_iter().flatten()));
+                    let progress: HashMap<(u32, String), String> = steps.filter_map(|s| s["job"].as_str().filter(|j| !j.is_empty())).filter_map(|j| Some(((id, j.to_owned()), tray.progress(id, j)?))).collect();
+                    let look = todo::Look { now: loom_core::state::now(), progress: &progress, pictures: &self.pictures, me: cx.entity().downgrade() };
+                    body.push(list("todo-steps".into(), "The todo".to_owned(), todo::body(id, todo, self.folds.more(kind), theme, &look)));
+                }
+            }
+            Kind::Made(_) => {
+                let all = self.folds.more(kind);
+                let (shown, hidden) = state::capped(self.model.made.len(), MADE_SHOWN, all);
+                let me = cx.entity().downgrade();
+                let rows = self.model.made.iter().take(shown).map(|m| self.fresh(m["id"].as_str().unwrap_or_default(), rows::made_row(m, self.made_state.get(m["path"].as_str().unwrap_or_default()).copied(), &me, theme))).collect();
+                body.push(list("made-files".into(), "Files made".to_owned(), rows));
+                if hidden > 0 || (all && self.model.made.len() > MADE_SHOWN) {
+                    body.push(self.more_row(kind, hidden, theme, cx));
+                }
+            }
+            // A row each with a todo; the rest named on one line.
+            Kind::Others(_) => {
+                let rows = self.model.others.iter().filter_map(|(a, t)| Some(self.other_row(a, t.as_ref()?, theme, cx))).collect();
+                body.push(list("others".into(), "Other agents".to_owned(), rows));
+                let idle: Vec<&str> = self.model.others.iter().filter(|(_, t)| t.is_none()).map(|(a, _)| a.title.as_str()).collect();
+                if !idle.is_empty() {
+                    let names = idle.join(", ");
+                    let rtl = rows::rtl(&names);
+                    body.push(div().text_size(px(12.)).text_color(theme.quiet).when(rtl, |d| d.text_right()).child(format!("Idle: {names}")).into_any_element());
+                }
+            }
+        }
+        body
+    }
+
+    /// Box `i` of the model: its header (folding it, but Your move's), then its rows unless
+    /// folded. Left and Right anywhere in it fold and unfold it.
+    fn widget_box(&self, i: usize, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let Some(shown) = self.model.shown.get(i) else { return div().into_any_element() };
+        let (kind, head) = (shown.kind, &shown.head);
         let folded = self.folds.folded(kind);
-        let news = self.folds.news(kind, print);
+        let news = self.folds.news(kind, shown.print);
         let label = [head.title.to_owned(), head.count.clone(), head.summary.clone(), if news { "something new".to_owned() } else { String::new() }].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ");
+        let (inside, header_focus) = self.handles.get(&kind).cloned().unwrap_or_else(|| (cx.focus_handle(), cx.focus_handle()));
+        let rtl = rows::rtl(&head.summary);
         let header = loom_ui::focus::ring(div(), theme)
             .id(SharedString::from(format!("widget-{}", kind.key())))
             .aria_label(label)
@@ -508,21 +502,24 @@ impl Todos {
             .when(kind.folds(), |d| {
                 d.role(Role::Button)
                     .aria_expanded(!folded)
+                    .track_focus(&header_focus)
                     .tab_index(0)
                     .cursor_pointer()
                     .hover(|d| d.bg(theme.fg.opacity(0.05)))
                     .on_click(cx.listener(move |t, _, _, cx| t.toggle(kind, cx)))
-                    .on_action(cx.listener(move |t, _: &FoldWidget, _, cx| t.set_folded(kind, true, cx)))
-                    .on_action(cx.listener(move |t, _: &UnfoldWidget, _, cx| t.set_folded(kind, false, cx)))
                     .child(crate::icons::icon(if folded { crate::icons::CHEVRON_RIGHT } else { crate::icons::CHEVRON_DOWN }, theme.quiet, 12.))
             })
             .when(!kind.folds(), |d| d.role(Role::Heading))
             .child(div().flex_shrink_0().text_color(theme.fg).child(head.title))
-            .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(theme.quiet).child(head.summary))
+            .child(div().flex_1().min_w_0().truncate().when(rtl, |d| d.text_right()).text_size(px(12.)).text_color(theme.quiet).child(head.summary.clone()))
             .when(news, |d| d.child(div().size(px(6.)).flex_shrink_0().rounded_full().bg(theme.accent)))
-            .child(div().flex_shrink_0().text_size(px(12.)).text_color(theme.quiet).child(head.count));
+            .child(div().flex_shrink_0().text_size(px(12.)).text_color(theme.quiet).child(head.count.clone()));
+        let body = if folded { Vec::new() } else { self.body(kind, theme, cx) };
         div()
             .id(SharedString::from(format!("widget-box-{}", kind.key())))
+            .track_focus(&inside)
+            .on_action(cx.listener(move |t, _: &FoldWidget, _, cx| t.set_folded(kind, true, cx)))
+            .on_action(cx.listener(move |t, _: &UnfoldWidget, _, cx| t.set_folded(kind, false, cx)))
             .flex()
             .flex_col()
             .gap(px(6.))
@@ -530,7 +527,7 @@ impl Todos {
             .rounded(px(8.))
             .bg(theme.fg.opacity(0.035))
             .child(header)
-            .when(!folded, |d| d.child(div().id(SharedString::from(format!("widget-rows-{}", kind.key()))).role(Role::List).aria_label(head.title).flex().flex_col().gap(px(6.)).children(rows)))
+            .children(body)
             .into_any_element()
     }
 
@@ -538,6 +535,8 @@ impl Todos {
     /// does now; a click puts it in front.
     fn other_row(&self, a: &SideAgent, todo: &Value, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let (count, now) = state::todo_head(todo);
+        let doing = todo["now"].as_str().unwrap_or_default().to_owned();
+        let rtl = rows::rtl(&doing);
         let id = a.id;
         loom_ui::focus::ring(div(), theme)
             .id(SharedString::from(format!("other-{id}")))
@@ -557,7 +556,7 @@ impl Todos {
             .child(div().size(px(8.)).flex_shrink_0().rounded_full().bg(todo::status_colour(a.status, theme)))
             .child(div().min_w_0().max_w(gpui::relative(0.5)).truncate().text_color(theme.fg).child(a.title.clone()))
             .child(div().flex_shrink_0().text_color(theme.quiet).child(count))
-            .child(div().flex_1().min_w_0().truncate().text_color(theme.accent).child(todo["now"].as_str().unwrap_or_default().to_owned()))
+            .child(div().flex_1().min_w_0().truncate().when(rtl, |d| d.text_right()).text_color(theme.accent).child(doing))
             .into_any_element()
     }
 }

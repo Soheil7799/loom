@@ -34,6 +34,13 @@ impl Render for Agents {
             View::Notes => self.notes_panel_open && self.notes.is_some(),
             _ => self.files_open,
         });
+        // The Widgets panel told whether it shows: it announces new asks only then.
+        let widgets_shown = files_shown && !self.jobs_open && !(self.view == View::Notes && self.notes.is_some()) && self.files.read(cx).tab == crate::files::Tab::Widgets;
+        if widgets_shown != self.widgets_shown {
+            self.widgets_shown = widgets_shown;
+            let todos = self.todos.clone();
+            cx.defer(move |cx| todos.update(cx, |t, _| t.set_shown(widgets_shown)));
+        }
         let room = f32::from(window.viewport_size().width);
         // A panel never past half the window (a width saved on a bigger screen).
         // At most half the window, and the chat keeps 480 px beside it (300 at least).

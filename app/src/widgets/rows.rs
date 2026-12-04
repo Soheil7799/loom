@@ -17,10 +17,10 @@ pub(super) fn rtl(text: &str) -> bool {
     loom_proto::blocks::first_strong_rtl(text)
 }
 
-/// A row's text: at most 3 lines, right-aligned when it reads right to left.
+/// A row's text, whole, right-aligned when it reads right to left.
 pub(super) fn text(text: String) -> gpui::Div {
     let rtl = rtl(&text);
-    div().line_clamp(3).when(rtl, |d| d.text_right()).child(text)
+    div().when(rtl, |d| d.text_right()).child(text)
 }
 
 /// One thing an agent asked the user to do (a `your_move` item): its box to tick off, its
@@ -131,7 +131,7 @@ pub fn decision_row(d: &Value, by: bool, theme: &Theme) -> gpui::AnyElement {
         .gap(px(2.))
         .text_size(px(13.))
         .child(div().flex().gap(px(6.)).when(proposed, |d| d.child(div().flex_shrink_0().text_color(theme.wait).child("Proposed"))).child(text(what.clone()).flex_1().min_w_0().text_color(theme.fg)))
-        .when(!under.is_empty(), |d| d.child(text(under).text_size(px(12.)).text_color(theme.quiet)))
+        .when(!under.is_empty(), |d| d.child(text(under).line_clamp(3).text_size(px(12.)).text_color(theme.quiet)))
         .child(buttons)
         .into_any_element()
 }
