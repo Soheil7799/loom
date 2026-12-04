@@ -1,6 +1,6 @@
 [package]
 name = "loom-ui"
-version = "0.8.1"
+version = "0.8.2-rc.1"
 edition = "2024"
 description = "loom's look in GPUI: theme, fonts and widgets, knowing nothing of loomd"
 license = "MIT"
