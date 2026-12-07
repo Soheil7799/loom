@@ -132,6 +132,8 @@ struct Facts {
     /// A turn ended with work left going: "done" waits for it.
     owed: bool,
     lull: Option<(Lull, i64)>,
+    /// Tokens thought so far in this stretch of thinking (an estimate; 0: not told).
+    thought: u64,
 }
 
 /// The phase, by precedence: the first that holds.
@@ -160,6 +162,7 @@ fn phase_of(f: Facts) -> Option<Phase> {
     }
     let lull = f.lull.filter(|_| working.is_some());
     match lull {
+        Some((Lull::Thinking, since)) if f.thought > 0 => return Some(Phase::new(Kind::Thinking, format!("Thinking · ~{} tokens", f.thought), Some(since))),
         Some((Lull::Thinking, since)) => return Some(Phase::new(Kind::Thinking, "Thinking", Some(since))),
         Some((Lull::Writing, since)) => return Some(Phase::new(Kind::Writing, "Writing", Some(since))),
         _ => {}
@@ -213,6 +216,7 @@ impl Agent {
             autonomous,
             owed: self.done_owed.get(),
             lull: Some(self.lull.get()),
+            thought: self.thought.get(),
         })
     }
 
@@ -230,6 +234,7 @@ impl Agent {
     pub(super) fn set_lull(&self, lull: Lull) {
         if self.lull.get().0 != lull {
             self.lull.set((lull, now()));
+            self.thought.set(0);
         }
     }
 
@@ -278,6 +283,8 @@ mod tests {
         assert_eq!((waiting.kind, waiting.text.as_str(), waiting.count, waiting.kind.stalls()), (Kind::Background, "Waiting for 2 subagents", 2, false));
         assert_eq!(kind(Facts { lull: Some((Lull::Writing, 140)), background: Some((2, None)), ..turn() }), Some("writing"), "its own words come first");
         assert_eq!(kind(Facts { lull: Some((Lull::Thinking, 140)), ..turn() }), Some("thinking"));
+        let thinking = phase_of(Facts { lull: Some((Lull::Thinking, 140)), thought: 310, ..turn() }).unwrap();
+        assert_eq!(thinking.text, "Thinking · ~310 tokens");
         let api = phase_of(turn()).unwrap();
         assert_eq!((api.kind, api.since, api.kind.stalls()), (Kind::Api, Some(100), true));
     }

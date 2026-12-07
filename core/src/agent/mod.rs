@@ -424,6 +424,8 @@ pub struct Agent {
     autonomous_since: Cell<i64>,
     /// What its own stream is at between tool calls, since when.
     lull: Cell<(phase::Lull, i64)>,
+    /// Claude Code's estimate of the tokens thought so far in this stretch of thinking.
+    thought: Cell<u64>,
     /// An API request being retried: what it says, since when, and when it goes again.
     retry: RefCell<Option<(String, i64, Option<i64>)>>,
     /// Compacting since.
@@ -573,6 +575,7 @@ impl Agent {
             turn_since: Cell::new(phase::now()),
             autonomous_since: Cell::new(phase::now()),
             lull: Cell::new((phase::Lull::Api, phase::now())),
+            thought: Cell::new(0),
             retry: RefCell::default(),
             compacting: Cell::new(None),
             phase_told: RefCell::default(),

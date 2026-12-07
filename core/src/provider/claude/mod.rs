@@ -6,6 +6,8 @@
 
 mod tools;
 pub(crate) mod transcripts;
+#[cfg(debug_assertions)]
+mod news;
 
 /// See `provider::search`.
 pub fn search(sessions: &[String], query: &str, limit: usize) -> Vec<(String, String)> {
@@ -989,6 +991,8 @@ impl Link {
     // ---- Claude Code's messages -----------------------------------------------------------
 
     fn handle(&self, message: Value) {
+        #[cfg(debug_assertions)]
+        news::note(&message);
         if matches!(message["type"].as_str(), Some("stream_event" | "assistant")) {
             self.busy.set(true);
         }
@@ -1060,6 +1064,11 @@ impl Link {
                 }
             }
             "commands_changed" => self.commands(&message["commands"]),
+            // Its estimate of the tokens thought so far. Its lines name no subagent, so while one
+            // runs in the foreground (Claude itself waits on it) they are taken as the subagent's.
+            "thinking_tokens" if message["parent_tool_use_id"].is_null() && !self.subs.borrow().iter().any(|s| !s.background && !s.ended) => {
+                self.send(None, json!({ "sessionUpdate": "thinking_tokens", "tokens": message["estimated_tokens"] }));
+            }
             // Said in each agent's own chat (once per start), so the one read is sure to have it.
             "init" if bare(message) => self.send(None, json!({ "sessionUpdate": "notice", "title": "Claude Code runs in bare mode", "description": BARE_WHAT, "severity": "warning" })),
             // What runs in the background now (all of it: the list replaces the last one).
@@ -1205,6 +1214,10 @@ impl Link {
                     self.send(sub.as_deref(), json!({ "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": block["thinking"] } }))
                 }
                 Some("tool_use") => {
+                    // A subagent's report handed back: its card gets it when the subagent ends.
+                    if block["name"] == "SubagentHandback" && sub.is_some() {
+                        continue;
+                    }
                     let tool = ToolUse { id: block["id"].as_str().unwrap_or("").to_owned(), name: block["name"].as_str().unwrap_or("").to_owned(), input: block["input"].clone() };
                     self.tools.borrow_mut().insert(tool.id.clone(), tool.clone());
                     if matches!(tool.name.as_str(), "Agent" | "Task") {
