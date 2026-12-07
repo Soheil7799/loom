@@ -199,6 +199,11 @@ impl Agent {
                 _ => phase::Lull::Api,
             });
         }
+        // Thinking told only by its size (its words may not stream): thinking all the same.
+        if kind == "thinking_tokens" && !self.replaying.get() {
+            self.set_lull(phase::Lull::Thinking);
+            self.thought.set(update["tokens"].as_u64().unwrap_or(0));
+        }
         self.update_kind(kind, update);
         // A streamed piece changes the phase only when it is another kind of piece.
         if !self.replaying.get() && (!matches!(kind, "agent_message_chunk" | "agent_thought_chunk") || self.lull.get().0 != lull) {

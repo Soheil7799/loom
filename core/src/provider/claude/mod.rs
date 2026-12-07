@@ -6,6 +6,8 @@
 
 mod tools;
 pub(crate) mod transcripts;
+#[cfg(debug_assertions)]
+mod news;
 
 /// See `provider::search`.
 pub fn search(sessions: &[String], query: &str, limit: usize) -> Vec<(String, String)> {
@@ -989,6 +991,8 @@ impl Link {
     // ---- Claude Code's messages -----------------------------------------------------------
 
     fn handle(&self, message: Value) {
+        #[cfg(debug_assertions)]
+        news::note(&message);
         if matches!(message["type"].as_str(), Some("stream_event" | "assistant")) {
             self.busy.set(true);
         }
@@ -1060,6 +1064,10 @@ impl Link {
                 }
             }
             "commands_changed" => self.commands(&message["commands"]),
+            // Its estimate of the tokens thought so far (said while it thinks; a subagent's not).
+            "thinking_tokens" if message["parent_tool_use_id"].is_null() => {
+                self.send(None, json!({ "sessionUpdate": "thinking_tokens", "tokens": message["estimated_tokens"] }));
+            }
             // Said in each agent's own chat (once per start), so the one read is sure to have it.
             "init" if bare(message) => self.send(None, json!({ "sessionUpdate": "notice", "title": "Claude Code runs in bare mode", "description": BARE_WHAT, "severity": "warning" })),
             // What runs in the background now (all of it: the list replaces the last one).
@@ -1209,6 +1217,12 @@ impl Link {
                     self.tools.borrow_mut().insert(tool.id.clone(), tool.clone());
                     if matches!(tool.name.as_str(), "Agent" | "Task") {
                         self.launch(&tool, sub.as_deref());
+                        continue;
+                    }
+                    // A subagent's report handed back: its last words in its own chat, not a tool row.
+                    if tool.name == "SubagentHandback" && sub.is_some() {
+                        self.tools.borrow_mut().remove(&tool.id);
+                        self.send(sub.as_deref(), json!({ "sessionUpdate": "agent_message_chunk", "messageId": id, "content": { "type": "text", "text": tool.input["message"] } }));
                         continue;
                     }
                     self.send(sub.as_deref(), tools::tool_call(&tool, &self.cwd));
