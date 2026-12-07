@@ -84,7 +84,8 @@ pub fn note(message: &Value) {
     for kind in kinds(message) {
         if !MET.contains(&kind.as_str()) && seen.insert(kind.clone()) {
             let sample: String = message.to_string().chars().take(400).collect();
-            let log = std::fs::OpenOptions::new().create(true).append(true).open(crate::provider::process::log_path());
+            use std::os::unix::fs::OpenOptionsExt;
+            let log = std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(crate::provider::process::log_path());
             let _ = log.and_then(|mut f| writeln!(f, "loom: new from Claude Code: {kind} · {sample}"));
         }
     }

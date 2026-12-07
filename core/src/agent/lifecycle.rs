@@ -92,7 +92,7 @@ impl Agent {
             self.autonomous.set(Some(now));
             // A turn of its own: what the last one was at is over.
             self.autonomous_since.set(phase::now());
-            self.lull.set((phase::Lull::Api, phase::now()));
+            self.lull.set((phase::Lull::Api, phase::now())); self.thought.set(0);
             self.retry.take();
             self.compacting.take();
             self.refresh_status();

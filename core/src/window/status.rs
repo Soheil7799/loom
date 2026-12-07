@@ -94,6 +94,8 @@ pub fn line(item: &Value, now: i64, kept: Option<&str>) -> Option<Line> {
     let spoken = match (stalled, quiet) {
         (true, Some(_)) => "No word from Claude for a while. Still connected.".to_owned(),
         (true, None) => format!("{words}, longer than it should take."),
+        // Thinking's token count changes as it goes: said once, as Thinking.
+        _ if kind == "thinking" => words.split(" · ").next().unwrap_or(&words).to_owned(),
         _ => words.clone(),
     };
     let announce = stalled || matches!(kind, "blocked" | "limited" | "retrying") || since.is_none_or(|s| now - s >= 5);
@@ -136,6 +138,8 @@ mod tests {
         assert_eq!(retry.text, "Anthropic API busy · retry 3/10 in 8 s · 2 s");
         let quiet = line(&item("api", "Waiting for the API", now - 70, None, true, now - 70), now, None).unwrap();
         assert_eq!(quiet.text, "Waiting for the API · 1:10 · last word 1 min ago");
+        let thinking = line(&item("thinking", "Thinking · ~310 tokens", now - 12, None, true, now - 1), now, None).unwrap();
+        assert_eq!((thinking.text.as_str(), thinking.spoken.as_str()), ("Thinking · ~310 tokens · 12 s", "Thinking"), "the count is shown, not said");
         let stalled = item("thinking", "Thinking", now - 200, None, true, now - 200);
         let said = line(&stalled, now, None).unwrap();
         assert_eq!((said.text.as_str(), said.stalled), ("No word from Claude for 3 min · still connected", true));

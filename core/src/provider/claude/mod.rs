@@ -1064,8 +1064,9 @@ impl Link {
                 }
             }
             "commands_changed" => self.commands(&message["commands"]),
-            // Its estimate of the tokens thought so far (said while it thinks; a subagent's not).
-            "thinking_tokens" if message["parent_tool_use_id"].is_null() => {
+            // Its estimate of the tokens thought so far. Its lines name no subagent, so while one
+            // runs in the foreground (Claude itself waits on it) they are taken as the subagent's.
+            "thinking_tokens" if message["parent_tool_use_id"].is_null() && !self.subs.borrow().iter().any(|s| !s.background && !s.ended) => {
                 self.send(None, json!({ "sessionUpdate": "thinking_tokens", "tokens": message["estimated_tokens"] }));
             }
             // Said in each agent's own chat (once per start), so the one read is sure to have it.
@@ -1213,16 +1214,14 @@ impl Link {
                     self.send(sub.as_deref(), json!({ "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": block["thinking"] } }))
                 }
                 Some("tool_use") => {
+                    // A subagent's report handed back: its card gets it when the subagent ends.
+                    if block["name"] == "SubagentHandback" && sub.is_some() {
+                        continue;
+                    }
                     let tool = ToolUse { id: block["id"].as_str().unwrap_or("").to_owned(), name: block["name"].as_str().unwrap_or("").to_owned(), input: block["input"].clone() };
                     self.tools.borrow_mut().insert(tool.id.clone(), tool.clone());
                     if matches!(tool.name.as_str(), "Agent" | "Task") {
                         self.launch(&tool, sub.as_deref());
-                        continue;
-                    }
-                    // A subagent's report handed back: its last words in its own chat, not a tool row.
-                    if tool.name == "SubagentHandback" && sub.is_some() {
-                        self.tools.borrow_mut().remove(&tool.id);
-                        self.send(sub.as_deref(), json!({ "sessionUpdate": "agent_message_chunk", "messageId": id, "content": { "type": "text", "text": tool.input["message"] } }));
                         continue;
                     }
                     self.send(sub.as_deref(), tools::tool_call(&tool, &self.cwd));

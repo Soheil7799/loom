@@ -289,10 +289,6 @@ pub fn replay(session: &str, cwd: &Path) -> Option<Vec<Value>> {
                         Some("thinking") if block["thinking"].as_str().is_some_and(|t| !t.is_empty()) => {
                             updates.push(json!({ "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": block["thinking"] } }))
                         }
-                        // Only a subagent hands back: its report is its last words, not a tool row.
-                        Some("tool_use") if block["name"] == "SubagentHandback" => {
-                            updates.push(json!({ "sessionUpdate": "agent_message_chunk", "messageId": id, "content": { "type": "text", "text": block["input"]["message"] } }))
-                        }
                         Some("tool_use") => {
                             let tool = ToolUse { id: block["id"].as_str().unwrap_or("").to_owned(), name: block["name"].as_str().unwrap_or("").to_owned(), input: block["input"].clone() };
                             updates.push(tools::tool_call(&tool, cwd));
@@ -451,16 +447,6 @@ mod tests {
         ]);
         let card = updates.iter().find(|u| u["sessionUpdate"] == "tool_call").unwrap();
         assert_eq!((card["kind"].as_str(), card["rawInput"]["findings"][0]["summary"].as_str()), (Some("findings"), Some("leak")));
-    }
-
-    #[test]
-    fn a_subagents_handed_back_report_reads_back_as_its_last_words() {
-        let updates = read_back(&[
-            r#"{"type":"user","uuid":"a","parentUuid":null,"message":{"content":"count the lines"}}"#,
-            r#"{"type":"assistant","uuid":"b","parentUuid":"a","message":{"id":"m1","content":[{"type":"tool_use","id":"h1","name":"SubagentHandback","input":{"message":"Two lines."}}]}}"#,
-        ]);
-        assert!(updates.iter().all(|u| u["sessionUpdate"] != "tool_call"));
-        assert!(updates.iter().any(|u| u["sessionUpdate"] == "agent_message_chunk" && u["content"]["text"] == "Two lines."));
     }
 }
 

@@ -450,7 +450,7 @@ impl Agent {
         self.read_turn_changes();
         self.last_heard.set(phase::now());
         self.turn_since.set(phase::now());
-        self.lull.set((phase::Lull::Api, phase::now()));
+        self.lull.set((phase::Lull::Api, phase::now())); self.thought.set(0);
         self.retry.take();
         self.compacting.take();
         self.done_owed.set(false);
