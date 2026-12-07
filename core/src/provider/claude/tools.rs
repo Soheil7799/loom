@@ -387,7 +387,7 @@ fn content_update(content: &Value) -> Option<Vec<Value>> {
     }
 }
 
-/// A finished subagent's report from its Agent tool result. Since Claude Code 2.1.33x a
+/// A finished subagent's report from its Agent tool result. Since Claude Code 2.1.337 a
 /// subagent hands its report back with SubagentHandback: the result's text then only says it
 /// was delivered, and the report itself is `handbackReport`.
 pub fn agent_result(structured: &Value, content: &Value) -> String {
