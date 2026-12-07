@@ -387,6 +387,17 @@ fn content_update(content: &Value) -> Option<Vec<Value>> {
     }
 }
 
+/// A finished subagent's report from its Agent tool result. Since Claude Code 2.1.33x a
+/// subagent hands its report back with SubagentHandback: the result's text then only says it
+/// was delivered, and the report itself is `handbackReport`.
+pub fn agent_result(structured: &Value, content: &Value) -> String {
+    if let Some(text) = structured["handbackReport"]["text"].as_str().map(str::trim).filter(|t| !t.is_empty()) {
+        return text.to_owned();
+    }
+    let report = if structured["status"] == "completed" && structured["content"].as_array().is_some_and(|c| !c.is_empty()) { &structured["content"] } else { content };
+    agent_report(&result_text(report))
+}
+
 /// A subagent's report without Claude Code's trailers (its usage block, its id line) and
 /// hand-back frame.
 pub fn agent_report(text: &str) -> String {
@@ -493,12 +504,7 @@ pub fn result_updates(tool: &ToolUse, result: &Value, structured: &Value) -> Vec
             match tool.name.as_str() {
                 "Read" => read_content(result, structured),
                 "Agent" | "Task" => {
-                    let report = if structured["status"] == "completed" && structured["content"].as_array().is_some_and(|c| !c.is_empty()) {
-                        structured["content"].clone()
-                    } else {
-                        content.clone()
-                    };
-                    let text = agent_report(&result_text(&report));
+                    let text = agent_result(structured, content);
                     (!text.is_empty()).then(|| vec![text_content(&text)])
                 }
                 "WebSearch" => {
@@ -950,5 +956,17 @@ mod tests {
     #[test]
     fn agent_trailers_are_cut() {
         assert_eq!(agent_report("The answer.\nagentId: abc123 (for resume)\n<usage>tokens: 5</usage>"), "The answer.");
+    }
+
+    #[test]
+    fn a_handed_back_report_is_the_report_not_the_delivery_notice() {
+        // As Claude Code 2.1.337 sent it, trimmed.
+        let notice = "This agent's report was delivered to you as a message from \"a24\" (its SubagentHandback call). Read it there; it is not repeated here.\n";
+        let structured = json!({ "status": "completed", "handback": "send", "handbackReport": { "text": "2\n\nTwo lines.", "toolUseId": "toolu_1" }, "content": [{ "type": "text", "text": notice }] });
+        let content = json!([{ "type": "text", "text": format!("  {notice}\nagentId: a24 (use SendMessage to continue)\n<usage>tool_uses: 1</usage>") }]);
+        assert_eq!(agent_result(&structured, &content), "2\n\nTwo lines.");
+        // Older ones: the report in the result itself.
+        let old = json!({ "status": "completed", "content": [{ "type": "text", "text": "The answer." }] });
+        assert_eq!(agent_result(&old, &Value::Null), "The answer.");
     }
 }

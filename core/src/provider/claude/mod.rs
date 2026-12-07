@@ -186,7 +186,9 @@ fn final_report(path: &Path) -> Option<String> {
     let mut text = String::new();
     file.read_to_string(&mut text).ok()?;
     let reply = text.lines().rev().filter_map(|l| serde_json::from_str::<Value>(l).ok()).find_map(|v| {
-        (v["type"] == "assistant").then(|| tools::result_text(&v["message"]["content"])).filter(|t| !t.trim().is_empty())
+        let content = &v["message"]["content"];
+        let handback = content.as_array().into_iter().flatten().find(|b| b["name"] == "SubagentHandback").and_then(|b| b["input"]["message"].as_str()).map(str::to_owned);
+        (v["type"] == "assistant").then(|| handback.unwrap_or_else(|| tools::result_text(content))).filter(|t| !t.trim().is_empty())
     });
     let report = match reply {
         Some(reply) => reply,
@@ -1123,7 +1125,8 @@ impl Link {
                 let background = self.subs.borrow().iter().any(|s| s.key == key && s.background);
                 if background {
                     let summary = message["summary"].as_str().unwrap_or("").to_owned();
-                    let report = message["output_file"].as_str().and_then(|f| final_report(Path::new(f))).or((!summary.is_empty()).then_some(summary));
+                    let handback = message["handback_report"]["text"].as_str().map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned);
+                    let report = handback.or_else(|| message["output_file"].as_str().and_then(|f| final_report(Path::new(f)))).or((!summary.is_empty()).then_some(summary));
                     self.sub_done(&key, status == "failed", report);
                 }
             }
@@ -1269,8 +1272,7 @@ impl Link {
                 if background {
                     self.with_sub(&tool.id, |s| s.background = true);
                 } else {
-                    let report = if structured["status"] == "completed" && structured["content"].as_array().is_some_and(|c| !c.is_empty()) { &structured["content"] } else { &block["content"] };
-                    self.sub_done(&tool.id, block["is_error"].as_bool() == Some(true), Some(tools::agent_report(&tools::result_text(report))));
+                    self.sub_done(&tool.id, block["is_error"].as_bool() == Some(true), Some(tools::agent_result(structured, &block["content"])));
                 }
                 continue;
             }
