@@ -186,7 +186,10 @@ fn final_report(path: &Path) -> Option<String> {
     let mut text = String::new();
     file.read_to_string(&mut text).ok()?;
     let reply = text.lines().rev().filter_map(|l| serde_json::from_str::<Value>(l).ok()).find_map(|v| {
-        (v["type"] == "assistant").then(|| tools::result_text(&v["message"]["content"])).filter(|t| !t.trim().is_empty())
+        let content = &v["message"]["content"];
+        // Since Claude Code 2.1.337 the last reply is a SubagentHandback call, the report its message.
+        let handback = || content.as_array()?.iter().find(|b| b["type"] == "tool_use" && b["name"] == "SubagentHandback")?["input"]["message"].as_str().map(str::to_owned);
+        (v["type"] == "assistant").then(|| handback().unwrap_or_else(|| tools::result_text(content))).filter(|t| !t.trim().is_empty())
     });
     let report = match reply {
         Some(reply) => reply,
@@ -1122,8 +1125,10 @@ impl Link {
                 // A background subagent's report comes only here.
                 let background = self.subs.borrow().iter().any(|s| s.key == key && s.background);
                 if background {
-                    let summary = message["summary"].as_str().unwrap_or("").to_owned();
-                    let report = message["output_file"].as_str().and_then(|f| final_report(Path::new(f))).or((!summary.is_empty()).then_some(summary));
+                    // A handed-back report's summary only says where the report went.
+                    let summary = message["summary"].as_str().filter(|_| message["handback"].is_null()).unwrap_or("").to_owned();
+                    let handback = message["handback_report"]["text"].as_str().map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned);
+                    let report = handback.or_else(|| message["output_file"].as_str().and_then(|f| final_report(Path::new(f)))).or((!summary.is_empty()).then_some(summary));
                     self.sub_done(&key, status == "failed", report);
                 }
             }
@@ -1269,8 +1274,7 @@ impl Link {
                 if background {
                     self.with_sub(&tool.id, |s| s.background = true);
                 } else {
-                    let report = if structured["status"] == "completed" && structured["content"].as_array().is_some_and(|c| !c.is_empty()) { &structured["content"] } else { &block["content"] };
-                    self.sub_done(&tool.id, block["is_error"].as_bool() == Some(true), Some(tools::agent_report(&tools::result_text(report))));
+                    self.sub_done(&tool.id, block["is_error"].as_bool() == Some(true), Some(tools::agent_result(structured, &block["content"])));
                 }
                 continue;
             }
@@ -1579,4 +1583,22 @@ fn flag_settings(agent: Option<u32>, settings: &Value) -> std::io::Result<String
     let _ = std::fs::remove_file(&file);
     std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&file)?.write_all(settings.to_string().as_bytes())?;
     Ok(file.to_string_lossy().into_owned())
+}
+
+#[cfg(test)]
+mod handback_tests {
+    #[test]
+    fn a_background_subagents_file_gives_its_handed_back_report() {
+        let file = std::env::temp_dir().join(format!("loom-handback-{}.jsonl", std::process::id()));
+        // As Claude Code 2.1.337 wrote it, trimmed: the last reply is the SubagentHandback call.
+        let lines = [
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Counting."}]}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"SubagentHandback","input":{"message":"2\n\nTwo lines."}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"Report delivered to your caller."}]}}"#,
+        ];
+        std::fs::write(&file, lines.join("\n")).unwrap();
+        let report = super::final_report(&file);
+        let _ = std::fs::remove_file(&file);
+        assert_eq!(report.as_deref(), Some("2\n\nTwo lines."));
+    }
 }
