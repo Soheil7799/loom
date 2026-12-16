@@ -94,6 +94,7 @@ pub const SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("Ctrl+O", "Open a file"),
             ("Ctrl+S", "Save (in the editor)"),
             ("Ctrl+F (in the editor)", "Find in the file"),
+            ("Ctrl+C / Ctrl+A (in a file read)", "Copy / select all its text"),
             ("Ctrl+Shift+O", "Open the file in another editor (Settings → Advanced)"),
         ],
     ),

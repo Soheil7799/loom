@@ -13,6 +13,8 @@
 //!   user, assistant, tool: the toolkit bench's chat fixtures; or items as loomd sends them)
 //! - `select:<a>,<b>`: select messages a through b (from 0); prints `SELECTED <text>`, what
 //!   Ctrl+C would copy
+//! - `clip`: prints `CLIP <text>`, what the clipboard holds, and `FOCUS <contexts>`, the key
+//!   contexts from the window down to what has the keyboard (where Ctrl+C goes)
 //! - `fakestream:<file.md>`: that text streams in as a new agent reply, 24 characters a frame
 //!   (about 1,400 a second), through the same path as loomd's appends; then prints
 //!   `STREAM frames=… p50=…ms over25=…%` (the gate: p50 ≤ 16.8 ms, under 1 % over 25 ms)
@@ -272,6 +274,15 @@ fn run_agents(command: &str, argument: &str, window: WindowHandle<Agents>, cx: &
                 })
                 .map_err(|e| e.to_string())?
         }
+        "clip" => window
+            .update(cx, |_, window, cx| {
+                let text = cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
+                println!("CLIP {}", text.replace('\n', "\\n"));
+                let contexts: Vec<String> = window.context_stack().iter().map(|c| format!("{c:?}")).collect();
+                println!("FOCUS {}", contexts.join(" > "));
+                Ok::<(), String>(())
+            })
+            .map_err(|e| e.to_string())?,
         "fakestream" => {
             let text = std::fs::read_to_string(argument).map_err(|e| format!("{argument}: {e}"))?;
             window
