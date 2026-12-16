@@ -426,6 +426,8 @@ pub struct Agent {
     lull: Cell<(phase::Lull, i64)>,
     /// Claude Code's estimate of the tokens thought so far in this stretch of thinking.
     thought: Cell<u64>,
+    /// This turn drove the project's browser (its view offers the user a Stop).
+    pub browsing: Cell<bool>,
     /// An API request being retried: what it says, since when, and when it goes again.
     retry: RefCell<Option<(String, i64, Option<i64>)>>,
     /// Compacting since.
@@ -576,6 +578,7 @@ impl Agent {
             autonomous_since: Cell::new(phase::now()),
             lull: Cell::new((phase::Lull::Api, phase::now())),
             thought: Cell::new(0),
+            browsing: Cell::new(false),
             retry: RefCell::default(),
             compacting: Cell::new(None),
             phase_told: RefCell::default(),
@@ -854,6 +857,21 @@ mod tests {
     fn users(agent: &Agent) -> Vec<String> {
         let shown = agent.recorded.transcript.borrow().since("", 0);
         shown["entries"].as_array().into_iter().flatten().filter(|e| e["kind"] == "user").map(|e| e["text"].as_str().unwrap_or_default().to_owned()).collect()
+    }
+
+    #[test]
+    fn a_turn_that_drives_the_browser_is_marked() {
+        crate::rt::set_host(|_| {}, |_, _| {});
+        let agent = test_agent(9_102);
+        let call = |command: &str| json!({ "sessionUpdate": "tool_call", "toolCallId": "t1", "rawInput": { "command": command }, "_meta": { "claudeCode": { "toolName": "Bash" } } });
+        agent.replaying.set(true);
+        agent.update(&call("agent-browser --cdp 21000 open example.com"));
+        assert!(!agent.browsing.get(), "a replayed call drives nothing now");
+        agent.replaying.set(false);
+        agent.update(&call("ls"));
+        assert!(!agent.browsing.get());
+        agent.update(&call("agent-browser --cdp 21000 snapshot -i"));
+        assert!(agent.browsing.get());
     }
 
     #[test]

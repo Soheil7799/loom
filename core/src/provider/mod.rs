@@ -7,6 +7,8 @@ mod claude;
 pub use claude::{clean_flag_files, user_mcp_servers};
 /// Whether a user-turn text is Claude Code's own (a notice, a command's wrapping), not the user's.
 pub(crate) use claude::transcripts::not_said;
+/// Whether a tool call drives the project's browser.
+pub(crate) use claude::uses_browser;
 mod process;
 
 use std::path::Path;
