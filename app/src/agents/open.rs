@@ -184,7 +184,16 @@ impl Agents {
         .detach();
         self.page = Some(view.into());
         self.view = View::Workshop;
+        self.tell_browser_drivers(cx);
         cx.notify();
+    }
+
+    /// The browser shown: which agents drive it this turn (its pill with Stop).
+    pub(crate) fn tell_browser_drivers(&self, cx: &mut Context<Self>) {
+        let Some(view) = self.page.clone().and_then(|p| p.downcast::<crate::browser::BrowserView>().ok()) else { return };
+        let port = view.read(cx).port;
+        let drivers = self.agents().iter().filter(|a| a.browsing && loom_core::browser::port_of(&a.project) == port).map(|a| (a.id, a.title.clone())).collect();
+        view.update(cx, |b, cx| b.set_drivers(drivers, cx));
     }
 
     /// `agent`'s project's browser (the focused agent's, without one): started if it isn't

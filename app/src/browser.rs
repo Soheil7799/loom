@@ -57,6 +57,8 @@ pub struct BrowserView {
     title: String,
     url: String,
     ended: Option<String>,
+    /// The agents whose turn is driving this browser now (id, title): the pill with Stop.
+    drivers: Vec<(u32, String)>,
     /// Where the frame is drawn (to turn the pointer into page pixels).
     bounds: Bounds<Pixels>,
     focus_handle: FocusHandle,
@@ -118,7 +120,59 @@ impl BrowserView {
             }
         })
         .detach();
-        BrowserView { port, cast: Some(cast), address, address_shown: String::new(), loading: false, can_go: (None, None), fitted: (0, 0), fitting: None, frame: None, page: (0., 0.), title: String::new(), url: String::new(), ended: None, bounds: Bounds::default(), focus_handle, _follow: follow }
+        BrowserView { port, cast: Some(cast), address, address_shown: String::new(), loading: false, can_go: (None, None), fitted: (0, 0), fitting: None, frame: None, page: (0., 0.), title: String::new(), url: String::new(), ended: None, drivers: Vec::new(), bounds: Bounds::default(), focus_handle, _follow: follow }
+    }
+
+    /// Who drives the browser now (the window's agent list says, each time it changes).
+    pub fn set_drivers(&mut self, drivers: Vec<(u32, String)>, cx: &mut Context<Self>) {
+        if drivers != self.drivers {
+            self.drivers = drivers;
+            cx.notify();
+        }
+    }
+
+    /// While agents drive the page: who, and Stop (their turns end). Over the page, so
+    /// showing it never lays the page out again.
+    fn driving(&self, theme: &Theme) -> Option<impl IntoElement + use<>> {
+        let says = driving_text(&self.drivers)?;
+        let agents: Vec<u32> = self.drivers.iter().map(|(id, _)| *id).collect();
+        let stop = loom_ui::button::small("browser-driving-stop", "Stop", theme, move |_, _| {
+            for agent in &agents {
+                loom_core::window::conn::command("loom window", "stop", json!({ "agent": agent.to_string() }));
+            }
+        });
+        Some(
+            div()
+                .absolute()
+                .top(px(10.))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .id("browser-driving")
+                        .role(Role::Status)
+                        .aria_label(says.clone())
+                        // the pointer over it is its own, never the page's
+                        .occlude()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .pl(px(12.))
+                        .pr(px(4.))
+                        .py(px(4.))
+                        .rounded(px(999.))
+                        .bg(theme.pane)
+                        .border_1()
+                        .border_color(theme.accent)
+                        .shadow_md()
+                        .text_size(px(12.))
+                        .text_color(theme.fg)
+                        .child(says)
+                        .child(stop),
+                ),
+        )
     }
 
     /// A point of the window as the page's CSS pixels (the frame is drawn whole, to scale, in
@@ -368,6 +422,15 @@ impl BrowserView {
     }
 }
 
+/// What the driving pill says (None: no agent drives the browser).
+fn driving_text(drivers: &[(u32, String)]) -> Option<String> {
+    match drivers {
+        [] => None,
+        [(_, title)] => Some(format!("{title} is using this browser")),
+        more => Some(format!("{} agents are using this browser", more.len())),
+    }
+}
+
 /// What the page's place says when there is no page to draw.
 fn empty(theme: &Theme, head: &str, says: String) -> impl IntoElement + use<> {
     div()
@@ -503,13 +566,21 @@ impl Render for BrowserView {
                         _ if blank => d.child(empty(&theme, "No page open", "Type an address above (Ctrl+L), or an agent opens one here.".into())),
                         (None, Some(frame)) => d.child(img(frame.clone()).size_full().object_fit(gpui::ObjectFit::Contain)),
                         (None, None) => d.child(empty(&theme, "Opening the page…", String::new())),
-                    }),
+                    })
+                    .when_some(self.driving(&theme), |d, pill| d.child(pill)),
             )
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_pill_says_who_drives_the_browser() {
+        assert_eq!(super::driving_text(&[]), None);
+        assert_eq!(super::driving_text(&[(3, "Shop".into())]).as_deref(), Some("Shop is using this browser"));
+        assert_eq!(super::driving_text(&[(3, "Shop".into()), (4, "Tests".into())]).as_deref(), Some("2 agents are using this browser"));
+    }
+
     use super::key_events;
 
     #[test]

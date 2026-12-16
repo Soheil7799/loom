@@ -126,6 +126,8 @@ pub struct SideAgent {
     pub doing: Option<String>,
     pub stalled: bool,
     pub can_stall: bool,
+    /// Its turn drives the project's browser now.
+    pub browsing: bool,
 }
 
 impl SideAgent {
@@ -149,6 +151,7 @@ impl SideAgent {
             doing: line.as_ref().map(|l| l.phase.clone()),
             stalled: line.is_some_and(|l| l.stalled),
             can_stall: crate::agent::can_stall(item["phase"]["kind"].as_str().unwrap_or_default()),
+            browsing: item["browsing"].as_bool().unwrap_or(false),
         })
     }
 

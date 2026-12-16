@@ -617,6 +617,7 @@ impl Agents {
             self.files.update(cx, |f, cx| f.refresh(cx));
         }
         self.follow_open(cx);
+        self.tell_browser_drivers(cx);
         // A project taken out of the sidebar: its scratch shell ends with it (once the project
         // list is known, never on an empty first answer).
         if self.feeds.projects.as_ref().is_some_and(Feed::synced) {

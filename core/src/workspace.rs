@@ -293,6 +293,7 @@ impl Workspace {
                     "status": agent.status().css(),
                     "unseen": agent.unseen.get(),
                     "busy": agent.is_busy(),
+                    "browsing": agent.is_busy() && agent.browsing.get(),
                     "questions": agent.open_questions().len(),
                     "used": crate::api::time(agent.used.get() as i64),
                     "project_id": agent.project.to_string_lossy(),

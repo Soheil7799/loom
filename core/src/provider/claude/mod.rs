@@ -5,6 +5,7 @@
 //! no longer runs.
 
 mod tools;
+pub(crate) use tools::uses_browser;
 pub(crate) mod transcripts;
 #[cfg(debug_assertions)]
 mod news;
@@ -625,7 +626,9 @@ impl Link {
         // What the project's other agents do (aware.rs): before an edit of a file one of them
         // edited lately, and with each message, what they changed since the last.
         pre.push(json!({ "matcher": "Edit|Write|MultiEdit|NotebookEdit", "hookCallbackIds": ["loom-overlap"] }));
-        let hooks = json!({ "PreToolUse": pre, "UserPromptSubmit": [{ "hookCallbackIds": ["loom-aware"] }] });
+        // What a page gives back, marked as the page's (tools::page_data; a failure's, page_error).
+        let post = json!([{ "matcher": "^(Bash|mcp__loom-browser__.*)$", "hookCallbackIds": ["loom-page"] }]);
+        let hooks = json!({ "PreToolUse": pre, "PostToolUse": post, "PostToolUseFailure": post, "UserPromptSubmit": [{ "hookCallbackIds": ["loom-aware"] }] });
         self.control(json!({ "subtype": "initialize", "hooks": hooks, "promptSuggestions": suggestions, "perTaskStopAffordance": true, "agentProgressSummaries": true }), move |result| {
             let Some(link) = me.upgrade() else { return };
             match result {
@@ -1395,6 +1398,16 @@ impl Link {
             Some("hook_callback") if request["callback_id"] == "loom-tray" => {
                 let response = match tools::to_tray(&request["input"]["tool_input"]) {
                     Some(reason) => json!({ "hookSpecificOutput": { "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason } }),
+                    None => json!({}),
+                };
+                self.answer_control(&request_id, response);
+            }
+            Some("hook_callback") if request["callback_id"] == "loom-page" => {
+                let input = &request["input"];
+                let tool = input["tool_name"].as_str().unwrap_or("");
+                let output = if input["hook_event_name"] == "PostToolUseFailure" { tools::page_error(tool, &input["tool_input"]) } else { tools::page_data(tool, &input["tool_input"], &input["tool_response"]) };
+                let response = match output {
+                    Some(output) => json!({ "hookSpecificOutput": output }),
                     None => json!({}),
                 };
                 self.answer_control(&request_id, response);

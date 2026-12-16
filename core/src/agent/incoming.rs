@@ -272,6 +272,10 @@ impl Agent {
             "tool_call" | "tool_call_update" => {
                 self.note_activity();
                 self.tool(update);
+                if !self.replaying.get() && !self.browsing.get() && crate::provider::uses_browser(update["_meta"]["claudeCode"]["toolName"].as_str().unwrap_or(""), &update["rawInput"]) {
+                    self.browsing.set(true);
+                    self.emit(Event::Changed);
+                }
                 self.workflow_launched(update);
                 if let Some(task) = crate::workflow::stopped_task(update) {
                     let stopped: Vec<_> = self.workflows.borrow().iter().filter(|w| w.task() == task && !w.done()).cloned().collect();
