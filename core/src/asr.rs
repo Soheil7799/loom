@@ -68,9 +68,32 @@ fn tzf(name: &str) -> PathBuf {
     dir().join(format!("{name}.tzf"))
 }
 
+/// Whether each model asked about is on disk, as last found and when (the window asks each
+/// frame). "Not there" is looked at again after a while: another process (the window, for
+/// loomd) may have downloaded it.
+static READY: std::sync::Mutex<Vec<(String, bool, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
+
 /// The model `name` and the VAD are on disk.
 pub fn ready(name: &str) -> bool {
-    MODELS.iter().any(|m| m.0 == name) && tzf(name).is_file() && dir().join(VAD.0).is_file()
+    if !MODELS.iter().any(|m| m.0 == name) {
+        return false;
+    }
+    let mut known = READY.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(&(_, here, at)) = known.iter().find(|k| k.0 == name)
+        && (here || at.elapsed().as_secs() < 5)
+    {
+        return here;
+    }
+    let here = tzf(name).is_file() && dir().join(VAD.0).is_file();
+    known.retain(|k| k.0 != name);
+    known.push((name.to_owned(), here, std::time::Instant::now()));
+    here
+}
+
+fn found(name: &str, here: bool) {
+    let mut known = READY.lock().unwrap_or_else(|e| e.into_inner());
+    known.retain(|k| k.0 != name);
+    known.push((name.to_owned(), here, std::time::Instant::now()));
 }
 
 /// Fetches model `name` (and the VAD, if not here yet): checked, unzipped, then put in place
@@ -85,34 +108,60 @@ pub fn download(name: &str, progress: impl Fn(u64, u64)) -> Result<(), String> {
     if !tzf(name).is_file() {
         fetch(&format!("{name}.tzf.gz"), size, sha, &tzf(name), &progress)?;
     }
+    found(name, true);
     Ok(())
 }
 
-/// `file` from the repository's models/, its hash checked, unzipped to `to`.
+/// `file` from the repository's models/, unzipped to `to` as it comes, its hash checked at
+/// the end: only a whole, unchanged file is put in place (anything else leaves nothing).
 fn fetch(file: &str, size: u64, sha: &str, to: &std::path::Path, progress: &dyn Fn(u64, u64)) -> Result<(), String> {
-    let url = format!("https://huggingface.co/TelegramMessenger/TinyASR/resolve/{REVISION}/models/{file}");
-    let client: ureq::Agent = ureq::Agent::config_builder().timeout_connect(Some(std::time::Duration::from_secs(20))).build().into();
-    let mut response = client.get(&url).call().map_err(|e| format!("can't fetch {file}: {e}"))?;
-    let mut body = response.body_mut().with_config().limit(size + 1).reader();
-    let mut gz = Vec::with_capacity(size as usize);
-    let mut buf = vec![0u8; 1 << 16];
-    loop {
-        let n = body.read(&mut buf).map_err(|e| format!("{file} stopped coming: {e}"))?;
-        if n == 0 {
-            break;
-        }
-        gz.extend_from_slice(&buf[..n]);
-        progress(gz.len() as u64, size);
+    let part = to.with_extension("part");
+    let result = fetch_into(file, size, sha, &part, progress).and_then(|()| std::fs::rename(&part, to).map_err(|e| e.to_string()));
+    if let Err(why) = &result {
+        let _ = std::fs::remove_file(&part);
+        crate::log::debug!("asr", "{file}: {why}");
     }
-    let got = data_encoding::HEXLOWER.encode(&Sha256::digest(&gz));
-    if gz.len() as u64 != size || got != sha {
+    result
+}
+
+fn fetch_into(file: &str, size: u64, sha: &str, part: &std::path::Path, progress: &dyn Fn(u64, u64)) -> Result<(), String> {
+    use std::time::Duration;
+    let url = format!("https://huggingface.co/TelegramMessenger/TinyASR/resolve/{REVISION}/models/{file}");
+    // (the body's limit: 30 minutes is ~20 KB/s; a stalled one fails, and Download shows again)
+    let client: ureq::Agent = ureq::Agent::config_builder().timeout_connect(Some(Duration::from_secs(20))).timeout_recv_body(Some(Duration::from_secs(1800))).build().into();
+    let mut response = client.get(&url).call().map_err(|e| format!("can't fetch {file}: {e}"))?;
+    let body = response.body_mut().with_config().limit(size + 1).reader();
+    let mut hashed = Hashed { inner: body, hash: Sha256::new(), got: 0, size, progress };
+    let mut out = std::fs::File::create(part).map_err(|e| e.to_string())?;
+    let mut unzip = flate2::read::GzDecoder::new(&mut hashed);
+    std::io::copy(&mut unzip, &mut out).map_err(|e| format!("{file} stopped coming or doesn't unzip: {e}"))?;
+    // (whatever follows the zipped data is hashed too)
+    std::io::copy(&mut hashed, &mut std::io::sink()).map_err(|e| format!("{file} stopped coming: {e}"))?;
+    let got = data_encoding::HEXLOWER.encode(&hashed.hash.finalize());
+    if hashed.got != size || got != sha {
         return Err(format!("{file} came changed or cut short (SHA-256 {got}): not kept"));
     }
-    let mut raw = Vec::new();
-    flate2::read::GzDecoder::new(&gz[..]).read_to_end(&mut raw).map_err(|e| format!("{file} doesn't unzip: {e}"))?;
-    let part = to.with_extension("part");
-    std::fs::File::create(&part).and_then(|mut f| f.write_all(&raw)).map_err(|e| e.to_string())?;
-    std::fs::rename(&part, to).map_err(|e| e.to_string())
+    // On disk before it is named as ready: a power cut must not leave a short model.
+    out.sync_all().map_err(|e| e.to_string())
+}
+
+/// A download read through its hash, saying how far it got.
+struct Hashed<'a, R> {
+    inner: R,
+    hash: Sha256,
+    got: u64,
+    size: u64,
+    progress: &'a dyn Fn(u64, u64),
+}
+
+impl<R: Read> Read for Hashed<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.hash.update(&buf[..n]);
+        self.got += n as u64;
+        (self.progress)(self.got, self.size);
+        Ok(n)
+    }
 }
 
 /// Model `name` loaded (~0.25 s), on a few of the machine's threads.
@@ -122,7 +171,12 @@ fn load(name: &str) -> Result<tinyasr::Models, String> {
     }
     let read = |p: PathBuf| std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()));
     let (asr, vad) = (read(tzf(name))?, read(dir().join(VAD.0))?);
-    let mut models = tinyasr::Models::load(tinyasr::Files { asr: &asr, vad: &vad }).map_err(|e| format!("the {name} model doesn't load: {e}"))?;
+    let mut models = tinyasr::Models::load(tinyasr::Files { asr: &asr, vad: &vad }).map_err(|e| {
+        // (a file gone bad: Download shows again)
+        let _ = std::fs::remove_file(tzf(name));
+        found(name, false);
+        format!("the {name} model doesn't load ({e}): download it again")
+    })?;
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get() / 2).clamp(1, 4);
     models.set_threads(threads);
     Ok(models)
@@ -130,13 +184,13 @@ fn load(name: &str) -> Result<tinyasr::Models, String> {
 
 /// The languages to hear in: `language` if the model has it, else all of its own (the
 /// recognizer picks one, each sentence).
-fn langs<'a>(models: &tinyasr::Models, language: &'a str) -> Vec<&'a str> {
+fn langs(models: &tinyasr::Models, language: &str) -> Vec<String> {
     let language = language.trim();
-    if !language.is_empty() && models.langs().iter().any(|l| l.eq_ignore_ascii_case(language)) { vec![language] } else { vec![] }
+    models.langs().into_iter().filter(|l| !language.is_empty() && l.eq_ignore_ascii_case(language)).map(str::to_owned).collect()
 }
 
 /// Words as written: a space between them, except before one that joins.
-fn text(words: &[tinyasr::Word]) -> String {
+fn text<'a>(words: impl IntoIterator<Item = &'a tinyasr::Word>) -> String {
     let mut out = String::new();
     for w in words {
         if !out.is_empty() && !w.join {
@@ -155,7 +209,9 @@ pub fn transcribe(name: &str, language: &str, audio: &[u8]) -> Result<String, St
         None => decode(audio)?,
     };
     let models = load(name)?;
-    let words: Vec<tinyasr::Word> = tinyasr::Transcription::new(&models, &samples, &langs(&models, language), tinyasr::DEFAULT_BEAM).flatten().collect();
+    let langs = langs(&models, language);
+    let langs: Vec<&str> = langs.iter().map(String::as_str).collect();
+    let words: Vec<tinyasr::Word> = tinyasr::Transcription::new(&models, &samples, &langs, tinyasr::DEFAULT_BEAM).flatten().collect();
     Ok(text(&words))
 }
 
@@ -182,11 +238,12 @@ fn wav16k(audio: &[u8]) -> Option<Vec<f32>> {
     None
 }
 
-/// Any audio ffmpeg reads, as 16 kHz mono samples.
+/// Any audio ffmpeg reads, as 16 kHz mono samples: its first 10 minutes (a longer recording
+/// would take gigabytes as samples).
 fn decode(audio: &[u8]) -> Result<Vec<f32>, String> {
     let ffmpeg = crate::paths::find_program("ffmpeg").ok_or("this audio needs ffmpeg to be read, and it isn't installed")?;
     let mut child = Command::new(ffmpeg)
-        .args(["-nostdin", "-loglevel", "error", "-i", "pipe:0", "-f", "f32le", "-ac", "1", "-ar", "16000", "pipe:1"])
+        .args(["-nostdin", "-loglevel", "error", "-i", "pipe:0", "-t", "600", "-f", "f32le", "-ac", "1", "-ar", "16000", "pipe:1"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -197,9 +254,14 @@ fn decode(audio: &[u8]) -> Result<Vec<f32>, String> {
     // (written from a thread: ffmpeg's output would fill its pipe while we still write)
     let writer = std::thread::spawn(move || stdin.write_all(&audio));
     let mut raw = Vec::new();
-    child.stdout.take().expect("piped").read_to_end(&mut raw).map_err(|e| e.to_string())?;
+    let read = child.stdout.take().expect("piped").read_to_end(&mut raw);
+    if read.is_err() {
+        let _ = child.kill();
+    }
     let _ = writer.join();
-    if !child.wait().is_ok_and(|s| s.success()) {
+    let ok = child.wait().is_ok_and(|s| s.success());
+    read.map_err(|e| e.to_string())?;
+    if !ok {
         return Err("ffmpeg couldn't read this audio".to_owned());
     }
     Ok(raw.as_chunks::<4>().0.iter().map(|s| f32::from_le_bytes(*s)).collect())
@@ -208,8 +270,8 @@ fn decode(audio: &[u8]) -> Result<Vec<f32>, String> {
 /// What live dictation heard so far.
 #[derive(Debug, PartialEq)]
 pub enum Heard {
-    /// The words: `done` final, `open` still being guessed (it changes as more is said).
-    Words { done: String, open: String },
+    /// All the words so far, the last ones still being guessed (they change as more is said).
+    Words(String),
     /// It couldn't go on (no microphone, the model missing).
     Failed(String),
     /// Finished: the last `Words` stand.
@@ -237,7 +299,7 @@ pub fn listen(name: &str, language: &str, out: async_channel::Sender<Heard>) -> 
             continue;
         }
         let mut command = Command::new(program);
-        command.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        command.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         // SAFETY: prctl only, between fork and exec: loom gone, the recorder goes too.
         unsafe {
             std::os::unix::process::CommandExt::pre_exec(&mut command, || {
@@ -252,13 +314,21 @@ pub fn listen(name: &str, language: &str, out: async_channel::Sender<Heard>) -> 
     }
     let mut recorder = recorder.ok_or("no recorder found (pw-record or arecord)")?;
     let mic = recorder.stdout.take().expect("piped");
+    let mut said = recorder.stderr.take().expect("piped");
     let (name, language) = (name.to_owned(), language.to_owned());
     std::thread::Builder::new()
         .name("loom-dictation".into())
         .spawn(move || {
             let ended = match hear(&name, &language, mic, &out) {
                 Ok(()) => Heard::End,
-                Err(why) => Heard::Failed(why),
+                Err(why) => {
+                    // (the recorder's own words, when it stopped at once: no PipeWire, no device)
+                    let mut more = String::new();
+                    let _ = said.by_ref().take(2000).read_to_string(&mut more);
+                    let more = more.lines().find(|l| !l.trim().is_empty()).map(|l| format!(" ({})", l.trim())).unwrap_or_default();
+                    crate::log::debug!("asr", "dictation: {why}{more}");
+                    Heard::Failed(format!("{why}{more}"))
+                }
             };
             let _ = out.send_blocking(ended);
         })
@@ -271,9 +341,11 @@ fn hear(name: &str, language: &str, mut mic: impl Read, out: &async_channel::Sen
     let models = load(name)?;
     let start = std::time::Instant::now();
     let options = tinyasr::Options { clock: Some(Box::new(move || start.elapsed().as_secs_f64())), ..Default::default() };
-    let mut session = tinyasr::Session::new(&models, &langs(&models, language), options);
+    let langs = langs(&models, language);
+    let langs: Vec<&str> = langs.iter().map(String::as_str).collect();
+    let mut session = tinyasr::Session::new(&models, &langs, options);
     let (mut done, mut open) = (Vec::<tinyasr::Word>::new(), Vec::<tinyasr::Word>::new());
-    let mut said = (String::new(), String::new());
+    let mut said = String::new();
     // 100 ms of audio at a time; a sample cut between reads waits for the next.
     let (mut buf, mut have) = (vec![0u8; 6400], 0);
     let mut heard_any = false;
@@ -301,10 +373,10 @@ fn hear(name: &str, language: &str, mut mic: impl Read, out: &async_channel::Sen
         if end {
             open.clear();
         }
-        let now = (text(&done), text(&open));
+        let now = text(done.iter().chain(&open));
         if now != said {
             said = now;
-            let _ = out.send_blocking(Heard::Words { done: said.0.clone(), open: said.1.clone() });
+            let _ = out.send_blocking(Heard::Words(said.clone()));
         }
         if end {
             return if heard_any { Ok(()) } else { Err("nothing was recorded (is a microphone connected?)".to_owned()) };
@@ -370,12 +442,25 @@ mod tests {
         let samples = decode(&flac).unwrap();
         let mic: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
         let (out, heard) = async_channel::unbounded();
-        hear("en-fa", "en", &mic[..], &out).unwrap();
+        // (uneven reads; the language asked for in capitals)
+        hear("en-fa", "EN", Dribble(&mic[..]), &out).unwrap();
         let said: Vec<Heard> = std::iter::from_fn(|| heard.try_recv().ok()).collect();
         assert!(said.len() > 1, "words come as they are heard: {said:?}");
         match said.last() {
-            Some(Heard::Words { done, open }) => assert!(done.contains("Quilter") && open.is_empty(), "{done} / {open}"),
+            Some(Heard::Words(said)) => assert!(said.contains("Quilter"), "{said}"),
             other => panic!("{other:?}"),
+        }
+    }
+
+    /// A microphone giving 1 to 4001 bytes a read (samples cut between reads).
+    struct Dribble<'a>(&'a [u8]);
+
+    impl Read for Dribble<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = buf.len().min(self.0.len()).min(1 + self.0.len() % 4001);
+            buf[..n].copy_from_slice(&self.0[..n]);
+            self.0 = &self.0[n..];
+            Ok(n)
         }
     }
 }

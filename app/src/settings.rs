@@ -122,8 +122,8 @@ pub struct Settings {
     fields: Vec<(&'static str, Entity<Input>, String)>,
     /// Speech to text's test: what it said.
     stt_test: Option<String>,
-    /// A model being downloaded: how far it got (or why it stopped).
-    stt_fetch: Option<String>,
+    /// The model downloaded last: which, how far it got (or why it stopped), still going.
+    stt_fetch: Option<(String, String, bool)>,
     /// The Claude page, as read when it was opened (or after a change made on it).
     claude: Option<ClaudePage>,
     /// Its "New skill / agent / command" names (Enter makes one).

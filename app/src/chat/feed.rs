@@ -15,6 +15,9 @@ impl Chat {
                 return cx.notify();
             }
             let InputEvent::Submit(text) = e else { return };
+            // Dictation ends with the message sent (its words already in it): what it would
+            // still hear must not write the sent text back.
+            chat.dictation = None;
             let pictures = std::mem::take(&mut chat.images);
             let images: Vec<String> = pictures.iter().map(|image| loom_core::api::wire::base64(&image.bytes)).collect();
             let mut message = serde_json::json!({ "agent": agent.to_string(), "text": text });

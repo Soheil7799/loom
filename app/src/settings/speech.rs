@@ -60,8 +60,10 @@ impl Settings {
     fn model_row(&self, name: &str, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let size = loom_core::asr::MODELS.iter().find(|m| m.0 == name).map_or(0, |m| m.1 / 1_000_000);
         let ready = loom_core::asr::ready(name);
-        let said = if ready { format!("Downloaded, in {}", loom_core::asr::dir().display()) } else { self.stt_fetch.clone().unwrap_or_else(|| format!("Not downloaded yet: {size} MB, once.")) };
-        let fetching = self.stt_fetch.as_ref().is_some_and(|f| f.ends_with('%'));
+        // (a download's word only under its own model)
+        let fetch = self.stt_fetch.as_ref().filter(|f| f.0 == name);
+        let fetching = self.stt_fetch.as_ref().is_some_and(|f| f.2);
+        let said = if ready { format!("Downloaded, in {}", loom_core::asr::dir().display()) } else { fetch.map(|f| f.1.clone()).unwrap_or_else(|| format!("Not downloaded yet: {size} MB, once.")) };
         div()
             .flex()
             .items_center()
@@ -79,25 +81,32 @@ impl Settings {
 
     /// Model `name` fetched off the main loop, how far it got said as it goes.
     fn download_model(&mut self, name: String, cx: &mut Context<Self>) {
-        self.stt_fetch = Some("Starting the download…".to_owned());
+        if self.stt_fetch.as_ref().is_some_and(|f| f.2) {
+            return;
+        }
+        self.stt_fetch = Some((name.clone(), "Starting the download…".to_owned(), true));
         cx.notify();
-        let (tell, told) = async_channel::unbounded::<String>();
+        let (tell, told) = async_channel::unbounded::<(String, bool)>();
+        let model = name.clone();
         std::thread::spawn(move || {
             let last = std::cell::Cell::new(u64::MAX);
             let result = loom_core::asr::download(&name, |done, of| {
                 let percent = done * 100 / of.max(1);
                 if last.replace(percent) != percent {
-                    let _ = tell.send_blocking(format!("Downloading: {percent}%"));
+                    let _ = tell.send_blocking((format!("Downloading: {percent}%"), true));
                 }
             });
-            let _ = tell.send_blocking(match result {
-                Ok(()) => "Downloaded.".to_owned(),
-                Err(why) => format!("The download stopped: {why}"),
-            });
+            let _ = tell.send_blocking((
+                match result {
+                    Ok(()) => "Downloaded.".to_owned(),
+                    Err(why) => format!("The download stopped: {why}"),
+                },
+                false,
+            ));
         });
         cx.spawn(async move |this, cx| {
-            while let Ok(said) = told.recv().await {
-                if this.update(cx, |s, cx| { s.stt_fetch = Some(said); cx.notify(); }).is_err() {
+            while let Ok((said, running)) = told.recv().await {
+                if this.update(cx, |s, cx| { s.stt_fetch = Some((model.clone(), said, running)); cx.notify(); }).is_err() {
                     break;
                 }
             }

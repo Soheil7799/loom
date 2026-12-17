@@ -27,7 +27,8 @@ impl Chat {
     /// The microphone's button and key: starts listening, or stops.
     pub(super) fn toggle_dictation(&mut self, _: &Dictate, window: &mut Window, cx: &mut Context<Self>) {
         match self.dictation.as_mut() {
-            Some(d) if d.stopping => {}
+            // Pressed again while finishing: given up (a recorder that won't stop is killed).
+            Some(d) if d.stopping => self.dictation = None,
             Some(d) => {
                 d.stopping = true;
                 match &mut d.how {
@@ -45,7 +46,12 @@ impl Chat {
 
     fn start_dictation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !loom_core::stt::configured() {
-            conn::tell("Speech to text is off: switch it on in Settings → Speech to text.");
+            let s = loom_core::settings::get();
+            conn::tell(if s.stt_enabled && !s.stt_local.is_empty() {
+                "The speech model isn't downloaded yet: Settings → Speech to text."
+            } else {
+                "Speech to text is off, or has no address: Settings → Speech to text."
+            });
             return;
         }
         let before = self.composer.as_ref().map(|c| c.read(cx).text().trim_end().to_owned()).unwrap_or_default();
@@ -76,10 +82,10 @@ impl Chat {
     fn heard(&mut self, heard: loom_core::asr::Heard, window: &mut Window, cx: &mut Context<Self>) {
         use loom_core::asr::Heard;
         match heard {
-            Heard::Words { done, open } => {
+            Heard::Words(said) => {
                 let Some(d) = &self.dictation else { return };
                 // shortcut: what is typed while dictating is overwritten by the next words; keep a caret-aware insert if that bites.
-                let text = [d.before.as_str(), done.as_str(), open.as_str()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" ");
+                let text = [d.before.as_str(), said.as_str()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" ");
                 if let Some(composer) = &self.composer {
                     composer.update(cx, |c, cx| c.set_text(&text, cx));
                 }
@@ -90,7 +96,10 @@ impl Chat {
             }
             Heard::End => {
                 self.dictation = None;
-                if let Some(composer) = &self.composer {
+                // Back to the message box, unless the user went elsewhere meanwhile.
+                if let Some(composer) = &self.composer
+                    && (self.mic_focus.is_focused(window) || self.focus_handle.contains_focused(window, cx))
+                {
                     composer.read(cx).focus_handle(cx).focus(window, cx);
                 }
             }
@@ -118,7 +127,7 @@ impl Chat {
             }
             let result = heard.recv().await.unwrap_or_else(|_| Err("the transcription stopped".to_owned()));
             this.update_in(cx, |c, window, cx| match result {
-                Ok(text) => c.heard(loom_core::asr::Heard::Words { done: text, open: String::new() }, window, cx),
+                Ok(text) => c.heard(loom_core::asr::Heard::Words(text), window, cx),
                 Err(why) => c.heard(loom_core::asr::Heard::Failed(why), window, cx),
             })
             .ok();
@@ -136,7 +145,8 @@ impl Chat {
             return None;
         }
         let stopping = self.dictation.as_ref().is_some_and(|d| d.stopping);
-        let label = if stopping { "Finishing what was said" } else if on { "Stop dictating" } else { "Dictate" };
+        // (one name: the pressed state says whether it listens)
+        let label = if stopping { "Dictate (finishing; press again to drop it)" } else { "Dictate" };
         let this = cx.entity().downgrade();
         Some(
             loom_ui::focus::ring(div(), theme)
