@@ -333,6 +333,7 @@ impl Chat {
                     })
                     .child(gpui::canvas(move |b, _, _| placed.set(b), |_, _, _, _| {}).absolute().inset_0())
             })))
+            .children(self.mic_button(theme, cx))
             .child(
                 loom_ui::focus::ring(div(), theme)
                     .id("send")

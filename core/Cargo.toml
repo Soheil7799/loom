@@ -21,6 +21,9 @@ portable-pty = "0.9"
 vt100 = "0.16"
 notify = "8.2"
 schemars = "1"
+tinyasr = "0.1"
+flate2 = "1"
+sha2 = "0.10"
 tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
 
 [target.'cfg(unix)'.dependencies]

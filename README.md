@@ -47,7 +47,9 @@ Agents are grouped by project, and a project may hold several git repos.
     directly; otherwise through a relay that passes only encrypted traffic (n0's public ones,
     or your own). For now the device is `loom-remote` on another computer; a phone app comes
     later.
-  - **Speech to text.** Talk instead of typing, through any OpenAI-style transcription
+  - **Speech to text.** Talk instead of typing (Ctrl+Shift+Space): on this computer, with a
+    ~30 MB [tinyasr](https://github.com/dkaraush/tinyasr) model for your languages (75 of
+    them), the words appearing as you speak; or through any OpenAI-style transcription
     endpoint you set: Groq, OpenAI, or a local Whisper server.
 - **Themes**: loom's own (Nocturne, Klein, Kingfisher, Emerald, Peony), dark or light, or
   following the desktop's. Persian and right-to-left text work.

@@ -3742,6 +3742,7 @@ version = "0.8.3-rc.2"
 dependencies = [
  "async-channel",
  "data-encoding",
+ "flate2",
  "jiff",
  "libc",
  "loom-proto",
@@ -3752,6 +3753,8 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
+ "tinyasr",
  "trash",
  "tungstenite",
  "ureq",
@@ -7131,6 +7134,12 @@ dependencies = [
  "bytemuck",
  "strict-num",
 ]
+
+[[package]]
+name = "tinyasr"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "535bb570b41437c9e33f180bcd2a36182c0c6a312b115cfb6cdaa7f48ab85a22"
 
 [[package]]
 name = "tinystr"

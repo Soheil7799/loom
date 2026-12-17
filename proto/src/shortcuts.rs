@@ -40,6 +40,7 @@ pub const SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("↑ / ↓", "Earlier messages you sent"),
             ("Esc", "Stop the turn (or a ! command)"),
             ("Ctrl+F", "Find in the conversation"),
+            ("Ctrl+Shift+Space", "Dictate into the message box (speech to text on)"),
             ("Page Up / Page Down", "Scroll the conversation"),
             ("Ctrl+↑ / Ctrl+↓", "Your previous / next message"),
             ("F8 / Shift+F8", "The next / previous question or failure"),
