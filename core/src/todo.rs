@@ -425,6 +425,10 @@ pub fn progress(doc: &Value) -> (usize, usize) {
 mod tests {
     use super::*;
 
+    /// The tests sharing the test todos' folder, one at a time: `init` drops the pictures no
+    /// saved todo names, which may be one another test copied but hasn't saved yet.
+    static TODO_DIR: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn a_todo_is_checked_and_given_its_one_shape() {
         let doc = normalize(&json!({ "goal": "Ship\nit", "steps": ["Read", { "title": "Draw", "status": "doing", "steps": [{ "title": "Rows", "status": "done" }] }] })).unwrap();
@@ -458,6 +462,7 @@ mod tests {
 
     #[test]
     fn evidence_is_kept_with_its_step_and_its_pictures_copied() {
+        let _turn = TODO_DIR.lock().unwrap_or_else(|e| e.into_inner());
         init("dev.shirvani.LoomTodoTest");
         let id = 999_004;
         let shot = std::env::temp_dir().join(format!("loom-shot-{}.png", crate::rt::uuid()));
@@ -507,6 +512,7 @@ mod tests {
         assert_eq!(picture_kind(b"GIF89a.."), Some("gif"));
         assert_eq!(picture_kind(b"RIFF\0\0\0\0WEBPVP8 "), Some("webp"));
         // More than a step keeps: refused before any is copied.
+        let _turn = TODO_DIR.lock().unwrap_or_else(|e| e.into_inner());
         init("dev.shirvani.LoomTodoTest");
         let id = 999_005;
         set(id, None, &json!({ "steps": ["Shots"] })).unwrap();
@@ -551,6 +557,7 @@ mod tests {
 
     #[test]
     fn a_todo_set_before_the_first_reply_is_kept_once_the_conversation_has_an_id() {
+        let _turn = TODO_DIR.lock().unwrap_or_else(|e| e.into_inner());
         init("dev.shirvani.LoomTodoTest");
         let id = 999_002;
         let (first, fresh) = (format!("t{}", crate::rt::uuid()), format!("t{}", crate::rt::uuid()));
@@ -567,6 +574,7 @@ mod tests {
 
     #[test]
     fn only_a_plain_session_id_names_a_file() {
+        let _turn = TODO_DIR.lock().unwrap_or_else(|e| e.into_inner());
         init("dev.shirvani.LoomTodoTest");
         assert!(file("4f1c-9a").is_some());
         assert!(file("../x").is_none() && file("").is_none() && file("a/b").is_none());
