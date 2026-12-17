@@ -53,6 +53,7 @@ pub mod scope;
 pub mod scribe;
 pub mod settings;
 pub mod state;
+pub mod asr;
 pub mod stt;
 pub mod todo;
 pub mod trust;

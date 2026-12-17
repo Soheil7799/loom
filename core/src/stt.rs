@@ -1,7 +1,7 @@
-//! Speech to text, through an endpoint the user sets (Settings → Advanced): the OpenAI-style
-//! `/audio/transcriptions` that Groq, OpenAI and local Whisper servers (speaches, LocalAI,
-//! whisper.cpp's server) answer. Loom bundles no model: the user's choice of service, or their
-//! own server. Used by the composer's microphone and for Telegram voice messages.
+//! Speech to text: on this computer (asr.rs, a model the user downloads in the settings), or
+//! through an endpoint the user sets: the OpenAI-style `/audio/transcriptions` that Groq,
+//! OpenAI and local Whisper servers (speaches, LocalAI, whisper.cpp's server) answer. Used by
+//! the composer's microphone and for Telegram voice messages.
 
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -13,10 +13,10 @@ use serde_json::Value;
 
 use crate::settings;
 
-/// Switched on, with somewhere to send the audio.
+/// Switched on, with a model downloaded or somewhere to send the audio.
 pub fn configured() -> bool {
     let s = settings::get();
-    s.stt_enabled && !s.stt_url.trim().is_empty()
+    s.stt_enabled && if s.stt_local.is_empty() { !s.stt_url.trim().is_empty() } else { crate::asr::ready(&s.stt_local) }
 }
 
 /// The vocabulary hint, at most this many characters (Whisper reads 224 tokens of it).
@@ -26,9 +26,18 @@ const HINT_MOST: usize = 600;
 /// `agent`: its project's words go along as a hint (`vocabulary`).
 pub fn transcribe(audio: Vec<u8>, name: &str, mime: &str, agent: Option<&crate::agent::Agent>, done: impl FnOnce(Result<String, String>) + 'static) {
     let s = settings::get();
+    let size = audio.len();
+    if !s.stt_local.is_empty() {
+        let (model, language) = (s.stt_local.clone(), s.stt_language.trim().to_owned());
+        crate::rt::spawn_local(async move {
+            let result = crate::rt::spawn_blocking(move || crate::asr::transcribe(&model, &language, &audio)).await.unwrap_or_else(|_| Err("the transcription stopped".to_owned()));
+            crate::log::debug!("stt", "local, {size} bytes → {:?}", result.as_ref().map(|t| t.chars().count()));
+            done(result);
+        });
+        return;
+    }
     let (url, key, model, language) = (s.stt_url.trim().to_owned(), s.stt_key.trim().to_owned(), s.stt_model.trim().to_owned(), s.stt_language.trim().to_owned());
     let (name, mime) = (name.to_owned(), mime.to_owned());
-    let size = audio.len();
     // (the files it changed last: the end of its list)
     let about = agent.map(|a| (a.project.clone(), a.cwd.clone(), a.files().into_iter().rev().take(5).map(|(f, _)| f).collect::<Vec<_>>()));
     crate::rt::spawn_local(async move {

@@ -1,6 +1,6 @@
 # Third-party licences
 
-loom itself is MIT (`LICENSE`). The `loom` program also contains:
+loom itself is GPL-3.0-or-later (`LICENSE`); releases up to 0.8.2 were MIT. The `loom` program also contains:
 
 - **GPUI** (Zed Industries) and **cosmic-text** (System76), patched and built through
   [libnevis](https://github.com/Soheil7799/libnevis): Apache-2.0, `APACHE-2.0.txt`.
@@ -9,5 +9,8 @@ loom itself is MIT (`LICENSE`). The `loom` program also contains:
 - **The fonts** Onest, JetBrains Mono and Vazirmatn: SIL Open Font License 1.1,
   `../fonts/OFL-*.txt`.
 - **Lucide icons**: ISC, `ISC-lucide.txt`.
+- **tinyasr** (speech to text on this computer): GPL-3.0-or-later, as loom (`LICENSE`). Its
+  models are not built in: loom downloads the one chosen in the settings (GPL-3.0-or-later;
+  Silero VAD, MIT) from Hugging Face.
 
 Each crate's own licence is in its source on crates.io or its repository.

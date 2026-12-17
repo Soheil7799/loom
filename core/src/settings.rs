@@ -85,8 +85,10 @@ pub struct Settings {
     pub remote_devices: Vec<(String, String)>,
     /// Everything loom does, written to the debug log.
     pub debug_log: bool,
-    /// Speech to text: on, the endpoint (OpenAI-style), its key, model and language.
+    /// Speech to text: on; the model on this computer (asr.rs; empty: a service instead); the
+    /// service's endpoint (OpenAI-style), its key and model; the language.
     pub stt_enabled: bool,
+    pub stt_local: String,
     pub stt_url: String,
     pub stt_key: String,
     pub stt_model: String,
@@ -169,6 +171,7 @@ impl Default for Settings {
             remote_devices: Vec::new(),
             debug_log: false,
             stt_enabled: false,
+            stt_local: String::new(),
             stt_url: String::new(),
             stt_key: String::new(),
             stt_model: String::new(),
@@ -260,6 +263,7 @@ const WINDOW_ONLY: &[&str] = &[
     "remoteRelay",
     "remoteDevices",
     "sttEnabled",
+    "sttLocal",
     "sttUrl",
     "sttKey",
     "defaultMode",
@@ -530,6 +534,7 @@ fn parse(text: &str) -> Settings {
             .collect(),
         debug_log: flag("debugLog", d.debug_log),
         stt_enabled: flag("sttEnabled", d.stt_enabled),
+        stt_local: string("sttLocal", &d.stt_local),
         stt_url: string("sttUrl", &d.stt_url),
         stt_key: string("sttKey", &d.stt_key),
         stt_model: string("sttModel", &d.stt_model),
@@ -595,6 +600,7 @@ fn render(s: &Settings) -> String {
         "remoteDevices": s.remote_devices.iter().map(|(id, name)| json!({ "id": id, "name": name })).collect::<Vec<_>>(),
         "debugLog": s.debug_log,
         "sttEnabled": s.stt_enabled,
+        "sttLocal": s.stt_local,
         "sttUrl": s.stt_url,
         "sttKey": s.stt_key,
         "sttModel": s.stt_model,

@@ -1,6 +1,10 @@
 # loom: its window (app/, the `loom` program), its core (core/), loomd (daemon/), the bridges and
 # the shared UI pieces (ui/).
 
+[profile.dev.package.tinyasr]
+# (speech to text: unoptimized, a second of speech takes seconds)
+opt-level = 3
+
 [profile.release]
 opt-level = 3
 lto = "thin"

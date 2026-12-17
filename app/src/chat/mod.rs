@@ -6,6 +6,7 @@ mod ask;
 mod chrome;
 mod composer;
 mod diagram;
+mod dictate;
 mod events;
 mod feed;
 mod links;
@@ -54,7 +55,7 @@ actions!(
     [
         CopySelection, Allow, Deny, SendForm, Stop, SendNow, NextMode, TakeSuggestion, Older, Newer, Top, End, PageUp,
         PageDown, PreviousMine, NextMine, NextAttention, PreviousAttention, BackToInput, Find, FindNext, FindPrevious,
-        CloseFind, CompleteUp, CompleteDown, CompleteTake, CompleteClose, LinkMenu
+        CloseFind, CompleteUp, CompleteDown, CompleteTake, CompleteClose, LinkMenu, Dictate
     ]
 );
 
@@ -96,6 +97,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-f8", PreviousAttention, Some("Chat")),
         KeyBinding::new("ctrl-l", BackToInput, Some("Chat")),
         KeyBinding::new("ctrl-f", Find, Some("Chat")),
+        KeyBinding::new("ctrl-shift-space", Dictate, Some("Chat")),
         KeyBinding::new("menu", LinkMenu, Some("Chat")),
         KeyBinding::new("shift-f10", LinkMenu, Some("Chat")),
         // At the find box itself, ahead of the text input's own Enter (send) and Shift+Enter.
@@ -218,6 +220,9 @@ pub struct Chat {
     /// The send and jump-to-latest buttons' focus (this chat's own: two chats show side by side).
     send_focus: FocusHandle,
     jump_focus: FocusHandle,
+    /// The microphone's button focus, and dictation under way (dictate.rs).
+    mic_focus: FocusHandle,
+    dictation: Option<dictate::Dictation>,
     /// A session setting's menu open (model, effort…), and where.
     option_menu: loom_ui::menu::Open,
     /// Pictures pasted or dropped, shown in the composer and sent with the next message.
@@ -525,6 +530,7 @@ impl Render for Chat {
                 }
             }))
             .on_action(cx.listener(|c, _: &Find, window, cx| c.open_find(window, cx)))
+            .on_action(cx.listener(Self::toggle_dictation))
             .on_action(cx.listener(|c, _: &LinkMenu, window, cx| c.keyed_link_menu(window, cx)))
             .on_action(cx.listener(|c, _: &CompleteUp, _, cx| c.complete_step(-1, cx)))
             .on_action(cx.listener(|c, _: &CompleteDown, _, cx| c.complete_step(1, cx)))

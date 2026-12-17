@@ -3,7 +3,7 @@ name = "loom-remote"
 version = "0.8.3-rc.2"
 edition = "2024"
 description = "loom's remote bridge: your agents on your other devices, over iroh"
-license = "MIT"
+license = "GPL-3.0-or-later"
 
 [dependencies]
 loom-link = { path = "../link" }

@@ -55,7 +55,7 @@ const PAGE_ICONS: &[&str] = &[crate::icons::GEAR, crate::icons::PALETTE, crate::
 const ADDON_PAGES: usize = 6;
 
 /// The settings with a control of their own to focus (a choice, a slider, a dropdown).
-const CONTROLS: &[&str] = &["theme", "theme_mode", "text_scale", "terminal_font", "default_mode", "scribe_model", "scribe_effort"];
+const CONTROLS: &[&str] = &["theme", "theme_mode", "text_scale", "terminal_font", "default_mode", "scribe_model", "scribe_effort", "stt_local"];
 
 /// The text sizes the slider stops at: Ctrl+= and Ctrl+- go between them.
 const SCALES: &[f64] = &[0.9, 1.0, 1.1, 1.25, 1.4];
@@ -122,6 +122,8 @@ pub struct Settings {
     fields: Vec<(&'static str, Entity<Input>, String)>,
     /// Speech to text's test: what it said.
     stt_test: Option<String>,
+    /// The model downloaded last: which, how far it got (or why it stopped), still going.
+    stt_fetch: Option<(String, String, bool)>,
     /// The Claude page, as read when it was opened (or after a change made on it).
     claude: Option<ClaudePage>,
     /// Its "New skill / agent / command" names (Enter makes one).
@@ -233,7 +235,7 @@ impl Settings {
         })
         .detach();
         let controls = CONTROLS.iter().map(|name| (*name, cx.focus_handle().tab_stop(true))).collect();
-        Settings { rules_open: false, user_themes: crate::themes::user_themes(), feed, bridges, pairing, claude: None, new_names, telegram_user, telegram_user_saved: String::new(), fields, stt_test: None, controls, menu: None, menu_of: "", fonts: Vec::new(), page: 0, cursor: 0, page_scroll: gpui::ScrollHandle::new(), marks: Rc::default(), reveal: None, tabs: PAGES.iter().map(|_| cx.focus_handle().tab_stop(true)).collect(), focus_handle, _follow: follow }
+        Settings { rules_open: false, user_themes: crate::themes::user_themes(), feed, bridges, pairing, claude: None, new_names, telegram_user, telegram_user_saved: String::new(), fields, stt_test: None, stt_fetch: None, controls, menu: None, menu_of: "", fonts: Vec::new(), page: 0, cursor: 0, page_scroll: gpui::ScrollHandle::new(), marks: Rc::default(), reveal: None, tabs: PAGES.iter().map(|_| cx.focus_handle().tab_stop(true)).collect(), focus_handle, _follow: follow }
     }
 
     fn update(&mut self, cx: &mut Context<Self>) {
@@ -298,6 +300,7 @@ impl Settings {
             ("Agents", "default_mode", "Permission mode for agents with none of their own"),
             ("Notes", "scribe_model", "Scribe's model"),
             ("Notes", "scribe_effort", "Scribe's effort"),
+            ("Speech to text", "stt_local", "Speech to text: engine"),
             ("Speech to text", "stt_url", "Speech to text: address"),
             ("Speech to text", "stt_model", "Speech to text: model"),
             ("Speech to text", "stt_language", "Speech to text: language"),
