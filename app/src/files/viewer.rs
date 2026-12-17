@@ -128,6 +128,21 @@ impl Files {
         }
     }
 
+    /// Every line of the file read selected (Ctrl+A). Not a Markdown file's: its rendered view
+    /// selects its own, and the lines here are its source, never drawn.
+    fn select_all_read(&mut self, cx: &mut Context<Self>) {
+        let Some(last) = self.shown.as_ref().filter(|_| self.rendered_now().is_none()).and_then(|s| s.lines.len().checked_sub(1)) else { return };
+        let (start, end) = (libnevis::select::Pos { seg: 0, byte: 0 }, libnevis::select::Pos { seg: last, byte: usize::MAX });
+        self.read_sel.borrow_mut().set_selection(Some(libnevis::select::Selection { anchor: start, head: end }));
+        cx.notify();
+    }
+
+    /// The rendered view of the file shown, if it is a Markdown file's and was drawn.
+    fn rendered_now(&self) -> Option<&Entity<libnevis::editor::Editor>> {
+        let (path, view) = self.rendered.as_ref()?;
+        (self.shown.as_ref()?.path == *path).then_some(view)
+    }
+
     /// The rendered view of the Markdown file shown, made the first time it is drawn: libnevis's
     /// mirror (the rendered half of its side-by-side view), which reads only, saves nothing and
     /// watches nothing. A double-click on it, as Edit, opens the file in the editor; a web link
@@ -245,7 +260,11 @@ impl Files {
                 .track_focus(&self.pane_focus)
                 // A press selects from there (its count: a word, the line); a drag extends it.
                 .on_mouse_down(gpui::MouseButton::Left, cx.listener(|f, e: &gpui::MouseDownEvent, window, cx| {
-                    f.pane_focus.focus(window, cx);
+                    // (not taken back from a Markdown file's rendered view: it took the press first,
+                    // and its own Ctrl+C and Ctrl+A work on its selection)
+                    if !f.rendered_now().is_some_and(|view| view.focus_handle(cx).contains_focused(window, cx)) {
+                        f.pane_focus.focus(window, cx);
+                    }
                     f.read_sel.borrow_mut().press_at(e.position, e.click_count, e.modifiers.shift);
                     cx.notify();
                 }))
@@ -263,6 +282,7 @@ impl Files {
                     cx.notify();
                 }))
                 .on_action(cx.listener(|f, _: &CopyRead, _, cx| f.copy_read(cx)))
+                .on_action(cx.listener(|f, _: &SelectAllRead, _, cx| f.select_all_read(cx)))
                 .on_action(cx.listener(|f, _: &CloseFile, window, cx| f.close_file(window, cx)))
                 .size_full()
                 .flex()

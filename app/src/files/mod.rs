@@ -11,7 +11,7 @@ use gpui::{
 use crate::field::{Input, InputEvent};
 use gpui::Focusable as _;
 
-actions!(file_tree, [TreeUp, TreeDown, TreeIn, TreeOut, TreeOpen, TreeRename, TreeTrash, TreeCancel, CloseFile, CopyRead]);
+actions!(file_tree, [TreeUp, TreeDown, TreeIn, TreeOut, TreeOpen, TreeRename, TreeTrash, TreeCancel, CloseFile, CopyRead, SelectAllRead]);
 
 /// The tree's keys, once it has focus (a row clicked, or Tab to it). The panel's tools are
 /// picked from the window's right strip (Alt+1 to 4).
@@ -22,6 +22,8 @@ pub fn bind_keys(cx: &mut App) {
         // naming box, which takes its own Esc).
         KeyBinding::new("escape", CloseFile, Some("FilePane")),
         KeyBinding::new("ctrl-c", CopyRead, Some("FilePane")),
+        // (a Markdown file's rendered view, deeper, has its own Ctrl+A and Ctrl+C)
+        KeyBinding::new("ctrl-a", SelectAllRead, Some("FilePane")),
         KeyBinding::new("escape", CloseFile, Some("Files")),
         KeyBinding::new("up", TreeUp, c),
         KeyBinding::new("down", TreeDown, c),
