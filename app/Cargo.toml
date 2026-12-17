@@ -3,7 +3,7 @@ name = "loom"
 version = "0.8.3-rc.2"
 edition = "2024"
 description = "A light, keyboard-first home for coding agents (GPUI + Claude Code)"
-license = "MIT"
+license = "GPL-3.0-or-later"
 
 [dependencies]
 loom-core = { path = "../core" }

@@ -151,7 +151,7 @@ view to settle, and Scribe leaves them alone.
 
 ## License
 
-MIT
+GPL-3.0-or-later (`LICENSE`). Releases up to 0.8.2 were MIT.
 
 Third-party code: the window builds on [libnevis](https://github.com/Soheil7799/libnevis),
 which carries Zed's GPUI crates (Apache-2.0) with the patches listed in its `vendor/PATCHES.md`.

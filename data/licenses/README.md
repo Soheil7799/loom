@@ -1,6 +1,6 @@
 # Third-party licences
 
-loom itself is MIT (`LICENSE`). The `loom` program also contains:
+loom itself is GPL-3.0-or-later (`LICENSE`); releases up to 0.8.2 were MIT. The `loom` program also contains:
 
 - **GPUI** (Zed Industries) and **cosmic-text** (System76), patched and built through
   [libnevis](https://github.com/Soheil7799/libnevis): Apache-2.0, `APACHE-2.0.txt`.
