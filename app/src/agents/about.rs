@@ -6,7 +6,7 @@ impl Agents {
     /// The about dialog: which loom this is.
     pub fn about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let version = format!("loom {} · Claude Code", env!("CARGO_PKG_VERSION"));
-        let text = format!("{TAGLINE}. By shirvani.dev. {version}. MIT licence; GPUI by Zed Industries (Apache-2.0).");
+        let text = format!("{TAGLINE}. By shirvani.dev. {version}. GPL-3.0-or-later; GPUI by Zed Industries (Apache-2.0).");
         // The lockup: the wordmark, who made it, what it is, which.
         let body = move |theme: &Theme| {
             div()
