@@ -305,6 +305,8 @@ pub struct Agents {
     /// and whether the focused project's shows.
     terminals: HashMap<PathBuf, Entity<crate::terminal::Terminal>>,
     terminal_shown: bool,
+    /// The scratch terminal was shown by a key: no fade in.
+    terminal_keyed: bool,
     /// The folder whose terminal shows (the focused project's, or one picked from its menu).
     terminal_folder: Option<PathBuf>,
     /// Each project's icon file (None: its logo still looked for), and whether a look again
@@ -478,6 +480,7 @@ impl Agents {
         zoomed: false,
         terminals: HashMap::new(),
         terminal_shown: false,
+        terminal_keyed: false,
         terminal_folder: None,
         menu: None,
         peek: None,

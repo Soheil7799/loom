@@ -77,6 +77,7 @@ impl Agents {
             term.read(cx).focus_handle(cx).focus(window, cx);
         }
         self.terminal_shown = true;
+        self.terminal_keyed = window.last_input_was_keyboard();
         self.terminal_folder = Some(folder);
         cx.notify();
     }

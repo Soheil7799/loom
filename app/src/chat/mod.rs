@@ -250,8 +250,6 @@ pub struct Chat {
     /// The focused pane of split view: a line across its top says so.
     marked: bool,
     _pacer: Option<Task<()>>,
-    /// Messages that came while the chat was shown (index, when): they fade in, once.
-    fresh: Rc<RefCell<std::collections::HashMap<usize, std::time::Instant>>>,
     /// The Copied label's timer (a newer copy replaces it, so it can't clear that one early).
     _copied: Option<Task<()>>,
     /// When each notice button was last pressed here (a second click within 2 s is dropped).
@@ -377,7 +375,6 @@ impl Render for Chat {
         let form_boxes = self.form_boxes.clone();
         let toggled = self.toggled.clone();
         let editable = self.agent.is_some();
-        let fresh = self.fresh.clone();
         let chat_id = cx.entity_id();
         // The rail down the left: from the user's first message to the end.
         let first_turn = self.messages.borrow().iter().position(|m| m.role == model::Role::User);
@@ -415,8 +412,6 @@ impl Render for Chat {
             let (role, level, label) = render::row_a11y(&messages[*msg], part, ix == mine.start);
             let on_menu = act.clone();
             let msg_ix = *msg;
-            // Came a moment ago: it fades in (only then; a scroll back later draws it plain).
-            let new = fresh.borrow().get(&msg_ix).is_some_and(|at| at.elapsed().as_millis() < 400);
             let below = if last {
                 CHAT_PADDING[2]
             } else if message_end {
@@ -463,9 +458,9 @@ impl Render for Chat {
                         // One of the user's messages, of an agent (not a read-only one): edit from there.
                         .when(message_end && messages[*msg].role == model::Role::User && editable, |d| d.child(render::rewind_button(*msg, &act))),
                 );
-            // Only the user's own new message fades in (a reply's rows arrive streaming: fading
-            // whole row trees costs every frame and says nothing).
-            if new && messages[*msg].role == model::Role::User { loom_ui::motion::fade_in(row, ("msg-in", ix), 200).into_any_element() } else { row.into_any_element() }
+            // Never faded in: the user's own message comes by a key (Enter), and a reply's rows
+            // arrive streaming.
+            row.into_any_element()
         })
         .flex_1();
         div()

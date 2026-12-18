@@ -172,7 +172,7 @@ impl Chat {
                 .ok();
             });
         });
-        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, scale: 1.0, sel: SharedSel::default(), drag: Rc::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, hint_shown: gpui::SharedString::default(), agent: None, forms: Rc::default(), diagrams: Rc::default(), pictures: Rc::default(), form_boxes: Rc::default(), form_of: Default::default(), plan: None, crew: None, usage: None, draft_seen: String::new(), inputs: None, agents: None, history_at: None, history_draft: String::new(), ticking: false, completion: None, completing: None, completed_at: (String::new(), 0), send_focus: cx.focus_handle().tab_stop(true), jump_focus: cx.focus_handle().tab_stop(true), mic_focus: cx.focus_handle().tab_stop(true), dictation: None, option_menu: None, images: Vec::new(), finding: None, found: Vec::new(), found_at: 0, found_query: String::new(), _follow: None, pace: None, stream_cache: Default::default(), visible: false, marked: false, _pacer: None, fresh: Rc::default(), _copied: None, pressed: Default::default(), opens_links: false, crew_hidden: false, said_aloud: RefCell::default() }
+        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, scale: 1.0, sel: SharedSel::default(), drag: Rc::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, hint_shown: gpui::SharedString::default(), agent: None, forms: Rc::default(), diagrams: Rc::default(), pictures: Rc::default(), form_boxes: Rc::default(), form_of: Default::default(), plan: None, crew: None, usage: None, draft_seen: String::new(), inputs: None, agents: None, history_at: None, history_draft: String::new(), ticking: false, completion: None, completing: None, completed_at: (String::new(), 0), send_focus: cx.focus_handle().tab_stop(true), jump_focus: cx.focus_handle().tab_stop(true), mic_focus: cx.focus_handle().tab_stop(true), dictation: None, option_menu: None, images: Vec::new(), finding: None, found: Vec::new(), found_at: 0, found_query: String::new(), _follow: None, pace: None, stream_cache: Default::default(), visible: false, marked: false, _pacer: None, _copied: None, pressed: Default::default(), opens_links: false, crew_hidden: false, said_aloud: RefCell::default() }
     }
 
     /// Applies what loomd sent: compared from the first message it changed.
@@ -280,14 +280,7 @@ impl Chat {
             messages[same] = new;
             self.list.splice(rows, added);
         } else if same == old_count {
-            // Messages added at the end; the old last row loses its bottom padding. New ones
-            // (not the conversation loading) fade in.
-            if old_count > 0 {
-                let now = std::time::Instant::now();
-                let mut fresh = self.fresh.borrow_mut();
-                fresh.retain(|_, at| now.duration_since(*at).as_millis() < 1000);
-                fresh.extend((old_count..old_count + sources.len()).map(|m| (m, now)));
-            }
+            // Messages added at the end; the old last row loses its bottom padding.
             for source in &sources {
                 let message = source.message(fg, &self.toggled);
                 index.push(&message);

@@ -385,10 +385,9 @@ impl Render for Agents {
                             // corner: nothing under it moves.
                             .children(terminal.map(|t| {
                                 let folder = self.terminal_folder.as_ref().and_then(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                                // Opened by a key, often: a fade only (a moving margin would lay the
-                                // terminal out again every frame).
-                                loom_ui::motion::fade_in(
-                                    div()
+                                // Opened by a key, often: no fade then; else a fade only (a moving
+                                // margin would lay the terminal out again every frame).
+                                let scratch = div()
                                         .absolute()
                                         .top(px(52.))
                                         .right(px(12.))
@@ -418,10 +417,8 @@ impl Render for Agents {
                                                 .child(div().flex_1())
                                                 .child(div().text_color(theme.quiet).child("Ctrl+` hides it")),
                                         )
-                                        .child(div().flex_1().min_h_0().child(t.cached(full()))),
-                                    "scratch-in",
-                                    120,
-                                )
+                                        .child(div().flex_1().min_h_0().child(t.cached(full())));
+                                if self.terminal_keyed { scratch.into_any_element() } else { loom_ui::motion::fade_in(scratch, "scratch-in", 120).into_any_element() }
                             })),
                     ).when(files_shown, |d| {
                         let card = |body: gpui::AnyElement| div().w(px(files_width)).h_full().flex_shrink_0().pl(px(2.)).child(div().size_full().rounded(px(12.)).bg(theme.window).shadow_md().overflow_hidden().child(body)).into_any_element();
