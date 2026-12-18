@@ -944,7 +944,7 @@ mod tests {
         let agent = test_agent(9_010);
         let now = crate::state::now() as i64;
         agent.recorded.set_limits(json!({ "windows": [{ "kind": "five_hour", "utilization": 0.99, "resetsAt": now + 600 }] }));
-        ws.schedule(&agent, "check the build".into(), "in 20m".into(), false, Bounds::default()).unwrap();
+        ws.schedule(&agent, "check the build".into(), "in 20m".into(), false, Bounds::default(), false).unwrap();
         ws.run_schedule(1, false);
         assert_eq!(ws.schedules.borrow()[0].next, Some(now + 660));
         assert_eq!(told.0.borrow().len(), 1, "no conversation to say it in: the desktop does");
@@ -1013,7 +1013,7 @@ mod tests {
         ws.agents.borrow_mut().push(agent.clone());
         let now = crate::state::now() as i64;
         agent.recorded.set_limits(json!({ "windows": [{ "kind": "seven_day", "utilization": 0.93, "resetsAt": now + 7200 }] }));
-        ws.schedule(&agent, "status?".into(), "every 2h".into(), true, Bounds::default()).unwrap();
+        ws.schedule(&agent, "status?".into(), "every 2h".into(), true, Bounds::default(), false).unwrap();
         ws.run_schedule(1, false);
         let s = ws.schedules.borrow()[0].clone();
         assert_eq!((s.next, s.last_run), (Some(now + 7260), None), "fires again a minute after the reset");
@@ -1028,6 +1028,33 @@ mod tests {
         ws.run_schedule(1, true);
         assert!(agent.has_pending(), "sent (waiting for the turn's end)");
         assert!(ws.schedules.borrow()[0].last_run.is_some());
+    }
+
+    #[test]
+    fn only_what_a_person_typed_runs_a_bang_command() {
+        crate::rt::set_host(|_| {}, |_, _| {});
+        let ws = crate::workspace::Workspace::new("loom-test-bang");
+        let told = Rc::new(Told::default());
+        let host: Rc<dyn crate::workspace::Host> = told.clone();
+        ws.set_host(Rc::downgrade(&host));
+        let agent = test_agent(9_020);
+        *agent.session_id.borrow_mut() = Some("s-bang".into());
+        agent.turn.set(true);
+        agent.ready.set(true);
+        ws.agents.borrow_mut().push(agent.clone());
+        let waiting = || agent.waiting.borrow().iter().map(|(t, _)| t.clone()).collect::<Vec<_>>();
+        // An agent's words (a brief, a fork, loom_tell): a message to Claude, never a command.
+        agent.submit_with("!touch pwned".into(), Vec::new());
+        assert_eq!((agent.shells.get(), waiting()), (0, vec!["!touch pwned".to_owned()]));
+        // A schedule the agent set itself (loom_schedule): the same, when it runs.
+        ws.answer(agent.id, "schedule", &json!({ "prompt": "!touch pwned", "when": "every 2h" })).unwrap().unwrap();
+        assert!(!ws.schedules.borrow()[0].typed);
+        ws.run_schedule(1, true);
+        assert_eq!((agent.shells.get(), waiting().len()), (0, 2));
+        // One set in loom's window runs as typed there.
+        ws.schedule(&agent, "!true".into(), "every 2h".into(), true, Bounds::default(), true).unwrap();
+        ws.run_schedule(2, true);
+        assert_eq!((agent.shells.get(), waiting().len()), (1, 2));
     }
 
     #[test]

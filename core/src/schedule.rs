@@ -29,6 +29,9 @@ pub struct Schedule {
     pub held: bool,
     /// How each run is checked and stopped, and whether one with nothing to report is quiet.
     pub bounds: Bounds,
+    /// Set in loom's window: a `!command` prompt runs as typed there. Any other one (an
+    /// agent's above all) goes to Claude as text.
+    pub typed: bool,
 }
 
 impl Schedule {
@@ -47,6 +50,7 @@ impl Schedule {
             last_run: time(&s["last_run"]),
             held: false,
             bounds: Bounds::from_params(s).unwrap_or_default(),
+            typed: false,
         })
     }
 
@@ -136,7 +140,7 @@ pub fn to_json(s: &Schedule) -> Value {
     json!({
         "id": s.id, "cwd": s.cwd.to_string_lossy(), "sessionId": s.session_id, "title": s.title,
         "prompt": s.prompt, "when": s.when, "next": s.next, "paused": s.paused, "lastRun": s.last_run, "held": s.held,
-        "bounds": s.bounds.to_params(),
+        "bounds": s.bounds.to_params(), "typed": s.typed,
     })
 }
 
@@ -153,6 +157,7 @@ pub fn from_json(v: &Value) -> Option<Schedule> {
         last_run: v["lastRun"].as_i64(),
         held: v["held"].as_bool().unwrap_or(false),
         bounds: Bounds::from_params(&v["bounds"]).unwrap_or_default(),
+        typed: v["typed"].as_bool().unwrap_or(false),
     })
 }
 
@@ -176,7 +181,7 @@ mod tests {
     #[test]
     fn due_today_is_the_next_run_on_todays_date() {
         let now = at(2026, 10, 25, 10, 0);
-        let mut s = Schedule { id: 1, cwd: PathBuf::new(), session_id: None, title: String::new(), prompt: String::new(), when: "18:00".into(), next: Some(at(2026, 10, 25, 18, 0).to_unix()), paused: false, last_run: None, held: false, bounds: Default::default() };
+        let mut s = Schedule { id: 1, cwd: PathBuf::new(), session_id: None, title: String::new(), prompt: String::new(), when: "18:00".into(), next: Some(at(2026, 10, 25, 18, 0).to_unix()), paused: false, last_run: None, held: false, bounds: Default::default(), typed: false };
         assert!(due_today(&s, &now));
         s.paused = true;
         assert!(!due_today(&s, &now), "paused");
@@ -219,10 +224,12 @@ mod tests {
             id: 3, cwd: "/p".into(), session_id: Some("s".into()), title: "ERP".into(), prompt: "status?".into(),
             when: "09:00".into(), next: Some(5), paused: true, last_run: None, held: true,
             bounds: Bounds { verify: Some("cargo test".into()), max_turns: Some(3), max_minutes: Some(20), quiet: true },
+            typed: true,
         };
         assert_eq!(from_json(&to_json(&s)), Some(s.clone()));
         let older = json!({ "id": 1, "cwd": "/p", "prompt": "hi", "when": "09:00" });
         assert_eq!(from_json(&older).map(|s| s.bounds), Some(Bounds::default()), "saved before bounds: none");
+        assert_eq!(from_json(&older).map(|s| s.typed), Some(false), "saved before `typed`: never a command");
         assert!(s.describe().ends_with("· paused · checks `cargo test` · at most 3 turns · at most 20 minutes · quiet if nothing to report"));
     }
 }

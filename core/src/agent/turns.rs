@@ -222,8 +222,19 @@ impl Agent {
         }
     }
 
-    /// A message, with images attached (PNG).
+    /// A message, with images attached (PNG). Never a `!` command, whoever wrote it: text from
+    /// an agent (a schedule, a brief, a fork, loom_tell) or from loom goes to Claude as it is.
     pub fn submit_with(self: &Rc<Self>, text: String, images: Vec<Png>) {
+        self.submit_from(text, images, false);
+    }
+
+    /// What a person typed, in loom's window or through the CLI: `!command` runs it here (in
+    /// this agent's scope and sandbox), anything else is a message.
+    pub fn submit_typed(self: &Rc<Self>, text: String, images: Vec<Png>) {
+        self.submit_from(text, images, true);
+    }
+
+    fn submit_from(self: &Rc<Self>, text: String, images: Vec<Png>, typed: bool) {
         // Told something after the usage limit stopped it: that goes on instead.
         self.continue_at.set(None);
         self.last_active.set(Instant::now());
@@ -233,7 +244,8 @@ impl Agent {
             self.clear_conversation();
             return;
         }
-        if images.is_empty()
+        if typed
+            && images.is_empty()
             && let Some(command) = text.trim_start().strip_prefix('!').map(str::trim).filter(|c| !c.is_empty())
         {
             self.shell(command.to_owned());

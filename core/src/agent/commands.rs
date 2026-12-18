@@ -73,7 +73,12 @@ fn handle() {
             Err(err) => return reply(Err(err)),
         };
         if images.is_empty() {
-            agent.submit_with(text, Vec::new());
+            // (a person's text only: a bridge's `!` was refused above, an agent sends none)
+            if matches!(who, Principal::Window | Principal::Cli) {
+                agent.submit_typed(text, Vec::new());
+            } else {
+                agent.submit_with(text, Vec::new());
+            }
             return reply(Ok(json!({})));
         }
         let Some(to_png) = TO_PNG.with_borrow(Clone::clone) else { return reply(Err(Error::Failed("pictures can't be read here".into()))) };
