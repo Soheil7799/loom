@@ -12,7 +12,11 @@ impl Settings {
     /// the one account it answers. The token is never drawn: pasted from the clipboard, or
     /// cleared.
     pub(super) fn telegram(&self, body: Sheet, values: &Value, theme: &Theme) -> Sheet {
-        let state = self.bridges.as_ref().and_then(|f| f.items().iter().find(|i| i["id"] == "telegram").cloned()).unwrap_or_else(|| json!({ "state": "off" }));
+        let mut state = self.bridges.as_ref().and_then(|f| f.items().iter().find(|i| i["id"] == "telegram").cloned()).unwrap_or_else(|| json!({ "state": "off" }));
+        // The link code is the window's alone (`pairing`), as Remote's ticket.
+        if let Some(pairing) = self.pairing.as_ref().and_then(|f| f.items().iter().find(|p| p["id"] == "telegram").cloned()) {
+            state["code"] = pairing["code"].clone();
+        }
         let link = Link::from_json(&state);
         let (dot, heading, words, code, candidate, bot) = match &link {
             Link::Off => (theme.quiet, "Off".to_owned(), "Switch it on to reach your agents from Telegram.".to_owned(), None, None, String::new()),
