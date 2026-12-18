@@ -151,7 +151,7 @@ impl Agents {
                     .p(px(3.))
                     .rounded(px(8.))
                     .cursor_pointer()
-                    .hover(|d| d.bg(theme.fg.opacity(0.06)))
+                    .hover(|d| d.bg(theme.hover()))
                     .on_click(cx.listener(move |agents, _, window, cx| agents.focus(id, window, cx)))
                     .child(Self::project_icon(&a.project_name, icon, 28., Some(status_mark(a, theme, reduce)), theme))
             }))

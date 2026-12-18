@@ -369,7 +369,7 @@ impl BrowserView {
                 .justify_center()
                 .rounded(px(6.))
                 .cursor_pointer()
-                .hover(|d| d.bg(theme.fg.opacity(0.08)))
+                .hover(|d| d.bg(theme.hover()))
                 .active(|d| d.bg(theme.fg.opacity(0.14)))
                 .on_click(move |_, window, cx| {
                     if on {

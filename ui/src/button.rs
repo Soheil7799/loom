@@ -91,6 +91,6 @@ pub fn small(id: impl Into<ElementId>, label: impl Into<SharedString>, theme: &T
         .border_color(theme.line)
         .cursor_pointer()
         // A step lighter than whatever it sits on (most often the pane colour itself).
-        .hover(|d| d.bg(theme.fg.opacity(0.06))).active(|d| d.bg(theme.fg.opacity(0.12)))
+        .hover(|d| d.bg(theme.hover())).active(|d| d.bg(theme.pressed()))
         .child(label)
 }

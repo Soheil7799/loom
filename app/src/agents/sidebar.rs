@@ -74,7 +74,7 @@ impl Agents {
                     .rounded(px(6.))
                     .text_size(px(12.))
                     .cursor_pointer()
-                    .hover(|d| d.bg(theme.fg.opacity(0.05)))
+                    .hover(|d| d.bg(theme.hover()))
                     .on_click(cx.listener(move |a, _, _, cx| {
                         if id == "running" { a.running_folded = !a.running_folded } else { a.projects_folded = !a.projects_folded }
                         cx.notify();
@@ -215,7 +215,7 @@ impl Agents {
             .py(px(6.))
             .rounded(px(6.))
             .cursor_pointer()
-            .hover(|d| d.bg(theme.fg.opacity(0.03)))
+            .hover(|d| d.bg(theme.hover()))
             .on_click(move |_, _, _| conn::command("loom window", "set_collapsed", json!({ "project": project, "collapsed": !collapsed })))
             .child(Self::project_icon(&p.name, icon, 24., None, theme))
             .child(div().flex_1().min_w_0().truncate().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(p.name.clone()))
@@ -240,7 +240,7 @@ impl Agents {
                     .aria_label(format!("{}'s board and past conversations", p.name))
                     .p(px(1.))
                     .rounded(px(6.))
-                    .hover(|d| d.bg(theme.fg.opacity(0.08)))
+                    .hover(|d| d.bg(theme.hover()))
                     // (not a tab stop: Shift+F10 on the project has it too)
                     .map(|d| crate::tips::tip(d, "Board and conversations", None))
                     .on_click(cx.listener(move |a, _, window, cx| {
@@ -256,7 +256,7 @@ impl Agents {
                     .aria_label(format!("New agent in {}", p.name))
                     .p(px(1.))
                     .rounded(px(6.))
-                    .hover(|d| d.bg(theme.fg.opacity(0.08)))
+                    .hover(|d| d.bg(theme.hover()))
                     .map(|d| crate::tips::tip(d, "New agent here", None))
                     .on_click(cx.listener(move |a, _, window, cx| {
                         cx.stop_propagation();

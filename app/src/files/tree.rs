@@ -535,7 +535,7 @@ impl Files {
                                 .text_color(colour)
                                 .cursor_pointer()
                                 .when(selected, |d| d.bg(theme.selected()))
-                                .when(!selected, |d| d.hover(|d| d.bg(theme.fg.opacity(0.06))))
+                                .when(!selected, |d| d.hover(|d| d.bg(theme.hover())))
                                 .on_mouse_down(gpui::MouseButton::Right, move |e: &gpui::MouseDownEvent, window, cx| {
                                     menu_this.update(cx, |f, cx| f.row_menu(menu_path.clone(), is_dir, e.position, fg, window, cx)).ok();
                                 })

@@ -303,7 +303,7 @@ impl Chat {
                 .text_size(px(13.))
                 .cursor_pointer()
                 .when_some(mode, |d, (colour, filled)| d.when(filled, |d| d.bg(colour.opacity(0.16))).child(crate::icons::icon(crate::icons::SHIELD, colour, 14.)))
-                .hover(|d| d.bg(theme.fg.opacity(0.08)))
+                .hover(|d| d.bg(theme.hover()))
                 .child(div().min_w_0().truncate().font_weight(gpui::FontWeight::MEDIUM).text_color(mode.map_or(theme.fg, |(colour, _)| colour)).child(value))
                 .child(crate::icons::icon(crate::icons::CHEVRON_DOWN, theme.quiet, 12.))
         };

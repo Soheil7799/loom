@@ -84,7 +84,7 @@ pub(super) fn switch_row(name: &'static str, label: &'static str, on: bool, them
         .py(px(4.))
         .rounded(px(8.))
         .cursor_pointer()
-        .hover(|d| d.bg(theme.fg.opacity(0.04)))
+        .hover(|d| d.bg(theme.hover()))
         .on_click(move |_, _, _| Settings::set(name, json!(!on)))
         .child(div().flex_1().child(label))
         .child(switch_knob(on, theme));

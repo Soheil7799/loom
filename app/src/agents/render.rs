@@ -82,7 +82,7 @@ impl Render for Agents {
             .justify_center()
             .rounded(px(8.))
             .cursor_pointer()
-            .hover(|d| d.bg(theme.fg.opacity(0.06)))
+            .hover(|d| d.bg(theme.hover()))
             .on_click(cx.listener(|a, _, window, cx| a.about(window, cx)))
             .child(gpui::img(mark(dark)).size(px(24.)).object_fit(gpui::ObjectFit::Contain))
             // Agents at work: a quiet dot breathing on its corner (GPU-faded, still with less

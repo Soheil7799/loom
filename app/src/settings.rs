@@ -532,7 +532,7 @@ impl Render for Settings {
                 .justify_center()
                 .rounded(px(8.))
                 .cursor_pointer()
-                .hover(|d| d.bg(theme.fg.opacity(0.08)))
+                .hover(|d| d.bg(theme.hover()))
                 .on_click(cx.listener(|s, _, _, cx| s.close(cx)))
                 .child(crate::icons::icon(crate::icons::CLOSE, theme.quiet, 16.)),
             &theme,

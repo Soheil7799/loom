@@ -223,8 +223,8 @@ impl Notes {
             .truncate()
             .cursor_pointer()
             .when(selected, |d| d.bg(theme.selected()))
-            .when(!selected, |d| d.hover(|d| d.bg(theme.fg.opacity(0.05))))
-            .active(|d| d.bg(theme.fg.opacity(0.1)))
+            .when(!selected, |d| d.hover(|d| d.bg(theme.hover())))
+            .active(|d| d.bg(theme.pressed()))
             .focus_visible(|d| d.bg(theme.fg.opacity(0.06)))
             .child(label)
     }

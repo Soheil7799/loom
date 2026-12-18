@@ -163,7 +163,7 @@ impl Chat {
                 .rounded_full()
                 .cursor_pointer()
                 .bg(if on { theme.accent.opacity(0.16) } else { theme.fg.opacity(0.0) })
-                .hover(|d| d.bg(theme.fg.opacity(0.08)))
+                .hover(|d| d.bg(theme.hover()))
                 .on_click(move |_, window, cx| {
                     this.update(cx, |c, cx| c.toggle_dictation(&Dictate, window, cx)).ok();
                 })
