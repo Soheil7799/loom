@@ -407,6 +407,10 @@ impl Render for Chat {
             let mine = index.rows_of(*msg);
             let mut segs = Segs { msg: *msg, next: 0, shared: shared.clone() };
             let messages = messages.borrow();
+            // A call whose waiting card follows, saying its title: drawn once, in the card.
+            if render::asked_below(&messages, *msg, part.block) {
+                return div().id(ix).into_any_element();
+            }
             let last = ix + 1 == index.len();
             let message_end = ix + 1 == mine.end;
             let (role, level, label) = render::row_a11y(&messages[*msg], part, ix == mine.start);

@@ -894,6 +894,13 @@ fn said_in(title: &str, heading: &str) -> bool {
     !heading.is_empty() && title.to_lowercase().contains(&heading)
 }
 
+/// Row `block` of message `msg`: a call still under way whose question card comes right after
+/// it and says its title (Claude's AskUserQuestion), so the card alone says it.
+pub fn asked_below(messages: &[Message], msg: usize, block: usize) -> bool {
+    let (Some(m), Some(q)) = (messages.get(msg), messages.get(msg + 1).and_then(|n| n.question.as_ref()).filter(|q| q.waiting)) else { return false };
+    m.role == Role::Tool && !m.folded && block + 1 == m.tools.len() && m.tools.get(block).is_some_and(|t| !matches!(t.status.as_str(), "done" | "failed" | "cancelled") && said_in(&q.title, &t.title))
+}
+
 /// One option of a form's question: its mark (a dot for one of them, a box for any of them),
 /// its name, what it means and how it would look; a click or Enter picks it.
 #[allow(clippy::too_many_arguments)]
@@ -1059,5 +1066,21 @@ mod tests {
         assert!(super::said_in("Run the tests?", "run the tests?"));
         assert!(!super::said_in("Which cache?", "Cache · where results are kept"));
         assert!(!super::said_in("Which cache?", " "));
+    }
+
+    #[test]
+    fn a_call_its_waiting_card_says_is_drawn_once() {
+        use super::{Message, Question, Role, Tool, asked_below};
+        let call = |status: &str| Tool { id: "t".into(), title: "Which cache?".into(), status: status.into(), detail: Vec::new(), open: false, command: None, exit: None, ran_ms: None, started: None, path: None };
+        let ask = |waiting: bool| {
+            let question = Question { entry: "e".into(), title: "Which cache?".into(), detail: String::new(), options: Vec::new(), form: None, waiting, answer: String::new(), findings: None };
+            Message { question: Some(question), ..Message::new(Role::Question, Vec::new()) }
+        };
+        let tools = |status: &str| Message { tools: vec![call("done"), call(status)], ..Message::new(Role::Tool, Vec::new()) };
+        assert!(asked_below(&[tools("pending"), ask(true)], 0, 1), "its card waits below");
+        assert!(!asked_below(&[tools("pending"), ask(true)], 0, 0), "an earlier call of the group stays");
+        assert!(!asked_below(&[tools("pending"), ask(false)], 0, 1), "answered: the line is back");
+        assert!(!asked_below(&[tools("done"), ask(true)], 0, 1), "a finished call stays");
+        assert!(!asked_below(&[tools("pending")], 0, 1), "no card after it");
     }
 }
