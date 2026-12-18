@@ -453,7 +453,7 @@ pub(super) fn full() -> gpui::StyleRefinement {
 }
 
 /// What loom is, in a line.
-pub(super) const TAGLINE: &str = "Your Claude Code agents, side by side";
+pub(crate) const TAGLINE: &str = "Your Claude Code agents, side by side";
 
 /// loom's wordmark for a dark or light window (decoded once): a PNG at twice the size About
 /// draws it.
@@ -467,7 +467,7 @@ pub(super) fn wordmark(dark: bool) -> std::sync::Arc<gpui::Image> {
 /// loom's mark (the fox, its small cut: thicker lines for 16 to 32 px) for a dark or light
 /// window (decoded once): a PNG at twice the size it is drawn (GPUI rasterises an SVG image at
 /// its viewBox size, ~740 px here, then shrinks it unfiltered).
-pub(super) fn mark(dark: bool) -> std::sync::Arc<gpui::Image> {
+pub(crate) fn mark(dark: bool) -> std::sync::Arc<gpui::Image> {
     static DARK: std::sync::OnceLock<std::sync::Arc<gpui::Image>> = std::sync::OnceLock::new();
     static LIGHT: std::sync::OnceLock<std::sync::Arc<gpui::Image>> = std::sync::OnceLock::new();
     let (cell, bytes): (_, &'static [u8]) = if dark { (&DARK, include_bytes!("../../../data/logo/agile-l-small-dark.png")) } else { (&LIGHT, include_bytes!("../../../data/logo/agile-l-small-light.png")) };

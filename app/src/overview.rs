@@ -733,6 +733,46 @@ fn overlap_pairs(agents: &[SideAgent]) -> Vec<((u32, u32), String, String)> {
 }
 
 /// A section of the home: its name over its rows; None when it has none.
+/// First run, no project yet: who loom is and the three ways in, the first one the way to
+/// start (GNOME's placeholder page; Zed's welcome).
+fn welcome(theme: &Theme) -> gpui::AnyElement {
+    let row = |id: &'static str, label: &'static str, keys: &'static str, primary: bool, action: fn() -> Box<dyn gpui::Action>| {
+        loom_ui::focus::ring(div(), theme)
+            .id(id)
+            .role(Role::Button)
+            .aria_label(label)
+            .aria_keyshortcuts(keys)
+            .tab_index(0)
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .px(px(12.))
+            .py(px(6.))
+            .rounded(px(8.))
+            .cursor_pointer()
+            .map(|d| if primary { d.bg(theme.accent).text_color(theme.on_accent).hover(|d| d.bg(theme.accent.opacity(0.85))) } else { d.hover(|d| d.bg(theme.hover())).active(|d| d.bg(theme.pressed())) })
+            .on_click(move |_, window, cx| window.dispatch_action(action(), cx))
+            .child(div().flex_1().child(label))
+            .child(div().text_size(px(12.)).text_color(if primary { theme.on_accent.opacity(0.8) } else { theme.quiet }).child(keys))
+    };
+    div()
+        .id("welcome")
+        .role(Role::Group)
+        .aria_label("Welcome to loom")
+        .w_full()
+        .max_w(px(480.))
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(gpui::img(crate::agents::mark(theme.window.l < 0.5)).size(px(48.)).object_fit(gpui::ObjectFit::Contain))
+        .child(div().id("welcome-title").pt(px(12.)).role(Role::Heading).aria_level(1).text_size(px(20.)).font_weight(FontWeight::MEDIUM).child("Welcome to loom"))
+        .child(div().pb(px(16.)).text_size(px(13.)).text_color(theme.quiet).child(crate::agents::TAGLINE))
+        .child(row("welcome-open", "Open a project folder", "Ctrl+Shift+N", true, || Box::new(crate::agents::OpenFolder)))
+        .child(row("welcome-palette", "Every command", "Ctrl+Shift+P", false, || Box::new(crate::agents::Palette)))
+        .child(row("welcome-keys", "Every key", "Ctrl+/", false, || Box::new(crate::agents::ShowCheatsheet)))
+        .into_any_element()
+}
+
 fn block(id: &'static str, name: &'static str, rows: Vec<gpui::AnyElement>, theme: &Theme) -> Option<gpui::AnyElement> {
     if rows.is_empty() {
         return None;
@@ -804,6 +844,9 @@ impl Render for Overview {
         let quiet = (sections.is_empty() && digest.is_none() && left_off.is_none()).then(|| div().text_color(theme.quiet).child("Nothing planned for today. What waits for you is in the sidebar."));
         let asking = self.asking_form(&theme, cx);
         let usage = self.usage_meter(&theme);
+        // No project yet (as loomd says, not before it has): the welcome, centred, in place
+        // of the quiet line.
+        let first_run = self.projects.as_ref().is_some_and(|f| f.synced() && f.items().is_empty());
         div()
             .id("overview")
             .role(Role::Region)
@@ -811,7 +854,9 @@ impl Render for Overview {
             .size_full()
             .overflow_y_scroll()
             .p(px(24.))
-            .child(div().max_w(px(720.)).mx_auto().flex().flex_col().gap(px(24.)).children(notice).children(asking).children(left_off).children(digest).children(quiet).children(sections).children(usage))
+            .when(first_run, |d| d.flex().flex_col().items_center().justify_center())
+            .child(div().max_w(px(720.)).mx_auto().flex().flex_col().gap(px(24.)).children(notice).children(asking).children(left_off).children(digest).when(!first_run, |d| d.children(quiet)).children(sections).children(usage))
+            .when(first_run, |d| d.child(welcome(&theme)))
     }
 }
 

@@ -56,7 +56,8 @@ mod working;
 pub use keys::bind_keys;
 use chrome::{DraggedAgent, Mark, Resize, appearance_dark, open_count, overlap_badge, overlap_words, side_row, status_mark, unfocused_tab};
 use inbox::keep_snoozed;
-use render::{TAGLINE, full, wordmark};
+pub(crate) use render::{TAGLINE, mark};
+use render::{full, wordmark};
 
 actions!(
     agents,
