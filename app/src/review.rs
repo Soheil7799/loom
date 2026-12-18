@@ -249,6 +249,8 @@ impl ReviewPage {
         focus_handle.focus(window, cx);
         let mut page = ReviewPage { agent, files: Rc::default(), rows: Rc::default(), scroll: UniformListScrollHandle::new(), at: 0, focus_handle, confirming: None, turn: false, comments: Vec::new(), commenting: None, warned: false, since: false, overlaps: Rc::default(), worktree: false, _overlaps_reread: gpui::Task::ready(()) };
         page.read(cx);
+        // The theme changed: the diffs read and coloured again for the new one.
+        cx.observe_global::<Theme>(|p: &mut ReviewPage, cx| p.read(cx)).detach();
         page._overlaps_reread = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(OVERLAPS_REREAD).await;

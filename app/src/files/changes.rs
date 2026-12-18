@@ -385,7 +385,7 @@ impl Files {
                 .child("Revert file"),
         ));
         // Parsed and coloured when the diff is new, not on every frame.
-        let key = (path.clone(), diff.len());
+        let key = (path.clone(), diff.len(), fg);
         if self.diff_hunks.as_ref().map(|(k, _)| k) != Some(&key) {
             let mut hunks = loom_proto::diff::parse_unified(&diff);
             loom_proto::diff::colour(&mut hunks, &crate::diffview::lang_of(&path), fg);

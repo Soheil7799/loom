@@ -48,7 +48,7 @@ use select::{Selection, SharedSel};
 use chrome::{Mark, rail};
 use feed::Pace;
 use mentions::Completion;
-use nav::{needs_attention, scrolled_up, selection_listeners};
+use nav::{failed, needs_attention, scrolled_up, selection_listeners};
 
 actions!(
     chat,
@@ -426,13 +426,14 @@ impl Render for Chat {
             };
             let rail = first_turn.filter(|&f| msg_ix >= f).map(|f| {
                 let m = &messages[msg_ix];
-                let mark = if ix != mine.start {
-                    None
-                } else if m.role == model::Role::User {
+                let first = ix == mine.start;
+                // A failed call's mark on its own row (a folded group's on its one row).
+                let failed_here = if m.folded { first && m.tools.iter().any(failed) } else { m.tools.get(part.block).is_some_and(failed) };
+                let mark = if first && m.role == model::Role::User {
                     Some(Mark::Turn)
-                } else if m.question.is_some() {
+                } else if first && m.question.is_some() {
                     Some(Mark::Wait)
-                } else if needs_attention(m) {
+                } else if failed_here {
                     Some(Mark::Failed)
                 } else {
                     None
@@ -565,8 +566,9 @@ impl Render for Chat {
                     .py(px(6.))
                     .border_b_1()
                     .border_color(theme.line)
-                    .child(div().flex_1().child(input))
-                    .child(div().id("find-count").role(A11yRole::Status).aria_label(count.clone()).text_size(px(12.)).text_color(theme.quiet).child(count))
+                    // The box gives way, never the count.
+                    .child(div().flex_1().min_w_0().child(input))
+                    .child(div().id("find-count").role(A11yRole::Status).aria_label(count.clone()).flex_shrink_0().text_size(px(12.)).text_color(theme.quiet).child(count))
             }))
             .child({
                 // A new conversation: what the composer takes, and the keys around it, where
@@ -606,7 +608,7 @@ impl Render for Chat {
                 let place = self.mine(&self.agents).map(|me| (me["project"].as_str().unwrap_or_default().to_owned(), me["place"].as_str().unwrap_or_default().to_owned())).filter(|(p, _)| !p.is_empty());
                 div().relative().flex_1().min_h_0().flex().flex_col().child(rows).child(libnevis::scrollbar::vertical("chat-bar", &self.list).color(theme.fg)).children(jump).when(empty, |d| {
                     d.child(
-                        div().absolute().inset_0().flex().items_center().justify_center().child(
+                        div().absolute().inset_0().overflow_hidden().flex().items_center().justify_center().child(
                             loom_ui::motion::enter(
                                 div()
                                     .id("empty-chat")

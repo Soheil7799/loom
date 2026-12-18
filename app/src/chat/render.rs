@@ -520,11 +520,33 @@ pub type Forms = Rc<std::cell::RefCell<std::collections::HashMap<String, loom_co
 /// The text boxes of the forms waiting, by (question entry, field).
 pub type FormBoxes = Rc<std::cell::RefCell<std::collections::HashMap<(String, usize), gpui::Entity<crate::field::Input>>>>;
 
+/// Where a call's line says it failed, in order: its `✗`, and its " · exit N" (`exit`).
+fn failure_spans(text: &str, exit: Option<i64>) -> Vec<std::ops::Range<usize>> {
+    let mark = text.starts_with('✗').then(|| 0..'✗'.len_utf8());
+    let code = exit.filter(|c| *c != 0).and_then(|c| {
+        let said = format!(" · exit {c}");
+        text.rfind(&said).map(|at| at..at + said.len())
+    });
+    mark.into_iter().chain(code).collect()
+}
+
 /// A tool message's row: the folded group's line, a call (its detail under it when open), or a
 /// plain quiet line.
 fn tool_row(m: &Message, part: &Part, segs: &mut Segs, act: &Do) -> AnyElement {
     let text = tool_line(m, part.block);
-    let runs = vec![TextRun { len: text.len(), font: font_for(MONO, false, false), color: fg(TOOL_ALPHA), background_color: None, underline: None, strikethrough: None }];
+    let run = |len: usize, color: Hsla| TextRun { len, font: font_for(MONO, false, false), color, background_color: None, underline: None, strikethrough: None };
+    // A failed call's ✗ and exit code in the error colour; the rest quiet.
+    let (mut runs, mut at) = (Vec::new(), 0);
+    for red in failure_spans(&text, m.tools.get(part.block).and_then(|t| t.exit)) {
+        if red.start > at {
+            runs.push(run(red.start - at, fg(TOOL_ALPHA)));
+        }
+        runs.push(run(red.len(), theme().err));
+        at = red.end;
+    }
+    if at < text.len() || runs.is_empty() {
+        runs.push(run(text.len() - at, fg(TOOL_ALPHA)));
+    }
     segs.next = part.seg0;
     let line = div().px(px(8.0)).py(px(2.0)).font_family(MONO).text_size(px(font_px() * 0.92)).text_color(fg(TOOL_ALPHA)).when(!m.tools.is_empty(), |d| d.truncate()).child(segs.text((text.clone().into(), runs, Links::new())));
     let (id, open) = match (m.folded, m.tools.get(part.block)) {
@@ -714,12 +736,17 @@ fn question_row(q: &Question, act: &Do, forms: &Forms, boxes: &FormBoxes, cwd: O
         .child(div().font_weight(FontWeight::BOLD).child(q.title.clone()))
         .when(!q.detail.is_empty(), |c| c.child(div().text_color(quiet()).child(q.detail.clone())));
     if !q.options.is_empty() {
+        // Keys by kind, not by place: Alt+Y allows once, Alt+N denies, a lasting allow is clicked.
+        let keys = [(q.keyed(true), "Alt+Y"), (q.keyed(false), "Alt+N")];
         let row = div().flex().flex_wrap().gap(px(6.0)).children(q.options.iter().enumerate().map(|(i, (id, name, _))| {
             let (entry, option) = (q.entry.clone(), id.clone());
-            let label = if i < 9 { format!("{}  {name}", i + 1) } else { name.clone() };
+            let label = match keys.iter().find(|(at, _)| *at == Some(i)) {
+                Some((_, key)) => format!("{name}  {key}"),
+                None => name.clone(),
+            };
             card_button(format!("option-{}-{i}", q.entry).into(), label, false, act, move || Act::Answer { entry: entry.clone(), option: option.clone() })
         }));
-        card = card.child(row).child(div().text_size(px(12.0)).text_color(quiet()).child("1…9 picks · Alt+Y allows · Alt+N denies"));
+        card = card.child(row).child(div().text_size(px(12.0)).text_color(quiet()).child("Alt+Y allows · Alt+N denies"));
     } else if q.form.is_some() {
         let forms = forms.borrow();
         if let Some(model) = forms.get(&q.entry) {
@@ -1057,6 +1084,15 @@ fn rgb([r, g, b]: [u8; 3]) -> Hsla {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_failed_call_marks_its_cross_and_exit_code() {
+        let text = "✗ cargo build · exit 101 · 3.2 s";
+        let spans = super::failure_spans(text, Some(101));
+        assert_eq!(spans.iter().map(|r| &text[r.clone()]).collect::<Vec<_>>(), ["✗", " · exit 101"]);
+        assert!(super::failure_spans("✓ cargo test · 2 min 06 s", Some(0)).is_empty());
+        assert!(super::failure_spans("✓ 3 tool calls", None).is_empty());
+    }
+
     #[test]
     fn a_heading_the_title_says_already_is_not_repeated() {
         assert!(super::said_in("Which cache?", "Cache"));

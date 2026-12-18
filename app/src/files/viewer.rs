@@ -104,6 +104,15 @@ impl Files {
         self.go_to = Some(line);
     }
 
+    /// The file read (as lines, not a picture or rendered Markdown) read and coloured again,
+    /// at the line at its top: the theme changed.
+    pub(super) fn recolour(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.shown.as_ref().filter(|s| s.picture.is_none() && s.markdown.is_none()).map(|s| s.path.clone()) else { return };
+        let fg = Theme::of(cx).fg.to_rgb();
+        let fg = [fg.r, fg.g, fg.b].map(|c| (c * 255.0).round() as u8);
+        self.show_at(&path, self.file_list.logical_scroll_top().item_ix + 1, fg, cx);
+    }
+
     /// The file read dropped (a view or page taking the middle; no focus to give back).
     pub fn drop_file(&mut self) {
         self.shown = None;

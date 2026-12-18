@@ -97,8 +97,11 @@ fn title_bar(theme: &Theme, window: &Window) -> impl IntoElement {
 fn button(id: &'static str, label: &'static str, icon: &'static str, area: WindowControlArea, theme: &Theme, press: fn(&mut Window)) -> impl IntoElement {
     let close = area == WindowControlArea::Close;
     let hover = if close { theme.err } else { theme.fg.opacity(0.08) };
+    // On Close's red the × turns white (grey on red was hard to read).
+    let icon = crate::icons::icon(icon, theme.quiet, 14.).when(close, |i| i.group_hover(id, |s| s.text_color(gpui::white())));
     div()
         .id(id)
+        .group(id)
         .role(Role::Button)
         .aria_label(label)
         .window_control_area(area)
@@ -115,7 +118,7 @@ fn button(id: &'static str, label: &'static str, icon: &'static str, area: Windo
             cx.stop_propagation();
             press(window);
         })
-        .child(crate::icons::icon(icon, theme.quiet, 14.))
+        .child(icon)
 }
 
 /// The window's free edges and corners, over everything but the window buttons (`buttons`

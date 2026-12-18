@@ -42,9 +42,10 @@ impl Render for Agents {
             cx.defer(move |cx| todos.update(cx, |t, _| t.set_shown(widgets_shown)));
         }
         let room = f32::from(window.viewport_size().width);
-        // A panel never past half the window (a width saved on a bigger screen).
-        // At most half the window, and the chat keeps 480 px beside it (300 at least).
-        let files_width = if self.view == View::Notes { self.notes_width } else { self.files.read(cx).width }.min((room * 0.5).min(room - 96. - 480.).max(300.));
+        // A panel never past half the window (a width saved on a bigger screen). It gives way
+        // first: the chat keeps 560 px beside it and the sidebar (the panel 300 at least).
+        let sidebar_room = if self.zoomed || self.sidebar_hidden || calm_mode { 0. } else { self.sidebar_width + 6. };
+        let files_width = if self.view == View::Notes { self.notes_width } else { self.files.read(cx).width }.min((room * 0.5).min(room - 96. - 560. - sidebar_room).max(300.));
         // The sidebar gives up width before it goes (the chat keeps 400 px): it hides only when
         // even its narrowest doesn't fit.
         let sidebar_width = self.sidebar_width.min(room - 400. - 96. - if files_shown { files_width } else { 0. });

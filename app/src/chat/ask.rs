@@ -75,14 +75,10 @@ impl Chat {
         self.messages.borrow().iter().rev().filter_map(|m| m.question.as_ref()).find(|q| q.waiting).cloned()
     }
 
-    /// Option `n` (from 1) of the waiting question: a permission's option, or a choice in the
-    /// form's first list of choices.
+    /// Option `n` (from 1) of the waiting question: a choice in the form's first list of
+    /// choices. Never a permission's (Alt+Y / Alt+N): its buttons' order differs by prompt.
     pub(super) fn pick(&mut self, n: usize, cx: &mut Context<Self>) -> bool {
         let Some(q) = self.waiting() else { return false };
-        if let Some((id, ..)) = q.options.get(n - 1) {
-            self.answer(&q.entry, json!({ "option": id }));
-            return true;
-        }
         let field = self.forms.borrow().get(&q.entry).and_then(|m| m.fields.iter().position(|f| matches!(f.kind, loom_core::agent::form::Kind::Choice { .. })));
         match field {
             Some(field) => {
@@ -93,11 +89,10 @@ impl Chat {
         }
     }
 
-    /// Alt+Y / Alt+N: the waiting permission question's first option allowing, or denying.
+    /// Alt+Y / Alt+N: the waiting permission question's option allowing once, or denying.
     pub(super) fn allow(&mut self, allow: bool) {
         let Some(q) = self.waiting() else { return };
-        let wanted = if allow { "allow" } else { "reject" };
-        if let Some((id, ..)) = q.options.iter().find(|(_, _, kind)| kind.starts_with(wanted)) {
+        if let Some((id, ..)) = q.keyed(allow).and_then(|i| q.options.get(i)) {
             self.answer(&q.entry, json!({ "option": id }));
         }
     }
