@@ -87,8 +87,9 @@ type Tree = (std::rc::Rc<Vec<TreeRow>>, std::rc::Rc<std::collections::HashSet<Pa
 
 /// The commit graph as read: its commits, and the remotes' names.
 type Graph = (Vec<loom_core::lanes::GraphCommit>, Vec<String>);
-/// What a coloured diff was made from: the file's path and its diff's length.
-type DiffKey = (String, usize);
+/// What a coloured diff was made from: the file's path, its diff's length, and the theme's
+/// text colour (its code colours follow the theme).
+type DiffKey = (String, usize, [u8; 3]);
 /// A commit's row clicked: its hash opened.
 type OpenCommit = std::rc::Rc<dyn Fn(String, &mut gpui::App)>;
 
@@ -173,6 +174,8 @@ pub struct Files {
 impl Files {
     pub fn new(cx: &mut Context<Self>) -> Files {
         PANEL.with(|p| *p.borrow_mut() = Some(cx.weak_entity()));
+        // The theme changed: the file read coloured for the new one.
+        cx.observe_global::<Theme>(|f: &mut Files, cx| f.recolour(cx)).detach();
         Files { width: PANEL_WIDTH, menu: None, tree_focus: cx.focus_handle(), pane_focus: cx.focus_handle(), scope_focus: cx.focus_handle(), tree_sel: None, status: Default::default(), naming: None, agent: None, project: None, open: std::collections::HashMap::new(), tree_cache: Default::default(), tab: Tab::Changes, repo_scope: false, focus: cx.focus_handle(), graph: None, diff_hunks: None, commit: None, changes: std::rc::Rc::default(), repo_changes: std::rc::Rc::default(), repo_more: 0, _status: None, _changes: None, diff_of: None, shown: None, rendered: None, file_list: gpui::ListState::new(0, gpui::ListAlignment::Top, px(400.)), go_to: None, reading: None, confirming: None, tree_scroll: gpui::UniformListScrollHandle::new(), listing: Default::default(), listed: 0, revealing: None, watch: None, read_sel: Default::default() }
     }
 

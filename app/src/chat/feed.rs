@@ -172,6 +172,8 @@ impl Chat {
                 .ok();
             });
         });
+        // The theme changed: the messages' code coloured for the new one.
+        cx.observe_global::<Theme>(|c: &mut Chat, cx| c.recolour(cx)).detach();
         Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, scale: 1.0, sel: SharedSel::default(), drag: Rc::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, hint_shown: gpui::SharedString::default(), agent: None, forms: Rc::default(), diagrams: Rc::default(), pictures: Rc::default(), form_boxes: Rc::default(), form_of: Default::default(), plan: None, crew: None, usage: None, draft_seen: String::new(), inputs: None, agents: None, history_at: None, history_draft: String::new(), ticking: false, completion: None, completing: None, completed_at: (String::new(), 0), send_focus: cx.focus_handle().tab_stop(true), jump_focus: cx.focus_handle().tab_stop(true), mic_focus: cx.focus_handle().tab_stop(true), dictation: None, option_menu: None, images: Vec::new(), finding: None, found: Vec::new(), found_at: 0, found_query: String::new(), _follow: None, pace: None, stream_cache: Default::default(), visible: false, marked: false, _pacer: None, fresh: Rc::default(), _copied: None, pressed: Default::default(), opens_links: false, crew_hidden: false, said_aloud: RefCell::default() }
     }
 
@@ -246,6 +248,15 @@ impl Chat {
             self.apply(&feed.items(), from, cx);
         }
         self.feed = Some(feed);
+    }
+
+    /// Every message made again from its source, its code coloured for the theme now (only
+    /// colours change, so the rows stay as they are).
+    fn recolour(&mut self, cx: &mut Context<Self>) {
+        let fg = Theme::of(cx).fg.to_rgb();
+        let fg = [fg.r, fg.g, fg.b].map(|c| (c * 255.0).round() as u8);
+        *self.messages.borrow_mut() = self.sources.iter().map(|s| s.message(fg, &self.toggled)).collect();
+        cx.notify();
     }
 
     /// The conversation's items are now `items`, the same as before up to message `from`:

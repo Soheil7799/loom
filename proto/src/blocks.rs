@@ -296,14 +296,37 @@ pub fn first_strong_rtl(text: &str) -> bool {
     false
 }
 
-/// syntect's syntaxes and loom's code theme ("base16-eighties.dark"), loaded once.
-fn syntect() -> (&'static syntect::parsing::SyntaxSet, &'static syntect::highlighting::Theme) {
+/// syntect's syntaxes and loom's code theme, loaded once: "base16-eighties.dark" on a dark
+/// theme, "InspiredGitHub" on a light one.
+fn syntect(dark: bool) -> (&'static syntect::parsing::SyntaxSet, &'static syntect::highlighting::Theme) {
     use std::sync::OnceLock;
     use syntect::highlighting::ThemeSet;
     use syntect::parsing::SyntaxSet;
     static SYNTAX: OnceLock<SyntaxSet> = OnceLock::new();
     static THEMES: OnceLock<ThemeSet> = OnceLock::new();
-    (SYNTAX.get_or_init(SyntaxSet::load_defaults_newlines), &THEMES.get_or_init(ThemeSet::load_defaults).themes["base16-eighties.dark"])
+    let name = if dark { "base16-eighties.dark" } else { "InspiredGitHub" };
+    (SYNTAX.get_or_init(SyntaxSet::load_defaults_newlines), &THEMES.get_or_init(ThemeSet::load_defaults).themes[name])
+}
+
+/// Whether text in `fg` is on a dark theme (light text): it picks the code theme, so every
+/// cache keyed by `fg` is coloured again when the theme changes.
+fn dark(fg: [u8; 3]) -> bool {
+    crate::palette::contrast(fg, [0, 0, 0]) > crate::palette::contrast(fg, [255, 255, 255])
+}
+
+/// The darkest background code sits on in a light theme (a code box is the sidebar's colour,
+/// a diff row tinted red or green), and the lightest in a dark one.
+const LIGHT_CODE_BG: [u8; 3] = [0xdc, 0xdc, 0xdc];
+const DARK_CODE_BG: [u8; 3] = [0x26, 0x30, 0x40];
+
+/// `c` taken toward black (light theme) or white (dark) until it reads at 4.5:1 on code's
+/// background (syntect's comment greys and light yellows don't).
+fn readable(c: [u8; 3], dark: bool) -> [u8; 3] {
+    let (bg, to) = if dark { (DARK_CODE_BG, 255.0) } else { (LIGHT_CODE_BG, 0.0) };
+    (0..=20)
+        .map(|step| c.map(|v| (f32::from(v) + (to - f32::from(v)) * step as f32 / 20.0).round() as u8))
+        .find(|m| crate::palette::contrast(*m, bg) >= 4.5)
+        .unwrap_or(if dark { [255; 3] } else { [0; 3] })
 }
 
 fn plain(line: &str, fg: [u8; 3]) -> Vec<Run> {
@@ -313,12 +336,13 @@ fn plain(line: &str, fg: [u8; 3]) -> Vec<Run> {
 /// One line's runs (with its line break, if it has one).
 fn line_runs(h: &mut syntect::easy::HighlightLines<'_>, line: &str, fg: [u8; 3]) -> Vec<Run> {
     use syntect::highlighting::FontStyle;
-    match h.highlight_line(line, syntect().0) {
+    let dark = dark(fg);
+    match h.highlight_line(line, syntect(dark).0) {
         Ok(runs) => runs
             .into_iter()
             .map(|(st, t)| Run {
                 text: t.trim_end_matches('\n').to_owned(),
-                rgb: [st.foreground.r, st.foreground.g, st.foreground.b],
+                rgb: readable([st.foreground.r, st.foreground.g, st.foreground.b], dark),
                 bold: st.font_style.contains(FontStyle::BOLD),
                 italic: st.font_style.contains(FontStyle::ITALIC),
             })
@@ -328,10 +352,10 @@ fn line_runs(h: &mut syntect::easy::HighlightLines<'_>, line: &str, fg: [u8; 3])
     }
 }
 
-/// Code colours (syntect, its "base16-eighties.dark" theme). `fg` colours what isn't
-/// highlighted.
+/// Code colours (syntect: its "base16-eighties.dark" theme when `fg`, the theme's text
+/// colour, is light; "InspiredGitHub" when it is dark). `fg` colours what isn't highlighted.
 pub fn highlight(lang: &str, code: &str, fg: [u8; 3]) -> Vec<Vec<Run>> {
-    let (syntax_set, theme) = syntect();
+    let (syntax_set, theme) = syntect(dark(fg));
     let syntax = (!lang.is_empty()).then(|| syntax_set.find_syntax_by_token(lang)).flatten();
     let Some(syntax) = syntax else { return code.lines().map(|l| plain(l, fg)).collect() };
     let mut h = syntect::easy::HighlightLines::new(syntax, theme);
@@ -361,7 +385,7 @@ impl Resume {
 /// highlighted; code that doesn't go on from it starts afresh.
 pub fn highlight_resume(resume: &mut Option<Resume>, lang: &str, code: &str, fg: [u8; 3]) -> Vec<Vec<Run>> {
     use syntect::easy::HighlightLines;
-    let (syntax_set, theme) = syntect();
+    let (syntax_set, theme) = syntect(dark(fg));
     let syntax = (!lang.is_empty()).then(|| syntax_set.find_syntax_by_token(lang)).flatten();
     let Some(syntax) = syntax else { return code.lines().map(|l| plain(l, fg)).collect() };
     let r = match resume.take().filter(|r| r.fits(lang, code, fg)) {
@@ -426,6 +450,18 @@ mod tests {
         let text: String = l[1].iter().map(|r| r.text.as_str()).collect();
         assert_eq!(text, "    let x = 1;");
         assert!(l[0].iter().map(|r| r.rgb).collect::<std::collections::HashSet<_>>().len() > 1);
+    }
+
+    #[test]
+    fn code_reads_on_its_background_in_either_theme() {
+        let code = "// a comment\n#[derive(Debug)]\nfn main() { let s = \"x\"; let n = 0x1f; println!(\"{s}\"); }\n";
+        for (lang, fg, bg) in [("rs", [0x1c, 0x21, 0x29], LIGHT_CODE_BG), ("rs", [0xec, 0xe8, 0xe1], DARK_CODE_BG), ("py", [0, 0, 0], LIGHT_CODE_BG), ("rs", [255; 3], DARK_CODE_BG)] {
+            let runs: Vec<Run> = highlight(lang, code, fg).into_iter().flatten().collect();
+            assert!(runs.iter().map(|r| r.rgb).collect::<std::collections::HashSet<_>>().len() > 1, "{lang}: still coloured");
+            for r in runs {
+                assert!(crate::palette::contrast(r.rgb, bg) >= 4.5, "{lang} {:?}: {:?}", r.text, r.rgb);
+            }
+        }
     }
 
     #[test]

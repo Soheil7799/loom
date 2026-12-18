@@ -19,3 +19,16 @@ pub const THEMES: &[(&str, &str, Palette, Palette)] = &[
     ("peony", "Peony", ["#151113", "#100c0e", "#1c181a", "#4d1e31", "#322e30", "#ebe8ea", "#aea9ab", "#f478ab", "#1f0510", "#fdce3e", "#5edb81", "#fd736f"],
         ["#f6f2f4", "#f0ecee", "#fcfafb", "#fcdfe8", "#dcd8d9", "#221e20", "#6b6467", "#b9186d", "#fefbfc", "#7f6200", "#00843b", "#8a021c"]),
 ];
+
+/// WCAG 2's contrast ratio of two colours (1 to 21).
+pub fn contrast(a: [u8; 3], b: [u8; 3]) -> f32 {
+    let luminance = |c: [u8; 3]| {
+        let lin = |v: u8| {
+            let v = f32::from(v) / 255.0;
+            if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2])
+    };
+    let (x, y) = (luminance(a), luminance(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
