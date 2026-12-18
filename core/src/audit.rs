@@ -29,7 +29,7 @@ const ROTATE: u64 = 10 << 20;
 /// Written by a thread of its own (never on the core's), in order.
 pub fn record(peer: &Value, method: &str, params: &Value, outcome: Result<(), String>) {
     let Some(path) = FILE.with(|f| f.borrow().clone()) else { return };
-    let mut params = params.to_string();
+    let mut params = crate::settings::redacted(params).to_string();
     if params.len() > PARAMS {
         let mut cut = PARAMS;
         while !params.is_char_boundary(cut) {

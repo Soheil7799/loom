@@ -327,6 +327,23 @@ fn snake(name: &str) -> String {
     out
 }
 
+/// `params` with each secret setting's value (by either name, at any depth) blanked: what the
+/// audit log keeps of a command (`set_settings` carries the bot token in clear).
+pub fn redacted(params: &Value) -> Value {
+    match params {
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(name, value)| {
+                    let secret = SECRETS.iter().any(|s| s == name || snake(s) == *name);
+                    (name.clone(), if secret { json!("…") } else { redacted(value) })
+                })
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(items.iter().map(redacted).collect()),
+        other => other.clone(),
+    }
+}
+
 /// The core API's `settings`: one item (`id: "settings"`) with every setting under its
 /// snake_case name, but the secrets: for those, only whether they are set (`telegram_token_set`…).
 pub fn item(settings: &Settings) -> Value {
@@ -660,6 +677,14 @@ mod tests {
             ..Settings::default()
         };
         assert_eq!(parse(&render(&s)), s);
+    }
+
+    #[test]
+    fn the_audit_log_never_keeps_a_secret() {
+        let params = json!({ "changes": { "telegram_token": "1:abc", "stt_key": "k2", "idle_minutes": 5 }, "list": [{ "sttKey": "k3" }] });
+        let logged = redacted(&params).to_string();
+        assert!(!["1:abc", "k2", "k3"].iter().any(|s| logged.contains(s)), "{logged}");
+        assert_eq!(redacted(&params)["changes"]["idle_minutes"], 5, "the rest kept");
     }
 
     #[test]
