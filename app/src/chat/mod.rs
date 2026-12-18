@@ -565,8 +565,9 @@ impl Render for Chat {
                     .py(px(6.))
                     .border_b_1()
                     .border_color(theme.line)
-                    .child(div().flex_1().child(input))
-                    .child(div().id("find-count").role(A11yRole::Status).aria_label(count.clone()).text_size(px(12.)).text_color(theme.quiet).child(count))
+                    // The box gives way, never the count.
+                    .child(div().flex_1().min_w_0().child(input))
+                    .child(div().id("find-count").role(A11yRole::Status).aria_label(count.clone()).flex_shrink_0().text_size(px(12.)).text_color(theme.quiet).child(count))
             }))
             .child({
                 // A new conversation: what the composer takes, and the keys around it, where
