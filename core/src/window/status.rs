@@ -26,8 +26,12 @@ pub fn line_now(item: &Value, now: i64) -> Option<Line> {
 /// An agent's status line at a moment.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Line {
-    /// Shown: the phase, its time, how long it has been quiet ("Running cargo test · 2:31").
+    /// Shown: the phase and how long it has been quiet ("Waiting for the API · last word
+    /// 1 min ago").
     pub text: String,
+    /// The phase's time ("2:31"), shown apart in figures of one width, once the phase is
+    /// `CLOCK_AFTER` old (a quick one would only flicker past); None in a stall's words.
+    pub elapsed: Option<String>,
     /// Read out by a screen reader: the phase alone (no seconds), so it is said once per change.
     pub spoken: String,
     /// Worth saying aloud now: a question, a limit, a retry, a stall, or a phase that has
@@ -39,10 +43,13 @@ pub struct Line {
     pub stalled: bool,
     /// What Keep waiting holds on to: the stall stays unsaid while this stays the same.
     pub stall_key: Option<String>,
-    /// When the shown text can next change (seconds): 1 under ten minutes, 15 after; None
-    /// when it has no time to tick.
+    /// When the shown text can next change (seconds): 1 under ten minutes, 15 after (a young
+    /// phase: when its clock shows); None when it has no time to tick.
     pub tick: Option<u64>,
 }
+
+/// A phase's age before its clock shows (seconds).
+const CLOCK_AFTER: i64 = 10;
 
 /// "40 s", "2:31", "1 h 04 min". Past ten minutes in steps of 15 s: a time that far along
 /// needs no second hand.
@@ -78,15 +85,16 @@ pub fn line(item: &Value, now: i64, kept: Option<&str>) -> Option<Line> {
     if let Some(until) = until.filter(|u| *u > now) {
         text.push_str(&format!(" in {}", clock(until - now)));
     }
-    if let Some(since) = since {
-        text.push_str(&format!(" · {}", clock(now - since)));
-    }
+    let mut elapsed = since.map(|s| now - s).filter(|age| *age >= CLOCK_AFTER).map(clock);
     let after = crate::agent::stalled_after();
     let stall_key = heard.or(since).map(|t| format!("{kind}@{t}"));
     let stalled = crate::agent::is_stalled(kind, since, until, heard, now, after) && kept.is_none_or(|k| stall_key.as_deref() != Some(k));
     let quiet = heard.map(|h| now - h);
     match quiet {
-        Some(quiet) if stalled => text = format!("No word from Claude for {} · still connected", minutes(quiet)),
+        Some(quiet) if stalled => {
+            text = format!("No word from Claude for {} · still connected", minutes(quiet));
+            elapsed = None;
+        }
         Some(quiet) if quiet >= after.as_secs() as i64 / 3 => text.push_str(&format!(" · last word {} ago", minutes(quiet))),
         _ if stalled => text.push_str(" · longer than it should take"),
         _ => {}
@@ -99,9 +107,10 @@ pub fn line(item: &Value, now: i64, kept: Option<&str>) -> Option<Line> {
         _ => words.clone(),
     };
     let announce = stalled || matches!(kind, "blocked" | "limited" | "retrying") || since.is_none_or(|s| now - s >= 5);
-    let ages = [since.map(|s| now - s), until.map(|u| u - now).filter(|u| *u > 0), quiet];
-    let tick = ages.into_iter().flatten().min().map(|age| if age < 600 { 1 } else { 15 });
-    Some(Line { text, spoken, announce, phase: words, stalled, stall_key, tick })
+    let step = |age: i64| if age < 600 { 1 } else { 15 };
+    let since_tick = since.map(|s| now - s).map(|age| if age < CLOCK_AFTER { (CLOCK_AFTER - age) as u64 } else { step(age) });
+    let tick = [since_tick, until.map(|u| u - now).filter(|u| *u > 0).map(step), quiet.map(step)].into_iter().flatten().min();
+    Some(Line { text, elapsed, spoken, announce, phase: words, stalled, stall_key, tick })
 }
 
 #[cfg(test)]
@@ -133,16 +142,16 @@ mod tests {
         let now = 1_000_000;
         assert_eq!(line(&json!({ "phase": null }), now, None), None, "idle");
         let tool = line(&item("tool", "Running cargo test", now - 151, None, false, now - 151), now, None).unwrap();
-        assert_eq!((tool.text.as_str(), tool.spoken.as_str(), tool.stalled), ("Running cargo test · 2:31", "Running cargo test", false), "a tool is never a stall");
+        assert_eq!((tool.text.as_str(), tool.elapsed.as_deref(), tool.spoken.as_str(), tool.stalled), ("Running cargo test", Some("2:31"), "Running cargo test", false), "a tool is never a stall");
         let retry = line(&item("retrying", "Anthropic API busy · retry 3/10", now - 2, Some(now + 8), false, now - 2), now, None).unwrap();
-        assert_eq!(retry.text, "Anthropic API busy · retry 3/10 in 8 s · 2 s");
+        assert_eq!((retry.text.as_str(), retry.elapsed.as_deref()), ("Anthropic API busy · retry 3/10 in 8 s", None), "2 s old: no clock yet");
         let quiet = line(&item("api", "Waiting for the API", now - 70, None, true, now - 70), now, None).unwrap();
-        assert_eq!(quiet.text, "Waiting for the API · 1:10 · last word 1 min ago");
+        assert_eq!((quiet.text.as_str(), quiet.elapsed.as_deref()), ("Waiting for the API · last word 1 min ago", Some("1:10")));
         let thinking = line(&item("thinking", "Thinking · ~310 tokens", now - 12, None, true, now - 1), now, None).unwrap();
-        assert_eq!((thinking.text.as_str(), thinking.spoken.as_str()), ("Thinking · ~310 tokens · 12 s", "Thinking"), "the count is shown, not said");
+        assert_eq!((thinking.text.as_str(), thinking.elapsed.as_deref(), thinking.spoken.as_str()), ("Thinking · ~310 tokens", Some("12 s"), "Thinking"), "the count is shown, not said");
         let stalled = item("thinking", "Thinking", now - 200, None, true, now - 200);
         let said = line(&stalled, now, None).unwrap();
-        assert_eq!((said.text.as_str(), said.stalled), ("No word from Claude for 3 min · still connected", true));
+        assert_eq!((said.text.as_str(), said.elapsed, said.stalled), ("No word from Claude for 3 min · still connected", None, true));
         let kept = said.stall_key.clone().unwrap();
         // Published again (the same item: times are kept, not worked out again): still kept.
         let again: serde_json::Value = serde_json::from_str(&stalled.to_string()).unwrap();
@@ -153,8 +162,10 @@ mod tests {
         assert!(line(&item("retrying", "Anthropic API busy", now - 400, Some(now - 200), false, 0), now, None).unwrap().stalled, "a retry long overdue");
         let blocked = line(&json!({ "phase": { "kind": "blocked", "text": "Waiting for your answer", "since": null, "until": null } }), now, None).unwrap();
         assert_eq!((blocked.tick, blocked.announce), (None, true), "nothing ticks; said at once");
-        assert!(!line(&item("tool", "Read a.rs", now - 2, None, false, 0), now, None).unwrap().announce, "a quick call: not said");
+        let quick = line(&item("tool", "Read a.rs", now - 2, None, false, 0), now, None).unwrap();
+        assert!(!quick.announce, "a quick call: not said");
+        assert_eq!((quick.elapsed, quick.tick), (None, Some(8)), "its clock shows at 10 s: nothing to redraw before");
         let waiting = line(&item("background", "Waiting for 3 subagents", now - 720, None, false, now - 700), now, None).unwrap();
-        assert_eq!((waiting.text.as_str(), waiting.stalled), ("Waiting for 3 subagents · 12:00", false));
+        assert_eq!((waiting.text.as_str(), waiting.elapsed.as_deref(), waiting.stalled), ("Waiting for 3 subagents", Some("12:00"), false));
     }
 }
