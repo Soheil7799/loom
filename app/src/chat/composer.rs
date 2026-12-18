@@ -277,8 +277,9 @@ impl Chat {
         let options: Vec<Value> = me.as_ref().and_then(|m| m["options"].as_array().cloned()).unwrap_or_default().into_iter().filter(|o| o["id"] != "mode" && !o["name"].as_str().unwrap_or_default().starts_with("Fast") && !Self::option_values(o).is_empty()).collect();
         let this = cx.entity().downgrade();
         // Each control shows its value only (its name in its tooltip and spoken label); the
-        // permission mode a shield before it. One row, however narrow the chat.
-        let pill = |id: gpui::ElementId, name: String, value: String, strong: bool| {
+        // permission mode a shield before it, in `mode`'s colour (filled: it runs things without
+        // asking). One row, however narrow the chat.
+        let pill = |id: gpui::ElementId, name: String, value: String, mode: Option<(gpui::Hsla, bool)>| {
             loom_ui::focus::ring(div(), theme)
                 .id(id)
                 .role(A11yRole::Button)
@@ -293,9 +294,9 @@ impl Chat {
                 .rounded(px(6.))
                 .text_size(px(13.))
                 .cursor_pointer()
-                .when(strong, |d| d.bg(theme.accent.opacity(0.16)).child(crate::icons::icon(crate::icons::SHIELD, theme.accent, 14.)))
+                .when_some(mode, |d, (colour, filled)| d.when(filled, |d| d.bg(colour.opacity(0.16))).child(crate::icons::icon(crate::icons::SHIELD, colour, 14.)))
                 .hover(|d| d.bg(theme.fg.opacity(0.08)))
-                .child(div().min_w_0().truncate().font_weight(gpui::FontWeight::MEDIUM).text_color(if strong { theme.accent } else { theme.fg }).child(value))
+                .child(div().min_w_0().truncate().font_weight(gpui::FontWeight::MEDIUM).text_color(mode.map_or(theme.fg, |(colour, _)| colour)).child(value))
                 .child(crate::icons::icon(crate::icons::CHEVRON_DOWN, theme.quiet, 12.))
         };
         let send_this = this.clone();
@@ -310,9 +311,14 @@ impl Chat {
             .pb(px(8.))
             .child(div().flex_1().min_w_0().flex().items_center().gap(px(4.)).overflow_hidden().children(mode.map(|mode| {
                 let this = this.clone();
-                let mut letters = mode.chars();
-                let shown = letters.next().map(|c| c.to_uppercase().chain(letters).collect::<String>()).unwrap_or_default();
-                pill("mode".into(), "Permissions".into(), shown, true).on_click(move |_, window, cx| {
+                // Coloured by risk: asking modes quiet, the ones that act alone in the accent,
+                // running everything unasked in the error colour.
+                let colour = match mode.as_str() {
+                    "acceptEdits" | "auto" => (theme.accent, true),
+                    "bypassPermissions" => (theme.err, true),
+                    _ => (theme.quiet, false),
+                };
+                pill("mode".into(), "Permissions".into(), crate::agents::palette::mode_name(&mode), Some(colour)).on_click(move |_, window, cx| {
                     this.update(cx, |c, cx| c.next_mode(&NextMode, window, cx)).ok();
                 })
             }))
@@ -326,7 +332,7 @@ impl Chat {
                 // Where it is drawn, for its menu to drop from it (above, with no room below).
                 let placed = Rc::new(std::cell::Cell::new(gpui::Bounds::default()));
                 let at = placed.clone();
-                pill(("option", i).into(), name, shown, false)
+                pill(("option", i).into(), name, shown, None)
                     .on_click(move |_, window, cx| {
                         let option = option.clone();
                         this.update(cx, |c, cx| c.open_option_menu(option, at.get(), window, cx)).ok();

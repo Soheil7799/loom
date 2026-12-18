@@ -43,7 +43,7 @@ mod menus;
 mod open;
 mod order;
 mod overlays;
-mod palette;
+pub(crate) mod palette;
 mod panes;
 mod render;
 mod search;
