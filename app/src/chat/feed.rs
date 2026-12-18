@@ -390,9 +390,10 @@ impl Chat {
 
     /// A streaming reply at the end shows only what has been revealed of it so far (deltas
     /// glide in rather than jump); the pacer reveals the rest frame by frame. A finished
-    /// reply shows whole.
+    /// reply shows whole, and so does every delta with less motion asked for.
     pub(super) fn pace_tail(&mut self, tail: &mut [(Range<usize>, Source)], cx: &mut Context<Self>) {
-        let Some((_, last)) = tail.last_mut().filter(|(_, s)| s.kind == "agent" && s.streaming && self.visible) else {
+        let reduce = cx.reduce_motion();
+        let Some((_, last)) = tail.last_mut().filter(|(_, s)| s.kind == "agent" && s.streaming && self.visible && !reduce) else {
             self.pace = None;
             return;
         };
