@@ -47,12 +47,12 @@ pub fn available() -> bool {
     abi() >= ABI_NEEDED
 }
 
-/// Where agents may still connect: loom's socket's folder, the SSH agent's, GPG's.
+/// Where agents may still connect: loom's socket's folder, GPG's, the SSH agent's socket.
 pub fn allowed(env: impl Fn(&str) -> Option<String>) -> Vec<PathBuf> {
+    use std::os::unix::fs::FileTypeExt;
     let parent = |p: String| Path::new(&p).parent().map(Path::to_path_buf);
     let mut allow: Vec<PathBuf> = Vec::new();
     allow.extend(env("LOOM_SOCKET").and_then(parent));
-    allow.extend(env("SSH_AUTH_SOCK").and_then(parent));
     allow.extend(env("XDG_RUNTIME_DIR").map(|d| Path::new(&d).join("gnupg")));
     allow.extend(env("HOME").map(|h| Path::new(&h).join(".gnupg")));
     // Never the runtime folder or one above it (an SSH agent socket right in it would let in
@@ -60,6 +60,9 @@ pub fn allowed(env: impl Fn(&str) -> Option<String>) -> Vec<PathBuf> {
     // SAFETY: getuid can't fail.
     let runtime = env("XDG_RUNTIME_DIR").map_or_else(|| PathBuf::from(format!("/run/user/{}", unsafe { libc::getuid() })), PathBuf::from);
     allow.retain(|p| p.is_dir() && !runtime.starts_with(p));
+    // The SSH agent's socket alone, never its folder: that may be /tmp or the runtime folder,
+    // with X11's, the bus and others beside it.
+    allow.extend(env("SSH_AUTH_SOCK").map(PathBuf::from).filter(|p| std::fs::metadata(p).is_ok_and(|m| m.file_type().is_socket())));
     allow
 }
 
@@ -150,7 +153,9 @@ mod tests {
             "SSH_AUTH_SOCK" => Some(runtime.join("ssh-agent.socket").to_string_lossy().into_owned()),
             _ => None,
         };
-        assert_eq!(allowed(env), vec![loom.clone()]);
+        assert_eq!(allowed(env), vec![loom.clone()], "no socket there: nothing");
+        let _ssh = UnixListener::bind(runtime.join("ssh-agent.socket")).unwrap();
+        assert_eq!(allowed(env), vec![loom.clone(), runtime.join("ssh-agent.socket")], "the socket, not the runtime folder");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -168,10 +173,15 @@ mod tests {
         std::fs::create_dir_all(&outside).unwrap();
         let _a = UnixListener::bind(inside.join("s")).unwrap();
         let _b = UnixListener::bind(outside.join("s")).unwrap();
+        // One socket allowed alone (the SSH agent's): its neighbour stays shut.
+        let _c = UnixListener::bind(outside.join("ssh")).unwrap();
         // SAFETY: the child only makes syscalls and exits.
         let pid = unsafe { libc::fork() };
         if pid == 0 {
-            let ok = enter(std::slice::from_ref(&inside)).is_ok() && UnixStream::connect(inside.join("s")).is_ok() && UnixStream::connect(outside.join("s")).is_err();
+            let ok = enter(&[inside.clone(), outside.join("ssh")]).is_ok()
+                && UnixStream::connect(inside.join("s")).is_ok()
+                && UnixStream::connect(outside.join("ssh")).is_ok()
+                && UnixStream::connect(outside.join("s")).is_err();
             // SAFETY: leaving the forked child at once.
             unsafe { libc::_exit(if ok { 0 } else { 1 }) };
         }
