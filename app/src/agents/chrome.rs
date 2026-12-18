@@ -20,11 +20,17 @@ pub(super) fn side_row(id: &'static str, label: &'static str, keys: &'static str
         .rounded(px(6.))
         .cursor_pointer()
         .relative()
-        .when(on, |d| d.bg(theme.fg.opacity(0.09)).child(div().absolute().left(px(2.)).top(px(7.)).bottom(px(7.)).w(px(3.)).rounded_full().bg(theme.accent)))
-        .when(!on, |d| d.hover(|d| d.bg(theme.fg.opacity(0.05))))
-        .active(|d| d.bg(theme.fg.opacity(0.1)))
+        .when(on, |d| d.bg(theme.selected()).child(selected_bar(theme)))
+        .when(!on, |d| d.hover(|d| d.bg(theme.hover())))
+        .active(|d| d.bg(theme.pressed()))
         .child(div().flex_1().child(label))
         .child(div().text_size(px(12.)).text_color(theme.quiet).child(keys))
+}
+
+/// The selected sidebar row's mark: a 2 px accent bar on its left edge, with its fill
+/// (`Theme::selected`). One row at a time has it.
+pub(super) fn selected_bar(theme: &Theme) -> impl IntoElement {
+    div().absolute().left(px(2.)).top(px(7.)).bottom(px(7.)).w(px(2.)).rounded_full().bg(theme.accent)
 }
 
 /// A side's edge being dragged to resize it.

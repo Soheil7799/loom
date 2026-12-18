@@ -59,6 +59,16 @@ impl Theme {
         self.accent.opacity(0.24)
     }
 
+    /// Under the pointer: one step off whatever it sits on, the same everywhere.
+    pub fn hover(&self) -> Hsla {
+        self.fg.opacity(0.06)
+    }
+
+    /// Held down: a step past hover.
+    pub fn pressed(&self) -> Hsla {
+        self.fg.opacity(0.10)
+    }
+
     /// What dims the window under a dialog or an overlay: one value everywhere, deeper in dark
     /// (a light dim on a dark window doesn't show).
     pub fn scrim(&self) -> Hsla {

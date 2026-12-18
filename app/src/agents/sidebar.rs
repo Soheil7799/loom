@@ -149,14 +149,14 @@ impl Agents {
             .track_focus(&self.side_handle(format!("side-run-{id}"), cx))
             .flex()
             .items_center()
+            .relative()
             .gap(px(10.))
             .mx(px(8.))
             .px(px(6.))
             .py(px(4.))
             .rounded(px(8.))
-            // (a tint only: the tree row's bar marks the selection)
-            .when(focused, |d| d.bg(theme.fg.opacity(0.09)))
-            .when(!focused, |d| d.hover(|d| d.bg(theme.fg.opacity(0.05))))
+            .when(focused, |d| d.bg(theme.selected()).child(super::chrome::selected_bar(theme)))
+            .when(!focused, |d| d.hover(|d| d.bg(theme.hover())).active(|d| d.bg(theme.pressed())))
             .cursor_pointer()
             .on_click(cx.listener(move |agents, _, window, cx| agents.focus(id, window, cx)))
             .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |agents, e: &gpui::MouseDownEvent, window, cx| {
@@ -332,18 +332,13 @@ impl Agents {
             // Flat until it matters: a failed agent, the focused one, the pointer (a waiting one
             // says so by its mark and line, not a slab of gold).
             .map(|row| match (a.status, focused) {
-                // A quiet tint: the accent bar on its edge says which (a blue slab was the
-                // biggest colour on screen).
-                (_, true) => row.bg(theme.fg.opacity(0.09)),
+                (_, true) => row.bg(theme.selected()),
                 (Status::Failed, false) => row.bg(theme.err.opacity(0.16)),
                 _ => row,
             })
-            .when(!focused, |row| row.hover(|s| s.bg(theme.fg.opacity(0.05))).active(|s| s.bg(theme.fg.opacity(0.1))))
-            // The focused row's bar on its left edge, coming in as the focus moves to it.
-            .when(focused, |row| {
-                // (still: Alt+↑/↓ steps through the list, and list steps don't animate)
-                row.child(div().absolute().left(px(2.)).top(px(8.)).bottom(px(8.)).w(px(3.)).rounded_full().bg(theme.accent))
-            })
+            .when(!focused, |row| row.hover(|s| s.bg(theme.hover())).active(|s| s.bg(theme.pressed())))
+            // (still: Alt+↑/↓ steps through the list, and list steps don't animate)
+            .when(focused, |row| row.child(super::chrome::selected_bar(theme)))
             .cursor_pointer()
             .on_click(cx.listener(move |agents, _, window, cx| agents.focus(id, window, cx)))
             .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |agents, e: &gpui::MouseDownEvent, window, cx| {
@@ -425,7 +420,9 @@ impl Agents {
         let theme = Theme::of(cx);
         let synced = self.feeds.agents.as_ref().is_some_and(Feed::synced);
         let agents = self.agents();
-        let focused = self.focused();
+        // The one row marked selected: the focused agent's while its chat shows (not under
+        // Home, Notes or a page), in Open when listed there, else under its project.
+        let focused = self.focused().filter(|_| self.view == View::Workshop && self.page.is_none());
         let dark = theme.window.l < 0.5;
         let all_projects = self.projects();
         let paths: Vec<PathBuf> = all_projects.iter().map(|p| p.path.clone()).collect();
@@ -493,6 +490,8 @@ impl Agents {
                 list = list.child(self.running_row(a, (i < 9).then_some(i + 1), focused == Some(a.id), icon, &theme, cx));
             }
         }
+        let in_open = !self.running_folded && running.iter().any(|a| Some(a.id) == focused);
+        let focused = focused.filter(|_| !in_open);
         list = list.child(self.section_head("projects", "Projects", all_projects.len().to_string(), self.projects_folded, &theme, cx));
         if !self.projects_folded {
             if all_projects.is_empty() && synced {
