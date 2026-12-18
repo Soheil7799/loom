@@ -116,7 +116,7 @@ impl Agents {
                 None => doing.to_owned(),
             }),
             Mark::Starting => "Starting…".into(),
-            Mark::Blocked => "Waiting for you".into(),
+            Mark::Blocked => "Needs you".into(),
             Mark::Asked => "Asks you a question".into(),
             Mark::Failed if !a.failed.is_empty() => a.failed.clone(),
             Mark::Failed => "Failed".into(),

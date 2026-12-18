@@ -791,7 +791,7 @@ impl Render for Overview {
         let notice = self.loomd_notice(&theme, cx);
         let mut take = |key: &str| rows.remove(key).unwrap_or_default();
         let sections: Vec<gpui::AnyElement> = [
-            block("home-your-move", "Your move", moves, &theme),
+            block("home-your-move", "Needs you", moves, &theme),
             block("home-today", "Today", take("today"), &theme),
             block("home-who", "Who's on what", who, &theme),
             block("home-branches", "Branches", branches, &theme),

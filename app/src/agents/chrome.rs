@@ -359,8 +359,8 @@ impl Mark {
             Mark::Done => "done, a reply not seen yet",
             Mark::Resting => "resting",
             Mark::Starting => "starting",
-            Mark::Blocked => "blocked, asks a permission",
-            Mark::Asked => "asked, a question waits",
+            Mark::Blocked => "needs you, asks a permission",
+            Mark::Asked => "needs you, a question waits",
             Mark::Failed => "failed",
         }
     }
@@ -379,10 +379,12 @@ impl Mark {
         }
     }
 
-    /// The theme's colour for it (on top of its shape).
+    /// The theme's colour for it (on top of its shape). Colour means "look here": work going
+    /// on stays quiet, the gold is for what needs you.
     fn colour(self, theme: &Theme) -> Hsla {
         match self {
-            Mark::Working | Mark::Starting | Mark::Done => theme.accent,
+            Mark::Working | Mark::Starting => theme.quiet,
+            Mark::Done => theme.accent,
             Mark::Idle => theme.ok,
             Mark::Resting => theme.quiet,
             Mark::Blocked | Mark::Asked => theme.wait,

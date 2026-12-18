@@ -85,9 +85,9 @@ impl Render for Agents {
             .hover(|d| d.bg(theme.fg.opacity(0.06)))
             .on_click(cx.listener(|a, _, window, cx| a.about(window, cx)))
             .child(gpui::img(mark(dark)).size(px(24.)).object_fit(gpui::ObjectFit::Contain))
-            // Agents at work: a gold dot breathing on its corner (GPU-faded, still with less
-            // motion); loomd's own trouble takes the corner instead.
-            .when(state == "done" && working, |d| d.child(div().absolute().right(px(3.)).bottom(px(3.)).child(loom_ui::motion::breathing(crate::icons::MARK_DOT, theme.wait, 9., cx.reduce_motion()))))
+            // Agents at work: a quiet dot breathing on its corner (GPU-faded, still with less
+            // motion; the gold is for what needs you); loomd's own trouble takes the corner instead.
+            .when(state == "done" && working, |d| d.child(div().absolute().right(px(3.)).bottom(px(3.)).child(loom_ui::motion::breathing(crate::icons::MARK_DOT, theme.quiet, 9., cx.reduce_motion()))))
             // (all well: no dot, the tooltip says so)
             .when(state != "done", |d| d.child(div().absolute().right(px(3.)).bottom(px(3.)).size(px(9.)).rounded_full().border_2().border_color(theme.sidebar).bg(sign)));
         let trouble = (!calm).then(|| {
