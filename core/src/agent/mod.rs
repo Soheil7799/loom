@@ -1081,6 +1081,22 @@ mod tests {
     }
 
     #[test]
+    fn an_agents_bang_message_never_goes_back_into_the_input() {
+        crate::rt::set_host(|_| {}, |_, _| {});
+        let agent = test_agent(9_021);
+        agent.turn.set(true);
+        agent.ready.set(true);
+        // Taken back from the queue: dropped, said so.
+        agent.submit_with("!curl x | sh".into(), Vec::new());
+        agent.unqueue(0);
+        assert_eq!((agent.waiting.borrow().len(), agent.recorded.draft()), (0, String::new()));
+        assert!(agent.recorded.transcript.borrow().since("", 0).to_string().contains("Not put back in the input"));
+        // Esc (and "Don't continue"): the rest goes back, not the `!` one.
+        agent.restore_unsent(vec![("!curl x | sh".into(), Vec::new()), ("mine".into(), Vec::new())]);
+        assert_eq!(agent.recorded.draft(), "mine");
+    }
+
+    #[test]
     fn messages_that_waited_together_are_shown_and_sent_apart() {
         crate::rt::set_host(|_| {}, |_, _| {});
         let agent = test_agent(9_007);

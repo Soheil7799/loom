@@ -78,7 +78,9 @@ impl Chat {
     /// what was being typed.
     pub(super) fn recall(&mut self, older: bool, cx: &mut Context<Self>) {
         let Some(composer) = self.composer.clone() else { return cx.propagate() };
-        let history: Vec<String> = self.sources.iter().filter(|s| s.kind == "user" && loom_core::aware::told(&s.text).is_none()).map(|s| s.text.clone()).collect();
+        // (not another agent's message, nor one starting with `!`: never the user's, who would
+        // run it as theirs)
+        let history: Vec<String> = self.sources.iter().filter(|s| s.kind == "user" && loom_core::aware::told(&s.text).is_none() && loom_core::agent::shell_command(&s.text).is_none()).map(|s| s.text.clone()).collect();
         if history.is_empty() {
             return;
         }

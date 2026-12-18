@@ -10,9 +10,22 @@ impl Agent {
             (index < waiting.len()).then(|| waiting.remove(index))
         };
         if let Some((text, images)) = taken {
-            self.view.unqueue(&text, images);
+            if self.for_the_input(&text) {
+                self.view.unqueue(&text, images);
+            }
             self.show_waiting();
         }
+    }
+
+    /// Whether `text` may go back into the input. A message starting with `!` never came from
+    /// the user (a person's `!` runs at once, never waits): put back, Enter would run an
+    /// agent's command as theirs. It is dropped instead, and said so.
+    fn for_the_input(self: &Rc<Self>, text: &str) -> bool {
+        if shell_command(text).is_none() {
+            return true;
+        }
+        self.view.notice("Not put back in the input: a message starting with `!` that an agent or loom wrote (it would run as your command).", "dim");
+        false
     }
 
     pub fn on_event(&self, f: impl Fn(&Rc<Agent>, Event) + 'static) {
@@ -55,7 +68,7 @@ impl Agent {
 
     /// Messages that never went out: back in the input, and told (the phone, if they came from it).
     pub(super) fn restore_unsent(self: &Rc<Self>, unsent: Vec<(String, Vec<Png>)>) {
-        let unsent: Vec<_> = unsent.into_iter().map(|(text, images)| (text.replace(APART, "\n\n"), images)).collect();
+        let unsent: Vec<_> = unsent.into_iter().filter(|(text, _)| self.for_the_input(text)).map(|(text, images)| (text.replace(APART, "\n\n"), images)).collect();
         let count = unsent.iter().filter(|(t, i)| !t.is_empty() || !i.is_empty()).count();
         self.view.restore_unsent(unsent);
         if count > 0 {
