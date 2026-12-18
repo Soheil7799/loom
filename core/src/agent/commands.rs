@@ -446,7 +446,7 @@ pub(crate) fn target(who: &Principal, params: &Value, what: &str) -> Result<Rc<A
         return Err(Error::Forbidden(format!("an agent may not {what}")));
     }
     let id = params["agent"].as_str().ok_or_else(|| Error::Invalid("which agent?".into()))?;
-    let agent = id.parse::<u32>().ok().and_then(|id| AGENTS.with_borrow(|agents| agents.get(&id).and_then(Weak::upgrade)));
+    let agent = by_id(id);
     // A Notes chat is out of reach of a bridge that reads no notes (Telegram).
     let hidden = |a: &Rc<Agent>| matches!(who, Principal::Bridge(name) if !crate::bridges::reads_notes(name)) && crate::vault::of_chat(&a.cwd).is_some();
     agent.filter(|a| !hidden(a)).ok_or_else(|| Error::NotFound(format!("agent {id}")))
@@ -454,8 +454,12 @@ pub(crate) fn target(who: &Principal, params: &Value, what: &str) -> Result<Rc<A
 
 /// Whether agent `id` (as the API names it) is a Notes chat's.
 pub(crate) fn notes_chat(id: &str) -> bool {
-    let agent = id.parse::<u32>().ok().and_then(|id| AGENTS.with_borrow(|agents| agents.get(&id).and_then(Weak::upgrade)));
-    agent.is_some_and(|a| crate::vault::of_chat(&a.cwd).is_some())
+    by_id(id).is_some_and(|a| crate::vault::of_chat(&a.cwd).is_some())
+}
+
+/// The open agent with id `id` (as the API names it).
+fn by_id(id: &str) -> Option<Rc<Agent>> {
+    id.parse::<u32>().ok().and_then(|id| AGENTS.with_borrow(|agents| agents.get(&id).and_then(Weak::upgrade)))
 }
 
 /// What a copy started from a summary (`fork` with `summary`) keeps when it compacts.

@@ -1059,6 +1059,28 @@ mod tests {
     }
 
     #[test]
+    fn telegram_never_reaches_a_notes_chat_and_the_phone_does() {
+        use crate::api::{Error, Principal};
+        crate::rt::set_host(|_| {}, |_, _| {});
+        let vault = std::env::temp_dir().join(format!("loom-notes-bridges-{}", std::process::id()));
+        std::fs::create_dir_all(&vault).unwrap();
+        crate::settings::adopt(crate::settings::Settings { notes_enabled: true, notes_vault: vault.to_string_lossy().into_owned(), ..crate::settings::Settings::default() });
+        let saved = Saved { cwd: vault.clone(), session_id: None, title: "Notes".into(), named: true, draft: String::new(), dirs: Vec::new(), used: 1, awake: false, quiet: false, options: Value::Null, chosen: json!({}), mode: String::new() };
+        let chat = Agent::new(9_022, saved, vault.clone(), crate::jobs::Jobs::new(vault.clone()).0);
+        chat.turn.set(true);
+        chat.ready.set(true);
+        let hub = crate::api::hub();
+        let (telegram, phone) = (hub.connect(Principal::Bridge("telegram".into())), hub.connect(Principal::Bridge("remote".into())));
+        let send = json!({ "agent": "9022", "text": "hi" });
+        assert!(matches!(telegram.command("n1", "send", send.clone()), Err(Error::NotFound(_))));
+        assert!(telegram.subscribe(&conversation(9_022), || {}).is_err());
+        assert_eq!(phone.command("n2", "send", send), Ok(json!({})));
+        assert!(phone.subscribe(&conversation(9_022), || {}).is_ok());
+        crate::settings::adopt(crate::settings::Settings::default());
+        let _ = std::fs::remove_dir_all(&vault);
+    }
+
+    #[test]
     fn messages_that_waited_together_are_shown_and_sent_apart() {
         crate::rt::set_host(|_| {}, |_, _| {});
         let agent = test_agent(9_007);
