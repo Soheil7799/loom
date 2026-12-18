@@ -29,7 +29,7 @@ Each agent's process, and each job an agent runs in the tray, starts in a system
 its own (`loom-<pid>-a<agent>-<n>.scope`, through `systemd-run --user --scope`). A process
 can't leave its cgroup by itself, so whatever an agent starts stays known as that agent's,
 wherever it moves in the process tree. Without a user systemd, loom goes by the process tree
-alone (set `LOOM_NO_SCOPES=1` to choose that).
+alone (a debug build started with `LOOM_NO_SCOPES=1` does too; a release build ignores it).
 
 An agent's loom tools (its MCP server) speak the same API, through one command, `tool`, which
 acts as the agent loom found, never as one the caller names.
@@ -41,16 +41,30 @@ connects, so a process id reused afterwards can't be taken for it.
 
 - **The window:** everything.
 - **Bridges:** read and answer agents, without "Allow for this session" and without `!` commands
-  (Telegram reads less: no notes).
+  (Telegram reads less: no notes and no Notes chat). They read only what `docs/bridges.md`
+  lists: no settings, projects or job screens.
 - **The CLI:** read everything and do most things (send messages, start and close agents,
   run jobs, change most settings). It may **not**:
   - answer agents' questions, permission questions above all (only a person does that, in
     the window or through a paired bridge);
   - change what may leave this machine, what agents may do or a program loom runs: the
-    bridges and pairing, speech to text, the agent program, the default permission mode,
-    the editor, the notes vault;
+    bridges and pairing, speech to text, meaning search (where code and notes are sent), the
+    agent program, the default permission mode, the editor, the notes vault;
   - decide for Scribe (its OKs, answers and rules write your notes).
 - **Agents:** the agent list and their own conversation; nothing else.
+
+## `!` commands
+
+A message that starts with `!` runs as a shell command in the agent's folder. Only a person's
+text does that: what you type in loom's window, what the CLI sends, and a scheduled prompt set
+in loom's window. Text that comes from an agent (a prompt it scheduled with `loom_schedule`, the
+brief of an agent it started or forked, a `loom_tell`) reaches Claude as plain text, `!` and
+all. The command runs in that agent's systemd scope and, when it is on, under the strict
+sandbox, as the agent's own jobs do.
+
+loom's tools that run what they carry (`loom_run`, `loom_schedule`, `loom_new_agent`) never
+offer "Allow for this session": Claude Code asks about each call, as it asks about each Bash
+command.
 
 ## What this does not stop
 
@@ -72,12 +86,18 @@ agents and the jobs they start run under Landlock (`loom sandbox`, Linux with La
 and reach no Unix socket but loom's own and the SSH and GPG agents', and no abstract one. No
 session bus, no systemd: no new unit. They also lose sudo (no new privileges), `systemctl
 --user`, notifications, gsettings, podman and portals; run those in the tray yourself (your
-own tray commands are not sandboxed). What still escapes is a file
+own tray commands are not sandboxed; your `!` commands in an agent's chat are). What still escapes is a file
 it edits that something else runs later outside it (your `.bashrc`, a git hook you trigger).
 loom's own settings file is one of them: the API takes the switch only from loom's window,
 but an agent can still write `"strictSandbox": false` into `settings.json`, which loomd reads
-when it next starts. An SSH agent whose socket sits right in the runtime folder (systemd's
-`ssh-agent.service`) stays out of reach: allowing its folder would let in the bus beside it.
+when it next starts. The SSH agent is reached by its socket alone (`$SSH_AUTH_SOCK`), never
+its folder: that may be `/tmp` or the runtime folder, with the bus and X11's socket beside it.
+
+loom knows its window by the program behind the connection (`/proc/<pid>/exe`), read just
+after the connection is made. A process of yours that connects, then hands the connection to
+a child that becomes `loom` before loom reads it, can pass for the window. That takes a
+process loom doesn't place under an agent already: what the strict sandbox keeps agents from
+starting.
 
 ## loomd
 
@@ -88,7 +108,8 @@ never run together for the same agents.
 
 Every command that comes through the socket is written to the state folder
 (`~/.local/state/loom/audit.jsonl`): when, the principal, the process id and command line
-that sent it, the method, its parameters (cut at 2,000 characters) and whether it was done.
+that sent it, the method, its parameters (cut at 2,000 characters, secret settings such as the bot token
+blanked) and whether it was done.
 Refused commands are logged too. The file is 0600 and never leaves the machine.
 
 ## Tests
