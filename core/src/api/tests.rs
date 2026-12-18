@@ -32,6 +32,13 @@ fn principals_read_what_they_may() {
     assert_eq!(window.subscribe("weather", || {}).err(), Some(Error::NotFound("weather".into())));
     let phone = hub.connect(Principal::Bridge("phone".into()));
     assert!(phone.subscribe("conversation/a2", || {}).is_ok());
+    // A bridge reads what its protocol says and no more: no settings, projects or job screens.
+    let telegram = hub.connect(Principal::Bridge("telegram".into()));
+    assert!(telegram.subscribe("agents", || {}).is_ok() && telegram.subscribe("conversation/a2", || {}).is_ok());
+    for resource in ["settings", "projects", "jobs"] {
+        hub.store(resource);
+        assert!(telegram.subscribe(resource, || {}).is_err(), "{resource}");
+    }
 }
 
 #[test]

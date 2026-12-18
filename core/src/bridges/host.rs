@@ -274,9 +274,10 @@ impl Host {
         *self.notes.borrow_mut() = Some(notes);
     }
 
-    /// Agent `id`: one of the workspace's, or an open Notes chat's.
-    fn find(&self, ws: &Workspace, id: u32) -> Option<Rc<Agent>> {
-        ws.agent(id).or_else(|| self.notes.borrow().as_ref().and_then(|n| n.agent(id)))
+    /// Agent `id`: one of the workspace's, or an open Notes chat's (for a bridge that reads
+    /// notes).
+    fn find(&self, ws: &Workspace, bridge: &str, id: u32) -> Option<Rc<Agent>> {
+        ws.agent(id).or_else(|| self.notes.borrow().as_ref().filter(|_| super::reads_notes(bridge)).and_then(|n| n.agent(id)))
     }
 
     /// An agent as bridges see it.
@@ -375,7 +376,7 @@ impl Host {
         let Some(ws) = self.ws.borrow().upgrade() else { return answer(Err("loom is closing".into())) };
         let agent = || {
             let id = p["agent"].as_u64().unwrap_or(0) as u32;
-            self.find(&ws, id).ok_or_else(|| "That agent is closed.".to_owned())
+            self.find(&ws, bridge, id).ok_or_else(|| "That agent is closed.".to_owned())
         };
         let serial = p["serial"].as_u64().unwrap_or(0);
         let agents = || Value::Array(ws.agents_in_order().iter().map(|a| self.view(&ws, a)).collect());
@@ -397,14 +398,14 @@ impl Host {
                 } else {
                     json!({ "agent": id.to_string(), "name": p["name"], "data": p["data"] })
                 };
-                let (host, reply, send) = (self.clone(), reply.clone(), method == "send");
+                let (host, reply, send, bridge) = (self.clone(), reply.clone(), method == "send", bridge.to_owned());
                 crate::api::hub().connect(crate::api::Principal::Bridge(bridge.to_owned())).command_later(&crate::api::cli::new_id(), method, params, move |result| {
                     respond(&reply, result.map_err(|e| e.to_string()).and_then(|done| {
                         if !send {
                             return Ok(done["path"].clone());
                         }
                         let ws = host.ws.borrow().upgrade().ok_or("loom is closing")?;
-                        let agent = host.find(&ws, id).ok_or("That agent is closed.")?;
+                        let agent = host.find(&ws, &bridge, id).ok_or("That agent is closed.")?;
                         Ok(host.view(&ws, &agent))
                     }));
                 });
@@ -414,7 +415,7 @@ impl Host {
             // and cost. Null parts are not known yet (no answer from Claude since loom started).
             "usage" => Ok(json!({
                 "account": crate::agent::transcript::account_limits(),
-                "agent": p["agent"].as_u64().and_then(|id| self.find(&ws, id as u32)).map(|a| a.usage()),
+                "agent": p["agent"].as_u64().and_then(|id| self.find(&ws, bridge, id as u32)).map(|a| a.usage()),
             })),
             // The Notes chat (the phone's Vault tab): its chats, and one of them open.
             "notes" if super::reads_notes(bridge) => Ok(self.notes.borrow().as_ref().map_or(json!({ "vault": null, "chats": [] }), |n| n.chats())),
