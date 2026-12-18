@@ -55,16 +55,23 @@ connects, so a process id reused afterwards can't be taken for it.
 
 ## `!` commands
 
-A message that starts with `!` runs as a shell command in the agent's folder. Only a person's
-text does that: what you type in loom's window, what the CLI sends, and a scheduled prompt set
-in loom's window. Text that comes from an agent (a prompt it scheduled with `loom_schedule`, the
-brief of an agent it started or forked, a `loom_tell`) reaches Claude as plain text, `!` and
-all. The command runs in that agent's systemd scope and, when it is on, under the strict
-sandbox, as the agent's own jobs do.
+A message that starts with `!` runs as a shell command in the agent's folder. Only what you
+type in loom's window does that, and a scheduled prompt set there. The CLI and bridges send
+no `!` command (an agent's own process can pass for the CLI). Text that comes from an agent
+or from loom (a prompt it scheduled with `loom_schedule`, the brief of an agent it started or
+forked, a `loom_tell`, a recipe's step) reaches Claude as plain text, `!` and all.
 
-loom's tools that run what they carry (`loom_run`, `loom_schedule`, `loom_new_agent`) never
-offer "Allow for this session": Claude Code asks about each call, as it asks about each Bash
-command.
+Such a message never goes back into your input, where Enter would run it as yours: Esc,
+"Don't continue", taking a queued message back, ↑ and rewinding leave it out (a notice says
+so), and only the window may put a `!` command in an input.
+
+The command runs in that agent's systemd scope and, when it is on, under the strict sandbox,
+as the agent's own jobs do. So with the strict sandbox on, `!sudo`, `!systemctl --user` and
+`!notify-send` fail there (run them in the tray), and a `!loom api …` speaks as that agent.
+
+loom's tools that run what they carry (`loom_run`, `loom_schedule`, `loom_new_agent`,
+`loom_tell`) never offer "Allow for this session": Claude Code asks about each call, as it
+asks about each Bash command.
 
 ## What this does not stop
 
@@ -90,14 +97,24 @@ own tray commands are not sandboxed; your `!` commands in an agent's chat are). 
 it edits that something else runs later outside it (your `.bashrc`, a git hook you trigger).
 loom's own settings file is one of them: the API takes the switch only from loom's window,
 but an agent can still write `"strictSandbox": false` into `settings.json`, which loomd reads
-when it next starts. The SSH agent is reached by its socket alone (`$SSH_AUTH_SOCK`), never
-its folder: that may be `/tmp` or the runtime folder, with the bus and X11's socket beside it.
+when it next starts. The same holds for a schedule set in the window, kept in `state.json`
+as one whose `!command` runs: an agent can write a forged one there while loomd is down
+(it still runs scoped and sandboxed). loom's API socket and the SSH agent are reached by
+their sockets alone (`$LOOM_SOCKET`, `$SSH_AUTH_SOCK`), never their folders: loom's holds the
+window's own socket, the SSH agent's may be `/tmp` or the runtime folder, with the bus and
+X11's socket beside it. A socket made anew (loomd or the SSH agent restarted) is reached by
+what starts from then on.
 
 loom knows its window by the program behind the connection (`/proc/<pid>/exe`), read just
 after the connection is made. A process of yours that connects, then hands the connection to
 a child that becomes `loom` before loom reads it, can pass for the window. That takes a
 process loom doesn't place under an agent already: what the strict sandbox keeps agents from
 starting.
+
+Release builds ignore the test switches `LOOM_NO_SCOPES`, `LOOM_IDLE_MINUTES` and
+`LOOM_STALLED_SECS`. They honour `LOOM_APP_ID`: the window starts loomd with it, and it runs
+another instance (`docs/loomd.md`). It chooses which loom (its settings, agents and socket),
+not what that loom lets anyone do.
 
 ## loomd
 
