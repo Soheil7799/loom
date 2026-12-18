@@ -654,10 +654,11 @@ pub fn plan_clear_mode(option: &str) -> Option<&'static str> {
     }
 }
 
-/// loom's tools that run what they carry (a command, a prompt or brief sent later): each call
-/// is asked about, as Bash's own commands are; one "Allow for this session" would allow any.
+/// loom's tools that run what they carry (a command, a prompt or brief sent later, a message
+/// to another agent): each call is asked about, as Bash's own commands are; one "Allow for
+/// this session" would allow any.
 fn asks_every_time(tool: &str) -> bool {
-    tool.starts_with("mcp__") && tool.rsplit("__").next().is_some_and(|name| matches!(name, "loom_run" | "loom_schedule" | "loom_new_agent"))
+    tool.starts_with("mcp__") && tool.rsplit("__").next().is_some_and(|name| matches!(name, "loom_run" | "loom_schedule" | "loom_new_agent" | "loom_tell"))
 }
 
 fn option(id: &str, name: &str, kind: &str) -> Value {
@@ -1018,6 +1019,7 @@ mod tests {
         let run = json!([{ "type": "addRules", "rules": [{ "toolName": "mcp__loom__loom_run" }], "behavior": "allow", "destination": "localSettings" }]);
         let options = permission_options("mcp__loom__loom_run", &json!({ "command": "ls" }), &run, &[], None);
         assert!(options.iter().all(|o| o["optionId"] != ALLOW_SESSION), "{options:?}");
+        assert!(permission_options("mcp__loom__loom_tell", &json!({}), &run, &[], None).iter().all(|o| o["optionId"] != ALLOW_SESSION));
         let (result, _) = permission_result(Some(ALLOW_SESSION), "mcp__loom__loom_schedule", &json!({}), &run, "t1");
         assert_eq!((result["behavior"].as_str(), result.get("updatedPermissions")), (Some("allow"), None), "this call only");
         let (result, mode) = permission_result(Some("exit-plan-default"), "ExitPlanMode", &json!({}), &Value::Null, "t1");
