@@ -161,5 +161,10 @@ pub(super) fn autoscroll(list: &ListState, sel: &SharedSel, chat: &gpui::WeakEnt
 
 /// What F8 stops at: a question, or a tool call that failed.
 pub(super) fn needs_attention(m: &Message) -> bool {
-    m.question.is_some() || m.tools.iter().any(|t| matches!(t.status.as_str(), "failed" | "cancelled"))
+    m.question.is_some() || m.tools.iter().any(failed)
+}
+
+/// A tool call that failed (or was cancelled).
+pub(super) fn failed(t: &model::Tool) -> bool {
+    matches!(t.status.as_str(), "failed" | "cancelled")
 }

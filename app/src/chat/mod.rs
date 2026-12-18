@@ -48,7 +48,7 @@ use select::{Selection, SharedSel};
 use chrome::{Mark, rail};
 use feed::Pace;
 use mentions::Completion;
-use nav::{needs_attention, scrolled_up, selection_listeners};
+use nav::{failed, needs_attention, scrolled_up, selection_listeners};
 
 actions!(
     chat,
@@ -426,13 +426,14 @@ impl Render for Chat {
             };
             let rail = first_turn.filter(|&f| msg_ix >= f).map(|f| {
                 let m = &messages[msg_ix];
-                let mark = if ix != mine.start {
-                    None
-                } else if m.role == model::Role::User {
+                let first = ix == mine.start;
+                // A failed call's mark on its own row (a folded group's on its one row).
+                let failed_here = if m.folded { first && m.tools.iter().any(failed) } else { m.tools.get(part.block).is_some_and(failed) };
+                let mark = if first && m.role == model::Role::User {
                     Some(Mark::Turn)
-                } else if m.question.is_some() {
+                } else if first && m.question.is_some() {
                     Some(Mark::Wait)
-                } else if needs_attention(m) {
+                } else if failed_here {
                     Some(Mark::Failed)
                 } else {
                     None
