@@ -606,7 +606,7 @@ impl Render for Chat {
                 let place = self.mine(&self.agents).map(|me| (me["project"].as_str().unwrap_or_default().to_owned(), me["place"].as_str().unwrap_or_default().to_owned())).filter(|(p, _)| !p.is_empty());
                 div().relative().flex_1().min_h_0().flex().flex_col().child(rows).child(libnevis::scrollbar::vertical("chat-bar", &self.list).color(theme.fg)).children(jump).when(empty, |d| {
                     d.child(
-                        div().absolute().inset_0().flex().items_center().justify_center().child(
+                        div().absolute().inset_0().overflow_hidden().flex().items_center().justify_center().child(
                             loom_ui::motion::enter(
                                 div()
                                     .id("empty-chat")

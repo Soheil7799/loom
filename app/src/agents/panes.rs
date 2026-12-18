@@ -110,7 +110,8 @@ impl Agents {
         if self.panes.len() < 3 {
             return None;
         }
-        let pane = |id: &u32| div().flex_1().min_w_0().h_full().children(self.chats.get(id).map(|c| c.clone().cached(full())));
+        // Each pane kept to its own width: what overflows one never paints over the next.
+        let pane = |id: &u32| div().flex_1().min_w(px(240.)).h_full().overflow_hidden().children(self.chats.get(id).map(|c| c.clone().cached(full())));
         let line = |d: gpui::Div| d.flex_shrink_0().bg(theme.line);
         let rows = self.panes.chunks(2).enumerate().flat_map(|(i, row)| {
             let mut cells = div().flex().flex_1().min_h_0().w_full();
@@ -122,7 +123,7 @@ impl Agents {
             }
             [(i > 0).then(|| line(div().h(px(1.)).w_full())), Some(cells)]
         });
-        Some(div().size_full().flex().flex_col().children(rows.flatten()).into_any_element())
+        Some(div().size_full().flex().flex_col().overflow_hidden().children(rows.flatten()).into_any_element())
     }
 
     /// Ctrl+\\: the previous agent beside this one, or back to one.

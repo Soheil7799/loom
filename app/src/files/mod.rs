@@ -94,7 +94,7 @@ type DiffKey = (String, usize, [u8; 3]);
 type OpenCommit = std::rc::Rc<dyn Fn(String, &mut gpui::App)>;
 
 /// The panel's width at first, and after a double click on its edge.
-pub const PANEL_WIDTH: f32 = 468.;
+pub const PANEL_WIDTH: f32 = 360.;
 
 pub struct Files {
     /// Its width (dragged on its left edge; the window keeps it).
@@ -270,7 +270,7 @@ impl Files {
 }
 
 impl Render for Files {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx);
         let fg = theme.fg.to_rgb();
         let fg = [fg.r, fg.g, fg.b].map(|c| (c * 255.0).round() as u8);
@@ -288,8 +288,8 @@ impl Render for Files {
             .track_focus(&self.focus)
             // Esc in the panel closes the file read beside the chat (else it goes on).
             .on_action(cx.listener(|f, _: &CloseFile, window, cx| if f.shown.is_some() { f.close_file(window, cx) } else { cx.propagate() }))
-            // Never past half the window (a width saved on a bigger screen).
-            .w(px(self.width.min((f32::from(window.viewport_size().width) * 0.5).max(300.))))
+            // As wide as the box the window gives it (which keeps the chat its room).
+            .w_full()
             .h_full()
             .flex_shrink_0()
             .pl(px(2.))
