@@ -284,6 +284,11 @@ const WINDOW_ONLY: &[&str] = &[
     "calm",
     // agents messaging each other: never turned back on by one
     "agentMessages",
+    // meaning search: where code and notes are sent to be read, and which
+    "embedUrl",
+    "embedModel",
+    "embedCode",
+    "embedNotes",
 ];
 
 /// Questions answered for the user while away (said when it ends: loomd).

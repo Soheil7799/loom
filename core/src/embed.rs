@@ -736,8 +736,9 @@ pub fn status(state: &str, detail: &str) -> Value {
 
 /// Is `url` on this machine (where loom may start Ollama itself)?
 fn local(url: &str) -> bool {
-    let host = url.split("://").nth(1).unwrap_or(url).split(['/', ':']).next().unwrap_or("");
-    matches!(host, "127.0.0.1" | "localhost" | "[" | "::1")
+    // Parsed, not split: `http://localhost@elsewhere/` is elsewhere.
+    let uri = url.parse::<ureq::http::Uri>().ok();
+    matches!(uri.as_ref().and_then(ureq::http::Uri::host), Some("127.0.0.1" | "localhost" | "[::1]" | "::1"))
 }
 
 /// Gets meaning search ready (off the main thread: it waits on the network): Ollama started
@@ -1101,6 +1102,7 @@ mod tests {
         assert_eq!(m("nomic-embed-text").worded("x", true), "search_query: x");
         assert_eq!(m("other").worded("x", true), "x");
         assert!(local("http://127.0.0.1:11434") && local("http://localhost:11434/") && !local("http://192.168.1.5:11434"));
+        assert!(local("http://[::1]:11434") && !local("http://localhost@example.com:11434/") && !local("http://[fe80::1]:11434") && !local("http://localhost.example.com/"));
         assert_ne!(hash("a"), hash("b"));
     }
 }
