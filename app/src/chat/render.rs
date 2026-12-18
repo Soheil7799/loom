@@ -714,12 +714,17 @@ fn question_row(q: &Question, act: &Do, forms: &Forms, boxes: &FormBoxes, cwd: O
         .child(div().font_weight(FontWeight::BOLD).child(q.title.clone()))
         .when(!q.detail.is_empty(), |c| c.child(div().text_color(quiet()).child(q.detail.clone())));
     if !q.options.is_empty() {
+        // Keys by kind, not by place: Alt+Y allows once, Alt+N denies, a lasting allow is clicked.
+        let keys = [(q.keyed(true), "Alt+Y"), (q.keyed(false), "Alt+N")];
         let row = div().flex().flex_wrap().gap(px(6.0)).children(q.options.iter().enumerate().map(|(i, (id, name, _))| {
             let (entry, option) = (q.entry.clone(), id.clone());
-            let label = if i < 9 { format!("{}  {name}", i + 1) } else { name.clone() };
+            let label = match keys.iter().find(|(at, _)| *at == Some(i)) {
+                Some((_, key)) => format!("{name}  {key}"),
+                None => name.clone(),
+            };
             card_button(format!("option-{}-{i}", q.entry).into(), label, false, act, move || Act::Answer { entry: entry.clone(), option: option.clone() })
         }));
-        card = card.child(row).child(div().text_size(px(12.0)).text_color(quiet()).child("1…9 picks · Alt+Y allows · Alt+N denies"));
+        card = card.child(row).child(div().text_size(px(12.0)).text_color(quiet()).child("Alt+Y allows · Alt+N denies"));
     } else if q.form.is_some() {
         let forms = forms.borrow();
         if let Some(model) = forms.get(&q.entry) {

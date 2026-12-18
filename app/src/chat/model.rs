@@ -38,6 +38,14 @@ pub struct Question {
     pub findings: Option<Vec<Finding>>,
 }
 
+impl Question {
+    /// The option Alt+Y (`allow`) or Alt+N answers: allowing once, or denying. Never a
+    /// lasting allow, and never by place, so a key means the same in every prompt.
+    pub fn keyed(&self, allow: bool) -> Option<usize> {
+        self.options.iter().position(|(_, _, kind)| if allow { kind == "allow_once" } else { kind.starts_with("reject") })
+    }
+}
+
 /// One finding of a review's card.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Finding {
@@ -900,6 +908,11 @@ mod tests {
         assert!(q.waiting);
         assert_eq!(q.options[1], ("deny".into(), "Deny".into(), "reject_once".into()));
         assert_eq!(question_line(&q), "? Run cargo test?");
+        assert_eq!((q.keyed(true), q.keyed(false)), (Some(0), Some(1)));
+        // Leaving plan mode: lasting allows first, Alt+Y still allows once.
+        let kinds = ["allow_always", "allow_always", "allow_once", "reject_once"];
+        let plan = Question { options: kinds.iter().map(|k| (String::new(), String::new(), (*k).to_owned())).collect(), ..q };
+        assert_eq!((plan.keyed(true), plan.keyed(false)), (Some(2), Some(3)));
     }
 
     /// The incremental update (what changed, then the messages from there) gives what a whole
