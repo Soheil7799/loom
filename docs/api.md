@@ -59,7 +59,7 @@ Who: window, cli, bridge, agent.
 
 The projects, in the sidebar's order.
 
-Who: window, cli, bridge.
+Who: window, cli.
 
 | Field | Type | |
 |---|---|---|
@@ -71,7 +71,7 @@ Who: window, cli, bridge.
 
 An agent's conversation: Agent → turn → entry. Questions are entries `awaiting_user` until answered (`answer`).
 
-Who: window, cli, bridge, agent (its own).
+Who: window, cli, bridge (Telegram: no Notes chat's), agent (its own).
 
 | Field | Type | |
 |---|---|---|
@@ -105,7 +105,7 @@ Who: window, cli, bridge, agent (its own).
 
 The account's limits and each agent's context and cost.
 
-Who: window, cli, bridge.
+Who: window, cli.
 
 | Field | Type | |
 |---|---|---|
@@ -124,7 +124,7 @@ Who: window, cli, bridge.
 
 Every project's jobs, oldest first.
 
-Who: window, cli, bridge.
+Who: window, cli.
 
 | Field | Type | |
 |---|---|---|
@@ -144,7 +144,7 @@ Who: window, cli, bridge.
 
 A job's terminal: its screen, then `bytes` ops at their offsets (drop what the screen holds; past it, resync). A new run: an `upsert`.
 
-Who: window, cli, bridge.
+Who: window, cli.
 
 | Field | Type | |
 |---|---|---|
@@ -158,7 +158,7 @@ Who: window, cli, bridge.
 
 How meaning search stands (Settings' embed_code and embed_notes): Ollama and its model.
 
-Who: window, cli, bridge.
+Who: window, cli.
 
 | Field | Type | |
 |---|---|---|
@@ -170,7 +170,7 @@ Who: window, cli, bridge.
 
 The projects' browsers that run (browser.rs), one item each.
 
-Who: window, cli, bridge.
+Who: window, cli.
 
 | Field | Type | |
 |---|---|---|
@@ -185,7 +185,7 @@ Who: window, cli, bridge.
 
 One item: every setting by its snake_case name; secrets only as `<name>_set`.
 
-Who: window, cli, bridge.
+Who: window, cli.
 
 | Field | Type | |
 |---|---|---|
@@ -258,7 +258,7 @@ Who: window, cli.
 
 A subagent's own conversation (a `crew/<agent>` item's id; a tool entry's `subagent`), entries as an agent's.
 
-Who: window, cli, bridge.
+Who: window, cli.
 
 | Field | Type | |
 |---|---|---|
@@ -268,7 +268,7 @@ Who: window, cli, bridge.
 
 An agent's subagents (tasks it runs), while its turn goes on.
 
-Who: window, cli, bridge.
+Who: window, cli.
 
 | Field | Type | |
 |---|---|---|
@@ -300,7 +300,7 @@ Who: window, cli.
 
 Claude's plan for the work (its to-do list), as it last said it.
 
-Who: window, cli, bridge.
+Who: window, cli.
 
 | Field | Type | |
 |---|---|---|
@@ -361,7 +361,7 @@ Who: window, cli.
 
 The agent's todo, as it keeps it with its loom tools (loom_todo_set, loom_todo_step); no item: it has none.
 
-Who: window, cli, bridge.
+Who: window, cli.
 
 | Field | Type | |
 |---|---|---|
@@ -375,7 +375,7 @@ Who: window, cli, bridge.
 
 The workflows an agent launched, followed from their files (`stop_workflow`).
 
-Who: window, cli, bridge.
+Who: window, cli.
 
 | Field | Type | |
 |---|---|---|
@@ -395,7 +395,7 @@ Who: window, cli, bridge.
 
 Each agent's MCP servers, as its process last said.
 
-Who: window, cli, bridge.
+Who: window, cli.
 
 | Field | Type | |
 |---|---|---|
@@ -406,7 +406,7 @@ Who: window, cli, bridge.
 
 A web page an agent's MCP server asked the user to open (its sign-in): a client opens it.
 
-Who: window, cli, bridge.
+Who: window, cli.
 
 | Field | Type | |
 |---|---|---|
@@ -418,7 +418,7 @@ Who: window, cli, bridge.
 
 A job an agent brings forward for the user: a client opens it.
 
-Who: window, cli, bridge.
+Who: window, cli.
 
 | Field | Type | |
 |---|---|---|
@@ -470,20 +470,21 @@ Who: window, cli.
 
 ### `pairing`
 
-The remote bridge's pairing ticket, while pairing is open (`pairing {open}`): whoever has it can ask to pair, so the window's alone.
+The remote bridge's pairing ticket, while pairing is open (`pairing {open}`), and the Telegram bot's link code while no account is linked: whoever has one can ask to pair or link first, so the window's alone.
 
 Who: window.
 
 | Field | Type | |
 |---|---|---|
-| `id` | string | `remote` |
-| `ticket` | string | for the device to scan (`loom:`…) |
+| `id` | string | `remote` or `telegram` |
+| `ticket` | string? | remote: for the device to scan (`loom:`…) |
+| `code` | string? | telegram: the code that links an account to the bot |
 
 ### `schedules`
 
 Scheduled prompts (made by agents' tools or in the window).
 
-Who: window, cli, bridge.
+Who: window, cli.
 
 | Field | Type | |
 |---|---|---|
@@ -505,7 +506,7 @@ Who: window, cli, bridge.
 
 What agents ask of the user beyond their conversation, where no window of loom's shows it (loomd): a UI shows them; `ask_done`, `ask_open`.
 
-Who: window, cli, bridge.
+Who: window, cli.
 
 | Field | Type | |
 |---|---|---|
@@ -534,7 +535,7 @@ Who: bridge (that one).
 
 ### `send`
 
-A message to an agent, as typed in its chat. Bridges send no `!` commands.
+A message to an agent, as typed in its chat. Only loom's window sends `!` commands (an agent's own process can pass for the CLI).
 
 Who: window, cli, bridge. Result: `{}`, once done.
 
@@ -826,7 +827,7 @@ Who: window, cli, bridge. Result: `{}`.
 
 ### `set_draft`
 
-Sets what waits in the agent's input (`inputs`), as a client took or sent it.
+Sets what waits in the agent's input (`inputs`), as a client took or sent it. A `!` command only from loom's window (Enter would run it as the user's).
 
 Who: window, cli, bridge. Result: `{}`.
 
