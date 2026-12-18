@@ -526,9 +526,9 @@ impl Render for Settings {
         );
         // The key that closes it, as a keycap beside the cross: loom is run from the keyboard.
         let esc = div().px(px(6.)).rounded(px(4.)).border_1().border_color(theme.fg.opacity(0.12)).font_family(loom_ui::fonts::MONO).text_size(px(11.)).text_color(theme.quiet).child("Esc");
-        // The window's overlay holds this: fill it, dim the window a little more, and centre
-        // the sheet in what is left.
-        div().absolute().inset_0().flex().items_center().justify_center().bg(gpui::hsla(0., 0., 0., 0.25)).child(
+        // The window's overlay holds this, its scrim the window's one: fill it and centre the
+        // sheet in what is left.
+        div().absolute().inset_0().flex().items_center().justify_center().child(
             div()
                 .id("settings")
                 .role(Role::Dialog)

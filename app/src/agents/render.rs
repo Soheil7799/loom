@@ -439,7 +439,7 @@ impl Render for Agents {
             .when(!calm_mode, |d| d.child(self.right_strip(&theme, cx)))
             .children(self.overlay.clone().map(|view| {
                 // (no fade: the palette opens by key many times a day)
-                div().id("overlay").absolute().inset_0().flex().justify_center().pt(px(80.)).bg(gpui::hsla(0., 0., 0., 0.3)).occlude().child(view)
+                div().id("overlay").absolute().inset_0().flex().justify_center().pt(px(80.)).bg(theme.scrim()).occlude().child(view)
             }))
             .children(self.dialog.clone())
             .children(self.toast.clone())

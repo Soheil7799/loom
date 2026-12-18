@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use gpui::{
     App, Context, DismissEvent, EventEmitter, FocusHandle, Focusable, KeyBinding, Role, SharedString,
-    WeakFocusHandle, Window, actions, anchored, deferred, div, hsla, point, prelude::*, px,
+    WeakFocusHandle, Window, actions, anchored, deferred, div, point, prelude::*, px,
 };
 
 use crate::button::Button;
@@ -120,7 +120,7 @@ impl Render for Dialog {
             .flex()
             .items_center()
             .justify_center()
-            .bg(hsla(0., 0., 0., 0.4))
+            .bg(theme.scrim())
             .occlude()
             .child(
                 div()

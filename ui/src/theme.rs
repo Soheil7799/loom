@@ -59,6 +59,12 @@ impl Theme {
         self.accent.opacity(0.24)
     }
 
+    /// What dims the window under a dialog or an overlay: one value everywhere, deeper in dark
+    /// (a light dim on a dark window doesn't show).
+    pub fn scrim(&self) -> Hsla {
+        gpui::black().opacity(if self.window.l < 0.5 { 0.5 } else { 0.32 })
+    }
+
     /// The app's theme (set at start with `cx.set_global`).
     pub fn of(cx: &App) -> Theme {
         *cx.global::<Theme>()
@@ -83,5 +89,13 @@ mod tests {
             }
         }
         assert_eq!(Theme::named("nope", true), Theme::named("nocturne", true));
+    }
+
+    #[test]
+    fn the_scrim_is_deeper_in_dark() {
+        for (id, ..) in THEMES {
+            assert_eq!(Theme::named(id, true).scrim().a, 0.5, "{id}");
+            assert_eq!(Theme::named(id, false).scrim().a, 0.32, "{id}");
+        }
     }
 }
