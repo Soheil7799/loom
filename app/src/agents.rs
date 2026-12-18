@@ -359,6 +359,8 @@ pub struct Agents {
     page: Option<gpui::AnyView>,
     /// What floats over the window: the cheatsheet, a picker, the about dialog.
     overlay: Option<gpui::AnyView>,
+    /// What had the focus when the overlay opened, for it to go back there.
+    overlay_opener: Option<gpui::WeakFocusHandle>,
     /// A notice at the bottom (a refusal from loomd).
     toast: Option<Entity<loom_ui::toast::Toast>>,
     /// The window has drawn a frame: its key bindings can be looked up (the hint bar's);
@@ -502,6 +504,7 @@ impl Agents {
         restarting: false,
         page: None,
         overlay: None,
+        overlay_opener: None,
         toast: None,
         drawn: false,
         _window_subs: [

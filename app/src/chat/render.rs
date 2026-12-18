@@ -668,25 +668,23 @@ fn under_button(msg: usize, label: &'static str, spoken: &'static str, what: fn(
 }
 
 /// A small button in a question card: `label`, running `act`'s `what` on a click (GPUI's: Enter or Space too).
-fn card_button(id: SharedString, label: String, selected: bool, act: &Do, what: impl Fn() -> Act + 'static) -> gpui::Stateful<gpui::Div> {
+/// `primary`, the card's main action (Send): filled, so it never reads as the focus ring.
+fn card_button(id: SharedString, label: String, primary: bool, act: &Do, what: impl Fn() -> Act + 'static) -> gpui::Stateful<gpui::Div> {
     let on_click = act.clone();
     let what = Rc::new(what);
-    div()
+    let theme = theme();
+    loom_ui::focus::ring(div(), &theme)
         .id(id)
         .role(A11yRole::Button)
         .aria_label(label.clone())
-        .aria_selected(selected)
         .tab_index(0)
         .max_w_full()
-        .px(px(10.0))
-        .py(px(3.0))
+        .px(px(9.0))
+        .py(px(2.0))
         .rounded(px(6.0))
-        .border_1()
-        .border_color(if selected { accent(1.0) } else { fg(0.45) })
-        .text_color(if selected { accent(1.0) } else { fg(1.0) })
+        .when(primary, |d| d.bg(theme.accent).text_color(theme.on_accent).hover(|s| s.bg(theme.accent.opacity(0.85))))
+        .when(!primary, |d| d.border_color(fg(0.3)).text_color(fg(1.0)).hover(|s| s.bg(fg(0.06))))
         .cursor_pointer()
-        .hover(|s| s.bg(fg(0.06)))
-        .focus_visible(|s| s.border_color(theme().accent.opacity(0.7)))
         .on_click(move |_, window, cx| on_click(what(), window, cx))
         .child(label)
 }
@@ -913,7 +911,7 @@ fn option_row(id: SharedString, name: String, about: &str, preview: &str, on: bo
         .items_center()
         .justify_center()
         .when(on, |d| d.child(div().size(px(8.0)).bg(accent(1.0)).when(multi, |d| d.rounded(px(1.0))).when(!multi, |d| d.rounded_full())));
-    div()
+    loom_ui::focus::ring(div(), &theme())
         .id(id)
         .role(if multi { A11yRole::CheckBox } else { A11yRole::RadioButton })
         .aria_label(name.clone())
@@ -922,14 +920,12 @@ fn option_row(id: SharedString, name: String, about: &str, preview: &str, on: bo
         .tab_index(0)
         .flex()
         .gap(px(10.0))
-        .px(px(8.0))
-        .py(px(6.0))
+        .px(px(7.0))
+        .py(px(5.0))
         .rounded(px(6.0))
-        .border_1()
-        .border_color(gpui::transparent_black())
-        .when(on, |d| d.bg(accent(0.10)))
-        .hover(|d| d.bg(fg(0.05)))
-        .focus_visible(|d| d.border_color(accent(0.7)))
+        // Picked: the window's selected fill; the border is the focus ring's alone.
+        .when(on, |d| d.bg(theme().selected()))
+        .when(!on, |d| d.hover(|d| d.bg(fg(0.05))))
         .cursor_pointer()
         .on_click(move |_, window, cx| on_click(what(), window, cx))
         .child(mark)
