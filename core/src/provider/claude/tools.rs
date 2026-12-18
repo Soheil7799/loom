@@ -654,6 +654,12 @@ pub fn plan_clear_mode(option: &str) -> Option<&'static str> {
     }
 }
 
+/// loom's tools that run what they carry (a command, a prompt or brief sent later): each call
+/// is asked about, as Bash's own commands are; one "Allow for this session" would allow any.
+fn asks_every_time(tool: &str) -> bool {
+    tool.starts_with("mcp__") && tool.rsplit("__").next().is_some_and(|name| matches!(name, "loom_run" | "loom_schedule" | "loom_new_agent"))
+}
+
 fn option(id: &str, name: &str, kind: &str) -> Value {
     json!({ "optionId": id, "name": name, "kind": kind })
 }
@@ -693,7 +699,7 @@ pub fn permission_options(tool: &str, input: &Value, suggestions: &Value, modes:
             let mut options = vec![option(ALLOW_ONCE, "Yes", "allow_once")];
             // Its kind is ACP's "allow_always", which every bridge refuses: it is chosen in loom's
             // window only.
-            if suggestions.as_array().is_some_and(|s| !s.is_empty()) {
+            if suggestions.as_array().is_some_and(|s| !s.is_empty()) && !asks_every_time(tool) {
                 options.push(option(ALLOW_SESSION, &session_name(tool, input, suggestions), "allow_always"));
             }
             options.push(option(REJECT, "No", "reject_once"));
@@ -769,6 +775,8 @@ pub fn permission_result(option: Option<&str>, tool: &str, input: &Value, sugges
     }
     match option {
         ALLOW_ONCE => (allow(None, false), None),
+        // (this call only, for one never offered the session)
+        ALLOW_SESSION if asks_every_time(tool) => (allow(None, false), None),
         ALLOW_SESSION => (allow(Some(for_session(suggestions)), false), None),
         _ => (deny("User refused permission to run tool", false), None),
     }
@@ -1006,6 +1014,12 @@ mod tests {
         assert_eq!(result["updatedPermissions"][0]["destination"], "session");
         assert_eq!(result["decisionClassification"], "user_temporary");
         assert!(options.iter().all(|o| !o["name"].as_str().unwrap().contains("don't ask again")));
+        // A tool that runs what it carries is asked about every time.
+        let run = json!([{ "type": "addRules", "rules": [{ "toolName": "mcp__loom__loom_run" }], "behavior": "allow", "destination": "localSettings" }]);
+        let options = permission_options("mcp__loom__loom_run", &json!({ "command": "ls" }), &run, &[], None);
+        assert!(options.iter().all(|o| o["optionId"] != ALLOW_SESSION), "{options:?}");
+        let (result, _) = permission_result(Some(ALLOW_SESSION), "mcp__loom__loom_schedule", &json!({}), &run, "t1");
+        assert_eq!((result["behavior"].as_str(), result.get("updatedPermissions")), (Some("allow"), None), "this call only");
         let (result, mode) = permission_result(Some("exit-plan-default"), "ExitPlanMode", &json!({}), &Value::Null, "t1");
         assert_eq!(result["behavior"], "allow");
         assert_eq!(mode, Some("default"));
