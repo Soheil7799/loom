@@ -284,6 +284,11 @@ const WINDOW_ONLY: &[&str] = &[
     "calm",
     // agents messaging each other: never turned back on by one
     "agentMessages",
+    // meaning search: where code and notes are sent to be read, and which
+    "embedUrl",
+    "embedModel",
+    "embedCode",
+    "embedNotes",
 ];
 
 /// Questions answered for the user while away (said when it ends: loomd).
@@ -325,6 +330,23 @@ fn snake(name: &str) -> String {
         out.push(c.to_ascii_lowercase());
     }
     out
+}
+
+/// `params` with each secret setting's value (by either name, at any depth) blanked: what the
+/// audit log keeps of a command (`set_settings` carries the bot token in clear).
+pub(crate) fn redacted(params: &Value) -> Value {
+    match params {
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(name, value)| {
+                    let secret = SECRETS.iter().any(|s| s == name || snake(s) == *name);
+                    (name.clone(), if secret { json!("…") } else { redacted(value) })
+                })
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(items.iter().map(redacted).collect()),
+        other => other.clone(),
+    }
 }
 
 /// The core API's `settings`: one item (`id: "settings"`) with every setting under its

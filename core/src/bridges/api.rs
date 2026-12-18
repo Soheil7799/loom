@@ -127,16 +127,18 @@ pub fn serve() {
 }
 
 /// The API's `bridges`: `{id: <its name>, state, …}` as each says it (or loom knows), but a
-/// pairing ticket: that is `pairing`'s, the window's alone (whoever has it can ask to pair
-/// first).
+/// pairing ticket or a Telegram link code: those are `pairing`'s, the window's alone (whoever
+/// has one can ask to pair, or link an account, first).
 pub fn publish_states() {
     let hub = crate::api::hub();
-    let mut ticket = None;
+    let mut pairing = Vec::new();
     let items = super::ALL.iter().map(|b| b.name()).map(|name| {
         let mut state = super::host::state_of(name);
         if let Some(fields) = state.as_object_mut() {
-            if let Some(taken) = fields.remove("ticket").filter(|t| !t.is_null()) {
-                ticket = Some(json!({ "id": name, "ticket": taken }));
+            for key in ["ticket", "code"] {
+                if let Some(taken) = fields.remove(key).filter(|t| !t.is_null()) {
+                    pairing.push(json!({ "id": name, key: taken }));
+                }
             }
             // The remote bridge's own id (this computer's, on iroh): the item's id is its name.
             if let Some(node) = fields.remove("id") {
@@ -147,7 +149,7 @@ pub fn publish_states() {
         state
     });
     hub.store("bridges").set(items.collect());
-    hub.store("pairing").set(ticket.into_iter().collect());
+    hub.store("pairing").set(pairing);
 }
 
 #[cfg(test)]
@@ -169,5 +171,10 @@ mod tests {
         assert_eq!(bot.command("s4", "bridge_state", json!({ "state": "connected" })), Ok(json!({})));
         assert_eq!(crate::bridges::state_of("telegram"), json!({ "state": "connected" }));
         assert!(matches!(bot.command("s5", "save", json!({ "agent": "99", "name": "a", "data": "" })), Err(Error::NotFound(_))));
+        // Its link code is the window's alone, as a pairing ticket.
+        bot.command("s6", "bridge_state", json!({ "state": "connected", "code": "c0de" })).unwrap();
+        let telegram = |store: &str| hub.store(store).items().into_iter().find(|i| i["id"] == "telegram").unwrap_or_default();
+        assert!(telegram("bridges")["code"].is_null() && telegram("bridges")["state"] == "connected");
+        assert_eq!(telegram("pairing")["code"], "c0de");
     }
 }

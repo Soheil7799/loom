@@ -27,7 +27,8 @@ Agents are grouped by project, and a project may hold several git repos.
   Claude's questions and permission requests are answered from the keyboard.
 - **Suggestions.** loom guesses your next message, and Tab fills it in.
 - **A job tray.** Commands Claude runs for a long time (dev servers, tests, builds) appear
-  there as named jobs. `!command` in the chat runs a command and hands its output to Claude.
+  there as named jobs. `!command` typed in the chat runs a command (in the agent's scope and
+  sandbox) and hands its output to Claude.
 - **Files.** A project tree and an editor, with images shown, a git graph, and drag and drop.
 - **A scratch terminal**, one key away (Ctrl+\`).
 - **Schedules.** Run a prompt at a time or on a repeat ("weekdays 9:30", "every 2h").
