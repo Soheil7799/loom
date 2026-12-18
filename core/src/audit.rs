@@ -29,7 +29,7 @@ const ROTATE: u64 = 10 << 20;
 /// Written by a thread of its own (never on the core's), in order.
 pub fn record(peer: &Value, method: &str, params: &Value, outcome: Result<(), String>) {
     let Some(path) = FILE.with(|f| f.borrow().clone()) else { return };
-    let mut params = crate::settings::redacted(params).to_string();
+    let mut params = kept(method, params).to_string();
     if params.len() > PARAMS {
         let mut cut = PARAMS;
         while !params.is_char_boundary(cut) {
@@ -47,6 +47,30 @@ pub fn record(peer: &Value, method: &str, params: &Value, outcome: Result<(), St
         "error": outcome.err(),
     });
     append(path, line.to_string());
+}
+
+/// What the log keeps of `method`'s `params`: the secret settings, a pairing ticket and a
+/// Telegram link code (whoever reads the log could pair or link first) blanked.
+fn kept<'a>(method: &str, params: &'a Value) -> std::borrow::Cow<'a, Value> {
+    use std::borrow::Cow;
+    // A bridge's state: Telegram's as it is, the remote bridge's through `bridge`.
+    let state = match method {
+        "set_settings" => return Cow::Owned(crate::settings::redacted(params)),
+        "bridge_state" => None,
+        "bridge" if params["method"] == "state" => Some("params"),
+        _ => return Cow::Borrowed(params),
+    };
+    let mut params = params.clone();
+    let fields = match state {
+        Some(key) => params.get_mut(key),
+        None => Some(&mut params),
+    };
+    for (key, value) in fields.and_then(Value::as_object_mut).into_iter().flatten() {
+        if matches!(key.as_str(), "ticket" | "code") && !value.is_null() {
+            *value = json!("…");
+        }
+    }
+    Cow::Owned(params)
 }
 
 /// Appends `line` to the log at `path` (rotated past `ROTATE`), from the writer's thread.
@@ -83,5 +107,24 @@ fn write(path: &std::path::Path, line: &str) {
     if let Ok(mut file) = file {
         let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
         let _ = writeln!(file, "{line}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_audit_log_never_keeps_a_secret() {
+        let settings = json!({ "changes": { "telegram_token": "1:abc", "stt_key": "k2", "idle_minutes": 5 }, "list": [{ "sttKey": "k3" }] });
+        let logged = kept("set_settings", &settings).to_string();
+        assert!(!["1:abc", "k2", "k3"].iter().any(|s| logged.contains(s)), "{logged}");
+        assert_eq!(kept("set_settings", &settings)["changes"]["idle_minutes"], 5, "the rest kept");
+        let telegram = kept("bridge_state", &json!({ "state": "connected", "code": "c0de", "bot": "b" })).to_string();
+        let remote = kept("bridge", &json!({ "method": "state", "params": { "state": "online", "ticket": "loom:t1ck" } })).to_string();
+        assert!(!telegram.contains("c0de") && telegram.contains("\"b\"") && !remote.contains("t1ck"), "{telegram} {remote}");
+        // Anything else as it is (no copy: pictures can be large).
+        let send = json!({ "agent": "1", "text": "code" });
+        assert!(matches!(kept("send", &send), std::borrow::Cow::Borrowed(_)));
     }
 }
