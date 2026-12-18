@@ -46,7 +46,6 @@ icons! {
     PALETTE = "palette",
     TAIL = "tail",
     SLIDERS = "sliders-horizontal",
-    PUZZLE = "puzzle",
     SEND = "send",
     PHONE = "smartphone",
     MIC = "mic",

@@ -379,7 +379,7 @@ impl Render for Notes {
                 .child(div().flex_1().min_h_0().child(view.clone()))
                 .into_any_element(),
             (None, None, Some((_, chat))) => chat.clone().into_any_element(),
-            (None, None, None) => div().p(px(16.)).text_color(theme.quiet).child("Opening a Notes chat… (Notes must be on, with a vault: Settings → Add-ons)").into_any_element(),
+            (None, None, None) => div().p(px(16.)).text_color(theme.quiet).child("Opening a Notes chat… (Notes must be on, with a vault: Settings → Notes)").into_any_element(),
         };
         Self::keys(div().id("notes"), cx)
             .role(Role::Region)

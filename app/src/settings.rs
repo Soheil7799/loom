@@ -47,12 +47,12 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 /// The pages: loom's options, then the add-ons' own.
-const PAGES: &[&str] = &["General", "Appearance", "Agents", "Claude", "Advanced", "Add-ons", "Notes", "Telegram", "Remote", "Speech to text"];
+const PAGES: &[&str] = &["General", "Appearance", "Agents", "Claude", "Advanced", "Notes", "Telegram", "Remote", "Speech to text"];
 /// Each page's icon, in `PAGES`' order.
-const PAGE_ICONS: &[&str] = &[crate::icons::GEAR, crate::icons::PALETTE, crate::icons::WORKSHOP, crate::icons::TAIL, crate::icons::SLIDERS, crate::icons::PUZZLE, crate::icons::NOTES, crate::icons::SEND, crate::icons::PHONE, crate::icons::MIC];
+const PAGE_ICONS: &[&str] = &[crate::icons::GEAR, crate::icons::PALETTE, crate::icons::WORKSHOP, crate::icons::TAIL, crate::icons::SLIDERS, crate::icons::NOTES, crate::icons::SEND, crate::icons::PHONE, crate::icons::MIC];
 /// Where the add-ons' own pages start in `PAGES` (under a heading of their own, as
 /// Obsidian's plugins).
-const ADDON_PAGES: usize = 6;
+const ADDON_PAGES: usize = 5;
 
 /// The settings with a control of their own to focus (a choice, a slider, a dropdown).
 const CONTROLS: &[&str] = &["theme", "theme_mode", "text_scale", "terminal_font", "default_mode", "scribe_model", "scribe_effort", "stt_local"];
@@ -95,8 +95,13 @@ const AGENTS: &[(&str, &[Switch])] = &[
     ("Background", &[("rest_compact", "Compact before suspending"), ("continue_after_limit", "Continue when the usage limit resets")]),
 ];
 
-/// Each add-on off until switched on here (setting them up: their own pages).
-const ADDONS: &[(&str, &[Switch])] = &[("Add-ons", &[("notes_enabled", "Notes"), ("telegram_enabled", "Telegram"), ("remote_enabled", "Remote"), ("stt_enabled", "Speech to text")])];
+/// Each add-on off until switched on at the top of its own page: (page, setting, what it says).
+const ADDONS: &[(&str, &str, &str)] = &[
+    ("Notes", "notes_enabled", "Use Notes"),
+    ("Telegram", "telegram_enabled", "Reach your agents from Telegram"),
+    ("Remote", "remote_enabled", "Reach your agents from your other devices"),
+    ("Speech to text", "stt_enabled", "Use speech to text"),
+];
 
 const ADVANCED: &[(&str, &[Switch])] = &[
     ("Meaning search", &[("embed_code", "Search code by meaning"), ("embed_notes", "Search notes by meaning")]),
@@ -126,6 +131,8 @@ pub struct Settings {
     stt_fetch: Option<(String, String, bool)>,
     /// The Claude page, as read when it was opened (or after a change made on it).
     claude: Option<ClaudePage>,
+    /// A question asked before a change that loses something (Restore).
+    confirming: Option<Entity<loom_ui::dialog::Dialog>>,
     /// Its "New skill / agent / command" names (Enter makes one).
     new_names: Vec<(Kind, Entity<Input>)>,
     /// Each control's place in the Tab order, by its setting's name (`CONTROLS`).
@@ -235,7 +242,7 @@ impl Settings {
         })
         .detach();
         let controls = CONTROLS.iter().map(|name| (*name, cx.focus_handle().tab_stop(true))).collect();
-        Settings { rules_open: false, user_themes: crate::themes::user_themes(), feed, bridges, pairing, claude: None, new_names, telegram_user, telegram_user_saved: String::new(), fields, stt_test: None, stt_fetch: None, controls, menu: None, menu_of: "", fonts: Vec::new(), page: 0, cursor: 0, page_scroll: gpui::ScrollHandle::new(), marks: Rc::default(), reveal: None, tabs: PAGES.iter().map(|_| cx.focus_handle().tab_stop(true)).collect(), focus_handle, _follow: follow }
+        Settings { rules_open: false, user_themes: crate::themes::user_themes(), feed, bridges, pairing, claude: None, confirming: None, new_names, telegram_user, telegram_user_saved: String::new(), fields, stt_test: None, stt_fetch: None, controls, menu: None, menu_of: "", fonts: Vec::new(), page: 0, cursor: 0, page_scroll: gpui::ScrollHandle::new(), marks: Rc::default(), reveal: None, tabs: PAGES.iter().map(|_| cx.focus_handle().tab_stop(true)).collect(), focus_handle, _follow: follow }
     }
 
     fn update(&mut self, cx: &mut Context<Self>) {
@@ -278,9 +285,10 @@ impl Settings {
 
     /// Every switch and the page it is on, for the palette: (page, setting, what it says).
     pub fn switches() -> Vec<(&'static str, &'static str, &'static str)> {
-        [("General", GENERAL), ("Agents", AGENTS), ("Add-ons", ADDONS), ("Advanced", ADVANCED)]
+        [("General", GENERAL), ("Agents", AGENTS), ("Advanced", ADVANCED)]
             .into_iter()
             .flat_map(|(page, groups)| groups.iter().flat_map(move |(_, switches)| switches.iter().map(move |(name, label)| (page, *name, *label))))
+            .chain(ADDONS.iter().copied())
             .collect()
     }
 
@@ -361,6 +369,11 @@ impl Render for Settings {
             }
             body
         };
+        // An add-on page's own on switch, at its top.
+        let addon_switch = |page: &str| {
+            let (_, name, label) = ADDONS.iter().find(|(p, ..)| *p == page).copied().unwrap_or(ADDONS[0]);
+            switch_row(name, label, on(name), &theme)
+        };
         match PAGES[self.page] {
             "General" => body = switches(body, GENERAL),
             "Appearance" => {
@@ -407,10 +420,10 @@ impl Render for Settings {
                     .child(brake_row("brake_five_hour", "5-hour window", values["brake_five_hour"].as_u64().unwrap_or(80), &theme))
                     .child(brake_row("brake_weekly", "Weekly window", values["brake_weekly"].as_u64().unwrap_or(90), &theme));
             }
-            "Add-ons" => body = switches(body, ADDONS),
             "Notes" => {
                 let vault = values["notes_vault"].as_str().unwrap_or_default().to_owned();
                 body = body
+                    .child(addon_switch("Notes"))
                     .section("Vault")
                     .child(
                         div()
@@ -464,10 +477,10 @@ impl Render for Settings {
                     );
                 }
             }
-            "Speech to text" => body = self.speech(body.child(switch_row("stt_enabled", "Use speech to text", on("stt_enabled"), &theme)), &values, &theme, cx),
+            "Speech to text" => body = self.speech(body.child(addon_switch("Speech to text")), &values, &theme, cx),
             "Claude" => body = self.claude_page(body, &theme, cx),
-            "Remote" => body = self.remote(body.child(switch_row("remote_enabled", "Reach your agents from your other devices", on("remote_enabled"), &theme)), &values, &theme),
-            "Telegram" => body = self.telegram(body.child(switch_row("telegram_enabled", "Reach your agents from Telegram", on("telegram_enabled"), &theme)), &values, &theme),
+            "Remote" => body = self.remote(body.child(addon_switch("Remote")), &values, &theme),
+            "Telegram" => body = self.telegram(body.child(addon_switch("Telegram")), &values, &theme),
             page => body = body.child(div().p(px(10.)).text_color(theme.quiet).child(format!("{page} has no settings to show here yet."))),
         }
         let viewport = window.viewport_size();
@@ -560,7 +573,7 @@ impl Render for Settings {
                         .pt(px(20.))
                         .flex()
                         .flex_col()
-                        .child(div().id("settings-title").role(Role::Heading).aria_level(1).px(px(10.)).pb(px(16.)).text_size(px(17.)).font_weight(FontWeight::MEDIUM).child("Settings"))
+                        .child(div().id("settings-title").role(Role::Heading).aria_level(1).px(px(10.)).pb(px(16.)).text_size(px(13.)).text_color(theme.quiet).font_weight(FontWeight::MEDIUM).child("Settings"))
                         .child(
                             div()
                                 .id("settings-pages")
@@ -607,7 +620,8 @@ impl Render for Settings {
                         // One scroll place, set back to the top when another page is shown (show_page).
                         .child(div().id(("settings-page", page)).flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.page_scroll).px(px(32.)).pb(px(32.)).child(body.finish())),
                 )
-                .children(self.menu.as_ref().map(|(menu, at)| loom_ui::popover::place(*at, menu.clone()))),
+                .children(self.menu.as_ref().map(|(menu, at)| loom_ui::popover::place(*at, menu.clone())))
+                .children(self.confirming.clone()),
         )
     }
 }
