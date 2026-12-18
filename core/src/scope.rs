@@ -28,7 +28,8 @@ pub fn available() -> bool {
 }
 
 fn works() -> bool {
-    if std::env::var_os("LOOM_NO_SCOPES").is_some() {
+    // (a test's switch: a release build's placement isn't weakened by loomd's environment)
+    if cfg!(debug_assertions) && std::env::var_os("LOOM_NO_SCOPES").is_some() {
         return false;
     }
     let probe = |flag: &[&str]| {
