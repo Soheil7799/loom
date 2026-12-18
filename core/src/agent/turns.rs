@@ -222,19 +222,14 @@ impl Agent {
         }
     }
 
-    /// A message, with images attached (PNG). Never a `!` command, whoever wrote it: text from
-    /// an agent (a schedule, a brief, a fork, loom_tell) or from loom goes to Claude as it is.
+    /// A message, with images attached (PNG), from an agent or loom: never a `!` command.
     pub fn submit_with(self: &Rc<Self>, text: String, images: Vec<Png>) {
-        self.submit_from(text, images, false);
+        self.submit_from(text, images, Origin::Agent);
     }
 
-    /// What a person typed, in loom's window or through the CLI: `!command` runs it here (in
-    /// this agent's scope and sandbox), anything else is a message.
-    pub fn submit_typed(self: &Rc<Self>, text: String, images: Vec<Png>) {
-        self.submit_from(text, images, true);
-    }
-
-    fn submit_from(self: &Rc<Self>, text: String, images: Vec<Png>, typed: bool) {
+    /// A message, with images attached (PNG). Only a person's `!command` runs, here (in this
+    /// agent's scope and sandbox); anything else goes to Claude as it is.
+    pub fn submit_from(self: &Rc<Self>, text: String, images: Vec<Png>, origin: Origin) {
         // Told something after the usage limit stopped it: that goes on instead.
         self.continue_at.set(None);
         self.last_active.set(Instant::now());
@@ -244,9 +239,9 @@ impl Agent {
             self.clear_conversation();
             return;
         }
-        if typed
+        if origin == Origin::Person
             && images.is_empty()
-            && let Some(command) = text.trim_start().strip_prefix('!').map(str::trim).filter(|c| !c.is_empty())
+            && let Some(command) = shell_command(&text)
         {
             self.shell(command.to_owned());
             return;
@@ -689,4 +684,19 @@ fn left_out(dropped: usize) -> String {
         1 => ", 1 step left out".to_owned(),
         n => format!(", {n} steps left out"),
     }
+}
+
+/// Who wrote a message: only a person's may start a `!command`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Origin {
+    /// Typed in loom's window (or set there, as a schedule).
+    Person,
+    /// An agent's or loom's own words (a schedule or brief it made, a fork, loom_tell, the CLI).
+    #[default]
+    Agent,
+}
+
+/// The command `text` runs as, if a person sends it (`!command`).
+pub fn shell_command(text: &str) -> Option<&str> {
+    text.trim_start().strip_prefix('!').map(str::trim).filter(|c| !c.is_empty())
 }

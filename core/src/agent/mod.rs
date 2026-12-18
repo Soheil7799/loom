@@ -36,6 +36,7 @@ mod ui;
 pub mod view;
 
 pub use phase::{Kind as PhaseKind, Phase, can_stall, is_stalled, stalled_after};
+pub use turns::{Origin, shell_command};
 use view::{Card, Crew, Form, Png, View, Workflow};
 
 /// How a file the agent wrote is marked.
@@ -944,7 +945,7 @@ mod tests {
         let agent = test_agent(9_010);
         let now = crate::state::now() as i64;
         agent.recorded.set_limits(json!({ "windows": [{ "kind": "five_hour", "utilization": 0.99, "resetsAt": now + 600 }] }));
-        ws.schedule(&agent, "check the build".into(), "in 20m".into(), false, Bounds::default(), false).unwrap();
+        ws.schedule(&agent, "check the build".into(), "in 20m".into(), false, Bounds::default(), Origin::Agent).unwrap();
         ws.run_schedule(1, false);
         assert_eq!(ws.schedules.borrow()[0].next, Some(now + 660));
         assert_eq!(told.0.borrow().len(), 1, "no conversation to say it in: the desktop does");
@@ -1013,7 +1014,7 @@ mod tests {
         ws.agents.borrow_mut().push(agent.clone());
         let now = crate::state::now() as i64;
         agent.recorded.set_limits(json!({ "windows": [{ "kind": "seven_day", "utilization": 0.93, "resetsAt": now + 7200 }] }));
-        ws.schedule(&agent, "status?".into(), "every 2h".into(), true, Bounds::default(), false).unwrap();
+        ws.schedule(&agent, "status?".into(), "every 2h".into(), true, Bounds::default(), Origin::Agent).unwrap();
         ws.run_schedule(1, false);
         let s = ws.schedules.borrow()[0].clone();
         assert_eq!((s.next, s.last_run), (Some(now + 7260), None), "fires again a minute after the reset");
@@ -1048,11 +1049,11 @@ mod tests {
         assert_eq!((agent.shells.get(), waiting()), (0, vec!["!touch pwned".to_owned()]));
         // A schedule the agent set itself (loom_schedule): the same, when it runs.
         ws.answer(agent.id, "schedule", &json!({ "prompt": "!touch pwned", "when": "every 2h" })).unwrap().unwrap();
-        assert!(!ws.schedules.borrow()[0].typed);
+        assert_eq!(ws.schedules.borrow()[0].origin, Origin::Agent);
         ws.run_schedule(1, true);
         assert_eq!((agent.shells.get(), waiting().len()), (0, 2));
         // One set in loom's window runs as typed there.
-        ws.schedule(&agent, "!true".into(), "every 2h".into(), true, Bounds::default(), true).unwrap();
+        ws.schedule(&agent, "!true".into(), "every 2h".into(), true, Bounds::default(), Origin::Person).unwrap();
         ws.run_schedule(2, true);
         assert_eq!((agent.shells.get(), waiting().len()), (1, 2));
     }

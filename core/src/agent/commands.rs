@@ -63,8 +63,11 @@ fn handle() {
             if text.trim().is_empty() && images.is_empty() {
                 return Err(Error::Invalid("send needs text or pictures".into()));
             }
-            if matches!(who, Principal::Bridge(_)) && text.trim_start().starts_with('!') {
-                return Err(Error::Forbidden("`!` commands from a bridge".into()));
+            // A shell command is typed in loom's window: an agent's own process can pass for
+            // the CLI.
+            if *who != Principal::Window && text.trim_start().starts_with('!') {
+                let what = if matches!(who, Principal::Bridge(_)) { "`!` commands from a bridge" } else { "`!` commands, but in loom's window" };
+                return Err(Error::Forbidden(what.into()));
             }
             Ok((agent, text, images))
         })();
@@ -73,12 +76,7 @@ fn handle() {
             Err(err) => return reply(Err(err)),
         };
         if images.is_empty() {
-            // (a person's text only: a bridge's `!` was refused above, an agent sends none)
-            if matches!(who, Principal::Window | Principal::Cli) {
-                agent.submit_typed(text, Vec::new());
-            } else {
-                agent.submit_with(text, Vec::new());
-            }
+            agent.submit_from(text, Vec::new(), if *who == Principal::Window { super::Origin::Person } else { super::Origin::Agent });
             return reply(Ok(json!({})));
         }
         let Some(to_png) = TO_PNG.with_borrow(Clone::clone) else { return reply(Err(Error::Failed("pictures can't be read here".into()))) };
