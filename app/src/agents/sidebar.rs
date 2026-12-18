@@ -478,7 +478,7 @@ impl Agents {
             .flex()
             .flex_col();
         if agents.is_empty() && !synced {
-            list = list.child(div().p(px(16.)).text_color(theme.quiet).child("Connecting to loomd…"));
+            list = list.child(div().p(px(16.)).text_color(theme.quiet).child("Starting loom's background service…"));
         }
         // Home on top (the new agent and project rows sit at the foot).
         list = list.child(side_row("overview-row", "Home", "Ctrl+Alt+3", self.view == View::Overview, &theme).track_focus(&self.side_handle("side-overview", cx)).on_click(|_, window, cx| window.dispatch_action(Box::new(ShowOverview), cx)));

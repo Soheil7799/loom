@@ -254,7 +254,7 @@ pub struct Chat {
     _copied: Option<Task<()>>,
     /// When each notice button was last pressed here (a second click within 2 s is dropped).
     pressed: std::collections::HashMap<String, std::time::Instant>,
-    /// The crew strip folded away (the status line's ▸ show opens it again).
+    /// The crew strip folded away (the status line's Show opens it again).
     crew_hidden: bool,
     /// What the status line's live region says: changed only when the line is worth saying
     /// (`Line::announce`).

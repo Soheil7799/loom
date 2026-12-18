@@ -41,7 +41,7 @@ impl Agents {
     /// What loomd is to this window: connected as the same version, older or newer (its
     /// version, or commands this window uses that it lacks), refusing it, or not reachable.
     pub(super) fn loomd_state(&self) -> (&'static str, String, String) {
-        conn::loomd_state(env!("CARGO_PKG_VERSION")).unwrap_or_else(|| ("suspended", "loomd…".to_owned(), "Connecting to loomd…".to_owned()))
+        conn::loomd_state(env!("CARGO_PKG_VERSION")).unwrap_or_else(|| ("suspended", "loomd…".to_owned(), "Starting loom's background service…".to_owned()))
     }
 
     pub(crate) fn app_id() -> String {

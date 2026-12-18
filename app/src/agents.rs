@@ -462,7 +462,7 @@ impl Agents {
                 let rel = project.as_deref().and_then(|p| path.strip_prefix(p).ok()).unwrap_or(path).display().to_string();
                 match a.shown.clone() {
                     Some(chat) => chat.update(cx, |c, cx| c.mention(&rel, window, cx)),
-                    None => a.show_toast("Open an agent first: the file goes into its message box".into(), cx),
+                    None => a.show_toast("Open an agent to mention the file in its message.".into(), cx),
                 }
             })
             .detach();
@@ -504,7 +504,7 @@ impl Agents {
         _save_widths: None,
         open_next_new: None,
         sidebar_hidden: false,
-        loomd_sign: ("suspended", "loomd…".to_owned(), "Connecting to loomd…".to_owned()),
+        loomd_sign: ("suspended", "loomd…".to_owned(), "Starting loom's background service…".to_owned()),
         restarting: false,
         page: None,
         overlay: None,

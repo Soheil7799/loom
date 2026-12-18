@@ -191,13 +191,18 @@ impl Chat {
             // Its subagents: the strip, folded or not.
             .when(crew && !stalled, |d| {
                 let this = this.clone();
-                d.child(loom_ui::button::small("crew-toggle", if crew_hidden { "▸ show" } else { "▾ hide" }, theme, move |_, cx| {
+                d.child(loom_ui::button::small("crew-toggle", if crew_hidden { "Show" } else { "Hide" }, theme, move |_, cx| {
                     this.update(cx, |c, cx| {
                         c.crew_hidden = !c.crew_hidden;
                         cx.notify();
                     })
                     .ok();
-                }).aria_label(if crew_hidden { "Show the subagents" } else { "Hide the subagents" }))
+                })
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .child(crate::icons::icon(if crew_hidden { crate::icons::CHEVRON_RIGHT } else { crate::icons::CHEVRON_DOWN }, theme.quiet, 12.))
+                .aria_label(if crew_hidden { "Show the subagents" } else { "Hide the subagents" }))
             })
             .when(stalled, |d| {
                 let key = stall_key.clone().unwrap_or_default();
