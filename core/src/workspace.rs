@@ -436,7 +436,8 @@ impl Workspace {
     /// Agents idle for longer than the settings say, and out of `in_view`, suspended (those
     /// with a long conversation compacted first, so resuming reads less).
     pub fn suspend_idle(&self, in_view: impl Fn(&Rc<Agent>) -> bool) {
-        let minutes = std::env::var("LOOM_IDLE_MINUTES").ok().and_then(|m| m.parse().ok()).unwrap_or(settings::get().idle_minutes);
+        // (LOOM_IDLE_MINUTES: a debug build's, for tests)
+        let minutes = std::env::var("LOOM_IDLE_MINUTES").ok().filter(|_| cfg!(debug_assertions)).and_then(|m| m.parse().ok()).unwrap_or(settings::get().idle_minutes);
         if minutes == 0 {
             return;
         }
@@ -642,7 +643,7 @@ impl Workspace {
             last_run: None,
             held: false,
             bounds,
-            typed,
+            origin,
         });
         if let Some(host) = self.host() {
             host.schedules_changed();
@@ -891,11 +892,7 @@ impl Workspace {
         if schedule.bounds.is_set() {
             agent.start_run(schedule.bounds.clone());
         }
-        if schedule.typed {
-            agent.submit_typed(schedule.prompt.clone(), Vec::new());
-        } else {
-            agent.submit_with(schedule.prompt.clone(), Vec::new());
-        }
+        agent.submit_from(schedule.prompt.clone(), Vec::new(), schedule.origin);
         let now = schedule::now();
         if let Some(s) = self.schedules.borrow_mut().iter_mut().find(|s| s.id == id) {
             s.last_run = Some(now.timestamp().as_second());
