@@ -172,8 +172,8 @@ def turn(prompt):
             assistant({"type": "tool_use", "id": use, "name": "Agent", "input": {"description": name, "prompt": "go", "run_in_background": True}})
             system("task_started", task_id=f"ct{n}", tool_use_id=use, is_backgrounded=True)
             send({"type": "user", "parent_tool_use_id": None, "message": {"content": [{"type": "tool_result", "tool_use_id": use, "content": "launched"}]}, "tool_use_result": {"status": "async_launched"}})
-        say("three helpers started")
-        result("three helpers started")
+        say("three subagents started")
+        result("three subagents started")
 
         def crew_later():
             for step in range(8):

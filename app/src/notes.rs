@@ -291,7 +291,9 @@ impl Notes {
             .flex()
             .flex_col()
             .gap(px(2.))
-            .child(div().mx(px(18.)).pt(px(4.)).pb(px(4.)).text_size(px(12.)).text_color(theme.quiet).child(format!("Chats · {}", past.len())))
+            .child(div().mx(px(18.)).pt(px(4.)).pb(px(4.)).text_size(px(12.)).text_color(theme.quiet).child(if past.is_empty() { "Chats".to_owned() } else { format!("Chats · {}", past.len()) }))
+            // (none yet: what the list will hold, not a bare zero)
+            .when(past.is_empty(), |d| d.child(div().mx(px(18.)).pt(px(4.)).text_size(px(13.)).text_color(theme.quiet).child("No chats yet. Ask your notes something: each chat is kept here.")))
             .children(past.iter().take(80).enumerate().map(|(i, c)| {
                 let session = c["id"].as_str().map(str::to_owned);
                 let title = c["title"].as_str().unwrap_or("A Notes chat").to_owned();

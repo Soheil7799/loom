@@ -31,7 +31,7 @@ pub fn marks(agents: &[SideAgent], shown: Option<u32>) -> Vec<&SideAgent> {
 }
 
 /// The foot's quiet line: how many others work and how many wait on the user, and the way
-/// out ("3 others working · 1 waits on you — Ctrl+B . to leave").
+/// out ("3 others working · 1 waits on you · Ctrl+B . to leave").
 pub fn line(agents: &[SideAgent], shown: Option<u32>) -> String {
     let working = agents.iter().filter(|a| Some(a.id) != shown && matches!(a.status, Status::Working | Status::Starting)).count();
     let waiting = marks(agents, shown).len();
@@ -47,7 +47,7 @@ pub fn line(agents: &[SideAgent], shown: Option<u32>) -> String {
         n => parts.push(format!("{n} wait on you")),
     }
     let said = if parts.is_empty() { "Nothing else going on".to_owned() } else { parts.join(" · ") };
-    format!("{said} — {KEY} to leave")
+    format!("{said} · {KEY} to leave")
 }
 
 #[cfg(test)]
@@ -77,9 +77,9 @@ mod tests {
     #[test]
     fn the_line_counts_the_others_and_says_the_way_out() {
         let agents = [agent(1, Status::Working, false), agent(2, Status::Starting, false), agent(3, Status::Working, false), agent(4, Status::Working, false), agent(5, Status::Blocked, false)];
-        assert_eq!(line(&agents, Some(1)), "3 others working · 1 waits on you — Ctrl+B . to leave");
-        assert_eq!(line(&agents[..2], Some(1)), "1 other working — Ctrl+B . to leave");
-        assert_eq!(line(&[agent(1, Status::Idle, true), agent(2, Status::Failed, false)], None), "2 wait on you — Ctrl+B . to leave");
-        assert_eq!(line(&agents[..1], Some(1)), "Nothing else going on — Ctrl+B . to leave");
+        assert_eq!(line(&agents, Some(1)), "3 others working · 1 waits on you · Ctrl+B . to leave");
+        assert_eq!(line(&agents[..2], Some(1)), "1 other working · Ctrl+B . to leave");
+        assert_eq!(line(&[agent(1, Status::Idle, true), agent(2, Status::Failed, false)], None), "2 wait on you · Ctrl+B . to leave");
+        assert_eq!(line(&agents[..1], Some(1)), "Nothing else going on · Ctrl+B . to leave");
     }
 }

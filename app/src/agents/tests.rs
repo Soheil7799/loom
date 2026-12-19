@@ -187,3 +187,9 @@ fn helpers_nest_under_the_agent_that_started_them() {
     assert_eq!(drawn[0], (3, false));
     assert!(drawn.contains(&(1, false)) && drawn.contains(&(2, true)));
 }
+
+#[test]
+fn go_to_an_agent_tells_two_of_one_name_apart() {
+    let labels = super::overlays::go_to_labels([("New agent", "a"), ("New agent", "a"), ("New agent", "b"), ("New agent", "a")].into_iter());
+    assert_eq!(labels, ["New agent · a", "New agent (2) · a", "New agent · b", "New agent (3) · a"]);
+}

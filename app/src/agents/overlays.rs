@@ -106,7 +106,9 @@ impl Agents {
 
     /// Ctrl+K: go to an agent by typing part of its name or project.
     pub(super) fn go_to_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let items = self.agents().iter().map(|a| (a.id.to_string(), format!("{} · {}", a.title, a.project_name))).collect();
+        let agents = self.agents();
+        let labels = go_to_labels(agents.iter().map(|a| (a.title.as_str(), a.project_name.as_str())));
+        let items = agents.iter().zip(labels).map(|(a, label)| (a.id.to_string(), label)).collect();
         let picker = cx.new(|cx| Picker::new("Go to an agent", items, window, cx));
         cx.subscribe_in(&picker, window, |a, _, Picked(id): &Picked, window, cx| {
             a.close_overlay(window, cx);
@@ -117,4 +119,17 @@ impl Agents {
         .detach();
         self.show_overlay(picker, window, cx);
     }
+}
+
+/// Go to an agent's rows, "title · project"; one that repeats an earlier row gets its count
+/// ("New agent (2) · lg-ta"): two agents of one name in one project read as one row twice.
+pub(super) fn go_to_labels<'a>(agents: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<String> {
+    let mut seen: std::collections::HashMap<(&str, &str), usize> = std::collections::HashMap::new();
+    agents
+        .map(|(title, project)| {
+            let n = seen.entry((title, project)).or_default();
+            *n += 1;
+            if *n == 1 { format!("{title} · {project}") } else { format!("{title} ({n}) · {project}") }
+        })
+        .collect()
 }
