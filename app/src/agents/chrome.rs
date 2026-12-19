@@ -212,7 +212,7 @@ impl Agents {
         let mut keys = if self.drawn { bound(pane, focus.as_ref()) } else { Vec::new() };
         // Home's widgets: their arrows, Enter (a click) and Tab, none of them one action of its own.
         if pane == Some(Pane::Home) {
-            keys = vec![("↑↓".to_owned(), "move"), ("Enter".to_owned(), "open"), ("Tab".to_owned(), "next widget")];
+            keys = vec![("↑↓".to_owned(), "move"), ("Enter".to_owned(), "open"), ("Space".to_owned(), "peek"), ("Tab".to_owned(), "next widget")];
         }
         if keys.is_empty() && self.drawn {
             keys = bound(None, None);

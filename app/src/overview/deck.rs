@@ -399,7 +399,14 @@ impl Overview {
         if more.is_some() {
             rows.truncate(fit - 1);
         }
-        let stops: Vec<SharedString> = rows.iter().filter(|r| r.agent.is_some()).map(|r| r.id.clone()).collect();
+        let goes: Vec<(SharedString, u32)> = rows.iter().filter_map(|r| Some((r.id.clone(), r.agent?))).collect();
+        let mut stops: Vec<SharedString> = goes.iter().map(|(id, _)| id.clone()).collect();
+        // "and N more" of rows going to agents: a stop too, the agent switcher (Ctrl+K) on it.
+        let more_id = SharedString::from(format!("deck-{widget}-more"));
+        let switcher = more.is_some() && !stops.is_empty() && matches!(widget, "needs" | "agents");
+        if switcher {
+            stops.push(more_id.clone());
+        }
         let entry = self.cursor.get(widget).filter(|c| stops.contains(c)).or(stops.first()).cloned();
         let asks: Vec<(SharedString, u32)> = rows.iter().filter(|r| r.ask.is_some()).filter_map(|r| Some((r.id.clone(), r.agent?))).collect();
         let drawn: Vec<AnyElement> = rows.into_iter().map(|r| self.row(r, &entry, theme, cx)).collect();
@@ -407,6 +414,28 @@ impl Overview {
         let (step_up, step_down) = (cx.listener(move |o, _: &super::DeckUp, window, cx| o.step(widget, &up, -1, window, cx)), cx.listener(move |o, _: &super::DeckDown, window, cx| o.step(widget, &stops, 1, window, cx)));
         let allow = cx.listener(move |o, _: &crate::chat::Allow, window, cx| o.answer_focused(widget, &yes.0, &yes.1, true, window, cx));
         let deny = cx.listener(move |o, _: &crate::chat::Deny, window, cx| o.answer_focused(widget, &no.0, &no.1, false, window, cx));
+        let peek = cx.listener(move |o, _: &crate::agents::PeekAgent, window, cx| o.peek_focused(&goes, window, cx));
+        let more = more.map(|more| {
+            let said = format!("and {more} more");
+            let plain = div().id(more_id.clone()).pl(px(16.)).text_size(px(scale::TEXT_SM)).text_color(theme.quiet);
+            if !switcher {
+                return plain.child(said).into_any_element();
+            }
+            let handle = self.handle(&more_id, entry.as_ref() == Some(&more_id), cx);
+            let selected = self.focused.as_ref() == Some(&handle);
+            loom_ui::focus::ring(plain, theme)
+                .track_focus(&handle)
+                .role(Role::Button)
+                .aria_label(format!("{said}: go to an agent"))
+                .aria_keyshortcuts("Control+K")
+                .rounded(px(scale::RADIUS_MD))
+                .cursor_pointer()
+                .when(selected, |d| d.bg(theme.selected()).text_color(theme.on_selected_quiet()))
+                .when(!selected, |d| d.hover(|d| d.bg(theme.hover())))
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::agents::GoToAgent), cx))
+                .child(said)
+                .into_any_element()
+        });
         div()
             .key_context("DeckWidget")
             .flex_1()
@@ -417,8 +446,9 @@ impl Overview {
             .on_action(step_down)
             .on_action(allow)
             .on_action(deny)
+            .on_action(peek)
             .children(drawn)
-            .children(more.map(|more| div().pl(px(16.)).text_size(px(scale::TEXT_SM)).text_color(theme.quiet).child(format!("and {more} more"))))
+            .children(more)
             .into_any_element()
     }
 
@@ -444,6 +474,19 @@ impl Overview {
         let Some((id, agent)) = focused else { return };
         if self.answer(agent, allow, true, cx) {
             self.step(widget, stops, if stops.last() == Some(&id) { -1 } else { 1 }, window, cx);
+        }
+    }
+
+    /// Space in a widget: a peek at the agent of the row with the keyboard (on another stop,
+    /// the key goes on).
+    fn peek_focused(&mut self, goes: &[(SharedString, u32)], window: &mut Window, cx: &mut Context<Self>) {
+        let focused = {
+            let handles = self.handles.borrow();
+            goes.iter().find(|(id, _)| handles.get(id).is_some_and(|h| h.is_focused(window))).cloned()
+        };
+        match focused.and_then(|(id, agent)| Some((agent, *self.bounds.borrow().get(&id)?))) {
+            Some((agent, below)) => cx.emit(super::Peek(agent, below)),
+            None => cx.propagate(),
         }
     }
 
@@ -490,6 +533,7 @@ impl Overview {
         let selected = handle.is_some() && handle == self.focused;
         let quiet = if selected { theme.on_selected_quiet() } else { theme.quiet };
         let asks = r.ask.is_some();
+        let id = r.id.clone();
         let row = div()
             .id(r.id)
             .role(Role::ListItem)
@@ -543,12 +587,24 @@ impl Overview {
             });
         match (r.agent, handle) {
             (Some(agent), Some(handle)) => loom_ui::focus::ring(row, theme)
+                // (where it is laid out: a peek opens under it)
+                .relative()
+                .child({
+                    let (bounds, id) = (self.bounds.clone(), id.clone());
+                    gpui::canvas(
+                        move |b, _, _| {
+                            bounds.borrow_mut().insert(id, b);
+                        },
+                        |_, _, _, _| {},
+                    ).absolute().inset_0()
+                })
                 .track_focus(&handle)
                 .role(Role::Button)
                 .aria_label(format!("Go to it: {label}"))
                 .cursor_pointer()
                 .when(selected, |d| d.bg(theme.selected()))
-                .hover(|d| d.bg(theme.hover()))
+                // (the row with the keyboard keeps its fill under the pointer)
+                .when(!selected, |d| d.hover(|d| d.bg(theme.hover())))
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(Open(agent))))
                 .into_any_element(),
             _ => row.into_any_element(),
@@ -809,7 +865,8 @@ impl Overview {
             .flex()
             .flex_col()
             .justify_between()
-            .child(div().flex().gap(px(22.)).children(stats.into_iter().map(stat)))
+            // (only what was done: no row of big zeros)
+            .child(div().flex().gap(px(22.)).children(stats.into_iter().filter(|(n, ..)| *n > 0).map(stat)))
             .when_some(steps.last(), |d, last| d.child(div().truncate().text_size(px(scale::TEXT_SM)).text_color(theme.quiet).child(format!("Last done: {last}"))));
         Drawn::Card(card("done", "Done today", crate::icons::MARK_CHECK, (2, 1), cols, None, theme).child(body).into_any_element())
     }
@@ -1198,11 +1255,6 @@ mod tests {
     }
 
     #[test]
-    fn one_of_a_thing_is_singular() {
-        assert_eq!((word(1, "commit", "commits"), word(0, "commit", "commits"), word(2, "commit", "commits")), ("commit", "commits", "commits"));
-    }
-
-    #[test]
     fn allow_stands_only_beside_what_can_be_read_whole() {
         let q = |title: &str| json!({ "title": title });
         assert!(readable(&q("deploy prod"), "allow-once"));
@@ -1211,6 +1263,11 @@ mod tests {
         assert!(!readable(&q(&"x".repeat(READABLE + 1)), "allow-once"), "too long for the row");
         assert!(!readable(&q("Approve Plan"), "exit-plan-default"), "a plan, read in its conversation");
         assert!(!readable(&q("Sign in"), "open"), "a page to open");
+    }
+
+    #[test]
+    fn one_of_a_thing_is_singular() {
+        assert_eq!((word(1, "commit", "commits"), word(0, "commit", "commits"), word(2, "commit", "commits")), ("commit", "commits", "commits"));
     }
 
     #[test]
