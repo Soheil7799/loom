@@ -207,7 +207,7 @@ fn act(repo: &Path, act: &str, files: &[String], message: &str) -> Result<Value,
         _ => return Err(Error::Invalid("act: stage, unstage, discard or commit".into())),
     };
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    // what the user asked for: the repo's hooks and filters run, as in a terminal
+    // what the user asked for: the repo's filters run, as in a terminal (no hook: `acting_command`)
     crate::files::git_acting(repo, &args).map(|_| json!({})).map_err(Error::Failed)
 }
 

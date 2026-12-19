@@ -8,13 +8,25 @@ pub fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
     output_of(git_command(repo, args))
 }
 
-/// Runs git in `repo` as the user would in a terminal, its hooks and filters and all: only for
-/// what the user asked git to do (Review's stage and commit, a worktree made, merged back or
-/// tried in the project).
+/// Runs git in `repo` (`acting_command`): only for what the user asked git to do (Review's
+/// stage and commit, a worktree made, merged back or tried in the project).
 pub fn git_acting(repo: &Path, args: &[&str]) -> Result<String, String> {
-    let mut command = std::process::Command::new("git");
-    command.arg("-C").arg(repo).args(args);
+    let mut command = acting_command(repo);
+    command.args(args);
     output_of(command)
+}
+
+/// git in `repo` to change it, its filters running as in a terminal (git-crypt encrypts on
+/// commit, decrypts on checkout) but no hook and no fsmonitor: agents write those where they
+/// work (a repo they made, even when Claude Code's sandbox shuts the project's own), and loomd
+/// would run them out of the agent's sandbox. Settings go in as `git_command`'s do.
+pub fn acting_command(repo: &Path) -> std::process::Command {
+    let mut command = std::process::Command::new("git");
+    command.arg("-C").arg(repo);
+    command.env("GIT_CONFIG_COUNT", "2");
+    command.env("GIT_CONFIG_KEY_0", "core.hooksPath").env("GIT_CONFIG_VALUE_0", "/dev/null");
+    command.env("GIT_CONFIG_KEY_1", "core.fsmonitor").env("GIT_CONFIG_VALUE_1", "false");
+    command
 }
 
 fn output_of(mut command: std::process::Command) -> Result<String, String> {
