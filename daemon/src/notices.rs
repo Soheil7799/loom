@@ -18,6 +18,8 @@ pub enum Kind {
     Needs,
     /// Its work is done.
     Done,
+    /// A summary the user asked for (away mode's end, the hold's own): never held.
+    Summary,
 }
 
 /// Each agent's notice on screen: the notify-send process showing it, and whether it asks.
@@ -97,7 +99,7 @@ impl Held {
 
 /// While notices are held: this one counted, not shown (true). Else false: show it.
 pub fn hold(agent: Option<u32>, kind: Kind) -> bool {
-    if !loom_core::settings::notices_held() {
+    if kind == Kind::Summary || !loom_core::settings::notices_held() {
         return false;
     }
     lock(&HELD).add(agent, kind);
@@ -129,10 +131,22 @@ pub fn gone(agent: u32, pid: u32) {
 /// `agent`'s notice, if one shows, closed.
 pub fn close(agent: u32) {
     if let Some((pid, _)) = lock(&SHOWN).remove(&agent) {
-        let Ok(pid) = i32::try_from(pid) else { return };
-        // SAFETY: plain kill(2); `pid` is a child not yet waited for (see `gone`).
-        unsafe { libc::kill(pid, libc::SIGINT) };
+        interrupt(pid);
     }
+}
+
+/// Every notice shown closed (loomd stops: none is left to a notify-send of no one's).
+pub fn close_all() {
+    for (pid, _) in std::mem::take(&mut *lock(&SHOWN)).into_values() {
+        interrupt(pid);
+    }
+}
+
+/// notify-send's `pid` told to close its notice and end.
+fn interrupt(pid: u32) {
+    let Ok(pid) = i32::try_from(pid) else { return };
+    // SAFETY: plain kill(2); `pid` is a child not yet waited for (see `gone`).
+    unsafe { libc::kill(pid, libc::SIGINT) };
 }
 
 /// `agent` seen in loom's window: its notice closed, and the hold has nothing to say of it.

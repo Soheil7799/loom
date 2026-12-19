@@ -501,6 +501,7 @@ async fn run() -> u8 {
         jobs.stop_all();
     }
     loom_core::browser::stop_all();
+    notices::close_all();
     let _ = std::fs::remove_file(&socket);
     0
 }
@@ -539,7 +540,7 @@ fn commands(daemon: &Rc<Daemon>) {
                 1 => "An agent decided a question itself: see its board.".to_owned(),
                 n => format!("Agents decided {n} questions themselves: see their boards."),
             };
-            desktop("Away mode ended", &said, None, Kind::Needs);
+            desktop("Away mode ended", &said, None, Kind::Summary);
         }
         // Notices held no more (their time past, or ended): what came meanwhile, in one.
         if !loom_core::settings::notices_held() {
@@ -547,7 +548,7 @@ fn commands(daemon: &Rc<Daemon>) {
                 loom_core::settings::update(|s| s.notices_held_until = 0);
             }
             if let Some(said) = notices::release() {
-                desktop("While notices were held", &said, None, Kind::Needs);
+                desktop("While notices were held", &said, None, Kind::Summary);
             }
         }
         true
