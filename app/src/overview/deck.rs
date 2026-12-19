@@ -16,6 +16,7 @@ use loom_core::agent::Status;
 use loom_core::schedule::Schedule;
 use loom_core::window::feed::SideAgent;
 use loom_ui::fonts;
+use loom_ui::scale;
 use loom_ui::theme::Theme;
 use serde_json::Value;
 
@@ -50,7 +51,7 @@ fn shell(id: &str, label: SharedString, (w, h): (u16, u16), cols: u16, theme: &T
         .flex_col()
         .gap(px(10.))
         .p(px(16.))
-        .rounded(px(22.))
+        .rounded(px(scale::RADIUS_LG))
         .bg(theme.bubble)
         .overflow_hidden()
 }
@@ -62,7 +63,7 @@ fn card(id: &str, title: &str, icon: &'static str, size: (u16, u16), cols: u16, 
             .flex()
             .items_center()
             .gap(px(6.))
-            .text_size(px(12.))
+            .text_size(px(scale::TEXT_SM))
             .font_weight(FontWeight::MEDIUM)
             .text_color(theme.quiet)
             .child(crate::icons::icon(icon, theme.quiet, 14.))
@@ -73,7 +74,7 @@ fn card(id: &str, title: &str, icon: &'static str, size: (u16, u16), cols: u16, 
 
 /// What a widget says with nothing to show, in its middle.
 fn calm(text: &str, theme: &Theme) -> AnyElement {
-    div().flex_1().flex().items_center().justify_center().text_size(px(13.)).text_color(theme.quiet).child(text.to_owned()).into_any_element()
+    div().flex_1().flex().items_center().justify_center().text_size(px(scale::TEXT_MD)).text_color(theme.quiet).child(text.to_owned()).into_any_element()
 }
 
 /// `rows`, as many as fit (`fit`), the last of them "and N more" when there are more.
@@ -81,7 +82,7 @@ fn capped(mut rows: Vec<AnyElement>, fit: usize, theme: &Theme) -> Vec<AnyElemen
     if rows.len() > fit {
         let more = rows.len() - (fit - 1);
         rows.truncate(fit - 1);
-        rows.push(div().pl(px(16.)).text_size(px(12.)).text_color(theme.quiet).child(format!("and {more} more")).into_any_element());
+        rows.push(div().pl(px(16.)).text_size(px(scale::TEXT_SM)).text_color(theme.quiet).child(format!("and {more} more")).into_any_element());
     }
     rows
 }
@@ -93,7 +94,7 @@ fn count(n: usize, color: Hsla) -> AnyElement {
 
 /// A count with its words ("2 running"), for a widget's header.
 fn said(text: String, color: Hsla) -> AnyElement {
-    div().text_size(px(13.)).font(fonts::digits(FontWeight::SEMIBOLD)).text_color(color).child(text).into_any_element()
+    div().text_size(px(scale::TEXT_MD)).font(fonts::digits(FontWeight::SEMIBOLD)).text_color(color).child(text).into_any_element()
 }
 
 /// The word for `n` of a thing: `one` at 1, `many` otherwise.
@@ -224,13 +225,13 @@ impl Overview {
             .min_w_0()
             .px(px(6.))
             .py(px(3.))
-            .rounded(px(8.))
-            .text_size(px(13.))
+            .rounded(px(scale::RADIUS_MD))
+            .text_size(px(scale::TEXT_MD))
             .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(dot))
             .child(div().flex_shrink_0().max_w(gpui::relative(0.55)).truncate().font_weight(FontWeight::MEDIUM).child(text))
             .children(sub.map(|s| div().flex_1().min_w_0().truncate().text_color(theme.quiet).child(s)))
             .child(div().flex_1())
-            .children(aside.map(|s| div().flex_shrink_0().text_size(px(12.)).font(fonts::digits(FontWeight::NORMAL)).text_color(theme.quiet).child(s)));
+            .children(aside.map(|s| div().flex_shrink_0().text_size(px(scale::TEXT_SM)).font(fonts::digits(FontWeight::NORMAL)).text_color(theme.quiet).child(s)));
         match agent {
             Some(agent) => loom_ui::focus::ring(row, theme)
                 .role(Role::Button)
@@ -244,7 +245,8 @@ impl Overview {
         }
     }
 
-    /// The clock, the date and the agents' states, on the wallpaper (no card).
+    /// The time and date in a line, the agents' states under it (on the wallpaper, no card);
+    /// "Nothing needs you" there once that is known, as Needs you then isn't drawn.
     fn clock(&self, agents: &[SideAgent], moves: usize, cols: u16, theme: &Theme) -> AnyElement {
         let now = loom_core::schedule::now();
         let need = agents.iter().filter(|a| needs_you(a)).count() + moves;
@@ -252,23 +254,26 @@ impl Overview {
         let idle = agents.iter().filter(|a| a.status == Status::Idle).count();
         let resting = agents.iter().filter(|a| a.status == Status::Suspended).count();
         let states: Vec<(usize, &str, Hsla)> = [(need, "need you", theme.wait), (working, "working", theme.accent), (idle, "idle", theme.ok), (resting, "resting", theme.quiet)].into_iter().filter(|(n, ..)| *n > 0).collect();
-        let said = if agents.is_empty() { "No agents open".to_owned() } else { states.iter().map(|(n, w, _)| format!("{n} {w}")).collect::<Vec<_>>().join(", ") };
-        shell("clock", SharedString::from(format!("{}, {}", now.strftime("%H:%M, %A %-d %B"), said)), (2, 1), cols, theme)
-            .bg(gpui::transparent_black())
-            .px(px(8.))
-            .justify_center()
+        let calm = (need == 0 && self.agents.as_ref().is_some_and(|f| f.synced())).then_some(if agents.is_empty() { "No agents open" } else { "Nothing needs you" });
+        let said = calm.into_iter().map(str::to_owned).chain(states.iter().map(|(n, w, _)| format!("{n} {w}"))).collect::<Vec<_>>().join(", ");
+        div()
+            .id("deck-clock")
+            .role(Role::Region)
+            .aria_label(SharedString::from(format!("{}, {said}", now.strftime("%H:%M, %A %-d %B"))))
+            .col_span(cols)
+            .flex()
+            .flex_col()
             .gap(px(4.))
-            .child(div().text_size(px(56.)).line_height(px(60.)).font(fonts::digits(FontWeight::LIGHT)).child(now.strftime("%H:%M").to_string()))
-            .child(div().text_size(px(15.)).text_color(theme.quiet).child(now.strftime("%A %-d %B").to_string()))
+            .px(px(8.))
+            .child(div().text_size(px(scale::TEXT_LG)).font(fonts::digits(FontWeight::NORMAL)).child(now.strftime("%H:%M · %A %-d %B").to_string()))
             .child(
                 div()
-                    .pt(px(6.))
                     .flex()
                     .flex_wrap()
                     .gap(px(14.))
-                    .text_size(px(13.))
-                    .when(agents.is_empty(), |d| d.text_color(theme.quiet).child("No agents open"))
-                    .children(states.into_iter().map(|(n, word, color)| div().flex().items_center().gap(px(6.)).child(div().size(px(7.)).rounded_full().bg(color)).child(format!("{n} {word}")))),
+                    .text_size(px(scale::TEXT_MD))
+                    .children(calm.map(|c| div().text_color(theme.quiet).child(c)))
+                    .children(states.into_iter().map(|(n, word, color)| div().flex().items_center().gap(px(6.)).child(div().size(px(7.)).rounded_full().bg(color)).child(div().font(fonts::digits(FontWeight::NORMAL)).child(format!("{n} {word}"))))),
             )
             .into_any_element()
     }
@@ -307,8 +312,8 @@ impl Overview {
                             .items_center()
                             .justify_center()
                             .gap(px(4.))
-                            .child(div().relative().size(px(64.)).flex_shrink_0().child(ring(used.unwrap_or(0.) as f32 / 100., color, theme.line, 64.)).child(div().absolute().inset_0().flex().items_center().justify_center().text_size(px(15.)).font(fonts::digits(FontWeight::SEMIBOLD)).child(said)))
-                            .child(div().max_w_full().truncate().text_size(px(12.)).text_color(theme.quiet).child(under)),
+                            .child(div().relative().size(px(64.)).flex_shrink_0().child(ring(used.unwrap_or(0.) as f32 / 100., color, theme.line, 64.)).child(div().absolute().inset_0().flex().items_center().justify_center().text_size(px(scale::TEXT_LG)).font(fonts::digits(FontWeight::SEMIBOLD)).child(said)))
+                            .child(div().max_w_full().truncate().text_size(px(scale::TEXT_SM)).text_color(theme.quiet).child(under)),
                     )
                     .into_any_element()
             })
@@ -317,7 +322,8 @@ impl Overview {
 
     /// What needs the user: agents' questions, permissions and failures, stalled turns, what
     /// they asked the user to do, and two agents on the same files.
-    fn needs(&self, agents: &[SideAgent], moves: &[Value], cols: u16, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    /// None while nothing does (the clock's line says so): Needs you is never folded away.
+    fn needs(&self, agents: &[SideAgent], moves: &[Value], cols: u16, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let mut rows = Vec::new();
         for a in agents {
             let (sub, color) = if a.status == Status::Failed || !a.failed.is_empty() && a.status != Status::Working {
@@ -342,9 +348,11 @@ impl Overview {
             rows.push(self.deck_row(SharedString::from(format!("deck-overlap-{a}-{b}")), theme.wait, format!("{said} both edited"), Some(files), None, Some(a), theme, cx));
         }
         let n = rows.len();
+        if n == 0 {
+            return None;
+        }
         let h = if n > FIT[0] { 2 } else { 1 };
-        let body = if rows.is_empty() { vec![calm("Nothing needs you", theme)] } else { capped(rows, FIT[h - 1], theme) };
-        card("needs", "Needs you", crate::icons::MARK_ASK, (2, h as u16), cols, (n > 0).then(|| count(n, theme.wait)), theme).child(div().flex_1().flex().flex_col().gap(px(2.)).children(body)).into_any_element()
+        Some(card("needs", "Needs you", crate::icons::MARK_ASK, (cols, h as u16), cols, Some(count(n, theme.wait)), theme).child(div().flex_1().flex().flex_col().gap(px(2.)).children(capped(rows, FIT[h - 1], theme))).into_any_element())
     }
 
     /// Every agent: its state, what it does now or how far its todo is, going to it.
@@ -387,7 +395,7 @@ impl Overview {
             rows = capped(rows, if later.is_empty() { FIT[0] } else { FIT[0] - 1 }, theme);
             rows
         };
-        let later = (!later.is_empty()).then(|| div().text_size(px(12.)).text_color(theme.quiet).child(format!("{} more scheduled later", later.len())));
+        let later = (!later.is_empty()).then(|| div().text_size(px(scale::TEXT_SM)).text_color(theme.quiet).child(format!("{} more scheduled later", later.len())));
         card("today", "Today", crate::icons::HISTORY, (2, 1), cols, None, theme).child(div().flex_1().flex().flex_col().gap(px(2.)).children(rows)).children(later).into_any_element()
     }
 
@@ -427,7 +435,7 @@ impl Overview {
         }
         let commits: usize = projects.iter().map(|p| p["commits"].as_array().map_or(0, Vec::len)).sum();
         let stats = [(turns as usize, "turn", "turns"), (files as usize, "file changed", "files changed"), (commits, "commit", "commits"), (steps.len(), "step done", "steps done")];
-        let stat = |(n, one, many): (usize, &str, &str)| div().flex().flex_col().child(div().text_size(px(28.)).font(fonts::digits(FontWeight::LIGHT)).child(n.to_string())).child(div().text_size(px(12.)).text_color(theme.quiet).child(word(n, one, many).to_owned()));
+        let stat = |(n, one, many): (usize, &str, &str)| div().flex().flex_col().child(div().text_size(px(scale::TEXT_BIG)).font(fonts::digits(FontWeight::LIGHT)).child(n.to_string())).child(div().text_size(px(scale::TEXT_SM)).text_color(theme.quiet).child(word(n, one, many).to_owned()));
         let body = if turns == 0 && commits == 0 {
             calm("Nothing done yet today", theme)
         } else {
@@ -437,7 +445,7 @@ impl Overview {
                 .flex_col()
                 .justify_between()
                 .child(div().flex().gap(px(22.)).children(stats.into_iter().map(stat)))
-                .when_some(steps.last(), |d, last| d.child(div().truncate().text_size(px(12.)).text_color(theme.quiet).child(format!("Last done: {last}"))))
+                .when_some(steps.last(), |d, last| d.child(div().truncate().text_size(px(scale::TEXT_SM)).text_color(theme.quiet).child(format!("Last done: {last}"))))
                 .into_any_element()
         };
         card("done", "Done today", crate::icons::MARK_CHECK, (2, 1), cols, None, theme).child(body).into_any_element()
@@ -467,12 +475,12 @@ impl Overview {
                         .justify_end()
                         .items_center()
                         .gap(px(4.))
-                        .child(div().w_full().max_w(px(28.)).rounded(px(4.)).bg(if i == last { theme.accent } else { theme.fg.opacity(0.16) }).h(px((n as f32 / most as f32 * 62.).max(2.))))
-                        .child(div().text_size(px(11.)).text_color(theme.quiet).child(weekday))
+                        .child(div().w_full().max_w(px(28.)).rounded(px(scale::RADIUS_XS)).bg(if i == last { theme.accent } else { theme.fg.opacity(0.16) }).h(px((n as f32 / most as f32 * 62.).max(2.))))
+                        .child(div().text_size(px(scale::TEXT_XS)).text_color(theme.quiet).child(weekday))
                 }))
                 .into_any_element()
         };
-        card("tokens", "Tokens, last 7 days", crate::icons::SLIDERS, (2, 1), cols, Some(div().text_size(px(12.)).font(fonts::digits(FontWeight::NORMAL)).text_color(theme.quiet).child(format!("today {}", tokens(today))).into_any_element()), theme)
+        card("tokens", "Tokens, last 7 days", crate::icons::SLIDERS, (2, 1), cols, Some(div().text_size(px(scale::TEXT_SM)).font(fonts::digits(FontWeight::NORMAL)).text_color(theme.quiet).child(format!("today {}", tokens(today))).into_any_element()), theme)
             .child(body)
             .into_any_element()
     }
@@ -495,10 +503,10 @@ impl Overview {
                     .flex()
                     .gap(px(8.))
                     .min_w_0()
-                    .text_size(px(13.))
+                    .text_size(px(scale::TEXT_MD))
                     .child(div().flex_shrink_0().max_w(px(160.)).truncate().font_weight(FontWeight::MEDIUM).child(e["title"].as_str().unwrap_or_default().to_owned()))
-                    .child(div().flex_1().min_w_0().truncate().font(fonts::font(fonts::MONO, FontWeight::NORMAL)).text_size(px(12.)).text_color(theme.quiet).child(e["file"].as_str().unwrap_or_default().to_owned()))
-                    .child(div().flex_shrink_0().text_size(px(12.)).text_color(theme.quiet).child(loom_core::paths::ago(e["minutes"].as_u64().unwrap_or(0) * 60)))
+                    .child(div().flex_1().min_w_0().truncate().font(fonts::font(fonts::MONO, FontWeight::NORMAL)).text_size(px(scale::TEXT_SM)).text_color(theme.quiet).child(e["file"].as_str().unwrap_or_default().to_owned()))
+                    .child(div().flex_shrink_0().text_size(px(scale::TEXT_SM)).text_color(theme.quiet).child(loom_core::paths::ago(e["minutes"].as_u64().unwrap_or(0) * 60)))
                     .into_any_element()
             })
             .collect();
@@ -520,14 +528,14 @@ impl Overview {
                 let id = agent.id;
                 let title = w["title"].as_str().unwrap_or_default();
                 let wide = lines(w) > 0;
-                let whose = div().max_w(px(140.)).truncate().text_size(px(12.)).text_color(theme.quiet).child(agent.title.clone()).into_any_element();
+                let whose = div().max_w(px(140.)).truncate().text_size(px(scale::TEXT_SM)).text_color(theme.quiet).child(agent.title.clone()).into_any_element();
                 let card = card(&format!("agent-{}", w["id"].as_str().unwrap_or_default()), title, crate::icons::WIDGETS, (if wide { 2 } else { 1 }, 1), cols, Some(whose), theme)
                     .cursor_pointer()
                     .hover(|d| d.bg(theme.hover()))
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(Open(id))))
-                    .when_some(w["value"].as_str(), |d, v| d.child(div().text_size(px(28.)).line_height(px(32.)).font_weight(FontWeight::LIGHT).truncate().child(v.to_owned())))
+                    .when_some(w["value"].as_str(), |d, v| d.child(div().text_size(px(scale::TEXT_BIG)).line_height(px(32.)).font_weight(FontWeight::LIGHT).truncate().child(v.to_owned())))
                     .when_some(w["progress"].as_f64(), |d, p| d.child(bar(p as f32, theme.accent, theme)))
-                    .children(w["lines"].as_array().into_iter().flatten().filter_map(Value::as_str).take(if w["value"].is_string() { 2 } else { 4 }).map(|l| div().truncate().text_size(px(12.)).text_color(theme.quiet).child(l.to_owned())));
+                    .children(w["lines"].as_array().into_iter().flatten().filter_map(Value::as_str).take(if w["value"].is_string() { 2 } else { 4 }).map(|l| div().truncate().text_size(px(scale::TEXT_SM)).text_color(theme.quiet).child(l.to_owned())));
                 Some(card.into_any_element())
             })
             .collect()
@@ -576,8 +584,8 @@ impl Overview {
                 let label = [Some(title.to_owned()), w["value"].as_str().map(str::to_owned)].into_iter().flatten().chain(lines.iter().cloned()).collect::<Vec<_>>().join(", ");
                 card(&format!("yours-{title}"), title, crate::icons::WIDGETS, (if lines.is_empty() { 1 } else { 2 }, 1), cols, None, theme)
                     .aria_label(label)
-                    .when_some(w["value"].as_str(), |d, v| d.child(div().text_size(px(28.)).line_height(px(32.)).font_weight(FontWeight::LIGHT).truncate().when(failed, |d| d.text_color(theme.err)).child(v.to_owned())))
-                    .children(lines.into_iter().take(if w["value"].is_string() { 2 } else { 4 }).map(|l| div().truncate().text_size(px(12.)).text_color(theme.quiet).child(l)))
+                    .when_some(w["value"].as_str(), |d, v| d.child(div().text_size(px(scale::TEXT_BIG)).line_height(px(32.)).font_weight(FontWeight::LIGHT).truncate().when(failed, |d| d.text_color(theme.err)).child(v.to_owned())))
+                    .children(lines.into_iter().take(if w["value"].is_string() { 2 } else { 4 }).map(|l| div().truncate().text_size(px(scale::TEXT_SM)).text_color(theme.quiet).child(l)))
                     .into_any_element()
             })
             .collect()
@@ -589,6 +597,8 @@ impl Overview {
         let moves: Vec<Value> = self.moves.as_ref().map(|f| f.items().iter().rev().filter(|m| m["done"] != true).cloned().collect()).unwrap_or_default();
         let (order, hidden) = self.deck_settings();
         let mut deck = Vec::new();
+        // Needs you first, whatever the order, while it holds anything.
+        let mut first = None;
         for (key, hidden) in loom_core::settings::deck(&order, &hidden) {
             if hidden {
                 continue;
@@ -596,7 +606,7 @@ impl Overview {
             match key {
                 "clock" => deck.push(self.clock(agents, moves.len(), cols, theme)),
                 "limits" => deck.extend(self.limits(cols, theme)),
-                "needs" => deck.push(self.needs(agents, &moves, cols, theme, cx)),
+                "needs" => first = self.needs(agents, &moves, cols, theme, cx),
                 "agents" => deck.push(self.agents_widget(agents, cols, theme, cx)),
                 "today" => deck.push(self.today(cols, theme, cx)),
                 "jobs" => deck.push(self.jobs_widget(agents, cols, theme, cx)),
@@ -610,7 +620,7 @@ impl Overview {
                 _ => {}
             }
         }
-        deck
+        first.into_iter().chain(deck).collect()
     }
 
     /// The deck's order and the widgets hidden, as loomd's settings say.
@@ -642,7 +652,7 @@ impl Overview {
             .flex_col()
             .gap(px(4.))
             .p(px(14.))
-            .rounded(px(16.))
+            .rounded(px(scale::RADIUS_LG))
             .bg(theme.bubble)
             .child(div().flex().items_center().gap(px(8.)).child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child("Arrange Home")).child(loom_ui::button::small("deck-arrange-done", "Done", theme, toggle)))
             .child(arrange_rows(&order, &hidden, theme))

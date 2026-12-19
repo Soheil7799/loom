@@ -482,7 +482,7 @@ impl Overview {
                 .flex_col()
                 .gap(px(6.))
                 .p(px(12.))
-                .rounded(px(10.))
+                .rounded(px(loom_ui::scale::RADIUS_LG))
                 .bg(theme.pane)
                 .border_1()
                 .border_color(theme.accent)
@@ -550,14 +550,14 @@ impl Overview {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .rounded(px(6.))
+                    .rounded(px(loom_ui::scale::RADIUS_SM))
                     .cursor_pointer()
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(Open(id))))
                     .child(div().size(px(8.)).flex_shrink_0().rounded_full().bg(status_color(agent.status, theme)))
                     .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(agent.title.clone()))
-                    .child(div().min_w_0().max_w(px(180.)).truncate().text_size(px(12.)).text_color(theme.quiet).child(agent.project_name.clone())),
+                    .child(div().min_w_0().max_w(px(180.)).truncate().text_size(px(loom_ui::scale::TEXT_SM)).text_color(theme.quiet).child(agent.project_name.clone())),
             )
-            .when_some(detail.filter(|d| !d.is_empty()), |d, text| d.child(div().pl(px(16.)).text_size(px(13.)).text_color(detail_color).child(text)))
+            .when_some(detail.filter(|d| !d.is_empty()), |d, text| d.child(div().pl(px(16.)).text_size(px(loom_ui::scale::TEXT_MD)).text_color(detail_color).child(text)))
     }
 
     /// While you were away: per project, its commits and what each agent did, an agent going
@@ -571,7 +571,7 @@ impl Overview {
             Tone::Waiting => theme.wait,
             Tone::Failed => theme.err,
         };
-        let lines = |a: &Value| div().pl(px(16.)).flex().flex_col().gap(px(2.)).text_size(px(13.)).children(agent_lines(a).into_iter().map(|(text, t)| div().text_color(tone(t)).child(text)));
+        let lines = |a: &Value| div().pl(px(16.)).flex().flex_col().gap(px(2.)).text_size(px(loom_ui::scale::TEXT_MD)).children(agent_lines(a).into_iter().map(|(text, t)| div().text_color(tone(t)).child(text)));
         let title = format!("While you were away ({})", away_for(away));
         let projects: Vec<gpui::AnyElement> = projects
             .iter()
@@ -595,7 +595,7 @@ impl Overview {
                     .flex_col()
                     .gap(px(8.))
                     .child(div().text_color(theme.quiet).child(name))
-                    .when_some(commits_line(p), |d, line| d.child(div().text_size(px(13.)).child(line)))
+                    .when_some(commits_line(p), |d, line| d.child(div().text_size(px(loom_ui::scale::TEXT_MD)).child(line)))
                     .children(rows)
                     .into_any_element()
             })
@@ -609,7 +609,7 @@ impl Overview {
                 .flex_col()
                 .gap(px(14.))
                 .p(px(14.))
-                .rounded(px(10.))
+                .rounded(px(loom_ui::scale::RADIUS_LG))
                 .border_1()
                 .border_color(theme.line)
                 .child(
@@ -639,9 +639,9 @@ impl Overview {
                 let todo = self.todo_of(agent.id).and_then(|t| todo_line(&t));
                 let reply = Some(one_paragraph(&reply)).filter(|r| !r.is_empty());
                 self.agent_line(&agent, reply, theme.fg.opacity(0.8), theme, cx)
-                    .when(agent.status == Status::Suspended, |d| d.child(div().pl(px(16.)).text_size(px(12.)).text_color(theme.quiet).child("Resting: it starts when you open it or send to it")))
-                    .when(in_view, |d| d.child(div().pl(px(16.)).text_size(px(12.)).text_color(theme.quiet).child("Was in view: Ctrl+Alt+1 brings it back")))
-                    .when_some(todo, |d, todo| d.child(div().pl(px(16.)).text_size(px(12.)).text_color(theme.quiet).child(format!("Todo: {todo}"))))
+                    .when(agent.status == Status::Suspended, |d| d.child(div().pl(px(16.)).text_size(px(loom_ui::scale::TEXT_SM)).text_color(theme.quiet).child("Resting: it starts when you open it or send to it")))
+                    .when(in_view, |d| d.child(div().pl(px(16.)).text_size(px(loom_ui::scale::TEXT_SM)).text_color(theme.quiet).child("Was in view: Ctrl+Alt+1 brings it back")))
+                    .when_some(todo, |d, todo| d.child(div().pl(px(16.)).text_size(px(loom_ui::scale::TEXT_SM)).text_color(theme.quiet).child(format!("Todo: {todo}"))))
                     .into_any_element()
             })
             .collect();
@@ -654,7 +654,7 @@ impl Overview {
                 .flex_col()
                 .gap(px(12.))
                 .p(px(14.))
-                .rounded(px(10.))
+                .rounded(px(loom_ui::scale::RADIUS_LG))
                 .border_1()
                 .border_color(theme.line)
                 .child(
@@ -687,9 +687,9 @@ impl Overview {
                 .gap(px(8.))
                 .px(px(10.))
                 .py(px(6.))
-                .rounded(px(6.))
+                .rounded(px(loom_ui::scale::RADIUS_SM))
                 .bg(theme.wait.opacity(0.12))
-                .text_size(px(13.))
+                .text_size(px(loom_ui::scale::TEXT_MD))
                 .child(
                     div()
                         .id("home-loomd-said")
@@ -747,7 +747,7 @@ fn welcome(theme: &Theme) -> gpui::AnyElement {
             .gap(px(8.))
             .px(px(12.))
             .py(px(6.))
-            .rounded(px(8.))
+            .rounded(px(loom_ui::scale::RADIUS_MD))
             .cursor_pointer()
             .map(|d| if primary { d.bg(theme.accent).text_color(theme.on_accent).hover(|d| d.bg(theme.accent.opacity(0.85))) } else { d.hover(|d| d.bg(theme.hover())).active(|d| d.bg(theme.pressed())) })
             .on_click(move |_, window, cx| window.dispatch_action(action(), cx))

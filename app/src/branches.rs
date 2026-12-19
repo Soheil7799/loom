@@ -179,9 +179,9 @@ fn line(id: SharedString, place: String, said: String, label: String, theme: &Th
         .flex()
         .gap(px(8.))
         .min_w_0()
-        .text_size(px(13.))
+        .text_size(px(loom_ui::scale::TEXT_MD))
         .child(div().flex_shrink_0().max_w(px(260.)).truncate().child(place))
-        .child(div().flex_1().min_w_0().truncate().font(fonts::font(fonts::MONO, FontWeight::NORMAL)).text_size(px(12.)).text_color(theme.quiet).child(said))
+        .child(div().flex_1().min_w_0().truncate().font(fonts::font(fonts::MONO, FontWeight::NORMAL)).text_size(px(loom_ui::scale::TEXT_SM)).text_color(theme.quiet).child(said))
         .into_any_element()
 }
 
