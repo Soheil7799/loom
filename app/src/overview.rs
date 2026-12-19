@@ -103,7 +103,7 @@ pub struct Overview {
     asks: HashMap<u32, (String, std::time::Instant)>,
     /// What else keeps those buttons (and Alt+Y / Alt+N) waiting: an answer, the rows moving,
     /// a key still held from an answer; and the permissions answered here.
-    settle: RefCell<deck::Settle>,
+    settle: RefCell<crate::pill::Settle>,
     /// Needs you's rows as last drawn (a change moves rows under the pointer).
     needs_order: RefCell<Vec<SharedString>>,
     /// Needs you under the pointer, or just answered from (until then): it keeps its height

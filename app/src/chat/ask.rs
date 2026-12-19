@@ -89,12 +89,20 @@ impl Chat {
         }
     }
 
-    /// Alt+Y / Alt+N: the waiting permission question's option allowing once, or denying.
+    /// Alt+Y / Alt+N: the waiting permission question's option allowing once, or denying;
+    /// not while it settles (`keyed_option`).
     pub(super) fn allow(&mut self, allow: bool) {
         let Some(q) = self.waiting() else { return };
-        if let Some((id, ..)) = q.keyed(allow).and_then(|i| q.options.get(i)) {
+        let now = std::time::Instant::now();
+        if let Some(id) = keyed_option(&self.settle, self.agent.unwrap_or(0), &q, self.shown_since(&q.entry, now), allow, now) {
             self.answer(&q.entry, json!({ "option": id }));
+            self.settle.answer(self.agent.unwrap_or(0), q.entry, allow, true, now);
         }
+    }
+
+    /// Since when question `entry` is the one waiting, as drawn (not drawn yet: `now`).
+    fn shown_since(&self, entry: &str, now: std::time::Instant) -> std::time::Instant {
+        self.waiting_since.as_ref().filter(|(e, _)| e == entry).map_or(now, |(_, at)| *at)
     }
 
     /// Alt+Shift+N (or the card's "Deny, saying why…"): the box for why permission question
@@ -103,7 +111,11 @@ impl Chat {
     pub(super) fn deny_why(&mut self, entry: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let question = match entry {
             Some(entry) => self.messages.borrow().iter().filter_map(|m| m.question.as_ref()).find(|q| q.waiting && q.entry == entry).cloned(),
-            None => self.waiting(),
+            // (by the key: not a question not yet read, nor while one held answers)
+            None => {
+                let now = std::time::Instant::now();
+                self.waiting().filter(|q| keyed_option(&self.settle, self.agent.unwrap_or(0), q, self.shown_since(&q.entry, now), false, now).is_some())
+            }
         };
         let Some(q) = question.filter(|q| q.keyed(false).is_some()) else { return };
         let input = match &self.why {
@@ -129,7 +141,10 @@ impl Chat {
         let Some((entry, _)) = &self.why else { return };
         let deny = self.messages.borrow().iter().filter_map(|m| m.question.as_ref()).find(|q| q.waiting && q.entry == *entry).and_then(|q| Some(q.options.get(q.keyed(false)?)?.0.clone()));
         if let Some(option) = deny {
-            self.answer(&entry.clone(), json!({ "option": option, "reason": reason }));
+            let entry = entry.clone();
+            self.answer(&entry, json!({ "option": option, "reason": reason }));
+            // (Enter sent it: the next one waits, as after Alt+N)
+            self.settle.answer(self.agent.unwrap_or(0), entry, false, true, std::time::Instant::now());
         }
         self.close_why(window, cx);
     }
@@ -192,5 +207,40 @@ impl Chat {
             self.list.remeasure_items(row..row + 1);
             cx.notify();
         }
+    }
+}
+
+/// The option Alt+Y (`allow`) or Alt+N answers of waiting question `q`, the one waiting
+/// `since`, at `now`; None while it settles, just after an answer or with a key held from one
+/// (`Settle`), or with no such option.
+fn keyed_option(settle: &crate::pill::Settle, agent: u32, q: &model::Question, since: std::time::Instant, allow: bool, now: std::time::Instant) -> Option<String> {
+    if !settle.ready(agent, &q.entry, since, true, now) {
+        return None;
+    }
+    q.keyed(allow).and_then(|i| q.options.get(i)).map(|(id, ..)| id.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pill::SETTLE;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_held_or_twice_pressed_key_never_answers_the_next_question_unread() {
+        let question = |entry: &str| model::Question { entry: entry.into(), options: vec![("yes".into(), "Allow".into(), "allow_once".into()), ("no".into(), "Deny".into(), "reject_once".into())], form: None, waiting: true, title: String::new(), detail: String::new(), answer: String::new(), findings: None };
+        let (a, b) = (question("a"), question("b"));
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + SETTLE * 3 + Duration::from_millis(ms);
+        let mut settle = crate::pill::Settle::default();
+        // Both waiting long: Alt+Y answers A, then B is the one waiting (shown long ago too).
+        assert_eq!(keyed_option(&settle, 1, &a, t0, true, at(0)).as_deref(), Some("yes"));
+        settle.answer(1, "a".into(), true, true, at(0));
+        assert_eq!(keyed_option(&settle, 1, &b, t0, true, at(80)), None, "pressed twice: B not answered");
+        assert_eq!(keyed_option(&settle, 1, &b, t0, false, at(5000)), None, "held (Alt+N too): B not answered");
+        settle.released();
+        assert_eq!(keyed_option(&settle, 1, &b, t0, false, at(5000)).as_deref(), Some("no"), "let go and pressed again: B denied");
+        // A question just come waits the settle delay, whatever the key.
+        assert_eq!(keyed_option(&settle, 1, &b, at(6000), true, at(6100)), None);
     }
 }

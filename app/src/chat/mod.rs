@@ -278,6 +278,11 @@ pub struct Chat {
     _copied: Option<Task<()>>,
     /// When each notice button was last pressed here (a second click within 2 s is dropped).
     pressed: std::collections::HashMap<String, std::time::Instant>,
+    /// Alt+Y / Alt+N / Alt+Shift+N never answer a permission not yet read: the waiting
+    /// question's entry and since when it is the one waiting (as drawn), and what else holds
+    /// them back (a key still held from an answer, an answer just sent).
+    waiting_since: Option<(String, std::time::Instant)>,
+    settle: crate::pill::Settle,
     /// The crew strip folded away (the status line's Show opens it again).
     crew_hidden: bool,
     /// What the status line's live region says: changed only when the line is worth saying
@@ -372,6 +377,11 @@ impl Render for Chat {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx);
         render::set_theme(theme);
+        // The question waiting changed: the keys wait the settle delay for it.
+        let waiting = self.messages.borrow().iter().rev().filter_map(|m| m.question.as_ref()).find(|q| q.waiting).map(|q| q.entry.clone());
+        if waiting.as_ref() != self.waiting_since.as_ref().map(|(entry, _)| entry) {
+            self.waiting_since = waiting.map(|entry| (entry, std::time::Instant::now()));
+        }
         let scale = cx.try_global::<crate::agents::TextScale>().map_or(1.0, |s| s.0);
         if scale != self.scale {
             // Rows measured at the old size: measured again.
@@ -513,6 +523,8 @@ impl Render for Chat {
             .aria_label("Conversation")
             .key_context("Chat")
             .track_focus(&self.focus_handle)
+            // (a key let go: Alt+Y answers again, once settled; a held one's repeats don't)
+            .on_key_up(cx.listener(|c, _: &gpui::KeyUpEvent, _, _| c.settle.released()))
             // (in the capture phase: a button pressed stops it going further)
             .capture_any_mouse_down(cx.listener(|_, _, _, cx| cx.emit(Pressed)))
             .on_drop(cx.listener(|c, paths: &gpui::ExternalPaths, window, cx| c.dropped(paths.paths(), window, cx)))

@@ -10,7 +10,6 @@
 //! (`loom_widget`). A row about an agent goes
 //! to it on a click.
 
-use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, TAU};
 use std::time::Instant;
 
@@ -160,59 +159,6 @@ impl Row {
 struct Ask {
     entry: String,
     since: Instant,
-}
-
-/// What keeps Home's Allow and Deny (and Alt+Y / Alt+N) from answering a permission nobody
-/// read: each waits the pill's settle delay from when it came, from the last answer (the
-/// keyboard then on the next row, a second click on the place) and from the rows last moving
-/// under the pointer; a key that answered one answers nothing more until let go (a held key
-/// repeats); one answered here takes no second answer.
-#[derive(Default)]
-pub(super) struct Settle {
-    from: Option<Instant>,
-    held: bool,
-    /// Answered here, until loomd says it is gone: each agent's entry, and whether allowed.
-    answered: HashMap<u32, (String, bool)>,
-}
-
-impl Settle {
-    /// Whether agent `agent`'s permission `entry`, shown `since`, takes an answer at `now`
-    /// (`by_key`: from Alt+Y / Alt+N).
-    fn ready(&self, agent: u32, entry: &str, since: Instant, by_key: bool, now: Instant) -> bool {
-        !(by_key && self.held) && self.answered(agent, entry).is_none() && !self.settling(since, now)
-    }
-
-    /// Whether a permission shown `since` still settles at `now` (its buttons look off).
-    fn settling(&self, since: Instant, now: Instant) -> bool {
-        now.saturating_duration_since(self.from.map_or(since, |from| from.max(since))) < crate::pill::SETTLE
-    }
-
-    /// Whether agent `agent`'s permission `entry` was answered here: allowed or not.
-    fn answered(&self, agent: u32, entry: &str) -> Option<bool> {
-        self.answered.get(&agent).filter(|(e, _)| e == entry).map(|(_, allowed)| *allowed)
-    }
-
-    /// One answered at `now`: every other waits the settle delay again.
-    fn answer(&mut self, agent: u32, entry: String, allow: bool, by_key: bool, now: Instant) {
-        self.answered.insert(agent, (entry, allow));
-        self.held = by_key;
-        self.from = Some(now);
-    }
-
-    /// The rows moved at `now`: every permission waits the settle delay again.
-    fn moved(&mut self, now: Instant) {
-        self.from = Some(now);
-    }
-
-    /// A key let go.
-    pub(super) fn released(&mut self) {
-        self.held = false;
-    }
-
-    /// The permissions still waiting (`asks`, each agent's entry): the others' answers forgotten.
-    pub(super) fn gone(&mut self, asks: &HashMap<u32, String>) {
-        self.answered.retain(|agent, (entry, _)| asks.get(agent) == Some(entry));
-    }
 }
 
 /// How long after an answer from it Needs you keeps its height (the next row stays put under
@@ -1205,41 +1151,6 @@ mod tests {
     #[test]
     fn arrows_stop_at_a_widgets_ends() {
         assert_eq!((stopped_at(0, -1, 3), stopped_at(0, 1, 3), stopped_at(2, 1, 3), stopped_at(1, -1, 3)), (0, 1, 2, 0));
-    }
-
-    #[test]
-    fn a_permission_just_shown_takes_no_answer() {
-        let now = Instant::now();
-        assert!(!Settle::default().ready(1, "e1", now, false, now + crate::pill::SETTLE / 2), "within the settle delay: nothing sent");
-        assert!(Settle::default().ready(1, "e1", now, false, now + crate::pill::SETTLE));
-    }
-
-    #[test]
-    fn a_second_press_never_answers_the_next_permission_unread() {
-        // Two permissions, both shown long ago: A is answered by Alt+Y, the keyboard moves to B.
-        let t0 = Instant::now();
-        let shown = t0;
-        let at = |ms: u64| t0 + crate::pill::SETTLE * 3 + std::time::Duration::from_millis(ms);
-        let mut settle = Settle::default();
-        assert!(settle.ready(1, "a", shown, true, at(0)));
-        settle.answer(1, "a".into(), true, true, at(0));
-        // Pressed again fast (or a double click): B waits the settle delay again, A takes no second answer.
-        assert!(!settle.ready(2, "b", shown, true, at(80)), "double press: B is not answered");
-        assert!(!settle.ready(2, "b", shown, false, at(80)), "double click: B is not answered");
-        assert!(!settle.ready(1, "a", shown, false, at(2000)), "A answered once only");
-        assert_eq!(settle.answered(1, "a"), Some(true));
-        // Held: the key's repeats answer nothing, however long it is held.
-        assert!(!settle.ready(2, "b", shown, true, at(5000)), "held key: B is not answered");
-        assert!(settle.ready(2, "b", shown, false, at(5000)), "a click on B, read and settled, is");
-        // Let go and pressed again, once B has settled: B is answered.
-        settle.released();
-        assert!(settle.ready(2, "b", shown, true, at(5000)));
-        // Rows moving under the pointer: the settle delay again.
-        settle.moved(at(6000));
-        assert!(!settle.ready(2, "b", shown, false, at(6100)) && settle.ready(2, "b", shown, false, at(7000)));
-        // A gone from loomd: its answer forgotten.
-        settle.gone(&HashMap::from([(2, "b".to_owned())]));
-        assert_eq!(settle.answered(1, "a"), None);
     }
 
     #[test]
