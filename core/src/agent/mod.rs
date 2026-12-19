@@ -29,6 +29,7 @@ mod questions;
 mod rewind;
 mod session;
 mod shell;
+mod side;
 mod subs;
 pub mod transcript;
 mod turns;

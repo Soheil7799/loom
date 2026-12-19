@@ -600,7 +600,8 @@ fn tool_row(m: &Message, part: &Part, segs: &mut Segs, act: &Do) -> AnyElement {
             .on_click(move |_, window, cx| on_open(Act::OpenFile(path.clone()), window, cx))
             .child("Open ↗")
     });
-    let tool = call.filter(|t| t.open);
+    // (a finished turn's line opens the turn's calls, not a detail of its own)
+    let tool = call.filter(|t| t.open && (t.command.is_some() || !t.detail.is_empty()));
     // A call under way a while: how long so far (beside its line, not in its text: selections
     // and the reader keep the line as it is; the chat redraws it each second, mod.rs).
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);

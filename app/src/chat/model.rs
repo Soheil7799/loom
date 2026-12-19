@@ -139,7 +139,7 @@ const OUTPUT_LINES: usize = 60;
 const LINE_CHARS: usize = 2_000;
 
 /// What a message is drawn from: an item changes its message only when one of these does.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Source {
     pub id: String,
     pub kind: String,
@@ -150,6 +150,83 @@ pub struct Source {
     pub button: Option<String>,
     /// The pictures sent with it (blob ids).
     pub images: Vec<String>,
+    /// A group's finished turn, folded to one line (see `Fold`).
+    pub fold: Option<Fold>,
+}
+
+/// A finished turn's tool calls folded away, on each of its groups: the key a click on its
+/// line flips, and on its first group that line ("7 tools · 2 files edited · 2 min 06 s").
+/// Its failed calls stay shown.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Fold {
+    pub key: String,
+    pub summary: Option<String>,
+}
+
+/// Kept in `toggled`: every finished turn's calls shown (Alt+O).
+pub const ALL_TOOLS: &str = "all-tools";
+
+/// Where the turn holding item `at` begins: its user message (the start, before the first).
+pub fn turn_start(items: &[Value], at: usize) -> usize {
+    items[..(at + 1).min(items.len())].iter().rposition(|i| i["kind"] == "user").unwrap_or(0)
+}
+
+/// Where it ends: the next user message, or the end.
+fn turn_end(items: &[Value], at: usize) -> usize {
+    items.iter().skip(at + 1).position(|i| i["kind"] == "user").map_or(items.len(), |n| at + 1 + n)
+}
+
+/// The items before this one are of finished turns: all of them while the agent is not
+/// `running`; else up to the turn under way, from the first message after the last turn's end
+/// (a message sent while it works stays in it).
+pub fn settled(items: &[Value], running: bool) -> usize {
+    if !running {
+        return items.len();
+    }
+    let mark = items.iter().rposition(|i| i["kind"] == "turn").map_or(0, |m| m + 1);
+    items[mark..].iter().position(|i| i["kind"] == "user").map_or(mark, |u| mark + u)
+}
+
+/// A review's findings (loom_findings) the agent itself reported, done: a card of its own (a
+/// subagent's can't be answered, so it stays a call).
+fn findings_card(item: &Value) -> bool {
+    item["kind"] == "tool" && item["tool"] == "findings" && item["status"] == "completed" && item["parent"].is_null() && item["input"]["findings"].as_array().is_some_and(|f| !f.is_empty())
+}
+
+/// A call drawn in a group.
+fn grouped(item: &Value) -> bool {
+    item["kind"] == "tool" && drawn(item) && !findings_card(item)
+}
+
+/// The fold of the group whose first call is item `at`: none while its turn is not finished
+/// (before `settled`).
+fn fold_of(items: &[Value], at: usize, settled: usize) -> Option<Fold> {
+    let end = turn_end(items, at);
+    if end > settled {
+        return None;
+    }
+    let start = turn_start(items, at);
+    let key = format!("turn-{}", items[start]["id"].as_str().unwrap_or_default());
+    let turn = &items[start..end];
+    let summary = (!items[start..at].iter().any(grouped)).then(|| {
+        let calls = turn.iter().filter(|i| grouped(i)).count();
+        let marks: Vec<&Value> = turn.iter().filter(|i| i["kind"] == "turn").collect();
+        // The files the turn's end counted (a shell command's writes too), else those its calls edited.
+        let mut files: HashSet<&str> = marks.iter().flat_map(|m| m["files"].as_array().into_iter().flatten()).filter_map(Value::as_str).collect();
+        if files.is_empty() {
+            files = turn.iter().filter(|i| grouped(i)).flat_map(|i| i["content"].as_array().into_iter().flatten()).filter(|c| c["type"] == "diff").filter_map(|c| c["path"].as_str()).collect();
+        }
+        let plural = |n: usize, one: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") };
+        let mut line = plural(calls, "tool");
+        if !files.is_empty() {
+            line.push_str(&format!(" · {} edited", plural(files.len(), "file")));
+        }
+        if let Some(seconds) = marks.iter().filter_map(|m| m["seconds"].as_u64()).reduce(|a, b| a + b) {
+            line.push_str(&format!(" · {}", running_label(seconds * 1000)));
+        }
+        line
+    });
+    Some(Fold { key, summary })
 }
 
 /// Whether the chat draws `item`: not turn marks, and thinking only with "Show thinking" on.
@@ -176,7 +253,7 @@ impl Source {
     /// A drawn item's source (see `drawn`).
     pub fn of(item: &Value) -> Source {
         let (id, kind, text) = parts(item);
-        Source { id: id.to_owned(), kind: kind.to_owned(), text: text.to_owned(), streaming: item["status"] == "streaming", button: item["button"].as_str().map(str::to_owned), images: item["images"].as_array().into_iter().flatten().filter_map(|i| i.as_str().map(str::to_owned)).collect() }
+        Source { id: id.to_owned(), kind: kind.to_owned(), text: text.to_owned(), streaming: item["status"] == "streaming", button: item["button"].as_str().map(str::to_owned), images: item["images"].as_array().into_iter().flatten().filter_map(|i| i.as_str().map(str::to_owned)).collect(), fold: None }
     }
 
     /// Its message: the user's text keeps its lines, the agent's is markdown, a group its tool
@@ -189,7 +266,7 @@ impl Source {
     /// As `message`, code coloured by `colour(lang, code)`.
     fn message_with(&self, fg: [u8; 3], toggled: &HashSet<String>, colour: impl FnMut(&str, &str) -> Vec<Vec<blocks::Run>>) -> Message {
         if self.kind == "tools" {
-            return group(&self.id, &self.text, toggled, fg);
+            return group(&self.id, &self.text, self.fold.as_ref(), toggled, fg);
         }
         if self.kind == "question" {
             return question(&self.id, &self.text);
@@ -303,7 +380,8 @@ fn join(blocks: &mut Vec<Block>, more: Vec<Block>) {
 
 /// The conversation's items from `start` on as sources, each with the items it covers: a tool
 /// call and those right after it make one group (items not drawn, thinking, pass through).
-pub fn sources_from(items: &[Value], start: usize) -> Vec<(Range<usize>, Source)> {
+/// Groups of turns finished before `settled` fold (`settled`).
+pub fn sources_from(items: &[Value], start: usize, settled: usize) -> Vec<(Range<usize>, Source)> {
     let mut out: Vec<(Range<usize>, Source)> = Vec::new();
     let mut group: Vec<Value> = Vec::new();
     let mut group_start = 0;
@@ -314,7 +392,8 @@ pub fn sources_from(items: &[Value], start: usize) -> Vec<(Range<usize>, Source)
         // Its own id (its first call's, marked): opening the group must not open that call.
         let id = format!("group-{}", group[0]["id"].as_str().unwrap_or_default());
         let text = serde_json::to_string(&*group).unwrap_or_default();
-        out.push((from..to, Source { id, kind: "tools".into(), text, streaming: false, button: None, images: Vec::new() }));
+        let fold = fold_of(items, from, settled);
+        out.push((from..to, Source { id, kind: "tools".into(), text, fold, ..Default::default() }));
         group.clear();
     };
     for (ix, item) in items.iter().enumerate().skip(start) {
@@ -326,14 +405,12 @@ pub fn sources_from(items: &[Value], start: usize) -> Vec<(Range<usize>, Source)
             group.push(json!({ "id": item["id"], "thought": item["text"], "status": item["status"] }));
             continue;
         }
-        // A review's findings (loom_findings) the agent itself reported, done: a card of its
-        // own (a subagent's can't be answered, so it stays a call). Sent once the user has said
-        // anything after it.
-        if item["kind"] == "tool" && item["tool"] == "findings" && item["status"] == "completed" && item["parent"].is_null() && item["input"]["findings"].as_array().is_some_and(|f| !f.is_empty()) {
+        // A review's findings card: sent once the user has said anything after it.
+        if findings_card(item) {
             close(&mut group, group_start, ix, &mut out);
             let sent = items[ix + 1..].iter().any(|i| i["kind"] == "user");
             let text = json!({ "title": item["title"], "findings": item["input"]["findings"], "sent": sent }).to_string();
-            out.push((ix..ix + 1, Source { id: item["id"].as_str().unwrap_or_default().to_owned(), kind: "findings".into(), text, streaming: false, button: None, images: Vec::new() }));
+            out.push((ix..ix + 1, Source { id: item["id"].as_str().unwrap_or_default().to_owned(), kind: "findings".into(), text, ..Default::default() }));
             continue;
         }
         if item["kind"] == "tool" {
@@ -360,7 +437,7 @@ fn question_source(item: &Value) -> Source {
         "title": item["title"], "text": item["text"], "detail": item["detail"], "options": item["options"],
         "form": item["form"], "status": item["status"], "answer": item["answer"],
     });
-    Source { id: item["id"].as_str().unwrap_or_default().to_owned(), kind: "question".into(), text: keep.to_string(), streaming: false, button: None, images: Vec::new() }
+    Source { id: item["id"].as_str().unwrap_or_default().to_owned(), kind: "question".into(), text: keep.to_string(), ..Default::default() }
 }
 
 /// A question's message from its source text.
@@ -485,13 +562,13 @@ pub fn pace_step(behind: usize) -> usize {
 /// The messages from `from` on, from the items as they are now: how many messages stay as
 /// they were (counted from the start), and the new tail from `from` (the items each covers,
 /// its source).
-pub fn tail_from(item_ix: &[Range<usize>], sources: &[Source], items: &[Value], from: usize) -> (usize, Vec<(Range<usize>, Source)>) {
+pub fn tail_from(item_ix: &[Range<usize>], sources: &[Source], items: &[Value], from: usize, settled: usize) -> (usize, Vec<(Range<usize>, Source)>) {
     let from = from.min(sources.len());
     let start = match item_ix.get(from) {
         Some(range) => range.start,
         None => item_ix.last().map_or(0, |r| r.end),
     };
-    let tail = sources_from(items, start);
+    let tail = sources_from(items, start, settled);
     let same = from + sources[from..].iter().zip(&tail).take_while(|(a, (_, b))| *a == b).count();
     (same, tail)
 }
@@ -513,8 +590,9 @@ fn cap_lines(text: &str) -> String {
     text.split('\n').map(cut).collect::<Vec<_>>().join("\n")
 }
 
-/// A group's message from its source text (the calls as `sources_from` wrote them).
-fn group(id: &str, text: &str, toggled: &HashSet<String>, fg: [u8; 3]) -> Message {
+/// A group's message from its source text (the calls as `sources_from` wrote them), folded
+/// with its finished turn (`fold`) unless that turn, or every turn, was opened.
+fn group(id: &str, text: &str, fold: Option<&Fold>, toggled: &HashSet<String>, fg: [u8; 3]) -> Message {
     let calls: Vec<Value> = serde_json::from_str(text).unwrap_or_default();
     let tools: Vec<Tool> = calls
         .iter()
@@ -572,7 +650,23 @@ fn group(id: &str, text: &str, toggled: &HashSet<String>, fg: [u8; 3]) -> Messag
     // Three or more calls, none editing or failed: one line (running or done), not a stack of
     // them; one rule while they run and after, so a toggle keeps its meaning.
     let quiet = calls >= 3 && !edits && !tools.iter().any(|t| matches!(t.status.as_str(), "failed" | "cancelled" | "awaiting_user"));
-    Message { role: Role::Tool, blocks: Vec::new(), folded: quiet != toggled.contains(id), id: id.to_owned(), tools, question: None, streaming: false, button: None, images: Vec::new() }
+    let mut folded = quiet != toggled.contains(id);
+    let mut tools = tools;
+    if let Some(fold) = fold.filter(|_| !toggled.contains(ALL_TOOLS)) {
+        let shut = !toggled.contains(&fold.key);
+        // The turn's line, first: a click opens or closes the whole turn.
+        let line = fold.summary.as_ref().map(|line| Tool { id: fold.key.clone(), title: line.clone(), status: "done".into(), detail: Vec::new(), open: !shut, command: None, exit: None, ran_ms: None, started: None, path: None });
+        if shut {
+            // Only its failed calls stay (none: the group has no rows).
+            tools = line.into_iter().chain(tools.into_iter().filter(|t| matches!(t.status.as_str(), "failed" | "cancelled"))).collect();
+            folded = false;
+        } else if let Some(line) = line {
+            // Opened: every call of it, under its line (never folded into a group's line).
+            tools.insert(0, line);
+            folded = false;
+        }
+    }
+    Message { role: Role::Tool, blocks: Vec::new(), folded, id: id.to_owned(), tools, question: None, streaming: false, button: None, images: Vec::new() }
 }
 
 /// The same wait on a job made again and again, one call after another: one row, its time
@@ -776,7 +870,7 @@ mod tests {
         ]);
         let card = |status: &str, parent: Value| json!({ "id": "f1", "kind": "tool", "tool": "findings", "title": "Review: 2 findings", "status": status, "parent": parent, "input": { "findings": findings } });
         let mut items = vec![json!({ "id": "t1", "kind": "tool", "title": "Read a.rs", "status": "completed" }), card("completed", Value::Null)];
-        let sources = sources_from(&items, 0);
+        let sources = sources_from(&items, 0, 0);
         assert_eq!(sources.iter().map(|(r, s)| (r.clone(), s.kind.as_str())).collect::<Vec<_>>(), [(0..1, "tools"), (1..2, "findings")]);
         let mut toggled = HashSet::new();
         let message = sources[1].1.message([255; 3], &toggled);
@@ -797,18 +891,18 @@ mod tests {
         let (ranges, kept): (Vec<_>, Vec<_>) = sources.into_iter().unzip();
         items.push(json!({ "id": "u2", "kind": "user", "text": "fix the leak" }));
         assert_eq!(first_changed(&ranges, &kept, 2), 1);
-        let again = sources_from(&items, 1);
+        let again = sources_from(&items, 1, 0);
         assert_eq!(again[0].1.message([255; 3], &HashSet::new()).question.unwrap().answer, "sent");
         // Under way, refused, empty or a subagent's: an ordinary call.
         for item in [card("pending", Value::Null), card("failed", Value::Null), card("completed", json!("sub1")), json!({ "id": "f2", "kind": "tool", "tool": "findings", "status": "completed", "input": { "findings": [] } })] {
-            assert_eq!(sources_from(&[item], 0)[0].1.kind, "tools");
+            assert_eq!(sources_from(&[item], 0, 0)[0].1.kind, "tools");
         }
     }
 
     #[test]
     fn many_running_calls_fold_into_one_line() {
         let calls: Vec<Value> = (0..3).map(|i| json!({ "id": format!("c{i}"), "status": "pending", "kind": "Bash" })).collect();
-        let m = group("g", &serde_json::to_string(&calls).unwrap(), &HashSet::new(), [255, 255, 255]);
+        let m = group("g", &serde_json::to_string(&calls).unwrap(), None, &HashSet::new(), [255, 255, 255]);
         assert!(m.folded);
         assert_eq!(tool_line(&m, 0), "… Running 3 tools");
         assert_eq!(m.tools[0].title, "Bash");
@@ -817,7 +911,7 @@ mod tests {
     #[test]
     fn a_call_under_way_says_how_long_it_has_run() {
         let calls = json!([{ "id": "a", "status": "in_progress", "kind": "Bash", "started": 1_000 }, { "id": "b", "status": "done", "kind": "Read", "started": 500, "ended": 900 }]);
-        let m = group("g", &calls.to_string(), &HashSet::new(), [255, 255, 255]);
+        let m = group("g", &calls.to_string(), None, &HashSet::new(), [255, 255, 255]);
         assert_eq!(running_for(&m, 0, 2_000), None, "just begun");
         assert_eq!(running_for(&m, 0, 76_500).map(running_label).as_deref(), Some("1 min 15 s"));
         assert_eq!(running_for(&m, 1, 76_500), None, "done");
@@ -828,18 +922,18 @@ mod tests {
     fn waits_on_one_job_fold_into_one_row_that_counts_up() {
         let wait = |id: &str, status: &str, started: u64, ended: Option<u64>| json!({ "id": id, "title": "Waiting for job test · until 'ok'", "status": status, "started": started, "ended": ended });
         let calls = json!([wait("w1", "done", 0, Some(120_000)), wait("w2", "done", 121_000, Some(241_000)), wait("w3", "streaming", 242_000, None), { "id": "r", "title": "Read a.rs", "status": "done" }]);
-        let m = group("g", &calls.to_string(), &HashSet::new(), [255, 255, 255]);
+        let m = group("g", &calls.to_string(), None, &HashSet::new(), [255, 255, 255]);
         assert_eq!(m.tools.iter().map(|t| (t.id.as_str(), t.title.as_str())).collect::<Vec<_>>(), [("w1", "Waiting for job test · until 'ok' · 3 waits"), ("r", "Read a.rs")]);
         assert_eq!(running_for(&m, 0, 300_000).map(running_label).as_deref(), Some("5 min 00 s"), "from the first wait");
         let done = json!([wait("w1", "done", 0, Some(120_000)), wait("w2", "done", 121_000, Some(241_000))]);
         let eight: Vec<Value> = (0..8).map(|n| wait(&format!("w{n}"), "done", n * 1000, Some(n * 1000 + 900))).collect();
-        let m = group("g", &serde_json::to_string(&eight).unwrap(), &HashSet::new(), [255, 255, 255]);
+        let m = group("g", &serde_json::to_string(&eight).unwrap(), None, &HashSet::new(), [255, 255, 255]);
         assert!(m.folded, "eight calls fold as before");
         assert_eq!(tool_line(&m, 0), "✓ Waiting for job test · until 'ok' · 8 waits · 7.9 s", "its one row's line");
-        let m = group("g", &done.to_string(), &HashSet::new(), [255, 255, 255]);
+        let m = group("g", &done.to_string(), None, &HashSet::new(), [255, 255, 255]);
         assert_eq!(tool_line(&m, 0), "✓ Waiting for job test · until 'ok' · 2 waits · 4 min 01 s");
         let queued = json!([{ "id": "w", "title": "Waiting for job test", "status": "done", "output": "Stopped waiting: timed out after 120s; still running.\nJob test: running, queued: waiting for a lock (17m 00s); its command starts once it holds it" }]);
-        assert_eq!(group("g", &queued.to_string(), &HashSet::new(), [255, 255, 255]).tools[0].title, "Waiting for job test · queued: waiting for a lock");
+        assert_eq!(group("g", &queued.to_string(), None, &HashSet::new(), [255, 255, 255]).tools[0].title, "Waiting for job test · queued: waiting for a lock");
     }
 
     #[test]
@@ -904,7 +998,7 @@ mod tests {
             call("e5", "done"),
             json!({"id": "e6", "kind": "agent", "text": "ok"}),
         ];
-        let sources = sources_from(&items, 0);
+        let sources = sources_from(&items, 0, 0);
         let ranges: Vec<_> = sources.iter().map(|(r, s)| (r.clone(), s.kind.as_str())).collect();
         assert_eq!(ranges, [(0..1, "user"), (1..5, "tools"), (5..6, "agent")]);
         let none = HashSet::new();
@@ -916,16 +1010,50 @@ mod tests {
         assert!(!m.folded, "a click opens it");
         assert!(!m.tools[0].open, "and only it, not its first call");
         // Still running: the same one line, saying so (a click opens it the same way after).
-        let running = sources_from(&[call("e2", "done"), call("e4", "done"), call("e5", "streaming")], 0);
+        let running = sources_from(&[call("e2", "done"), call("e4", "done"), call("e5", "streaming")], 0, 0);
         let m = running[0].1.message([255; 3], &none);
         assert_eq!((m.folded, tool_line(&m, 0).as_str()), (true, "… Running 3 tools"));
+    }
+
+    #[test]
+    fn a_finished_turn_folds_to_one_line_keeping_its_failures() {
+        let edit = json!({"id": "a", "kind": "tool", "title": "Edit a.rs", "status": "done", "content": [{"type": "diff", "path": "a.rs", "oldText": "a", "newText": "b"}]});
+        let items = vec![
+            json!({"id": "u1", "kind": "user", "text": "go"}),
+            edit,
+            json!({"id": "x", "kind": "agent", "text": "next"}),
+            call("b", "failed"),
+            call("c", "done"),
+            json!({"id": "y", "kind": "agent", "text": "then"}),
+            call("d", "done"),
+            json!({"id": "m", "kind": "turn", "seconds": 126, "files": ["a.rs", "b.rs"]}),
+            json!({"id": "u2", "kind": "user", "text": "more"}),
+            call("e", "streaming"),
+        ];
+        // Working on the second turn: only the first is finished.
+        let settled = settled(&items, true);
+        assert_eq!((settled, super::settled(&items, false)), (8, items.len()));
+        let groups: Vec<Source> = sources_from(&items, 0, settled).into_iter().map(|(_, s)| s).filter(|s| s.kind == "tools").collect();
+        let lines = |toggled: &HashSet<String>| groups.iter().map(|g| { let m = g.message([255; 3], toggled); (0..m.tools.len()).map(|r| tool_line(&m, r)).collect::<Vec<_>>() }).collect::<Vec<_>>();
+        let none = HashSet::new();
+        assert_eq!(lines(&none), [vec!["✓ 4 tools · 2 files edited · 2 min 06 s"], vec!["✗ Read b"], vec![], vec!["… Read e"]], "the running turn stays open");
+        assert!(super::super::rows::parts(&groups[2].message([255; 3], &none)).is_empty(), "nothing left: no rows");
+        let opened = HashSet::from(["turn-u1".to_owned()]);
+        assert_eq!(lines(&opened)[..3], [vec!["✓ 4 tools · 2 files edited · 2 min 06 s", "✓ Edit a.rs"], vec!["✗ Read b", "✓ Read c"], vec!["✓ Read d"]]);
+        assert!(groups[0].message([255; 3], &opened).tools[0].open, "its line says it is open");
+        let every = HashSet::from([ALL_TOOLS.to_owned()]);
+        assert_eq!(lines(&every)[0], ["✓ Edit a.rs"], "every call, no turn lines");
+        // Read back from Claude's files (no turn ends): finished once the agent rests.
+        let replayed: Vec<Value> = items.iter().filter(|i| i["kind"] != "turn").cloned().collect();
+        let first = sources_from(&replayed, 0, super::settled(&replayed, false)).into_iter().find(|(_, s)| s.kind == "tools").unwrap().1;
+        assert_eq!(tool_line(&first.message([255; 3], &none), 0), "✓ 4 tools · 1 file edited");
     }
 
     #[test]
     fn a_permission_question_has_its_options_and_waits() {
         let item = json!({"id": "e9", "kind": "question", "status": "awaiting_user", "title": "Run cargo test?",
             "options": [{"id": "allow", "name": "Allow", "kind": "allow_once"}, {"id": "deny", "name": "Deny", "kind": "reject_once"}]});
-        let sources = sources_from(&[item], 0);
+        let sources = sources_from(&[item], 0, 0);
         let m = sources[0].1.message([255; 3], &HashSet::new());
         let q = m.question.unwrap();
         assert!(q.waiting);
@@ -963,12 +1091,12 @@ mod tests {
         for (n, step) in steps.iter().enumerate() {
             let changed = step(&mut items);
             let from = first_changed(&ranges, &sources, changed);
-            let (same, tail) = tail_from(&ranges, &sources, &items, from);
+            let (same, tail) = tail_from(&ranges, &sources, &items, from, 0);
             sources.truncate(same);
             sources.extend(tail[same - from.min(same)..].iter().map(|(_, s)| s.clone()));
             ranges.truncate(from.min(ranges.len()));
             ranges.extend(tail.iter().map(|(r, _)| r.clone()));
-            let whole = sources_from(&items, 0);
+            let whole = sources_from(&items, 0, 0);
             assert_eq!(sources, whole.iter().map(|(_, s)| s.clone()).collect::<Vec<_>>(), "step {n}");
             assert_eq!(ranges, whole.iter().map(|(r, _)| r.clone()).collect::<Vec<_>>(), "step {n}");
         }
@@ -981,7 +1109,7 @@ mod tests {
         let edit = json!({"id": "e2", "kind": "tool", "title": "Edit a.rs", "status": "done",
             "content": [{"type": "diff", "path": "a.rs", "oldText": "a\nb\nc", "newText": "a\nB\nc"}]});
         let items = vec![call("e1", "done"), edit, call("e3", "done")];
-        let m = sources_from(&items, 0)[0].1.message([255; 3], &HashSet::new());
+        let m = sources_from(&items, 0, 0)[0].1.message([255; 3], &HashSet::new());
         assert!(!m.folded);
         assert!(m.tools[1].open);
         let Detail::Diff { path, hunks } = &m.tools[1].detail[0] else { panic!("a diff") };
@@ -999,7 +1127,7 @@ mod tests {
             call("e4", "failed"),
             json!({"id": "e5", "kind": "agent", "text": "Done."}),
         ];
-        let sources: Vec<Source> = sources_from(&items, 0).into_iter().map(|(_, s)| s).collect();
+        let sources: Vec<Source> = sources_from(&items, 0, 0).into_iter().map(|(_, s)| s).collect();
         assert_eq!(markdown(&sources), "## You\n\ngo\n\n- ✓ Read e2\n- ✗ Read e4\n\n## Agent\n\nDone.\n\n");
     }
 }
@@ -1016,13 +1144,13 @@ mod stream_tests {
         let mut cache = StreamCache::default();
         // Every prefix that ends a line, as the pacer reveals it: the same blocks as whole.
         for (at, _) in text.match_indices('\n') {
-            let s = Source { id: "r".into(), kind: "agent".into(), text: text[..=at].to_owned(), streaming: true, button: None, images: Vec::new() };
+            let s = Source { id: "r".into(), kind: "agent".into(), text: text[..=at].to_owned(), streaming: true, ..Default::default() };
             let cached = s.message_cached(fg, &HashSet::new(), &mut cache);
             let whole = Message { streaming: true, ..message("agent", &s.text, fg) };
             assert_eq!(cached, whole, "at byte {at}");
         }
         // Done: the same as parsed whole, its code colours taken from the stream's.
-        let s = Source { id: "r".into(), kind: "agent".into(), text: text.to_owned(), streaming: false, button: None, images: Vec::new() };
+        let s = Source { id: "r".into(), kind: "agent".into(), text: text.to_owned(), ..Default::default() };
         assert_eq!(s.message_cached(fg, &HashSet::new(), &mut cache), s.message(fg, &HashSet::new()));
     }
 }

@@ -652,6 +652,20 @@ Who: window, cli. Result: `{}`.
 |---|---|---|
 | `agent` | string | the agent's id |
 | `summary` | boolean? | the copy compacts itself first: a fresh start from Claude Code's summary of the conversation |
+| `send` | string? | without `summary`: a first message the copy is sent |
+| `title` | string? | without `summary`: the copy's title (else the agent's, "(copy)" after it) |
+
+### `side_question`
+
+A side question (Claude Code's /btw): answered from the conversation, with no tools, while the agent works too; neither it nor its answer is added to the conversation. The agent's program must be running.
+
+Who: window, cli. Result: `{answer}`, once done.
+
+| Param | Type | |
+|---|---|---|
+| `agent` | string | the agent's id |
+| `question` | string | what to ask about its conversation |
+| `history` | array? | this side chat's earlier questions and answers, [{question, response}] |
 
 ### `clear`
 

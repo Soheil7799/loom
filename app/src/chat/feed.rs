@@ -66,6 +66,7 @@ impl Chat {
         let plan = feed_of(format!("plan/{agent}"), plan_wake.clone());
         let crew = feed_of(format!("crew/{agent}"), plan_wake.clone());
         let usage = feed_of("usage".into(), plan_wake.clone());
+        let jobs = feed_of("jobs".into(), plan_wake.clone());
         let inputs = feed_of("inputs".into(), plan_wake.clone());
         let agents = feed_of("agents".into(), plan_wake);
         let follow = cx.spawn(async move |this, cx| {
@@ -81,6 +82,7 @@ impl Chat {
         chat.plan = plan;
         chat.crew = crew;
         chat.usage = usage;
+        chat.jobs = jobs;
         chat.inputs = inputs;
         chat.agents = agents;
         chat._follow = Some(follow);
@@ -174,12 +176,12 @@ impl Chat {
         });
         // The theme changed: the messages' code coloured for the new one.
         cx.observe_global::<Theme>(|c: &mut Chat, cx| c.recolour(cx)).detach();
-        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, scale: 1.0, sel: SharedSel::default(), drag: Rc::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, hint_shown: gpui::SharedString::default(), agent: None, forms: Rc::default(), diagrams: Rc::default(), pictures: Rc::default(), form_boxes: Rc::default(), form_of: Default::default(), plan: None, crew: None, usage: None, draft_seen: String::new(), inputs: None, agents: None, history_at: None, history_draft: String::new(), ticking: false, completion: None, completing: None, completed_at: (String::new(), 0), send_focus: cx.focus_handle().tab_stop(true), jump_focus: cx.focus_handle().tab_stop(true), mic_focus: cx.focus_handle().tab_stop(true), dictation: None, option_menu: None, images: Vec::new(), finding: None, found: Vec::new(), found_at: 0, found_query: String::new(), found_target: Vec::new(), _follow: None, pace: None, stream_cache: Default::default(), visible: false, marked: false, _pacer: None, _copied: None, pressed: Default::default(), opens_links: false, crew_hidden: false, said_aloud: RefCell::default(), coloured_for: rgb(&Theme::of(cx)) }
+        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, scale: 1.0, sel: SharedSel::default(), drag: Rc::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, hint_shown: gpui::SharedString::default(), agent: None, forms: Rc::default(), diagrams: Rc::default(), pictures: Rc::default(), form_boxes: Rc::default(), form_of: Default::default(), plan: None, crew: None, usage: None, jobs: None, draft_seen: String::new(), inputs: None, agents: None, history_at: None, history_draft: String::new(), ticking: false, completion: None, completing: None, completed_at: (String::new(), 0), send_focus: cx.focus_handle().tab_stop(true), jump_focus: cx.focus_handle().tab_stop(true), mic_focus: cx.focus_handle().tab_stop(true), dictation: None, option_menu: None, images: Vec::new(), side: None, finding: None, found: Vec::new(), found_at: 0, found_query: String::new(), _follow: None, pace: None, stream_cache: Default::default(), settled: 0, visible: false, marked: false, _pacer: None, _copied: None, pressed: Default::default(), opens_links: false, crew_hidden: false, said_aloud: RefCell::default(), coloured_for: rgb(&Theme::of(cx)), found_target: Vec::new() }
     }
 
     /// Applies what loomd sent: compared from the first message it changed.
     pub(super) fn update(&mut self, cx: &mut Context<Self>) {
-        for side in [&self.plan, &self.crew, &self.usage].into_iter().flatten() {
+        for side in [&self.plan, &self.crew, &self.usage, &self.jobs].into_iter().flatten() {
             if side.update() != Changed::Nothing {
                 cx.notify();
             }
@@ -241,13 +243,30 @@ impl Chat {
                         first = ix;
                     }
                 }
+                // A turn's end (its files counted late): its first group says what it did.
+                if items.get(first).is_some_and(|i| i["kind"] == "turn") {
+                    first = model::turn_start(&items, first);
+                }
                 Some(model::first_changed(&self.item_ix, &self.sources, first))
             }
         };
+        // A turn ended or began (the agent's status): its groups fold or open (see `apply`).
+        let from = from.or_else(|| (self.settled_in(&feed.items()) != self.settled).then_some(self.sources.len()));
         if let Some(from) = from {
             self.apply(&feed.items(), from, cx);
         }
         self.feed = Some(feed);
+    }
+
+    /// Where the finished turns of `items` end (model::settled): the turn under way of a
+    /// followed agent stays open, and a subagent's conversation read never folds (its
+    /// progress is not known here); a fixture's is all finished.
+    pub(super) fn settled_in(&self, items: &[Value]) -> usize {
+        match self.agent {
+            Some(_) => model::settled(items, self.mine(&self.agents).is_some_and(|me| matches!(me["status"].as_str(), Some("working" | "starting" | "blocked")))),
+            None if self._follow.is_some() => 0,
+            None => items.len(),
+        }
     }
 
     /// Every message made again from its source, its code coloured for the theme now (only
@@ -267,11 +286,18 @@ impl Chat {
     /// messages from the first changed one on are made again, and only rows that changed are
     /// laid out again (a streaming reply: the rows from its first changed block).
     pub fn apply(&mut self, items: &[Value], from: usize, cx: &mut Context<Self>) {
-        let from = from.min(self.sources.len());
+        let mut from = from.min(self.sources.len());
+        // Where finished turns end moved: made again from the first turn that may fold or open.
+        let settled = self.settled_in(items);
+        if settled != self.settled {
+            let turn = model::turn_start(items, settled.min(self.settled));
+            from = from.min(self.item_ix.partition_point(|r| r.end <= turn));
+            self.settled = settled;
+        }
         let old_count = self.sources.len();
         // The messages from `from` on, made again from their items (compared, then kept where
         // they are the same).
-        let (same, mut tail) = model::tail_from(&self.item_ix, &self.sources, items, from);
+        let (same, mut tail) = model::tail_from(&self.item_ix, &self.sources, items, from, settled);
         self.pace_tail(&mut tail, cx);
         let new_count = from + tail.len();
         // The items each message covers may have moved (thinking taken away): kept current.

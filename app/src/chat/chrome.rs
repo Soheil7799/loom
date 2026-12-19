@@ -58,6 +58,66 @@ impl Chat {
         )
     }
 
+    /// The agent's own jobs still running (loom_run), each with how long it has run and Stop:
+    /// what it waits on, in view (the tray shows them too).
+    fn own_jobs(&self) -> Vec<Value> {
+        let Some(agent) = self.agent else { return Vec::new() };
+        self.jobs.as_ref().map(|f| f.items().iter().filter(|j| j["agent"].as_u64() == Some(u64::from(agent)) && j["status"] != "exited").cloned().collect()).unwrap_or_default()
+    }
+
+    /// Whether a job of its own runs (its time shown counts up).
+    pub(super) fn runs_jobs(&self) -> bool {
+        !self.own_jobs().is_empty()
+    }
+
+    pub(super) fn jobs_strip(&self, theme: &Theme) -> Option<impl IntoElement + use<>> {
+        let jobs = self.own_jobs();
+        if jobs.is_empty() {
+            return None;
+        }
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        Some(
+            div().w_full().flex().justify_center().px(px(CHAT_PADDING[1])).child(
+                div()
+                    .id("own-jobs")
+                    .role(A11yRole::List)
+                    .aria_label(format!("Its jobs, {} running", jobs.len()))
+                    .w_full()
+                    .max_w(px(COLUMN_MAX))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .pb(px(6.))
+                    .children(jobs.into_iter().enumerate().map(|(i, j)| {
+                        let id = j["id"].as_str().unwrap_or_default().to_owned();
+                        let name = j["name"].as_str().unwrap_or("A job").to_owned();
+                        // Behind a lock (a shared build's): not started yet, though it runs.
+                        let queued = j["queued"] == true;
+                        div()
+                            .id(("own-job", i))
+                            .role(A11yRole::ListItem)
+                            .aria_label(format!("Job {name}"))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .px(px(10.))
+                            .py(px(4.))
+                            .rounded(px(8.))
+                            .bg(theme.pane)
+                            .text_size(px(12.))
+                            .child(div().size(px(7.)).rounded_full().flex_shrink_0().bg(if queued { theme.wait } else { theme.accent }))
+                            .child(div().flex_shrink_0().font(fonts::font(fonts::MONO, gpui::FontWeight::NORMAL)).child(name.clone()))
+                            .child(div().flex_1().min_w_0().truncate().text_color(theme.quiet).child(if queued { loom_core::jobs::QUEUED.to_owned() } else { j["command"].as_str().unwrap_or_default().to_owned() }))
+                            .children(loom_core::api::seconds(&j["started"]).map(|at| div().flex_shrink_0().text_color(theme.quiet).child(loom_core::window::status::clock(now - at))))
+                            // The tray's own Stop.
+                            .child(loom_ui::button::small(gpui::SharedString::from(format!("stop-job-{i}")), "Stop", theme, move |_, _| {
+                                conn::command("loom window", "stop_job", serde_json::json!({ "job": id }));
+                            }).aria_label(format!("Stop the job {name}")))
+                    })),
+            ),
+        )
+    }
+
     /// The agent's context, as a chip: used of its size and how full, warning from 80 % (or
     /// near where it compacts); what fills it, its cost and the account's limits in its tip.
     /// The chat's header: project / where it works › title, and its
