@@ -278,6 +278,12 @@ impl Agents {
                             review.update(cx, |r, cx| r.revert_here(window, cx));
                             return false;
                         }
+                        "stage" => review.update(cx, |r, cx| r.toggle_staged(cx)),
+                        "commit" => {
+                            self.close_overlay(window, cx);
+                            review.update(cx, |r, cx| r.begin_commit(window, cx));
+                            return false;
+                        }
                         _ => review.update(cx, |r, cx| r.close(cx)),
                     }
                 }
