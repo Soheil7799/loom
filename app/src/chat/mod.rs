@@ -259,6 +259,8 @@ pub struct Chat {
     /// What the status line's live region says: changed only when the line is worth saying
     /// (`Line::announce`).
     said_aloud: RefCell<gpui::SharedString>,
+    /// The text colour its messages' code was last coloured for (RGB).
+    coloured_for: [u8; 3],
     /// Its owner opens files, folders and pages for its links (`OpenFile`, `RevealFile`,
     /// `OpenInBrowser`, `ConfirmOpen`): a link's menu offers those only then.
     pub opens_links: bool,
