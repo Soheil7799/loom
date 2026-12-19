@@ -145,7 +145,7 @@ fn may_quit(window: &mut gpui::Window, cx: &mut App) -> bool {
     ASKING.store(true, Relaxed);
     // loom's own dialog, not GPUI's fallback prompt (Linux has no native one).
     let dialog = cx.new(|cx| {
-        loom_ui::dialog::Dialog::new("Quit loom?", what.join(" "), cx).button("Cancel", |_, _| {}, cx).button(
+        loom_ui::dialog::Dialog::new("Quit loom?", what.join(" "), cx).destructive().button("Cancel", |_, _| {}, cx).button(
             "Quit",
             |_, cx| {
                 ASKED.store(true, Relaxed);

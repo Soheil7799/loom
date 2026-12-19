@@ -38,6 +38,8 @@ pub struct Dialog {
     keyed: bool,
     /// Dims the window under it (not over an overlay that dims it already).
     scrim: bool,
+    /// Its last button destroys something: drawn as `Button::danger`, not primary.
+    destructive: bool,
 }
 
 impl EventEmitter<DismissEvent> for Dialog {}
@@ -50,7 +52,7 @@ impl Focusable for Dialog {
 
 impl Dialog {
     pub fn new(title: impl Into<SharedString>, text: impl Into<SharedString>, cx: &mut Context<Self>) -> Dialog {
-        Dialog { title: title.into(), text: text.into(), buttons: Vec::new(), body: None, focus_handle: cx.focus_handle(), restore: None, keyed: false, scrim: true }
+        Dialog { title: title.into(), text: text.into(), buttons: Vec::new(), body: None, focus_handle: cx.focus_handle(), restore: None, keyed: false, scrim: true, destructive: false }
     }
 
     /// Shown over an overlay that already dims the window: no second scrim, which would make
@@ -58,6 +60,14 @@ impl Dialog {
     #[must_use]
     pub fn over_scrim(mut self) -> Dialog {
         self.scrim = false;
+        self
+    }
+
+    /// Its last button (the action) destroys something (quit, remove, revert): drawn in the
+    /// error colour, not as the safe main action. The first button still has the focus.
+    #[must_use]
+    pub fn destructive(mut self) -> Dialog {
+        self.destructive = true;
         self
     }
 
@@ -170,7 +180,11 @@ impl Render for Dialog {
                             run(window, cx);
                             this.update(cx, |d, cx| d.dismiss(window, cx)).ok();
                         });
-                        if i + 1 == self.buttons.len() { button.primary() } else { button }
+                        match (i + 1 == self.buttons.len(), self.destructive) {
+                            (true, true) => button.danger(),
+                            (true, false) => button.primary(),
+                            _ => button,
+                        }
                     }))),
             );
         deferred(anchored().position(point(px(0.), px(0.))).child(if self.keyed { scrim.into_any_element() } else { crate::motion::fade_in(scrim, "dialog-in", 180).into_any_element() }))
