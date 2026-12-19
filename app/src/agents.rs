@@ -364,6 +364,8 @@ pub struct Agents {
     overlay: Option<gpui::AnyView>,
     /// What had the focus when the overlay opened, for it to go back there.
     overlay_opener: Option<gpui::WeakFocusHandle>,
+    /// The overlay's own focus (its input), to tell whether its action moved the focus on.
+    overlay_focus: Option<gpui::WeakFocusHandle>,
     /// A notice at the bottom (a refusal from loomd).
     toast: Option<Entity<loom_ui::toast::Toast>>,
     /// The window has drawn a frame: its key bindings can be looked up (the hint bar's);
@@ -518,6 +520,7 @@ impl Agents {
         page: None,
         overlay: None,
         overlay_opener: None,
+        overlay_focus: None,
         toast: None,
         drawn: false,
         _window_subs: [
