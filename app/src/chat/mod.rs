@@ -624,7 +624,7 @@ impl Render for Chat {
                                             .flex_col()
                                             .items_center()
                                             .gap(px(2.))
-                                            .child(div().text_size(px(18.)).font_weight(gpui::FontWeight::MEDIUM).text_color(theme.fg).child(project))
+                                            .child(div().text_size(px(loom_ui::scale::TEXT_XL)).font_weight(gpui::FontWeight::MEDIUM).text_color(theme.fg).child(project))
                                             .children((!place.is_empty()).then(|| div().text_color(theme.quiet).child(place)))
                                     }))
                                     .child(hint("@ file", "mention a file"))
