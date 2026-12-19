@@ -244,6 +244,10 @@ pub struct Agents {
     /// per render (`agents()`, `projects()` hand them out).
     side_agents: std::rc::Rc<Vec<SideAgent>>,
     side_projects: std::rc::Rc<Vec<SideProject>>,
+    /// The sidebar's order as last drawn (project paths, agent ids), held while the pointer is
+    /// over it (`side_hovered`) or a row has the focus (sidebar.rs).
+    side_drawn: (Vec<PathBuf>, Vec<u32>),
+    side_hovered: bool,
     /// The agent in focus (its id), and the one focused before it.
     focused: Option<u32>,
     previous: Option<u32>,
@@ -461,7 +465,7 @@ impl Agents {
             }
         })
         .detach();
-        let mut agents = Agents { sidebar, jobs_panel, todo_panel, notes_panel: None, file_reader, side_agents: Default::default(), side_projects: Default::default(), previous: None, panes: Vec::new(), split: None, focus_handle,
+        let mut agents = Agents { sidebar, jobs_panel, todo_panel, notes_panel: None, file_reader, side_agents: Default::default(), side_projects: Default::default(), side_drawn: Default::default(), side_hovered: false, previous: None, panes: Vec::new(), split: None, focus_handle,
         tray,
         todos,
         files: {

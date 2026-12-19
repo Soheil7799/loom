@@ -1,14 +1,26 @@
 //! The cheatsheet (Ctrl+/): every shortcut, by what it is for (loom-proto's table).
-//! Esc or Ctrl+/ closes it.
+//! Esc or Ctrl+/ closes it; arrows, PageUp/PageDown and Home/End scroll it.
 
-use gpui::{App, Context, DismissEvent, EventEmitter, FocusHandle, KeyBinding, Role, ScrollHandle, Window, actions, div, linear_color_stop, linear_gradient, prelude::*, px};
+use gpui::{App, Context, DismissEvent, EventEmitter, FocusHandle, KeyBinding, Pixels, Role, ScrollHandle, Window, actions, div, linear_color_stop, linear_gradient, point, prelude::*, px};
 use loom_proto::shortcuts::SECTIONS;
 use loom_ui::theme::Theme;
 
-actions!(cheatsheet, [Close]);
+actions!(cheatsheet, [Close, Up, Down, PageUp, PageDown, Top, Bottom]);
+
+/// How far an arrow key scrolls: about two rows.
+const STEP: Pixels = px(40.);
 
 pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("escape", Close, Some("Cheatsheet"))]);
+    let context = Some("Cheatsheet");
+    cx.bind_keys([
+        KeyBinding::new("escape", Close, context),
+        KeyBinding::new("up", Up, context),
+        KeyBinding::new("down", Down, context),
+        KeyBinding::new("pageup", PageUp, context),
+        KeyBinding::new("pagedown", PageDown, context),
+        KeyBinding::new("home", Top, context),
+        KeyBinding::new("end", Bottom, context),
+    ]);
 }
 
 pub struct Cheatsheet {
@@ -23,6 +35,19 @@ impl Cheatsheet {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
         Cheatsheet { focus_handle, scroll: ScrollHandle::new() }
+    }
+
+    /// Scrolls by `by` (down is positive), kept within the sections.
+    fn scroll_by(&mut self, by: Pixels, cx: &mut Context<Self>) {
+        let max = self.scroll.max_offset().y;
+        let y = (self.scroll.offset().y - by).min(px(0.)).max(-max);
+        self.scroll.set_offset(point(px(0.), y));
+        cx.notify();
+    }
+
+    /// A page: what shows, less a step so the last rows stay in view.
+    fn page(&self) -> Pixels {
+        (self.scroll.bounds().size.height - STEP).max(STEP)
     }
 }
 
@@ -74,6 +99,12 @@ impl Render for Cheatsheet {
             .key_context("Cheatsheet")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|_, _: &Close, _, cx| cx.emit(DismissEvent)))
+            .on_action(cx.listener(|c, _: &Up, _, cx| c.scroll_by(-STEP, cx)))
+            .on_action(cx.listener(|c, _: &Down, _, cx| c.scroll_by(STEP, cx)))
+            .on_action(cx.listener(|c, _: &PageUp, _, cx| c.scroll_by(-c.page(), cx)))
+            .on_action(cx.listener(|c, _: &PageDown, _, cx| c.scroll_by(c.page(), cx)))
+            .on_action(cx.listener(|c, _: &Top, _, cx| c.scroll_by(px(-1e6), cx)))
+            .on_action(cx.listener(|c, _: &Bottom, _, cx| c.scroll_by(px(1e6), cx)))
             .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)))
             .relative()
             // As tall as its sections, not the overlay.

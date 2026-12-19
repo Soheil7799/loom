@@ -21,11 +21,11 @@ impl Repo {
         self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
     }
 
-    /// "main ●3 ↑1", for the sidebar.
+    /// "main · 3 changed ↑1", for the sidebar (changes in words: a bare "●3" said nothing).
     pub fn summary(&self) -> String {
         let mut text = self.branch.clone();
         if !self.changes.is_empty() {
-            text.push_str(&format!(" ●{}", self.changes.len()));
+            text.push_str(&format!(" · {} changed", self.changes.len()));
         }
         if self.ahead > 0 {
             text.push_str(&format!(" ↑{}", self.ahead));
@@ -141,7 +141,7 @@ mod tests {
             repo.changes,
             vec![(" M".into(), "src/a.rs".into()), ("??".into(), "new.txt".into()), ("R ".into(), "moved.rs".into())]
         );
-        assert_eq!(repo.summary(), "main ●3 ↑2 ↓1");
+        assert_eq!(repo.summary(), "main · 3 changed ↑2 ↓1");
     }
 
     #[test]

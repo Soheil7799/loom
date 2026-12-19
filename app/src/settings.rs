@@ -136,6 +136,12 @@ const ADVANCED: &[(&str, &[Switch])] = &[
     ("Troubleshooting", &[("debug_log", "Debug log")]),
 ];
 
+/// A line under a switch whose label alone doesn't say what it does: (setting, the line).
+const SWITCH_NOTES: &[(&str, &str)] = &[
+    ("browser_devtools", "Agents drive their browser with Chrome's DevTools MCP, run by npx. Off, they use agent-browser, which costs fewer tokens."),
+    ("strict_sandbox", "Agents and their jobs reach only loom's, SSH's and GPG's sockets: no sudo, systemctl --user, notify-send or podman for them."),
+];
+
 
 pub struct Settings {
     /// The Claude page's allow rules unfolded (folded at first: there can be many).
@@ -737,6 +743,10 @@ impl Render for Settings {
                                 .pl(px(32.))
                                 .pr(px(12.))
                                 .pt(px(12.))
+                                .pb(px(12.))
+                                // A divider once the page has scrolled up under the title.
+                                .border_b_1()
+                                .border_color(if self.page_scroll.offset().y < px(0.) { theme.line } else { gpui::transparent_black() })
                                 .child(div().id("settings-page-title").flex_1().min_w_0().pt(px(8.)).role(Role::Heading).aria_level(2).text_size(px(17.)).font_weight(FontWeight::MEDIUM).child(PAGES[page]))
                                 .child(esc)
                                 .child(close),

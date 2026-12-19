@@ -393,9 +393,12 @@ impl Render for Agents {
                                         .h(px(340.))
                                         .flex()
                                         .flex_col()
-                                        // Work, as the chat: its colour, raised by a shadow, no edge.
+                                        // Raised by a shadow over the chat, with an edge: in dark the
+                                        // shadow vanishes on navy, so it also sits on the darker window colour.
                                         .rounded(px(8.))
-                                        .bg(theme.pane)
+                                        .bg(if dark { theme.window } else { theme.pane })
+                                        .border_1()
+                                        .border_color(theme.line)
                                         .shadow_lg()
                                         .overflow_hidden()
                                         .occlude()

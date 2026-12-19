@@ -37,6 +37,17 @@ pub(super) fn nested(rows: &[(u32, Option<u32>)]) -> Vec<(u32, bool)> {
     out
 }
 
+/// `items` in the order `held` lists their keys; those it doesn't list (new since) after
+/// them, as given.
+pub(super) fn in_held_order<T: Clone, K: PartialEq>(items: &[T], held: &[K], key: impl Fn(&T) -> K) -> Vec<T> {
+    let mut out = items.to_vec();
+    out.sort_by_cached_key(|item| {
+        let key = key(item);
+        held.iter().position(|h| *h == key).unwrap_or(usize::MAX)
+    });
+    out
+}
+
 /// The row's label's words of the agent that started it, when it nests under that one.
 fn started_by(a: &SideAgent, nests: bool, agents: &[SideAgent]) -> String {
     let parent = a.parent.filter(|_| nests).and_then(|p| agents.iter().find(|o| o.id == p));
@@ -476,12 +487,20 @@ impl Agents {
         }
         let theme = Theme::of(cx);
         let synced = self.feeds.agents.as_ref().is_some_and(Feed::synced);
-        let agents = self.agents();
+        // Under the pointer or the keyboard the rows hold still: a waiting agent going up (or
+        // back) would move a row between aim and click. Let go, they take their order at once.
+        let holding = self.side_hovered || self.side_focused(window, cx).is_some();
+        let (agents, all_projects) = if holding {
+            let (projects, ids) = &self.side_drawn;
+            (std::rc::Rc::new(in_held_order(&self.agents(), ids, |a| a.id)), std::rc::Rc::new(in_held_order(&self.projects(), projects, |p| p.path.clone())))
+        } else {
+            (self.agents(), self.projects())
+        };
+        self.side_drawn = (all_projects.iter().map(|p| p.path.clone()).collect(), agents.iter().map(|a| a.id).collect());
         // The one row marked selected: the focused agent's while its chat shows (not under
         // Home, Notes or a page), in Open when listed there, else under its project.
         let focused = self.focused().filter(|_| self.view == View::Workshop && self.page.is_none());
         let dark = theme.window.l < 0.5;
-        let all_projects = self.projects();
         let paths: Vec<PathBuf> = all_projects.iter().map(|p| p.path.clone()).collect();
         let mut icons = HashMap::new();
         for p in &paths {
@@ -594,6 +613,13 @@ impl Agents {
             .pb(px(8.))
             .overflow_y_scroll()
             .track_scroll(&self.sidebar_scroll)
+            // Entering keeps the order as drawn (no redraw needed); leaving lets it go.
+            .on_hover(cx.listener(|a, hovered: &bool, _, cx| {
+                a.side_hovered = *hovered;
+                if !hovered {
+                    cx.notify();
+                }
+            }))
             .on_mouse_down(gpui::MouseButton::Right, cx.listener(|a, e: &gpui::MouseDownEvent, window, cx| if a.view != View::Notes { a.sidebar_menu(e.position, window, cx) }))
             .children(away_banner)
             .map(|d| match (self.view, self.notes.clone()) {
@@ -602,5 +628,19 @@ impl Agents {
             });
         // The bar over the scrolling list, not inside it (it would scroll away with it).
         div().relative().size_full().child(scrolled).child(bar).into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::in_held_order;
+
+    #[test]
+    fn held_rows_keep_their_order_and_new_ones_go_last() {
+        // 3 went up as it started waiting: drawn as held (1, 2, 3); 4 is new, after them.
+        assert_eq!(in_held_order(&[3, 1, 4, 2], &[1, 2, 3], |n| *n), vec![1, 2, 3, 4]);
+        // One gone since is skipped; nothing held: the order as given.
+        assert_eq!(in_held_order(&[2, 1], &[1, 5, 2], |n| *n), vec![1, 2]);
+        assert_eq!(in_held_order(&[2, 1], &[], |n: &i32| *n), vec![2, 1]);
     }
 }

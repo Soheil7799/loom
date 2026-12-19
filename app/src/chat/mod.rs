@@ -234,6 +234,9 @@ pub struct Chat {
     /// The send and jump-to-latest buttons' focus (this chat's own: two chats show side by side).
     send_focus: FocusHandle,
     jump_focus: FocusHandle,
+    /// While the chat is empty: whether a key opened it (Ctrl+N), read once as it emptied, so
+    /// its rise is skipped then and a later mouse move doesn't start it.
+    empty_keyed: Option<bool>,
     /// The microphone's button focus, and dictation under way (dictate.rs).
     mic_focus: FocusHandle,
     dictation: Option<dictate::Dictation>,
@@ -376,6 +379,11 @@ impl Render for Chat {
             self.list.remeasure();
         }
         render::set_scale(scale);
+        if !(self.sources.is_empty() && self.agent.is_some()) {
+            self.empty_keyed = None;
+        } else if self.empty_keyed.is_none() {
+            self.empty_keyed = Some(window.last_input_was_keyboard());
+        }
         // Segments re-register as they paint this frame.
         self.sel.borrow_mut().begin_frame();
         let listeners = (self.list.clone(), self.sel.clone(), self.drag.clone(), cx.entity().downgrade());
@@ -650,8 +658,8 @@ impl Render for Chat {
                 div().relative().flex_1().min_h_0().flex().flex_col().child(rows).child(libnevis::scrollbar::vertical("chat-bar", &self.list).color(theme.fg)).children(jump).when(empty, |d| {
                     d.child(
                         div().absolute().inset_0().overflow_hidden().flex().items_center().justify_center().child(
-                            loom_ui::motion::enter(
-                                div()
+                            {
+                                let note = div()
                                     .id("empty-chat")
                                     .role(A11yRole::Note)
                                     .aria_label("A new conversation: @ mentions a file (@card, @note and @todo the rest), / runs a command, ! runs a shell line in the tray")
@@ -673,11 +681,9 @@ impl Render for Chat {
                                     .child(hint("@ file", "mention a file"))
                                     .child(hint("@card @note @todo", "mention a card, a note, a todo"))
                                     .child(hint("/ command", "Claude's commands"))
-                                    .child(hint("! line", "run it in the tray")),
-                                "empty-chat-in",
-                                220,
-                                6.,
-                            ),
+                                    .child(hint("! line", "run it in the tray"));
+                                if self.empty_keyed == Some(true) { note.into_any_element() } else { loom_ui::motion::enter(note, "empty-chat-in", 220, 6.).into_any_element() }
+                            },
                         ),
                     )
                 })

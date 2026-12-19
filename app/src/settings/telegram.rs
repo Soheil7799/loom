@@ -77,8 +77,9 @@ impl Settings {
             );
         }
         let token_set = values["telegram_token_set"].as_bool().unwrap_or(false);
-        body.child(card)
-            .section("Setup")
+        // Off, the switch above says so: no row repeating it.
+        let body = if matches!(link, Link::Off) { body } else { body.child(card) };
+        body.section("Setup")
             .child(
                 stacked()
                     .child("Bot token")
