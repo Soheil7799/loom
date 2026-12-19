@@ -79,8 +79,9 @@ pub struct Overview {
     wake: async_channel::Sender<()>,
     /// Schedule… asked (from the palette): for which agent, what and when.
     asking: Option<Asking>,
-    /// Claude Code's own sessions, outside loom (`provider::outside_sessions`; None: its CLI
-    /// has no `claude agents --json`, or not asked yet), and when they were last asked.
+    /// Claude Code's own sessions, outside loom (`provider::outside_sessions`, each with when
+    /// its conversation's file last changed, `updated`; None: its CLI has no `claude agents
+    /// --json`, or not asked yet), and when they were last asked.
     outside: Option<Vec<Value>>,
     outside_at: Option<std::time::Instant>,
     /// What happened while the user was away (the window's, kept across overviews).
@@ -246,7 +247,16 @@ impl Overview {
     /// Claude Code's own sessions asked for again (its CLI run off the UI's thread).
     fn ask_outside(&mut self, cx: &mut Context<Self>) {
         self.outside_at = Some(std::time::Instant::now());
-        let asked = cx.background_spawn(async { loom_core::provider::outside_sessions() });
+        let asked = cx.background_spawn(async {
+            let mut sessions = loom_core::provider::outside_sessions()?;
+            // (`claude agents --json` says when a session started, not when it last did
+            // something: its conversation's file does)
+            for s in &mut sessions {
+                let modified = s["session"].as_str().and_then(loom_core::state::claude_file).and_then(|f| std::fs::metadata(f).ok()?.modified().ok());
+                s["updated"] = modified.and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).into();
+            }
+            Some(sessions)
+        });
         cx.spawn(async move |this, cx| {
             let outside = asked.await;
             this.update(cx, |o, cx| {

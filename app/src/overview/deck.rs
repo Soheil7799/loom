@@ -180,6 +180,16 @@ fn day_tokens(day: &Value) -> u64 {
     day["rows"].as_array().into_iter().flatten().map(|r| ["input", "output", "cache_write"].iter().map(|k| r[*k].as_u64().unwrap_or(0)).sum::<u64>()).sum()
 }
 
+/// Quiet this long, a session outside loom is left off Home (Claude Code keeps listing ones
+/// left blocked for months).
+const STALE: i64 = 7 * 86_400;
+
+/// Whether session `s` (of `claude agents --json`) did something in the last `STALE`: its
+/// conversation's file changed, else it started; shown when neither is known.
+fn active_lately(s: &Value, now: i64) -> bool {
+    s["updated"].as_i64().or(s["started"].as_i64()).is_none_or(|at| now - at < STALE)
+}
+
 /// Whether an agent waits for the user: a question, a permission, a failure.
 fn needs_you(a: &SideAgent) -> bool {
     a.questions > 0 || matches!(a.status, Status::Blocked | Status::Failed)
@@ -532,7 +542,7 @@ impl Overview {
         let now = loom_core::state::now() as i64;
         let rows: Vec<AnyElement> = all
             .iter()
-            .filter(|s| !ours.iter().any(|o| s["session"].as_str() == Some(o.as_str())))
+            .filter(|s| !ours.iter().any(|o| s["session"].as_str() == Some(o.as_str())) && active_lately(s, now))
             .map(|s| {
                 let state = s["state"].as_str().unwrap_or_default();
                 let color = match state {
@@ -706,6 +716,15 @@ mod tests {
         let day = json!({ "rows": [{ "input": 10, "output": 5, "cache_read": 1000, "cache_write": 2 }, { "input": 1 }] });
         assert_eq!(day_tokens(&day), 18);
         assert_eq!((tokens(950), tokens(12_400), tokens(1_250_000)), ("950".to_owned(), "12 k".to_owned(), "1.2 M".to_owned()));
+    }
+
+    #[test]
+    fn sessions_outside_quiet_for_a_week_are_left_off() {
+        let now = 100 * 86_400;
+        assert!(active_lately(&json!({ "started": now - 148 * 86_400, "updated": now - 3600 }), now), "busy today, started long ago");
+        assert!(!active_lately(&json!({ "started": now - 148 * 86_400, "updated": null }), now), "no file: its start tells");
+        assert!(!active_lately(&json!({ "started": now - 9 * 86_400, "updated": now - 8 * 86_400 }), now));
+        assert!(active_lately(&json!({}), now), "nothing known: shown");
     }
 
     #[test]
