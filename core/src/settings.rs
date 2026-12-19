@@ -44,6 +44,9 @@ pub struct Settings {
     /// Projects (their repository's folder) whose own Claude settings may run commands for
     /// loom's agents: hooks, env, .mcp.json servers (trust.rs). Trusted in loom's window only.
     pub trusted_projects: Vec<String>,
+    /// Folders code search (loom_find, by words and by meaning) leaves out, by their full
+    /// path: others' code kept beside a project's own. Quick open still lists their files.
+    pub not_indexed: Vec<String>,
     pub show_thinking: bool,
     /// Chat text size, as a factor of the normal one.
     /// The look: "system" (the desktop's colours) or one of loom's ("nocturne", loom/default…).
@@ -148,6 +151,7 @@ impl Default for Settings {
             default_options: Default::default(),
             worktree_setup: Default::default(),
             trusted_projects: Vec::new(),
+            not_indexed: Vec::new(),
             show_thinking: true,
             theme: "nocturne".to_owned(),
             theme_mode: String::new(),
@@ -527,6 +531,7 @@ fn parse(text: &str) -> Settings {
         default_mode: string("defaultMode", &d.default_mode),
         default_options: v["defaultOptions"].as_object().map(|o| o.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned()))).collect()).unwrap_or_else(|| d.default_options.clone()),
         trusted_projects: v["trustedProjects"].as_array().map(|a| a.iter().filter_map(|p| p.as_str().map(str::to_owned)).collect()).unwrap_or_default(),
+        not_indexed: v["notIndexed"].as_array().map(|a| a.iter().filter_map(|p| p.as_str().map(str::to_owned)).collect()).unwrap_or_default(),
         worktree_setup: v["worktreeSetup"].as_object().map(|o| o.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.trim().to_owned())).filter(|(_, c)| !c.is_empty())).collect()).unwrap_or_default(),
         show_thinking: flag("showThinking", d.show_thinking),
         theme: string("theme", &d.theme),
@@ -599,6 +604,7 @@ fn render(s: &Settings) -> String {
         "defaultOptions": s.default_options,
         "worktreeSetup": s.worktree_setup,
         "trustedProjects": s.trusted_projects,
+        "notIndexed": s.not_indexed,
         "showThinking": s.show_thinking,
         "theme": s.theme,
         "themeMode": s.theme_mode,

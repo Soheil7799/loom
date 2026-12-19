@@ -73,6 +73,8 @@ pub struct Index {
     root: PathBuf,
     /// The project's concept cards (`<project>/.loom/map`), searched with the code.
     map: Option<PathBuf>,
+    /// Folders left out (Settings' not_indexed), set before each refresh.
+    skip: Vec<PathBuf>,
     files: HashMap<String, File>,
     /// Every word met, by its number (kept once, however many pieces have it).
     vocab: HashMap<String, u32>,
@@ -103,7 +105,7 @@ pub fn map_of(project: &Path) -> PathBuf {
 impl Index {
     /// The code under `root` (the agent's folder), and the cards in `map`.
     pub fn new(root: &Path, map: Option<PathBuf>) -> Index {
-        Index { root: root.to_path_buf(), map, files: HashMap::new(), vocab: HashMap::new(), postings: Vec::new(), order: Vec::new(), average: 1.0 }
+        Index { root: root.to_path_buf(), map, skip: Vec::new(), files: HashMap::new(), vocab: HashMap::new(), postings: Vec::new(), order: Vec::new(), average: 1.0 }
     }
 
     pub fn root(&self) -> &Path {
@@ -122,6 +124,8 @@ impl Index {
             // nor others' code and what tools made, even where git doesn't ignore it
             .filter(|f| !f.split('/').any(|part| NOT_YOURS.contains(&part)))
             .map(|f| (f.clone(), self.root.join(&f)))
+            // nor the folders Settings leaves out
+            .filter(|(_, path)| !self.skip.iter().any(|s| path.starts_with(s)))
             .collect();
         if let Some(map) = &self.map {
             for entry in std::fs::read_dir(map).into_iter().flatten().flatten() {
@@ -584,7 +588,8 @@ pub struct Answer {
 
 /// `query` searched under `root` (with `project`'s concept cards), by meaning when `model`
 /// is given and ready. Blocking (reads files, asks the model): off the core's thread.
-pub fn find(root: &Path, project: &Path, query: &str, limit: usize, model: Option<crate::embed::Model>) -> Answer {
+/// `skip`: the folders Settings leaves out (full paths).
+pub fn find(root: &Path, project: &Path, query: &str, limit: usize, model: Option<crate::embed::Model>, skip: &[String]) -> Answer {
     let index = {
         let mut all = SHARED.lock().unwrap_or_else(|e| e.into_inner());
         all.retain(|_, (_, used)| used.elapsed() < std::time::Duration::from_secs(30 * 60));
@@ -593,6 +598,7 @@ pub fn find(root: &Path, project: &Path, query: &str, limit: usize, model: Optio
         entry.0.clone()
     };
     let mut index = index.lock().unwrap_or_else(|e| e.into_inner());
+    index.skip = skip.iter().map(PathBuf::from).collect();
     index.refresh();
     let (found, note) = match model {
         None => (index.search(query, limit), None),
@@ -647,7 +653,7 @@ mod tests {
             let model = crate::embed::Model { url: url.clone(), name: name.to_owned() };
             // The first searches start the indexing; asked again until it is done.
             let started = std::time::Instant::now();
-            while let Some(note) = find(&root, &root, "loom", 10, Some(model.clone())).note {
+            while let Some(note) = find(&root, &root, "loom", 10, Some(model.clone()), &[]).note {
                 assert!(note.contains("indexing"), "{name}: {note}");
                 assert!(started.elapsed() < std::time::Duration::from_secs(3600), "{name}: still {note}");
                 std::thread::sleep(std::time::Duration::from_secs(5));
@@ -656,7 +662,7 @@ mod tests {
             let (mut top1, mut top5, mut rr) = (0, 0, 0.0);
             let asked_at = std::time::Instant::now();
             for (question, answers) in ASKED {
-                let found = find(&root, &root, question, 10, Some(model.clone())).found;
+                let found = find(&root, &root, question, 10, Some(model.clone()), &[]).found;
                 let rank = found.iter().position(|f| answers.iter().any(|a| f.path.contains(a)));
                 top1 += usize::from(rank == Some(0));
                 top5 += usize::from(rank.is_some_and(|r| r < 5));
@@ -695,6 +701,13 @@ mod tests {
         assert_eq!(top(&index, "archive done"), Some(("web.ts".into(), 1)));
         assert_eq!(top(&index, "board cards lanes"), Some(("README.md".into(), 3)));
         assert_eq!(index.search("rename", 1)[0].head, "pub fn rename(&self, title: &str) {");
+        // a folder Settings leaves out is out of the answers, and back once it isn't
+        index.skip = vec![root.join("core")];
+        index.refresh();
+        assert!(index.search("where are finished subagent rows removed", 3).iter().all(|f| !f.path.starts_with("core/")));
+        index.skip.clear();
+        index.refresh();
+        assert_eq!(top(&index, "where are finished subagent rows removed"), Some(("core/agent/mod.rs".into(), 6)));
         // a change is seen at the next search
         std::fs::write(root.join("web.ts"), "export function wipeLane() {}\n").unwrap();
         index.refresh();
@@ -711,7 +724,7 @@ mod tests {
         let paths: Vec<String> = index.search("zebra stripes", 5).into_iter().map(|f| f.path).collect();
         assert!(paths.contains(&"app.json".to_owned()) && !paths.contains(&"dump.json".to_owned()), "{paths:?}");
         // and loomd's shared search finds the same, by words when no model is given
-        let answer = find(&root, &root, "wipeLane", 3, None);
+        let answer = find(&root, &root, "wipeLane", 3, None, &[]);
         assert_eq!(answer.found.first().map(|f| f.path.as_str()), Some("web.ts"));
         let _ = std::fs::remove_dir_all(&root);
     }
