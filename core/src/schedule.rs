@@ -180,6 +180,14 @@ mod tests {
     }
 
     #[test]
+    fn no_when_makes_it_panic() {
+        let now = at(2026, 10, 25, 10, 0);
+        for when in crate::fuzz::strings(&["every 2h", "weekdays 9:30", "in 20m", "at 18:00", "daily at 07:05", "every day 23:59", "9.30"], 3000) {
+            let _ = next_run(&when, &now);
+        }
+    }
+
+    #[test]
     fn due_today_is_the_next_run_on_todays_date() {
         let now = at(2026, 10, 25, 10, 0);
         let mut s = Schedule { id: 1, cwd: PathBuf::new(), session_id: None, title: String::new(), prompt: String::new(), when: "18:00".into(), next: Some(at(2026, 10, 25, 18, 0).to_unix()), paused: false, last_run: None, held: false, bounds: Default::default(), origin: Origin::Agent };

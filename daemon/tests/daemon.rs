@@ -217,6 +217,11 @@ fn a_message_from_another_agent_is_shown_as_its_own_and_read_back_so() {
     let reopened = command(&mut c, "reopen", json!({ "session": session }))["agent"].as_str().unwrap().to_owned();
     let back = until(&mut c, &format!("conversation/{reopened}"), Duration::from_secs(20), "docs read back", |e| users(e).len() >= 3);
     assert_eq!(users(&back), ["slow", "and add a changelog line", told.as_str()]);
+    // Sent through the CLI, no message was a person's: both went marked as no person's
+    // (isSynthetic), which Claude Code keeps as a line of its own.
+    let kept = std::fs::read_to_string(claude.join("projects/fake").join(format!("{session}.jsonl"))).unwrap();
+    let marked = kept.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter(|l| l["type"] == "user" && l["isMeta"] == true).count();
+    assert_eq!(marked, 2, "{kept}");
 }
 
 #[test]

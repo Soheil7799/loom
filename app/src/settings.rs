@@ -132,7 +132,7 @@ fn minutes(n: u64) -> String {
 const ADVANCED: &[(&str, &[Switch])] = &[
     ("Code search", &[]),
     ("Meaning search", &[("embed_code", "Search code by meaning"), ("embed_notes", "Search notes by meaning")]),
-    ("Agent tools", &[("browser_devtools", "Use Chrome DevTools MCP"), ("strict_sandbox", "Strict sandbox")]),
+    ("Agent tools", &[("browser_devtools", "Use Chrome DevTools MCP"), ("strict_sandbox", "Strict sandbox"), ("claude_telemetry_off", "Turn off Claude Code telemetry for agents (its feature flags too)")]),
     ("Troubleshooting", &[("debug_log", "Debug log")]),
 ];
 

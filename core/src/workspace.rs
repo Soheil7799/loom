@@ -575,7 +575,7 @@ impl Workspace {
                 let brief = params["brief"].as_str().map(str::trim).filter(|b| !b.is_empty()).ok_or("the brief: what the new agent is to do, and what it needs to know")?.to_owned();
                 let title = params["title"].as_str().map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned);
                 if params["fork"].as_bool() == Some(true) {
-                    a.fork(None, String::new(), title, vec![FORK_COMPACT.to_owned(), brief]);
+                    a.fork(None, String::new(), title, vec![(FORK_COMPACT.to_owned(), Origin::Loom), (brief, Origin::Agent)]);
                     return Ok(json!({ "started": "a copy of you, compacted, then given the brief" }));
                 }
                 let folder = match params["folder"].as_str().filter(|f| !f.is_empty()) {

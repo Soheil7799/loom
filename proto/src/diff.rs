@@ -84,8 +84,9 @@ pub fn parse_unified(diff: &str) -> Vec<Hunk> {
             '+' => (None, Some(new)),
             _ => (Some(old), Some(new)),
         };
-        old += u32::from(o.is_some());
-        new += u32::from(n.is_some());
+        // (saturating: a head numbered near u32's end must not panic)
+        old = old.saturating_add(u32::from(o.is_some()));
+        new = new.saturating_add(u32::from(n.is_some()));
         hunk.lines.push(Line { sign, old: o, new: n, text: text.to_owned() });
     }
     out

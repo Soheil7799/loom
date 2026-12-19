@@ -79,7 +79,7 @@ impl Agent {
             });
             return;
         }
-        self.submit_with(format!("Stop the background workflow {} (task {}) with TaskStop. Nothing else.", run.name(), run.task()), Vec::new());
+        self.submit_from(format!("Stop the background workflow {} (task {}) with TaskStop. Nothing else.", run.name(), run.task()), Vec::new(), Origin::Loom);
         // Once nothing of that request is left (its turn over, or taken back) and the workflow
         // still runs, Stop is offered again.
         let (weak, card) = (Rc::downgrade(self), Rc::downgrade(run));
@@ -198,6 +198,10 @@ impl Agent {
                 "agent_thought_chunk" => phase::Lull::Thinking,
                 _ => phase::Lull::Api,
             });
+        }
+        // Auto mode checking a call: the phase says so while it lasts (it can take a while).
+        if kind == "permission_check" && !self.replaying.get() {
+            self.checking.set(update["checking"].as_bool() == Some(true));
         }
         // Thinking told only by its size (its words may not stream): thinking all the same.
         if kind == "thinking_tokens" && !self.replaying.get() {

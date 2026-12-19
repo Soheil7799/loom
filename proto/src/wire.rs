@@ -90,7 +90,8 @@ pub fn apply(items: &mut Vec<Value>, op: &Op) {
         Op::Bytes { id, offset, data } => {
             if let Some(i) = at(items, id) {
                 let had = items[i]["offset"].as_u64().unwrap_or(0);
-                items[i]["offset"] = Value::from(had.max(offset + bytes_of(data).len() as u64));
+                // (saturating: an offset near the end of u64 is a peer's error, not a panic)
+                items[i]["offset"] = Value::from(had.max(offset.saturating_add(bytes_of(data).len() as u64)));
             }
         }
         Op::Order { ids } => {

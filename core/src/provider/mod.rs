@@ -9,6 +9,8 @@ pub use claude::{clean_flag_files, user_mcp_servers};
 pub(crate) use claude::transcripts::not_said;
 /// Whether a tool call drives the project's browser.
 pub(crate) use claude::uses_browser;
+/// The environment that turns Claude Code's reports home off.
+pub(crate) use claude::TELEMETRY_OFF;
 mod process;
 
 use std::path::Path;

@@ -8,3 +8,6 @@ pub mod markdown;
 pub mod palette;
 pub mod shortcuts;
 pub mod wire;
+
+#[cfg(test)]
+mod fuzz;
