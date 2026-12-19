@@ -1,7 +1,8 @@
 //! Home's Branches: per sidebar project, each repo with something to say in one line (branch,
 //! changes, commits not pushed or pulled), from loomd's `git_repos` (git read off its core's
-//! thread). Asked only while Home shows: when it comes into view, every minute, and 2 s after
-//! an agent's place moves (its files changed), for that agent's project only. One question per
+//! thread). Asked only while Home shows: when it comes into view (or the project first does),
+//! every minute, and 2 s after an agent's place moves (its files changed), for that agent's
+//! project only. One question per
 //! project at a time; an answer that comes after a newer question, or after 30 s, is dropped.
 
 use std::collections::{HashMap, HashSet};
@@ -60,9 +61,11 @@ pub struct Branches {
 
 impl Branches {
     /// The agents and projects as loomd last said: removed projects dropped; with Home
-    /// `shown`, the new ones and those whose agents' places moved asked after a moment.
+    /// `shown`, the new ones asked at once and those whose agents' places moved after a moment.
     pub fn seen(&mut self, agents: &[SideAgent], projects: Vec<(String, String)>, shown: bool, cx: &mut Context<Overview>) {
-        let mut moved: HashSet<String> = projects.iter().filter(|(id, _)| !self.projects.iter().any(|(known, _)| known == id)).map(|(id, _)| id.clone()).collect();
+        // (a project new here is asked at once: until it answers, Repos isn't known)
+        let new: Vec<String> = projects.iter().filter(|(id, _)| !self.projects.iter().any(|(known, _)| known == id)).map(|(id, _)| id.clone()).collect();
+        let mut moved: HashSet<String> = HashSet::new();
         let places: HashMap<u32, (String, String)> = agents.iter().map(|a| (a.id, (a.project.to_string_lossy().into_owned(), a.place.clone()))).collect();
         for (id, (project, place)) in &places {
             if self.places.get(id).is_none_or(|(_, before)| before != place) {
@@ -73,7 +76,12 @@ impl Branches {
         self.projects = projects;
         let known: HashSet<&String> = self.projects.iter().map(|(id, _)| id).collect();
         self.read.retain(|id, _| known.contains(id));
-        moved.retain(|id| known.contains(id));
+        moved.retain(|id| known.contains(id) && !new.contains(id));
+        if shown {
+            for id in new {
+                self.ask(id, cx);
+            }
+        }
         if shown && !moved.is_empty() {
             self.due.extend(moved);
             self.settle(cx);
