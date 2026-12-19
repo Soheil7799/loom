@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui::{App, Context, Entity, EventEmitter, FontWeight, Focusable, Role, Window, div, prelude::*, px};
+use gpui::{App, Context, Entity, EventEmitter, FontWeight, Focusable, Role, Window, div, prelude::*, px, relative};
 use libnevis::editor::{Editor, Event};
 use libnevis::{Options, Style};
 use loom_core::window::conn;
@@ -174,6 +174,8 @@ impl Render for EditorPage {
         let theme = Theme::of(cx);
         let dirty = self.editor.read(cx).is_modified();
         let name = self.path.display().to_string();
+        let file = self.path.file_name().map_or_else(|| name.clone(), |f| f.to_string_lossy().into_owned());
+        let folder = self.path.parent().map(|p| p.display().to_string()).unwrap_or_default();
         let this = cx.entity().downgrade();
         let (save_this, close_this, view_this) = (this.clone(), this.clone(), this);
         let reading = self.editor.read(cx).is_reading();
@@ -195,22 +197,30 @@ impl Render for EditorPage {
                     .py(px(6.))
                     .border_b_1()
                     .border_color(theme.line)
-                    .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(format!("{}{name}", if dirty { "● " } else { "" })))
-                    .child(div().text_size(px(12.)).text_color(theme.quiet).child(if reading { "Double-click a line to edit it" } else { "Ctrl+S saves · Ctrl+F finds" }))
+                    // The file's name first, its folder after it (cut first when room is short); the
+                    // keys are in the buttons' tooltips.
+                    .child(div().flex_shrink_0().max_w(relative(0.6)).truncate().font_weight(FontWeight::SEMIBOLD).child(format!("{}{file}", if dirty { "● " } else { "" })))
+                    .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(theme.quiet).child(folder))
                     // A note opens rendered: this goes to its source and back.
                     .when(markdown, |d| {
-                        d.child(small("editor-view", if reading { "Edit" } else { "Read" }, &theme, move |_, cx| {
-                            view_this
-                                .update(cx, |p, cx| {
-                                    p.editor.update(cx, |e, cx| e.set_reading(!reading, cx));
-                                    cx.notify();
-                                })
-                                .ok();
-                        }))
+                        d.child(
+                            small("editor-view", if reading { "Edit" } else { "Read" }, &theme, move |_, cx| {
+                                view_this
+                                    .update(cx, |p, cx| {
+                                        p.editor.update(cx, |e, cx| e.set_reading(!reading, cx));
+                                        cx.notify();
+                                    })
+                                    .ok();
+                            })
+                            .map(|b| crate::tips::tip(b, if reading { "Its source (or double-click a line)" } else { "As it reads" }, None)),
+                        )
                     })
-                    .child(small("editor-save", "Save", &theme, move |window, cx| {
-                        save_this.update(cx, |p, cx| p.save(window, cx)).ok();
-                    }))
+                    .child(
+                        small("editor-save", "Save", &theme, move |window, cx| {
+                            save_this.update(cx, |p, cx| p.save(window, cx)).ok();
+                        })
+                        .map(|b| crate::tips::tip(b, "Save", Some("Ctrl+S"))),
+                    )
                     .child(small("editor-close", "Close", &theme, move |window, cx| {
                         close_this.update(cx, |p, cx| p.close(window, cx)).ok();
                     })),
@@ -225,8 +235,11 @@ impl Render for EditorPage {
 pub fn note_editor(path: PathBuf, text: &str, stamp: Option<libnevis::file::Stamp>, options: Options, window: &mut Window, cx: &mut App) -> Entity<Editor> {
     let style = style(&Theme::of(cx));
     let vault = loom_core::vault::current().filter(|v| loom_core::history::real(path.parent().unwrap_or(&path)).starts_with(loom_core::history::real(v)));
+    // The find bar's buttons (".*", "Sel"…) say what they are, and their keys.
+    let tooltips = crate::tips::layer(window, cx);
     cx.new(|cx| {
         let mut editor = Editor::new(path, text, stamp, style, options, window, cx);
+        editor.set_tooltips(Some(tooltips), cx);
         if let Some(vault) = vault {
             editor.set_vault(Some(std::sync::Arc::new(NotesVault(vault))), cx);
         }

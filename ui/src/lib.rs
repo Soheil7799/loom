@@ -11,6 +11,7 @@ pub mod kbd;
 pub mod menu;
 pub mod motion;
 pub mod popover;
+pub mod scale;
 pub mod scroll;
 pub mod split;
 pub mod toast;

@@ -334,7 +334,13 @@ pub(super) fn code_block(
                             .hover(|s| s.text_color(fg(1.0)).bg(fg(0.06)))
                             .active(|s| s.bg(fg(0.12)))
                             .when(copied(&code), |d| d.text_color(theme.ok))
+                            // As wide as "Copied" either way (a hidden line holds it), so the
+                            // language beside it doesn't move.
+                            .flex()
+                            .flex_col()
+                            .items_center()
                             .child(if copied(&code) { "Copied" } else { "Copy" })
+                            .child(div().h_0().overflow_hidden().child("Copied"))
                             .on_click(move |_, window, cx| on_click(Act::CopyText(code.clone()), window, cx)),
                     ),
             )
@@ -345,7 +351,10 @@ pub(super) fn code_block(
                 .when(first, |d| d.pt(px(2.0)))
                 .when(last, |d| d.pb(px(8.0)))
                 .px(px(12.0))
-                .overflow_hidden()
+                // A long line scrolls sideways (the wheel's up and down stay the chat's).
+                .id(SharedString::from(format!("code-{}-{}", part.block, part.chunk)))
+                .overflow_x_scroll()
+                .restrict_scroll_to_axis()
                 .whitespace_nowrap()
                 // Code reads left to right, even a line that starts with a Persian comment.
                 .text_direction(gpui::TextDirection::Ltr)
@@ -895,7 +904,7 @@ fn fix_box(on: bool) -> gpui::Div {
     let mark = div()
         .flex_shrink_0()
         .size(px(14.0))
-        .rounded(px(3.0))
+        .rounded(px(loom_ui::scale::RADIUS_XS))
         .border_1()
         .border_color(if on { accent(1.0) } else { fg(0.35) })
         .flex()
@@ -934,7 +943,7 @@ fn option_row(id: SharedString, name: String, about: &str, preview: &str, on: bo
         .size(px(14.0))
         .border_1()
         .border_color(if on { accent(1.0) } else { fg(0.35) })
-        .when(multi, |d| d.rounded(px(3.0)))
+        .when(multi, |d| d.rounded(px(loom_ui::scale::RADIUS_XS)))
         .when(!multi, |d| d.rounded_full())
         .flex()
         .items_center()

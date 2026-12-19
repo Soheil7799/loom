@@ -162,7 +162,7 @@ impl BrowserView {
                         .pl(px(12.))
                         .pr(px(4.))
                         .py(px(4.))
-                        .rounded(px(999.))
+                        .rounded_full()
                         .bg(theme.pane)
                         .border_1()
                         .border_color(theme.accent)

@@ -1,0 +1,22 @@
+//! loom's type and corner scales: the sizes text and rounding come in. New code picks from
+//! these; a value between two steps is a slip, folded to the nearer one.
+
+/// Badges, counts, fine print.
+pub const TEXT_XS: f32 = 11.;
+/// Hints, labels, secondary lines.
+pub const TEXT_SM: f32 = 12.;
+/// Body text in panels, menus and lists.
+pub const TEXT_MD: f32 = 13.;
+/// The conversation's text at its normal zoom.
+pub const TEXT_LG: f32 = 15.;
+/// Titles: a page's, a dialog's, a new chat's project.
+pub const TEXT_XL: f32 = 17.;
+
+/// Small controls, chips, check boxes.
+pub const RADIUS_XS: f32 = 4.;
+/// Buttons, rows, fields.
+pub const RADIUS_SM: f32 = 6.;
+/// Cards, code boxes, bubbles.
+pub const RADIUS_MD: f32 = 8.;
+/// Panels, dialogs, islands. (Pills and dots: `rounded_full`.)
+pub const RADIUS_LG: f32 = 12.;

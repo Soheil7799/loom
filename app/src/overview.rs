@@ -738,7 +738,7 @@ fn block(id: &'static str, name: &'static str, rows: Vec<gpui::AnyElement>, them
         return None;
     }
     // Quieter than the agents' names under it, and apart from the section above.
-    let heading = div().pt(px(8.)).text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.quiet).child(name);
+    let heading = div().id(gpui::SharedString::from(format!("{id}-heading"))).role(Role::Heading).aria_label(name).aria_level(2).pt(px(8.)).text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.quiet).child(name);
     Some(div().id(id).role(Role::List).aria_label(name).flex().flex_col().gap(px(10.)).child(heading).children(rows).into_any_element())
 }
 

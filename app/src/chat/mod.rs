@@ -575,8 +575,9 @@ impl Render for Chat {
                 // the messages will be.
                 let empty = self.sources.is_empty() && self.agent.is_some();
                 let hint = |keys: &'static str, what: &'static str| div().flex().gap(px(10.)).child(div().w(px(150.)).flex().justify_end().font(fonts::font(fonts::MONO, gpui::FontWeight::NORMAL)).text_color(theme.fg.opacity(0.8)).child(keys)).child(div().text_color(theme.quiet).child(what));
+                // A plain fade: it is placed absolutely, so a rise would move nothing.
                 let jump = scrolled_up(&self.list).then(|| {
-                    loom_ui::motion::enter(
+                    loom_ui::motion::fade_in(
                         loom_ui::focus::ring(div(), &theme)
                             .id("jump-latest")
                             .role(A11yRole::Button)
@@ -602,7 +603,6 @@ impl Render for Chat {
                             .child(crate::icons::icon(crate::icons::CHEVRON_DOWN, theme.fg, 16.)),
                         "jump-in",
                         160,
-                        6.,
                     )
                 });
                 let place = self.mine(&self.agents).map(|me| (me["project"].as_str().unwrap_or_default().to_owned(), me["place"].as_str().unwrap_or_default().to_owned())).filter(|(p, _)| !p.is_empty());
@@ -626,7 +626,7 @@ impl Render for Chat {
                                             .flex_col()
                                             .items_center()
                                             .gap(px(2.))
-                                            .child(div().text_size(px(18.)).font_weight(gpui::FontWeight::MEDIUM).text_color(theme.fg).child(project))
+                                            .child(div().text_size(px(loom_ui::scale::TEXT_XL)).font_weight(gpui::FontWeight::MEDIUM).text_color(theme.fg).child(project))
                                             .children((!place.is_empty()).then(|| div().text_color(theme.quiet).child(place)))
                                     }))
                                     .child(hint("@ file", "mention a file"))
