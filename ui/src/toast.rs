@@ -1,6 +1,7 @@
 //! A toast: a short notice at the top of the window, under its header, announced by screen readers (a polite
 //! live region), gone after five seconds. As gpui-kit's toasts and live region (Longbridge,
-//! Apache-2.0): its time stops while the pointer rests on it, and a click on it closes it. An
+//! Apache-2.0): its time stops while the pointer rests on it or its window is not in front,
+//! and a click on it closes it. An
 //! error's toast stays until its Close is pressed, and is announced at once (an alert). One
 //! may carry an action (Undo): then it stays longer, and only its buttons close it early.
 
@@ -22,6 +23,9 @@ pub struct Toast {
     text: SharedString,
     left: Duration,
     hovered: bool,
+    /// Drawn in the window in front (as last drawn: GPUI draws a window again as it comes to
+    /// the front or leaves it). Not yet drawn: not seen, so not counting.
+    seen: bool,
     /// An error: kept until dismissed.
     error: bool,
     /// Its button's label and what it does (then the toast closes).
@@ -37,7 +41,7 @@ impl Toast {
             loop {
                 cx.background_executor().timer(TICK).await;
                 let done = this.update(cx, |t, _| {
-                    if !t.hovered {
+                    if !t.hovered && t.seen {
                         t.left = t.left.saturating_sub(TICK);
                     }
                     t.left.is_zero()
@@ -50,7 +54,7 @@ impl Toast {
             }
         })
         .detach();
-        Toast { text: text.into(), left: SHOWN, hovered: false, error: false, action: None }
+        Toast { text: text.into(), left: SHOWN, hovered: false, seen: false, error: false, action: None }
     }
 
     /// With a button `label` doing `run`, then closing the toast (Undo).
@@ -63,7 +67,7 @@ impl Toast {
 
     /// A toast saying the error `text`: it stays until its Close is pressed (`Dismissed`).
     pub fn error(text: impl Into<SharedString>) -> Toast {
-        Toast { text: text.into(), left: SHOWN, hovered: false, error: true, action: None }
+        Toast { text: text.into(), left: SHOWN, hovered: false, seen: false, error: true, action: None }
     }
 
     /// An error's toast, kept until dismissed.
@@ -73,7 +77,9 @@ impl Toast {
 }
 
 impl Render for Toast {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // (a toast read in no window in front was never read: its time waits)
+        self.seen = window.is_window_active();
         let theme = Theme::of(cx);
         let (text, error, action) = (self.text.clone(), self.error, self.action.clone());
         let this = cx.entity().downgrade();
