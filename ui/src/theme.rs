@@ -54,9 +54,34 @@ impl Theme {
     }
 
     /// What is selected or focused in a list, a menu or a nav: the one strength the whole
-    /// window uses (24 % accent: 1.7:1 off the surface, text on it well above 4.5:1).
+    /// window uses (24 % accent: 1.4 to 1.7:1 off the surface; `fg` and `on_selected_quiet`
+    /// on it above 4.5:1, tested below).
     pub fn selected(&self) -> Hsla {
         self.accent.opacity(0.24)
+    }
+
+    /// Secondary text (a time, a key, a branch) on a `selected` row: `quiet` falls under 4.5:1
+    /// on that tint in light themes, this stays above it in all of them.
+    pub fn on_selected_quiet(&self) -> Hsla {
+        self.fg.opacity(0.8)
+    }
+
+    /// A row that failed or would destroy something, picked or not: 16 % err (its err text
+    /// stays above 4.5:1 on it, where it falls under on `selected`).
+    pub fn err_tint(&self) -> Hsla {
+        self.err.opacity(0.16)
+    }
+
+    /// The keyboard-focus ring: the accent, softened in dark (where it still clears 3:1 on every
+    /// surface); full in light, where 70 % falls under 3:1.
+    pub fn ring(&self) -> Hsla {
+        if self.window.l < 0.5 { self.accent.opacity(0.7) } else { self.accent }
+    }
+
+    /// A filled button under the pointer: its label's colour at 12 % over the fill, which itself
+    /// never changes (ui-craft's control states), so the label keeps its contrast.
+    pub fn filled_hover(fill: Hsla, label: Hsla) -> Hsla {
+        fill.blend(label.opacity(0.12))
     }
 
     /// Under the pointer: one step off whatever it sits on, the same everywhere.
@@ -99,6 +124,63 @@ mod tests {
             }
         }
         assert_eq!(Theme::named("nope", true), Theme::named("nocturne", true));
+    }
+
+    /// `top` (maybe translucent) as painted over the opaque `under`, as 8-bit sRGB.
+    fn painted(top: Hsla, under: Hsla) -> [u8; 3] {
+        let c = under.blend(top).to_rgb();
+        [c.r, c.g, c.b].map(|v| (v * 255.0).round() as u8)
+    }
+
+    fn ratio(top: Hsla, under: Hsla) -> f32 {
+        loom_proto::palette::contrast(painted(top, under), painted(under, under))
+    }
+
+    /// WCAG AA in every theme, dark and light, blends included: text 4.5:1, the focus ring and
+    /// marks 3:1 (design review 2026-12-19). A palette change that breaks one fails here.
+    #[test]
+    fn every_theme_meets_aa() {
+        let mut fails = Vec::new();
+        for (id, ..) in THEMES {
+            for dark in [true, false] {
+                let t = Theme::named(id, dark);
+                let mut need = |what: &str, top: Hsla, under: Hsla, min: f32| {
+                    let r = ratio(top, under);
+                    if r < min {
+                        fails.push(format!("{id} {}: {what} {r:.2} < {min}", if dark { "dark" } else { "light" }));
+                    }
+                };
+                let surfaces = [("window", t.window), ("sidebar", t.sidebar), ("pane", t.pane), ("bubble", t.bubble)];
+                for (name, s) in surfaces {
+                    for (role, c) in [("fg", t.fg), ("quiet", t.quiet), ("accent", t.accent), ("wait", t.wait), ("ok", t.ok), ("err", t.err)] {
+                        need(&format!("{role} on {name}"), c, s, 4.5);
+                    }
+                    need(&format!("ring on {name}"), t.ring(), s, 3.0);
+                    let picked = s.blend(t.selected());
+                    need(&format!("fg on selected {name}"), t.fg, picked, 4.5);
+                    need(&format!("on_selected_quiet on selected {name}"), t.on_selected_quiet(), picked, 4.5);
+                    // (status marks and err-tinted rows live in lists and menus, never on a bubble)
+                    if name == "bubble" {
+                        continue;
+                    }
+                    for (role, c) in [("accent", t.accent), ("wait", t.wait), ("ok", t.ok), ("err", t.err)] {
+                        need(&format!("{role} mark on selected {name}"), c, picked, 3.0);
+                    }
+                    let tinted = s.blend(t.err_tint());
+                    for (role, c) in [("err", t.err), ("fg", t.fg), ("on_selected_quiet", t.on_selected_quiet())] {
+                        need(&format!("{role} on err_tint {name}"), c, tinted, 4.5);
+                    }
+                }
+                // Filled buttons: primary and danger, at rest and under the pointer.
+                for (name, fill) in [("accent", t.accent), ("err", t.err)] {
+                    need(&format!("on_accent on {name}"), t.on_accent, fill, 4.5);
+                    need(&format!("on_accent on {name} hover"), t.on_accent, Theme::filled_hover(fill, t.on_accent), 4.5);
+                }
+            }
+        }
+        assert!(fails.is_empty(), "{}", fails.join("\n"));
+        // The measure itself: white on dark Nocturne's err, the old close-button hover, was 2.68:1.
+        assert!((ratio(gpui::white(), Theme::named("nocturne", true).err) - 2.68).abs() < 0.02);
     }
 
     #[test]

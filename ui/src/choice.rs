@@ -101,7 +101,7 @@ impl RenderOnce for Segmented {
                     .justify_center()
                     .rounded(px(4.))
                     .border_2()
-                    .border_color(if chosen && ring { theme.accent.opacity(0.7) } else { gpui::transparent_black() })
+                    .border_color(if chosen && ring { theme.ring() } else { gpui::transparent_black() })
                     .text_size(px(13.))
                     .cursor_pointer()
                     .when(chosen, |d| d.bg(theme.selected()).font_weight(gpui::FontWeight::MEDIUM))
@@ -188,7 +188,7 @@ impl RenderOnce for Slider {
                         let mark = if i == at {
                             // The knob, parted from the track by the pane's colour; the keyboard's
                             // ring around that.
-                            div().flex_shrink_0().p(px(1.)).rounded_full().border_2().border_color(if ring { theme.accent.opacity(0.7) } else { gpui::transparent_black() }).child(div().size(px(KNOB + 4.)).rounded_full().border_2().border_color(theme.pane).bg(theme.accent))
+                            div().flex_shrink_0().p(px(1.)).rounded_full().border_2().border_color(if ring { theme.ring() } else { gpui::transparent_black() }).child(div().size(px(KNOB + 4.)).rounded_full().border_2().border_color(theme.pane).bg(theme.accent))
                         } else {
                             div().size(px(6.)).rounded_full().bg(if i < at { theme.accent } else { theme.fg.opacity(0.3) })
                         };

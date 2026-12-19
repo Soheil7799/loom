@@ -58,6 +58,6 @@ pub fn ring<E: InteractiveElement + Styled>(el: E, theme: &Theme) -> E {
 /// `ring` for an element that may be `filled` with the accent: there the ring takes the
 /// colour of its text, as the accent ring would vanish into the fill.
 pub fn ring_filled<E: InteractiveElement + Styled>(el: E, filled: bool, theme: &Theme) -> E {
-    let ring = if filled { theme.on_accent } else { theme.accent.opacity(0.7) };
+    let ring = if filled { theme.on_accent } else { theme.ring() };
     el.border_2().border_color(gpui::transparent_black()).focus_visible(move |d| d.border_color(ring))
 }

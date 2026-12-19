@@ -24,7 +24,7 @@ pub(super) fn side_row(id: &'static str, label: &'static str, keys: &'static str
         .when(!on, |d| d.hover(|d| d.bg(theme.hover())))
         .active(|d| d.bg(theme.pressed()))
         .child(div().flex_1().child(label))
-        .child(div().text_size(px(12.)).text_color(theme.quiet).child(keys))
+        .child(div().text_size(px(12.)).text_color(if on { theme.on_selected_quiet() } else { theme.quiet }).child(keys))
 }
 
 /// The selected sidebar row's mark: a 2 px accent bar on its left edge, with its fill

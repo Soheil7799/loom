@@ -235,8 +235,9 @@ impl Agents {
                             .items_center()
                             .gap(px(6.))
                             .text_size(px(12.))
-                            .child(div().flex_1().min_w_0().truncate().text_color(if a.status == Status::Blocked { theme.wait } else { theme.quiet }).child(doing))
-                            .children(number.map(|n| div().font(fonts::font(fonts::MONO, FontWeight::NORMAL)).text_color(theme.quiet).child(n.to_string()))),
+                            // (on the focused row's tint quiet and wait fall under 4.5:1; its mark still says waiting)
+                            .child(div().flex_1().min_w_0().truncate().text_color(if focused { theme.on_selected_quiet() } else if a.status == Status::Blocked { theme.wait } else { theme.quiet }).child(doing))
+                            .children(number.map(|n| div().font(fonts::font(fonts::MONO, FontWeight::NORMAL)).text_color(if focused { theme.on_selected_quiet() } else { theme.quiet }).child(n.to_string()))),
                     ),
             )
             .when(a.awake, |row| row.child(crate::icons::icon(crate::icons::CUP, theme.wait, 14.)))
@@ -352,9 +353,9 @@ impl Agents {
         let label: SharedString = format!("{}, {}, {}{}{}{}{}", a.title, a.project_name, Mark::of(a).name(), started_by(a, nests, &agents), if a.unseen && Mark::of(a) != Mark::Done { ", new" } else { "" }, if a.awake { ", kept awake" } else { "" }, overlap_said(a, &agents)).into();
         let renaming = self.renaming.as_ref().filter(|(r, _)| *r == id).map(|(_, input)| input.clone());
         let resting = a.status == Status::Suspended;
-        // Quiet: only the status mark takes the wait colour; on the focused row's tint the
-        // quiet colour falls under 4.5:1.
-        let meta = if focused { theme.fg.opacity(0.8) } else { theme.quiet };
+        // Quiet: only the status mark takes the wait colour; on the focused row's tint (and a
+        // failed one's) the quiet colour falls under 4.5:1.
+        let meta = if focused || a.status == Status::Failed { theme.on_selected_quiet() } else { theme.quiet };
         let title = div()
             .flex()
             .items_center()
@@ -389,7 +390,7 @@ impl Agents {
             // says so by its mark and line, not a slab of gold).
             .map(|row| match (a.status, focused) {
                 (_, true) => row.bg(theme.selected()),
-                (Status::Failed, false) => row.bg(theme.err.opacity(0.16)),
+                (Status::Failed, false) => row.bg(theme.err_tint()),
                 _ => row,
             })
             .when(!focused, |row| row.hover(|s| s.bg(theme.hover())).active(|s| s.bg(theme.pressed())))
@@ -579,7 +580,7 @@ impl Agents {
                 .bg(theme.wait.opacity(0.18))
                 .text_size(px(12.))
                 .cursor_pointer()
-                .focus_visible(|d| d.border_1().border_color(theme.accent.opacity(0.7)))
+                .focus_visible(|d| d.border_1().border_color(theme.ring()))
                 .on_click(|_, _, _| conn::command("loom window", "set_settings", json!({ "changes": { "away_until": 0 } })))
                 .child(format!("Away until {}: agents decide · End", loom_core::settings::clock(away_until)))
         });

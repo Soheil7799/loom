@@ -97,8 +97,10 @@ fn title_bar(theme: &Theme, window: &Window) -> impl IntoElement {
 fn button(id: &'static str, label: &'static str, icon: &'static str, area: WindowControlArea, theme: &Theme, press: fn(&mut Window)) -> impl IntoElement {
     let close = area == WindowControlArea::Close;
     let hover = if close { theme.err } else { theme.fg.opacity(0.08) };
-    // On Close's red the × turns white (grey on red was hard to read).
-    let icon = crate::icons::icon(icon, theme.quiet, 14.).when(close, |i| i.group_hover(id, |s| s.text_color(gpui::white())));
+    // On Close's red the × takes the filled buttons' text colour (white on dark-theme red was
+    // 2.7:1; on_accent on err is 6.5:1 and up, tested in loom-ui's theme.rs).
+    let on_err = theme.on_accent;
+    let icon = crate::icons::icon(icon, theme.quiet, 14.).when(close, |i| i.group_hover(id, move |s| s.text_color(on_err)));
     div()
         .id(id)
         .group(id)

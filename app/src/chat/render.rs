@@ -993,7 +993,7 @@ fn option_row(id: SharedString, name: String, about: &str, preview: &str, on: bo
                 .flex_col()
                 .gap(px(2.0))
                 .child(div().child(name))
-                .when(!about.is_empty(), |d| d.child(div().text_size(px(font_px() * 0.88)).text_color(quiet()).child(about.to_owned())))
+                .when(!about.is_empty(), |d| d.child(div().text_size(px(font_px() * 0.88)).text_color(if on { theme().on_selected_quiet() } else { quiet() }).child(about.to_owned())))
                 .when(!preview.is_empty(), |d| {
                     d.child(div().mt(px(4.0)).px(px(10.0)).py(px(6.0)).rounded(px(6.0)).bg(fg(CODE_BG_ALPHA)).font_family(MONO).text_size(px(font_px() * 0.85)).whitespace_normal().child(preview.to_owned()))
                 }),

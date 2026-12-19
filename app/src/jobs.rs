@@ -300,7 +300,7 @@ impl Tray {
                 })
                 .item("Run again", move |_, _| conn::command("loom window", "restart_job", json!({ "job": again })))
                 .item("Stop", move |_, _| conn::command("loom window", "stop_job", json!({ "job": stop })))
-                .enabled(running)
+                .enabled_because(running, "It has already stopped")
                 .section()
                 .item("Copy the command", move |_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(command.clone())));
             let menu = match output {
@@ -309,7 +309,7 @@ impl Tray {
             };
             menu.section()
                 .item("Remove from the jobs", move |_, _| conn::command("loom window", "remove_job", json!({ "job": remove })))
-                .enabled(!running)
+                .enabled_because(!running, "Stop it first")
                 .danger()
         });
         loom_ui::menu::show(self, |v| &mut v.menu, menu, at, window, cx, |v, window, cx| {
@@ -491,6 +491,8 @@ impl Tray {
             let shown = self.pinned.as_deref() == Some(id.as_str());
             let lines = self.screens.get(&id).map(|s| s.tail.clone()).unwrap_or_default();
             let (click, for_menu) = (id.clone(), job.clone());
+            // (on the shown card's selected tint, quiet falls under 4.5:1 in light themes)
+            let aside = if shown { theme.on_selected_quiet() } else { theme.quiet };
             let card = div()
                 .id(SharedString::from(format!("job-{id}")))
                 .role(Role::Button)
@@ -509,7 +511,7 @@ impl Tray {
                 .cursor_pointer()
                 .when(!shown, |d| d.hover(|s| s.bg(theme.hover())))
                 .active(|s| s.bg(theme.pressed()))
-                .focus_visible(|s| s.border_color(theme.accent.opacity(0.7)))
+                .focus_visible(|s| s.border_color(theme.ring()))
                 .on_click(cx.listener(move |tray, _, _, cx| tray.toggle_pin(&click, cx)))
                 .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |tray, e: &gpui::MouseDownEvent, window, cx| tray.job_menu(for_menu.clone(), e.position, window, cx)))
                 .child(
@@ -519,11 +521,11 @@ impl Tray {
                         .gap(px(8.))
                         .child(div().size(px(7.)).rounded_full().bg(status_color(job, &theme)))
                         .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(name))
-                        .child(div().text_size(px(12.)).text_color(theme.quiet).child(status)),
+                        .child(div().text_size(px(12.)).text_color(aside).child(status)),
                 )
                 .child(div().font(mono.clone()).text_size(px(12.)).truncate().text_color(theme.fg.opacity(0.85)).child(format!("$ {}", job["command"].as_str().unwrap_or_default().replace('\n', " "))))
                 .when(!lines.is_empty(), |d| {
-                    d.child(div().flex().flex_col().font(mono.clone()).text_size(px(12.)).text_color(theme.quiet).children(lines.into_iter().map(|l| div().truncate().child(l))))
+                    d.child(div().flex().flex_col().font(mono.clone()).text_size(px(12.)).text_color(aside).children(lines.into_iter().map(|l| div().truncate().child(l))))
                 });
             // A job's card fades in as it joins (only then: not again as the panel reopens).
             if self.arrived.get(&id).is_some_and(|at| at.elapsed() < FRESH) {

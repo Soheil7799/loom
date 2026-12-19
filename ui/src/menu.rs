@@ -161,6 +161,16 @@ impl Menu {
         self
     }
 
+    /// `enabled`, and when it can't run, `why` as its detail line ("Stop it first"), kept
+    /// readable while the label dims. A detail it already has stays.
+    pub fn enabled_because(self, on: bool, why: impl Into<SharedString>) -> Menu {
+        let mut menu = self.enabled(on);
+        if let Some(item) = menu.items.last_mut().filter(|i| !on && i.detail.is_none()) {
+            item.detail = Some(why.into());
+        }
+        menu
+    }
+
     /// The last item destroys something: drawn in the error colour.
     pub fn danger(mut self) -> Menu {
         if let Some(item) = self.items.last_mut() {
@@ -218,6 +228,8 @@ impl Render for Menu {
         }
         let theme = Theme::of(cx);
         let count = self.items.len();
+        // On the lit row, secondary text in `on_selected_quiet` (quiet falls under 4.5:1 there).
+        let aside = |lit: bool| if lit { theme.on_selected_quiet() } else { theme.quiet };
         let menu = div()
             .id("menu")
             .role(Role::Menu)
@@ -248,6 +260,9 @@ impl Render for Menu {
             .shadow_lg()
             // One longer than the window (fonts) scrolls, the selected item kept in view, its bar over it.
             .child(div().id("menu-items").flex().flex_col().max_h(room).overflow_y_scroll().track_scroll(&self.scroll).children(self.items.iter().enumerate().map(|(i, item)| {
+                let lit = item.enabled && i == self.selected;
+                // A dimmed item dims its label and key, not the line saying why.
+                let dim = if item.enabled { 1. } else { 0.45 };
                 let row = div()
                     .id(i)
                     .role(if item.chosen.is_some() { Role::MenuItemRadio } else { Role::MenuItem })
@@ -270,15 +285,20 @@ impl Render for Menu {
                             .flex_1()
                             .flex()
                             .flex_col()
-                            .child(div().when(item.chosen == Some(true), |d| d.text_color(theme.accent).font_weight(gpui::FontWeight::MEDIUM)).child(item.label.clone()))
-                            .children(item.detail.clone().map(|text| div().text_size(px(12.)).text_color(theme.quiet).child(text))),
+                            // The choice made: weight and a check, in the text's own colour
+                            // (accent falls under 4.5:1 on the lit row in light themes).
+                            .child(div().opacity(dim).when(item.chosen == Some(true), |d| d.font_weight(gpui::FontWeight::MEDIUM)).child(item.label.clone()))
+                            .children(item.detail.clone().map(|text| div().text_size(px(12.)).text_color(aside(lit)).child(text))),
                     )
-                    .children(item.hint.clone().map(|k| div().text_size(px(12.)).text_color(theme.quiet).child(k)));
+                    .when(item.chosen == Some(true), |d| d.child(div().child("✓")))
+                    .children(item.hint.clone().map(|k| div().opacity(dim).text_size(px(12.)).text_color(aside(lit)).child(k)));
                 let row = if item.enabled {
                     // As gpui-kit's popup menu: the pointer moves the selection, so one row
                     // shows lit and Enter runs that one.
+                    // (a destroying item lit in its own err tint: err text on `selected` falls
+                    // under 4.5:1 in dark themes)
                     row.cursor_pointer()
-                        .when(i == self.selected, |d| d.bg(theme.selected()))
+                        .when(lit, |d| d.bg(if item.danger { theme.err_tint() } else { theme.selected() }))
                         .on_hover(cx.listener(move |m, hovered: &bool, _, cx| {
                             if *hovered && m.selected != i {
                                 m.selected = i;
@@ -289,7 +309,7 @@ impl Render for Menu {
                         .on_click(cx.listener(move |m, _, window, cx| m.run(i, window, cx)))
                 } else {
                     // (a detail, as "File not found", already says why)
-                    row.when(item.detail.is_none(), |d| d.aria_description("not available now")).opacity(0.45)
+                    row.when(item.detail.is_none(), |d| d.aria_description("not available now"))
                 };
                 div()
                     .when(item.after_line, |d| d.child(div().mx(px(8.)).my(px(4.)).h(px(1.)).bg(theme.fg.opacity(0.1))))
