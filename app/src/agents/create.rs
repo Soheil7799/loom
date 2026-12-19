@@ -31,7 +31,19 @@ impl Agents {
         let mut projects = (*self.projects()).clone();
         projects.sort_by_key(|p| likelihood(&p.path, focused_project.as_deref(), &agents));
         let items = projects.iter().map(|p| (format!("new\u{1f}{}", p.path.display()), format!("New agent in {}", p.name))).collect();
-        let picker = cx.new(|cx| Picker::new("New agent, or a past conversation", items, window, cx));
+        let picker = cx.new(|cx| {
+            let mut picker = Picker::new("New agent, or a past conversation", items, window, cx);
+            picker.set_foot("Enter here · Alt+Enter in its own worktree", cx);
+            picker
+        });
+        // Alt+Enter on a project: the agent in a worktree of its own (the branch's name asked).
+        cx.subscribe_in(&picker, window, |a, _, crate::picker::ElsewhereOf(id): &crate::picker::ElsewhereOf, window, cx| {
+            if let Some(folder) = id.strip_prefix("new\u{1f}") {
+                a.close_overlay(window, cx);
+                a.new_worktree_agent(PathBuf::from(folder), window, cx);
+            }
+        })
+        .detach();
         cx.subscribe_in(&picker, window, |a, _, Picked(id): &Picked, window, cx| {
             a.close_overlay(window, cx);
             let parts: Vec<&str> = id.split('\u{1f}').collect();
