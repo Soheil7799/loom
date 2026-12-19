@@ -704,7 +704,7 @@ fn card_button(id: SharedString, label: String, primary: bool, act: &Do, what: i
     let on_click = act.clone();
     let what = Rc::new(what);
     let theme = theme();
-    loom_ui::focus::ring(div(), &theme)
+    loom_ui::focus::ring_filled(div(), primary, &theme)
         .id(id)
         .role(A11yRole::Button)
         .aria_label(label.clone())

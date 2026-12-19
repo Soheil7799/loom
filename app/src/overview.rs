@@ -737,7 +737,7 @@ fn overlap_pairs(agents: &[SideAgent]) -> Vec<((u32, u32), String, String)> {
 /// start (GNOME's placeholder page; Zed's welcome).
 fn welcome(theme: &Theme) -> gpui::AnyElement {
     let row = |id: &'static str, label: &'static str, keys: &'static str, primary: bool, action: fn() -> Box<dyn gpui::Action>| {
-        loom_ui::focus::ring(div(), theme)
+        loom_ui::focus::ring_filled(div(), primary, theme)
             .id(id)
             .role(Role::Button)
             .aria_label(label)

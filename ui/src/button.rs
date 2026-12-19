@@ -41,10 +41,11 @@ impl Button {
 impl RenderOnce for Button {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = Theme::of(cx);
-        let (bg, fg, hover) = if self.primary {
-            (theme.accent, theme.on_accent, theme.accent.opacity(0.85))
+        // (the focus ring in the text's colour on the accent fill, where an accent one vanishes)
+        let (bg, fg, hover, ring) = if self.primary {
+            (theme.accent, theme.on_accent, theme.accent.opacity(0.85), theme.on_accent)
         } else {
-            (theme.pane, theme.fg, theme.bubble)
+            (theme.pane, theme.fg, theme.bubble, theme.accent.opacity(0.7))
         };
         let (on_key, on_click) = (self.on_press.clone(), self.on_press);
         div()
@@ -64,7 +65,7 @@ impl RenderOnce for Button {
             .text_color(fg)
             .cursor_pointer()
             .hover(move |s| s.bg(hover)).active(|s| s.opacity(0.85))
-            .focus_visible(move |s| s.border_color(theme.accent.opacity(0.7)))
+            .focus_visible(move |s| s.border_color(ring))
             .child(self.label)
     }
 }
