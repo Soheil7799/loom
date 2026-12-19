@@ -63,10 +63,11 @@ forked, a `loom_tell`, a recipe's step) reaches Claude as plain text, `!` and al
 
 Claude Code is told who wrote each message. What you type in the window goes as its user's
 (`origin: human`). What no person wrote (an agent's schedule, brief or `loom_tell`, anything
-sent through the CLI or a bridge) goes marked as not the user's (`isSynthetic`), so Claude
+sent through the CLI) goes marked as not the user's (`isSynthetic`), so Claude
 and auto mode don't take it as your request or your consent, and a `/command` in it is plain
 text (`client_composed`). Sent together with your words, an agent's still runs no `/command`.
-loom's own steps (a recipe's, the `/compact` before a rest or a copy) go as before.
+loom's own steps (a recipe's, the `/compact` before a rest or a copy) and what you send
+through a bridge go as before: a bridge has only your linked account, and still no `!`.
 
 Such a message never goes back into your input, where Enter would run it as yours: Esc,
 "Don't continue", taking a queued message back, ↑ and rewinding leave it out (a notice says

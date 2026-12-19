@@ -75,7 +75,8 @@ fn handle() {
             Ok(checked) => checked,
             Err(err) => return reply(Err(err)),
         };
-        let origin = if *who == Principal::Window { super::Origin::Person } else { super::Origin::Agent };
+        // A bridge speaks for its one linked user: sent as before, never a `!command`.
+        let origin = match who { Principal::Window => super::Origin::Person, Principal::Bridge(_) => super::Origin::Loom, _ => super::Origin::Agent };
         if images.is_empty() {
             agent.submit_from(text, Vec::new(), origin);
             return reply(Ok(json!({})));

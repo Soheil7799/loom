@@ -698,8 +698,9 @@ pub enum Origin {
     /// Words no person wrote (a schedule or brief an agent made, loom_tell, the CLI).
     #[default]
     Agent,
-    /// loom's own steps: a recipe's, the `/compact` before a rest or a copy, going on after
-    /// the usage limit. Sent as they are, so a `/command` in them runs; never a `!command`.
+    /// loom's own steps (a recipe's, the `/compact` before a rest or a copy, going on after
+    /// the usage limit) and a bridge's messages, its linked user's. Sent as they are, so a
+    /// `/command` in them runs; never a `!command`.
     Loom,
 }
 
