@@ -79,7 +79,7 @@ impl Agent {
             });
             return;
         }
-        self.submit_with(format!("Stop the background workflow {} (task {}) with TaskStop. Nothing else.", run.name(), run.task()), Vec::new());
+        self.submit_from(format!("Stop the background workflow {} (task {}) with TaskStop. Nothing else.", run.name(), run.task()), Vec::new(), Origin::Loom);
         // Once nothing of that request is left (its turn over, or taken back) and the workflow
         // still runs, Stop is offered again.
         let (weak, card) = (Rc::downgrade(self), Rc::downgrade(run));

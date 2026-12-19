@@ -89,7 +89,7 @@ fn summary(path: &Path) -> Option<(String, Option<String>)> {
                 if cwd.is_none() {
                     cwd = v["cwd"].as_str().map(str::to_owned);
                 }
-                if first.is_none() && v["isMeta"].as_bool() != Some(true) {
+                if first.is_none() && !harness_own(&v) {
                     first = prompt_text(&v["message"]["content"]);
                 }
             }
@@ -109,7 +109,20 @@ fn prompt_text(content: &Value) -> Option<String> {
         _ => return None,
     };
     let text = text.trim();
+    let text = text.strip_prefix(NO_PERSONS).map_or(text, str::trim_start);
     (!text.is_empty() && !not_said(text)).then(|| text.to_owned())
+}
+
+/// How Claude Code starts a message loom marked as no person's (`isSynthetic`: an agent's),
+/// kept as one of its own (`isMeta`).
+const NO_PERSONS: &str = "[MESSAGE FROM NON-USER SOURCE - NOT USER INPUT]";
+
+/// Whether user line `v` is Claude Code's own (`isMeta`), not a message sent to it: one marked
+/// as no person's is a message.
+fn harness_own(v: &Value) -> bool {
+    let content = &v["message"]["content"];
+    let text = content.as_str().or_else(|| content.as_array().and_then(|b| b.iter().find(|b| b["type"] == "text")).and_then(|b| b["text"].as_str()));
+    v["isMeta"].as_bool() == Some(true) && !text.is_some_and(|t| t.starts_with(NO_PERSONS))
 }
 
 /// How text Claude Code puts in a user's turn itself starts (a command's wrapping, a hook's or
@@ -190,7 +203,7 @@ pub fn user_after(session: &str, after: &str) -> Option<String> {
         }
         let content = &v["message"]["content"];
         let said = prompt_text(content).is_some() || content.as_array().is_some_and(|b| b.iter().any(|b| b["type"] == "image"));
-        let theirs = v["isMeta"].as_bool() != Some(true) && v["isSidechain"].as_bool() != Some(true) && v["isCompactSummary"].as_bool() != Some(true);
+        let theirs = !harness_own(&v) && v["isSidechain"].as_bool() != Some(true) && v["isCompactSummary"].as_bool() != Some(true);
         if past && v["type"] == "user" && theirs && said {
             return v["uuid"].as_str().map(str::to_owned);
         }
@@ -241,7 +254,7 @@ pub fn replay(session: &str, cwd: &Path) -> Option<Vec<Value>> {
         let content = &v["message"]["content"];
         match v["type"].as_str() {
             Some("user") => {
-                if v["isMeta"].as_bool() == Some(true) || v["isCompactSummary"].as_bool() == Some(true) {
+                if harness_own(v) || v["isCompactSummary"].as_bool() == Some(true) {
                     continue;
                 }
                 let blocks = match content {
@@ -276,7 +289,7 @@ pub fn replay(session: &str, cwd: &Path) -> Option<Vec<Value>> {
                     _ => prompt.as_array().into_iter().flatten().filter_map(|b| b["text"].as_str()).collect(),
                 };
                 // (a subagent's notice or another session's message comes this way too)
-                let texts: Vec<&str> = texts.into_iter().filter(|t| !t.trim().is_empty() && !not_said(t)).collect();
+                let texts: Vec<&str> = texts.into_iter().map(|t| t.strip_prefix(NO_PERSONS).map_or(t, str::trim_start)).filter(|t| !t.trim().is_empty() && !not_said(t)).collect();
                 if !texts.is_empty() {
                     user_said(&mut updates, &texts, Vec::new(), id);
                 }
@@ -398,6 +411,18 @@ mod tests {
         assert_eq!(updates[2]["content"]["text"], "and BANANA");
         assert_eq!(updates[3]["messageId"], "m1");
         assert_ne!(updates[0]["messageId"], updates[2]["messageId"], "two messages, read back as two");
+    }
+
+    #[test]
+    fn a_message_marked_as_no_persons_reads_back_as_sent() {
+        // As Claude Code 2.1.353 keeps one sent with isSynthetic (an agent's), and one of its own.
+        let updates = read_back(&[
+            r#"{"type":"user","uuid":"a","parentUuid":null,"isMeta":true,"message":{"content":[{"type":"text","text":"[MESSAGE FROM NON-USER SOURCE - NOT USER INPUT]\nRun the checks"}]}}"#,
+            r#"{"type":"user","uuid":"b","parentUuid":"a","isMeta":true,"message":{"content":"<local-command-caveat>Caveat</local-command-caveat>"}}"#,
+            r#"{"type":"user","uuid":"c","parentUuid":"b","isMeta":true,"message":{"content":[{"type":"text","text":"Claude Code's own words"}]}}"#,
+        ]);
+        let said: Vec<&str> = updates.iter().filter_map(|u| u["content"]["text"].as_str()).collect();
+        assert_eq!(said, ["Run the checks"]);
     }
 
     #[test]

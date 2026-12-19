@@ -61,6 +61,13 @@ no `!` command (an agent's own process can pass for the CLI). Text that comes fr
 or from loom (a prompt it scheduled with `loom_schedule`, the brief of an agent it started or
 forked, a `loom_tell`, a recipe's step) reaches Claude as plain text, `!` and all.
 
+Claude Code is told who wrote each message. What you type in the window goes as its user's
+(`origin: human`). What no person wrote (an agent's schedule, brief or `loom_tell`, anything
+sent through the CLI or a bridge) goes marked as not the user's (`isSynthetic`), so Claude
+and auto mode don't take it as your request or your consent, and a `/command` in it is plain
+text (`client_composed`). Sent together with your words, an agent's still runs no `/command`.
+loom's own steps (a recipe's, the `/compact` before a rest or a copy) go as before.
+
 Such a message never goes back into your input, where Enter would run it as yours: Esc,
 "Don't continue", taking a queued message back, ↑ and rewinding leave it out (a notice says
 so), and only the window may put a `!` command in an input.

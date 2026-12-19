@@ -34,7 +34,7 @@ impl Agent {
     /// announced as Forked with `draft` in its input.
     /// `title`: the copy's (none: this one's, marked a copy); `send`: messages it is sent once
     /// open, in order.
-    pub fn fork(self: &Rc<Self>, at: Option<String>, draft: String, title: Option<String>, send: Vec<String>) {
+    pub fn fork(self: &Rc<Self>, at: Option<String>, draft: String, title: Option<String>, send: Vec<(String, Origin)>) {
         let (Some(conn), Some(session)) = (self.conn.borrow().clone(), self.session_id.borrow().clone()) else {
             self.view.notice("Nothing to copy yet: send a message first.", "dim");
             return;

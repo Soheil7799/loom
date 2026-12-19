@@ -358,7 +358,7 @@ impl Link {
             "session/prompt" => self.prompt(&params, reply),
             "_session/steering" => {
                 if self.prompt.borrow().is_some() {
-                    let message = self.write_user(&params["prompt"]);
+                    let message = self.write_user(&params["prompt"], params["_meta"]["loom"]["from"].as_str());
                     reply(Ok(json!({ "outcome": "steered", "messageId": message })));
                 } else {
                     reply(Ok(json!({ "outcome": "promptRequired" })));
@@ -715,7 +715,7 @@ impl Link {
                     *link.mode.borrow_mut() = mode.to_owned();
                     link.send(None, json!({ "sessionUpdate": "current_mode_update", "currentModeId": mode }));
                     link.send(None, json!({ "sessionUpdate": "config_option_update", "configOptions": answer["configOptions"] }));
-                    let message = link.write_user(&json!([{ "type": "text", "text": format!("Implement the following plan:\n\n{plan}") }]));
+                    let message = link.write_user(&json!([{ "type": "text", "text": format!("Implement the following plan:\n\n{plan}") }]), None);
                     *link.turn_message.borrow_mut() = Some(message);
                 }
                 Err(err) => {
@@ -730,8 +730,9 @@ impl Link {
 
     // ---- prompts --------------------------------------------------------------------------
 
-    /// Prompt blocks as a user message; its id (what its file checkpoint is under).
-    fn write_user(&self, prompt: &Value) -> String {
+    /// Prompt blocks as a user message, marked as written by `from` (`agent::wire`; None:
+    /// loom's own); its id (what its file checkpoint is under).
+    fn write_user(&self, prompt: &Value, from: Option<&str>) -> String {
         let content: Vec<Value> = prompt
             .as_array()
             .into_iter()
@@ -744,7 +745,9 @@ impl Link {
             })
             .collect();
         let id = crate::rt::uuid();
-        self.write(&json!({ "type": "user", "uuid": id, "message": { "role": "user", "content": content }, "parent_tool_use_id": null, "session_id": self.session_id() }));
+        let mut message = json!({ "type": "user", "uuid": id, "parent_tool_use_id": null, "session_id": self.session_id() });
+        message["message"] = json!({ "role": "user", "content": sender_marks(&mut message, content, from) });
+        self.write(&message);
         id
     }
 
@@ -762,7 +765,7 @@ impl Link {
         if let Some(old) = old {
             old(Ok(json!({ "stopReason": "cancelled", "_meta": self.turn_meta() })));
         }
-        let message = self.write_user(&params["prompt"]);
+        let message = self.write_user(&params["prompt"], params["_meta"]["loom"]["from"].as_str());
         *self.turn_message.borrow_mut() = Some(message);
         // A new conversation is named after its first prompt (Claude Code's own title).
         if self.untitled.replace(false) {
@@ -1597,6 +1600,32 @@ pub fn clean_flag_files() {
 /// `--settings`' value: the settings as JSON, or, when they carry an env block (its values
 /// can be secrets: trust.rs gives a project's names loomd's own values), the path of a file
 /// only its owner reads, so they never show in the process list.
+/// Marks `message` (a user message going to Claude Code) as `from` wrote it; its `content`
+/// as it is then sent. A person's words are its user's (`origin: human`: without it Claude
+/// Code takes none as the user's at its strictest checks). An agent's are no person's
+/// (`isSynthetic`: Claude reads them so and auto mode takes no consent from them) and a
+/// `/command` in them is only text (`client_composed`); Claude Code joins their text blocks
+/// with one newline, so loom joins them as it shows them apart. Among a person's words, an
+/// agent's still run no `/command` (`text_not_typed`, which keeps the turn's context).
+fn sender_marks(message: &mut Value, content: Vec<Value>, from: Option<&str>) -> Vec<Value> {
+    match from {
+        Some("person") => message["origin"] = json!({ "kind": "human" }),
+        Some("agent") => {
+            message["isSynthetic"] = true.into();
+            message["client_composed"] = true.into();
+            let (texts, mut rest): (Vec<Value>, Vec<Value>) = content.into_iter().partition(|b| b["type"] == "text");
+            let text: Vec<&str> = texts.iter().filter_map(|b| b["text"].as_str()).collect();
+            if !text.is_empty() {
+                rest.push(json!({ "type": "text", "text": text.join("\n\n") }));
+            }
+            return rest;
+        }
+        Some("mixed") => message["text_not_typed"] = true.into(),
+        _ => {}
+    }
+    content
+}
+
 /// `settings` (an object, else none) with Claude Code's own inbox for other sessions' messages
 /// refused: loom_tell, with its rules and the audit log, is the one way between agents, and a
 /// `claude` elsewhere on this machine does not steer one (`--settings` beats the user's own).
@@ -1616,6 +1645,35 @@ fn flag_settings(agent: Option<u32>, settings: &Value) -> std::io::Result<String
     let _ = std::fs::remove_file(&file);
     std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&file)?.write_all(settings.to_string().as_bytes())?;
     Ok(file.to_string_lossy().into_owned())
+}
+
+#[cfg(test)]
+mod sender_tests {
+    use serde_json::{Value, json};
+
+    fn marked(from: Option<&str>) -> (Value, Value) {
+        let mut message = json!({ "type": "user" });
+        let content = vec![json!({ "type": "text", "text": "/compact now" }), json!({ "type": "image" }), json!({ "type": "text", "text": "and this" })];
+        let content = super::sender_marks(&mut message, content, from);
+        (message, Value::from(content))
+    }
+
+    #[test]
+    fn who_wrote_a_message_is_on_the_wire() {
+        let (person, content) = marked(Some("person"));
+        assert_eq!((person["origin"]["kind"].as_str(), person["isSynthetic"].as_bool()), (Some("human"), None));
+        assert_eq!(content.as_array().map(Vec::len), Some(3), "sent as it is");
+        // An agent's: no person's, and a `/command` in it is text, its words one block.
+        let (agent, content) = marked(Some("agent"));
+        assert_eq!((agent["isSynthetic"].as_bool(), agent["client_composed"].as_bool(), agent["origin"].is_null()), (Some(true), Some(true), true));
+        assert_eq!(content, json!([{ "type": "image" }, { "type": "text", "text": "/compact now\n\nand this" }]));
+        let (mixed, _) = marked(Some("mixed"));
+        assert_eq!((mixed["text_not_typed"].as_bool(), mixed["isSynthetic"].as_bool(), mixed["origin"].is_null()), (Some(true), None, true));
+        // loom's own (a `/compact` before a rest): as before, a command.
+        for own in [None, Some("loom")] {
+            assert_eq!(marked(own).0, json!({ "type": "user" }));
+        }
+    }
 }
 
 #[cfg(test)]

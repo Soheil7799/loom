@@ -223,7 +223,7 @@ pub enum Event {
     /// run (why, and whether that stopped its turn under way).
     Guarded(String, bool),
     /// A copy (rewind, fork) to open, and what to send it once open (in order).
-    Forked(Box<Saved>, Vec<String>),
+    Forked(Box<Saved>, Vec<(String, Origin)>),
     /// The conversation is being compacted (what came before is about to be summarised).
     Compacting,
 }

@@ -162,8 +162,8 @@ impl Host for Daemon {
         // A copy (rewind, fork) opens beside it, as in the window.
         if let Event::Forked(saved, send) = &event {
             let copy = self.ws.add_agent((**saved).clone());
-            for text in send {
-                copy.submit_with(text.clone(), Vec::new());
+            for (text, origin) in send {
+                copy.submit_from(text.clone(), Vec::new(), *origin);
             }
         }
         // Scribe reads conversations as in the window: quiet after a turn, before compacting.

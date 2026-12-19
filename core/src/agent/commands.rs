@@ -75,8 +75,9 @@ fn handle() {
             Ok(checked) => checked,
             Err(err) => return reply(Err(err)),
         };
+        let origin = if *who == Principal::Window { super::Origin::Person } else { super::Origin::Agent };
         if images.is_empty() {
-            agent.submit_from(text, Vec::new(), if *who == Principal::Window { super::Origin::Person } else { super::Origin::Agent });
+            agent.submit_from(text, Vec::new(), origin);
             return reply(Ok(json!({})));
         }
         let Some(to_png) = TO_PNG.with_borrow(Clone::clone) else { return reply(Err(Error::Failed("pictures can't be read here".into()))) };
@@ -114,7 +115,7 @@ fn handle() {
                         let links: Vec<String> = saved.iter().map(|p| format!("![[{p}]]")).collect();
                         format!("{text}\n\n(Kept for now; a note that links it keeps it: {})", links.join(" ")).trim_start().to_owned()
                     };
-                    agent.submit_with(text, pngs);
+                    agent.submit_from(text, pngs, origin);
                     Ok(json!({}))
                 }
             });
@@ -263,7 +264,7 @@ fn handle() {
         let agent = person(who, params, "copy conversations")?;
         if params["summary"].as_bool() == Some(true) {
             // The copy compacts itself: its context is then Claude Code's summary alone.
-            agent.fork(None, String::new(), Some(format!("{} (from summary)", agent.title())), vec![SUMMARY_COMPACT.to_owned()]);
+            agent.fork(None, String::new(), Some(format!("{} (from summary)", agent.title())), vec![(SUMMARY_COMPACT.to_owned(), super::Origin::Loom)]);
         } else {
             agent.fork(None, String::new(), None, Vec::new());
         }
