@@ -8,6 +8,9 @@ use super::*;
 /// The asides kept (shown, and given back with the next question as its history).
 const KEPT: usize = 5;
 
+/// How long a side question waits for its answer before the card says none came.
+const SIDE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// A side chat: its questions and their answers (none while one is asked), and the box for
 /// the next question while it is open.
 pub(super) struct Side {
@@ -64,19 +67,28 @@ impl Chat {
         conn::command_result("loom window", "side_question", json!({ "agent": agent.to_string(), "question": question, "history": history }), move |result| {
             let _ = answered.try_send(result.and_then(|r| r["answer"].as_str().map(str::to_owned).ok_or_else(|| loom_core::api::Error::Failed("No answer came.".into()))).map_err(|e| e.to_string()));
         });
+        // The answer, else after a minute an error in its place (a late one is dropped).
+        let timer = cx.background_executor().timer(SIDE_TIMEOUT);
+        let late = question.clone();
         cx.spawn(async move |this, cx| {
             let Ok(result) = answer.recv().await else { return };
-            this.update(cx, |chat, cx| {
-                // (dismissed meanwhile: dropped)
-                if let Some((_, slot)) = chat.side.as_mut().and_then(|s| s.asked.iter_mut().rfind(|(q, a)| *q == question && a.is_none())) {
-                    *slot = Some(result);
-                    cx.notify();
-                }
-            })
-            .ok();
+            this.update(cx, |chat, cx| chat.side_answered(&question, result, cx)).ok();
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            timer.await;
+            this.update(cx, |chat, cx| chat.side_answered(&late, Err(format!("none came within {} s.", SIDE_TIMEOUT.as_secs())), cx)).ok();
         })
         .detach();
         cx.notify();
+    }
+
+    /// `question`'s answer (or why none came) in its card, unless dismissed or answered already.
+    fn side_answered(&mut self, question: &str, result: Result<String, String>, cx: &mut Context<Self>) {
+        if let Some((_, slot)) = self.side.as_mut().and_then(|s| s.asked.iter_mut().rfind(|(q, a)| q == question && a.is_none())) {
+            *slot = Some(result);
+            cx.notify();
+        }
     }
 
     /// Whether the side question's box is open (keys are typed there, not acted on).
