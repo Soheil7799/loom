@@ -88,6 +88,7 @@ pub const SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("C", "Comment on the line or change"),
             ("Ctrl+Enter", "Send the comments to the agent"),
             ("R", "Revert the change"),
+            ("Ctrl+Z", "Undo the last revert"),
             ("V", "Mark the file viewed"),
             ("T / S", "The latest turn's files / those changed since your last review"),
             ("A", "Stage or unstage the file"),

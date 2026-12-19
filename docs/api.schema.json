@@ -2023,7 +2023,7 @@
       "result": "{files: [{path, mark: created|changed, repo, status: git's two letters, diff: against the last commit (a new file: its text, every line added; none if binary or ignored by git), note: why a new file's text is left out or cut (4 MiB of new files' text per answer, a file's first 1 MiB only, or it can't be read)}]}"
     },
     "revert": {
-      "description": "Throws away changes to a file the agent touched, back to the last commit: all of them, or one hunk. It can't be undone. A file git doesn't know (new) is not reverted.",
+      "description": "Throws away changes to a file the agent touched, back to the last commit: all of them, or one hunk. A whole file's can't be undone; one hunk's can, with unrevert, while loomd runs. A file git doesn't know (new) is not reverted.",
       "who": [
         "window",
         "cli"
@@ -2052,6 +2052,37 @@
         "required": [
           "agent",
           "path"
+        ]
+      },
+      "result": "{} or, for one hunk, {undo}"
+    },
+    "unrevert": {
+      "description": "Undoes one hunk's revert: its lines put back, all of them or none (a conflict when the lines around them changed since). Once each.",
+      "who": [
+        "window",
+        "cli"
+      ],
+      "later": true,
+      "params": {
+        "type": "object",
+        "properties": {
+          "agent": {
+            "type": "string",
+            "description": "the agent's id"
+          },
+          "path": {
+            "type": "string",
+            "description": "the file reverted"
+          },
+          "undo": {
+            "type": "integer",
+            "description": "what revert answered for that hunk"
+          }
+        },
+        "required": [
+          "agent",
+          "path",
+          "undo"
         ]
       },
       "result": "{}"

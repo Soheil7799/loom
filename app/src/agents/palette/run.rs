@@ -278,6 +278,7 @@ impl Agents {
                             review.update(cx, |r, cx| r.revert_here(window, cx));
                             return false;
                         }
+                        "unrevert" => review.update(cx, |r, cx| r.undo_revert(cx)),
                         "stage" => review.update(cx, |r, cx| r.toggle_staged(cx)),
                         "commit" => {
                             self.close_overlay(window, cx);

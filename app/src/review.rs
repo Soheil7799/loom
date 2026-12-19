@@ -1,5 +1,6 @@
 //! Every change the agent made, in one scrolling view in place of the chat: each changed
-//! file's hunks under its name (+/− counts), each hunk with Revert (asked first); j and k go
+//! file's hunks under its name (+/− counts), each hunk with Revert (at once, Undo in its
+//! toast or Ctrl+Z); j and k go
 //! to the next and previous hunk, T narrows it to the latest turn's files. A line clicked (or
 //! C on a hunk) takes a comment; the comments go to the agent as one message, drafted in its
 //! box to send. V marks a file viewed (folded until its diff changes); a file whose diff
@@ -20,7 +21,7 @@ use loom_ui::button::small;
 use loom_ui::theme::Theme;
 use serde_json::{Value, json};
 
-actions!(review, [NextHunk, PreviousHunk, CloseReview, RevertHunk, CommentHere, CancelComment, LatestTurn, SendComments, ViewedFile, SinceReview, StageFile, CommitStaged, CancelCommit]);
+actions!(review, [NextHunk, PreviousHunk, CloseReview, RevertHunk, UndoRevert, CommentHere, CancelComment, LatestTurn, SendComments, ViewedFile, SinceReview, StageFile, CommitStaged, CancelCommit]);
 
 pub fn bind_keys(cx: &mut App) {
     let c = Some("Review");
@@ -29,6 +30,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("k", PreviousHunk, c),
         KeyBinding::new("escape", CloseReview, c),
         KeyBinding::new("r", RevertHunk, c),
+        KeyBinding::new("ctrl-z", UndoRevert, c),
         KeyBinding::new("c", CommentHere, c),
         KeyBinding::new("t", LatestTurn, c),
         KeyBinding::new("v", ViewedFile, c),
@@ -52,6 +54,11 @@ impl EventEmitter<Close> for ReviewPage {}
 pub struct Send(pub String);
 
 impl EventEmitter<Send> for ReviewPage {}
+
+/// A toast to show over the window (a revert's, with its Undo).
+pub struct Toasted(pub Entity<loom_ui::toast::Toast>);
+
+impl EventEmitter<Toasted> for ReviewPage {}
 
 /// A comment on a line (or a hunk: its head), kept by the file's path and the line's number
 /// and text, so it survives the changes being read again.
@@ -216,7 +223,8 @@ pub struct ReviewPage {
     /// The hunk last gone to (its row).
     at: usize,
     focus_handle: FocusHandle,
-    confirming: Option<Entity<loom_ui::dialog::Dialog>>,
+    /// The latest hunk reverted, for Ctrl+Z: its file, shown name and loomd's number for it.
+    reverted: Option<(String, String, u64)>,
     /// Only the files of the agent's latest turn (else every change).
     turn: bool,
     comments: Vec<Comment>,
@@ -300,7 +308,7 @@ impl ReviewPage {
     pub fn new(agent: u32, window: &mut Window, cx: &mut Context<Self>) -> ReviewPage {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
-        let mut page = ReviewPage { agent, files: Rc::default(), rows: Rc::default(), scroll: UniformListScrollHandle::new(), at: 0, focus_handle, confirming: None, turn: false, comments: Vec::new(), commenting: None, warned: false, since: false, overlaps: Rc::default(), worktree: false, _overlaps_reread: gpui::Task::ready(()), committing: None, commit_error: None, commit_sent: false };
+        let mut page = ReviewPage { agent, files: Rc::default(), rows: Rc::default(), scroll: UniformListScrollHandle::new(), at: 0, focus_handle, reverted: None, turn: false, comments: Vec::new(), commenting: None, warned: false, since: false, overlaps: Rc::default(), worktree: false, _overlaps_reread: gpui::Task::ready(()), committing: None, commit_error: None, commit_sent: false };
         page.read(cx);
         // The theme changed: the diffs read and coloured again for the new one.
         cx.observe_global::<Theme>(|p: &mut ReviewPage, cx| p.read(cx)).detach();
@@ -526,10 +534,18 @@ impl ReviewPage {
         }
     }
 
-    /// The hunk last gone to reverted (asked first): R, or the palette.
-    pub fn revert_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The hunk last gone to reverted (at once: Undo follows): R, or the palette.
+    pub fn revert_here(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if let Some(Row::Head(file, hunk)) = self.rows.get(self.at).cloned() {
-            self.confirm_revert(file, hunk, window, cx);
+            self.revert(file, hunk, cx);
+        }
+    }
+
+    /// The latest hunk reverted put back: Ctrl+Z, or the palette.
+    pub fn undo_revert(&mut self, cx: &mut Context<Self>) {
+        match self.reverted.take() {
+            Some((path, name, undo)) => unrevert(self.agent, path, name, undo, cx.entity().downgrade(), cx),
+            None => conn::tell("Nothing reverted to undo."),
         }
     }
 
@@ -646,41 +662,62 @@ impl ReviewPage {
         .detach();
     }
 
-    /// Hunk `hunk` of file `file` reverted (asked first), then everything read again.
-    fn confirm_revert(&mut self, file: usize, hunk: usize, window: &mut Window, cx: &mut Context<Self>) {
+    /// Hunk `hunk` of file `file` reverted, then everything read again; a toast says so,
+    /// with Undo (GNOME HIG: undo over a confirmation).
+    fn revert(&mut self, file: usize, hunk: usize, cx: &mut Context<Self>) {
         let Some(f) = self.files.get(file) else { return };
         let (path, name, text, agent) = (f.path.clone(), f.name.clone(), f.hunks.get(hunk).map(hunk_text).unwrap_or_default(), self.agent);
-        let this = cx.entity().downgrade();
-        let dialog = cx.new(|cx| {
-            loom_ui::dialog::Dialog::new(format!("Revert this change to {name}?"), "Its lines go back to the last commit. This can't be undone.", cx)
-                .destructive()
-                .button("Keep it", |_, _| {}, cx)
-                .button("Revert it", move |_, cx| {
-                    let this = this.clone();
-                    let (done, answer) = async_channel::bounded::<Result<(), String>>(1);
-                    conn::command_result("loom window", "revert", json!({ "agent": agent.to_string(), "path": path, "hunk": hunk, "hunk_text": text }), move |r| {
-                        let _ = done.try_send(r.map(|_| ()).map_err(|e| e.to_string()));
-                    });
-                    cx.spawn(async move |cx| {
-                        if let Ok(result) = answer.recv().await {
-                            if let Err(why) = result {
-                                conn::tell(&format!("Not reverted: {why}"));
-                            }
-                            this.update(cx, |p, cx| p.read(cx)).ok();
-                        }
-                    })
-                    .detach();
-                }, cx)
+        let (done, answer) = async_channel::bounded::<Result<Option<u64>, String>>(1);
+        conn::command_result("loom window", "revert", json!({ "agent": agent.to_string(), "path": path, "hunk": hunk, "hunk_text": text }), move |r| {
+            let _ = done.try_send(r.map(|v| v["undo"].as_u64()).map_err(|e| e.to_string()));
         });
-        cx.subscribe(&dialog, |p, _, _: &gpui::DismissEvent, cx| {
-            p.confirming = None;
-            cx.notify();
+        cx.spawn(async move |this, cx| {
+            let Ok(result) = answer.recv().await else { return };
+            this.update(cx, |p, cx| {
+                match result {
+                    Err(why) => conn::tell(&format!("Not reverted: {why}")),
+                    Ok(None) => {}
+                    Ok(Some(undo)) => {
+                        p.reverted = Some((path.clone(), name.clone(), undo));
+                        let page = cx.entity().downgrade();
+                        let toast = cx.new(|cx| {
+                            loom_ui::toast::Toast::new(format!("Reverted a change to {name}"), cx).action("Undo", move |_, cx| unrevert(agent, path.clone(), name.clone(), undo, page.clone(), cx))
+                        });
+                        cx.emit(Toasted(toast));
+                    }
+                }
+                p.read(cx);
+            })
+            .ok();
         })
         .detach();
-        dialog.update(cx, |d, cx| d.focus_first(window, cx));
-        self.confirming = Some(dialog);
-        cx.notify();
     }
+}
+
+/// Revert `undo` of agent `agent`'s file `path` (shown as `name`) undone (loomd's `unrevert`):
+/// a toast says it is back, or why not (the lines around it changed); the review, if still
+/// open, read again. From the toast's Undo too, after the review closed.
+fn unrevert(agent: u32, path: String, name: String, undo: u64, page: gpui::WeakEntity<ReviewPage>, cx: &mut App) {
+    let (done, answer) = async_channel::bounded::<Result<(), String>>(1);
+    conn::command_result("loom window", "unrevert", json!({ "agent": agent.to_string(), "path": path, "undo": undo }), move |r| {
+        let _ = done.try_send(r.map(drop).map_err(|e| e.to_string()));
+    });
+    cx.spawn(async move |cx| {
+        let Ok(result) = answer.recv().await else { return };
+        match result {
+            Ok(()) => conn::tell(&format!("Put back the change to {name}")),
+            Err(why) => conn::tell_error(&format!("Not undone: {why}")),
+        }
+        page.update(cx, |p, cx| {
+            // (undone by the toast's button: Ctrl+Z has nothing left of it)
+            if p.reverted.as_ref().is_some_and(|r| r.2 == undo) {
+                p.reverted = None;
+            }
+            p.read(cx);
+        })
+        .ok();
+    })
+    .detach();
 }
 
 // However it closes (Esc, another agent picked, the window gone), what it showed is what the
@@ -724,6 +761,7 @@ impl Render for ReviewPage {
             .on_action(cx.listener(|p, _: &PreviousHunk, _, cx| p.step(false, cx)))
             .on_action(cx.listener(|p, _: &CloseReview, _, cx| p.close(cx)))
             .on_action(cx.listener(|p, _: &RevertHunk, window, cx| p.revert_here(window, cx)))
+            .on_action(cx.listener(|p, _: &UndoRevert, _, cx| p.undo_revert(cx)))
             .on_action(cx.listener(|p, _: &CommentHere, window, cx| p.comment_on(p.at, window, cx)))
             .on_action(cx.listener(|p, _: &LatestTurn, _, cx| p.toggle_turn(cx)))
             .on_action(cx.listener(|p, _: &SendComments, _, cx| p.send_comments(cx)))
@@ -875,8 +913,8 @@ impl Render for ReviewPage {
                                         .items_center()
                                         .gap(px(8.))
                                         .child(div().flex_1().min_w_0().child(crate::diffview::row(&files[fi].hunks[hi], None, &theme, 12.)))
-                                        .child(small(SharedString::from(format!("revert-{fi}-{hi}")), "Revert", &theme, move |window, cx| {
-                                            this.update(cx, |p, cx| p.confirm_revert(fi, hi, window, cx)).ok();
+                                        .child(small(SharedString::from(format!("revert-{fi}-{hi}")), "Revert", &theme, move |_, cx| {
+                                            this.update(cx, |p, cx| p.revert(fi, hi, cx)).ok();
                                         }).text_size(px(11.)).aria_label(format!("Revert this change to {}", files[fi].name)))
                                         .into_any_element()
                                 }
@@ -939,7 +977,7 @@ impl Render for ReviewPage {
                 )
                 .when_some(self.commit_error.clone(), |d, why| d.child(div().id("review-commit-error").role(Role::Alert).aria_label(why.clone()).text_size(px(12.)).text_color(theme.err).child(why)))
         });
-        div().size_full().relative().flex().flex_col().child(page).children(commenting).children(committing).children(self.confirming.clone())
+        div().size_full().relative().flex().flex_col().child(page).children(commenting).children(committing)
     }
 }
 

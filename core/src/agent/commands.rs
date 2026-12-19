@@ -260,10 +260,36 @@ fn handle() {
         crate::rt::spawn_local(async move {
             let done = crate::rt::spawn_blocking(move || crate::changes::revert(&path, hunk.as_ref().map(|(n, text)| (*n, text.as_str())))).await;
             reply(match done {
-                Ok(Ok(())) => Ok(json!({})),
+                // (a hunk's: its number, for Undo)
+                Ok(Ok(Some(undo))) => Ok(json!({ "undo": undo })),
+                Ok(Ok(None)) => Ok(json!({})),
                 Ok(Err(why)) if why.contains("changed since") => Err(Error::Conflict(why)),
                 Ok(Err(why)) => Err(Error::Failed(why)),
                 Err(_) => Err(Error::Failed("reverting stopped unexpectedly".into())),
+            });
+        });
+    });
+    // Undo of a hunk `revert`: the same file of the same agent's, put back only whole.
+    hub.handle_later("unrevert", |who, params, reply| {
+        let checked = (|| {
+            let agent = person(who, params, "undo reverts")?;
+            let path = std::path::PathBuf::from(params["path"].as_str().ok_or_else(|| Error::Invalid("which file (path)?".into()))?);
+            if !agent.files().iter().any(|(p, _)| *p == path) {
+                return Err(Error::Forbidden("only a file this agent created or changed".into()));
+            }
+            let undo = params["undo"].as_u64().ok_or_else(|| Error::Invalid("which revert (undo, as revert answered)?".into()))?;
+            Ok((path, undo))
+        })();
+        let (path, undo) = match checked {
+            Ok(checked) => checked,
+            Err(err) => return reply(Err(err)),
+        };
+        crate::rt::spawn_local(async move {
+            let done = crate::rt::spawn_blocking(move || crate::changes::unrevert(&path, undo)).await;
+            reply(match done {
+                Ok(Ok(())) => Ok(json!({})),
+                Ok(Err(why)) => Err(Error::Conflict(why)),
+                Err(_) => Err(Error::Failed("undoing stopped unexpectedly".into())),
             });
         });
     });
