@@ -7,7 +7,6 @@
 mod tools;
 pub(crate) use tools::uses_browser;
 pub(crate) mod transcripts;
-#[cfg(debug_assertions)]
 mod news;
 
 /// See `provider::search`.
@@ -995,7 +994,6 @@ impl Link {
     // ---- Claude Code's messages -----------------------------------------------------------
 
     fn handle(&self, message: Value) {
-        #[cfg(debug_assertions)]
         news::note(&message);
         if matches!(message["type"].as_str(), Some("stream_event" | "assistant")) {
             self.busy.set(true);
@@ -1068,6 +1066,10 @@ impl Link {
                 }
             }
             "commands_changed" => self.commands(&message["commands"]),
+            // Auto mode checking one of its own calls (a subagent's waits inside its card).
+            "permission_check_status" if message["agent_id"].is_null() => {
+                self.send(None, json!({ "sessionUpdate": "permission_check", "toolCallId": message["tool_use_id"], "checking": message["status"] == "checking" }));
+            }
             // Its estimate of the tokens thought so far. Its lines name no subagent, so while one
             // runs in the foreground (Claude itself waits on it) they are taken as the subagent's.
             "thinking_tokens" if message["parent_tool_use_id"].is_null() && !self.subs.borrow().iter().any(|s| !s.background && !s.ended) => {

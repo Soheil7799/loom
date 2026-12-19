@@ -430,6 +430,8 @@ pub struct Agent {
     lull: Cell<(phase::Lull, i64)>,
     /// Claude Code's estimate of the tokens thought so far in this stretch of thinking.
     thought: Cell<u64>,
+    /// Auto mode is checking the call it is about to run.
+    checking: Cell<bool>,
     /// This turn drove the project's browser (its view offers the user a Stop).
     pub browsing: Cell<bool>,
     /// An API request being retried: what it says, since when, and when it goes again.
@@ -582,6 +584,7 @@ impl Agent {
             autonomous_since: Cell::new(phase::now()),
             lull: Cell::new((phase::Lull::Api, phase::now())),
             thought: Cell::new(0),
+            checking: Cell::new(false),
             browsing: Cell::new(false),
             retry: RefCell::default(),
             compacting: Cell::new(None),
