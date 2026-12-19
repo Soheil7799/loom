@@ -86,7 +86,9 @@ The rules for messages between agents (`loom_tell`: no telling a more permissive
 slow pace per pair, no passing on what it was told until you write to it) hold for
 `loom_tell` only. An agent can still run `loom api do send` and reach another agent as the
 CLI. They keep agents from driving each other by accident or in a loop; they are not a
-security boundary.
+security boundary. Claude Code's own channel between sessions (`SendMessage` to another
+session's inbox) is refused for loom's agents (`crossSessionInbound: refuse`): a `claude`
+elsewhere on this machine can't message one.
 
 **The strict sandbox** (Settings → Advanced, off by default) closes the systemd way out:
 agents and the jobs they start run under Landlock (`loom sandbox`, Linux with Landlock ABI 9)

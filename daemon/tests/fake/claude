@@ -22,7 +22,8 @@ loom drives it, playing turns for loomd's tests (this folder goes first on PATH)
   once answered, says what it was told.
 Anything else ends the turn with nothing said.
 With CLAUDE_CONFIG_DIR set (never otherwise: a test's own folder), the conversation is kept in
-<it>/projects/fake/<session>.jsonl as Claude Code keeps it, for loom to read back."""
+<it>/projects/fake/<session>.jsonl as Claude Code keeps it, for loom to read back.
+It won't start unless its --settings refuse other sessions' messages (crossSessionInbound)."""
 import itertools, json, os, socket, subprocess, sys, threading, time, uuid
 
 if "--version" in sys.argv:
@@ -36,6 +37,13 @@ ids = itertools.count(1)
 def arg(name):
     return sys.argv[sys.argv.index(name) + 1] if name in sys.argv[:-1] else None
 
+
+SETTINGS = arg("--settings") or "{}"
+if not SETTINGS.lstrip().startswith("{"):
+    with open(SETTINGS) as f:
+        SETTINGS = f.read()
+if json.loads(SETTINGS).get("crossSessionInbound") != "refuse":
+    sys.exit("fake claude: started without crossSessionInbound refused")
 
 SESSION = arg("--session-id") or arg("--resume")
 KEPT = os.path.join(os.environ["CLAUDE_CONFIG_DIR"], "projects", "fake", f"{SESSION}.jsonl") if os.environ.get("CLAUDE_CONFIG_DIR") and SESSION else None

@@ -585,13 +585,11 @@ impl Link {
             program.push("--append-system-prompt".to_owned());
             program.push(prompt.to_owned());
         }
-        if options["settings"].is_object() {
-            program.push("--settings".to_owned());
-            match flag_settings(self.agent, &options["settings"]) {
-                Ok(settings) => program.push(settings),
-                // (never without the overrides it carries: trust.rs's guard among them)
-                Err(err) => return reply(Err(error(&format!("could not start claude: its settings file wasn't written ({err})")))),
-            }
+        program.push("--settings".to_owned());
+        match flag_settings(self.agent, &with_inbox_refused(&options["settings"])) {
+            Ok(settings) => program.push(settings),
+            // (never without the overrides it carries: trust.rs's guard among them)
+            Err(err) => return reply(Err(error(&format!("could not start claude: its settings file wasn't written ({err})")))),
         }
         for plugin in options["plugins"].as_array().into_iter().flatten().filter_map(|p| p["path"].as_str()) {
             program.push("--plugin-dir".to_owned());
@@ -1599,6 +1597,15 @@ pub fn clean_flag_files() {
 /// `--settings`' value: the settings as JSON, or, when they carry an env block (its values
 /// can be secrets: trust.rs gives a project's names loomd's own values), the path of a file
 /// only its owner reads, so they never show in the process list.
+/// `settings` (an object, else none) with Claude Code's own inbox for other sessions' messages
+/// refused: loom_tell, with its rules and the audit log, is the one way between agents, and a
+/// `claude` elsewhere on this machine does not steer one (`--settings` beats the user's own).
+fn with_inbox_refused(settings: &Value) -> Value {
+    let mut settings = if settings.is_object() { settings.clone() } else { json!({}) };
+    settings["crossSessionInbound"] = "refuse".into();
+    settings
+}
+
 fn flag_settings(agent: Option<u32>, settings: &Value) -> std::io::Result<String> {
     let (Some(agent), true) = (agent, settings.get("env").is_some()) else { return Ok(settings.to_string()) };
     use std::io::Write;
@@ -1609,6 +1616,19 @@ fn flag_settings(agent: Option<u32>, settings: &Value) -> std::io::Result<String
     let _ = std::fs::remove_file(&file);
     std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&file)?.write_all(settings.to_string().as_bytes())?;
     Ok(file.to_string_lossy().into_owned())
+}
+
+#[cfg(test)]
+mod inbox_tests {
+    use serde_json::{Value, json};
+
+    #[test]
+    fn other_sessions_messages_are_refused() {
+        assert_eq!(super::with_inbox_refused(&Value::Null), json!({ "crossSessionInbound": "refuse" }));
+        // (an agent's own settings kept, the inbox refused even if they let it in)
+        let theirs = json!({ "idleCompaction": false, "crossSessionInbound": "accept" });
+        assert_eq!(super::with_inbox_refused(&theirs), json!({ "idleCompaction": false, "crossSessionInbound": "refuse" }));
+    }
 }
 
 #[cfg(test)]

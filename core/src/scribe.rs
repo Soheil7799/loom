@@ -547,6 +547,8 @@ fn ask(system: &str, input: &str, schema: &Value, model: &str) -> Result<Value, 
     let effort: &[&str] = if effort.is_empty() { &[] } else { &["--effort", effort.as_str()] };
     let mut child = Command::new("timeout")
         .args(["180", "claude", "-p", "--model", model, "--setting-sources", "project", "--tools", "", "--strict-mcp-config", "--no-session-persistence"])
+        // (no other session's message steers what it writes in the notes)
+        .args(["--settings", r#"{"crossSessionInbound":"refuse"}"#])
         .args(effort)
         .args(["--output-format", "json", "--json-schema", &schema.to_string(), "--system-prompt", system])
         .current_dir(&dir)
