@@ -227,6 +227,7 @@ impl Render for Agents {
             .on_action(cx.listener(|a, _: &TextSmaller, _, _| zoom_text(-0.1, a.settings()["text_scale"].as_f64().unwrap_or(1.0))))
             .on_action(cx.listener(|_, _: &TextReset, _, _| zoom_text(0.0, 1.0)))
             .on_action(cx.listener(|a, _: &ChooseAway, w, cx| a.choose_away(w, cx)))
+            .on_action(cx.listener(|a, _: &HoldNotices, w, cx| a.choose_hold(w, cx)))
             .on_action(cx.listener(|a, _: &FindByMeaning, w, cx| a.find_by_meaning(w, cx)))
             .on_action(cx.listener(|a, _: &SearchPast, w, cx| a.search_past(w, cx)))
             .on_action(cx.listener(|a, _: &ClearConversation, _, _| {

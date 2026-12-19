@@ -163,4 +163,27 @@ impl Agents {
         .detach();
         self.show_overlay(picker, window, cx);
     }
+
+    /// Notices held: for how long (or let through again). While held, no desktop notice or
+    /// pill pops (the inbox still fills); when it ends, loomd says what came in one notice.
+    pub(super) fn choose_hold(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = loom_core::state::now();
+        let mut choices: Vec<(u64, String)> = vec![(now + 30 * 60, "For 30 minutes".into()), (now + 3600, "For 1 hour".into()), (now + 2 * 3600, "For 2 hours".into())];
+        if let Some(at) = loom_core::settings::next_clock(9) {
+            choices.push((at, "Until 9:00".into()));
+        }
+        if self.settings()["notices_held_until"].as_u64().unwrap_or(0) > now {
+            choices.insert(0, (0, "Let notices through again".into()));
+        }
+        let items = choices.into_iter().map(|(until, label)| (until.to_string(), label)).collect();
+        let picker = cx.new(|cx| Picker::new("Hold notices: nothing pops, then one summary. Until…", items, window, cx));
+        cx.subscribe_in(&picker, window, |a, _, Picked(until): &Picked, window, cx| {
+            a.close_overlay(window, cx);
+            if let Ok(until) = until.parse::<u64>() {
+                conn::command("loom window", "set_settings", json!({ "changes": { "notices_held_until": until } }));
+            }
+        })
+        .detach();
+        self.show_overlay(picker, window, cx);
+    }
 }

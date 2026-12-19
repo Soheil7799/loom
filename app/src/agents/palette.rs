@@ -145,6 +145,10 @@ impl Agents {
         if self.settings()["away_until"].as_u64().unwrap_or(0) > loom_core::state::now() {
             items.push(Item::new("away-end", "End away mode (agents ask you again)").group("loom"));
         }
+        let held = self.settings()["notices_held_until"].as_u64().unwrap_or(0);
+        if held > loom_core::state::now() {
+            items.push(Item::new("hold-end", format!("Let notices through again (held until {})", loom_core::settings::clock(held))).group("loom").keywords("notifications"));
+        }
         // Each project and each agent: a page of what can be done with it.
         for p in self.projects().iter() {
             let path = p.path.to_string_lossy();

@@ -233,6 +233,9 @@ pub struct Chat {
     found_at: usize,
     /// What was searched for (the matches are found again when it changes, or the chat does).
     found_query: String,
+    /// Opened from a search of past conversations: the words its message holds, the match
+    /// shown the first in such a message (until the user moves on).
+    found_target: Vec<String>,
     /// ↑/↓ through the messages sent: which one is shown, and what was typed before.
     history_at: Option<usize>,
     history_draft: String,
