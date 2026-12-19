@@ -16,12 +16,16 @@ pub(crate) fn git(repo: &Path, args: &[&str], input: Option<&str>) -> Result<Str
     run(crate::files::git_command(repo, &[&["--no-optional-locks", "-c", "core.quotePath=false"], args].concat()), input)
 }
 
-/// As `git`, but the user's own git, its filters and all: for what the user asked (going back
-/// on a change, which writes the file as the repo keeps it).
-fn git_acting(repo: &Path, args: &[&str], input: Option<&str>) -> Result<String, String> {
-    let mut command = std::process::Command::new("git");
-    command.args(["--no-optional-locks", "-c", "core.quotePath=false", "-C"]).arg(repo).args(args);
-    run(command, input)
+/// Refuses `file` when the repo's own config filters it (git-crypt…): going back on it would
+/// either run that config's commands (a repo an agent made can name any) or, with them off,
+/// write the file as git stores it (encrypted).
+fn own_filter_free(repo: &Path, file: &str) -> Result<(), String> {
+    let attr = git(repo, &["check-attr", "filter", "--", file], None)?;
+    let driver = attr.trim_end().rsplit(": ").next().unwrap_or("");
+    if crate::files::own_filters(repo).iter().any(|name| name == driver) {
+        return Err("this repository runs it through its own git filter: go back on it with git yourself".into());
+    }
+    Ok(())
 }
 
 fn run(mut command: std::process::Command, input: Option<&str>) -> Result<String, String> {
@@ -236,6 +240,7 @@ fn hunk_patch(diff: &str, n: usize) -> Option<String> {
 struct Reverted {
     id: u64,
     path: PathBuf,
+    repo: PathBuf,
     patch: String,
     staged: bool,
 }
@@ -243,6 +248,8 @@ struct Reverted {
 /// The latest hunk reverts, newest last (each offers Undo for a few seconds: a few are plenty).
 static REVERTED: Mutex<Vec<Reverted>> = Mutex::new(Vec::new());
 const REVERTS_KEPT: usize = 20;
+/// A bigger hunk is reverted with no Undo (kept in memory until loomd restarts otherwise).
+const UNDO_MAX: usize = 1 << 20;
 static NEXT_REVERT: AtomicU64 = AtomicU64::new(1);
 
 fn reverted() -> std::sync::MutexGuard<'static, Vec<Reverted>> {
@@ -259,8 +266,9 @@ pub fn revert(path: &Path, hunk: Option<(usize, &str)>) -> Result<Option<u64>, S
     if git(&repo, &["ls-files", "--error-unmatch", "--", &file], None).is_err() {
         return Err("git doesn't know it yet (a new file): delete it instead".into());
     }
+    own_filter_free(&repo, &file)?;
     match hunk {
-        None => git_acting(&repo, &["restore", "--staged", "--worktree", "--source=HEAD", "--", &file], None).map(|_| None),
+        None => git(&repo, &["restore", "--staged", "--worktree", "--source=HEAD", "--", &file], None).map(|_| None),
         Some((n, shown)) => {
             // HEAD to the work tree, as `describe` showed it: undone in the work tree only
             let diff = git(&repo, &["diff", "HEAD", "--", &file], None)?;
@@ -271,13 +279,16 @@ pub fn revert(path: &Path, hunk: Option<(usize, &str)>) -> Result<Option<u64>, S
             if lines(now) != lines(shown) {
                 return Err("the file changed since it was shown: refresh, then undo again".into());
             }
-            git_acting(&repo, &["apply", "-R", "-"], Some(&patch))?;
+            git(&repo, &["apply", "-R", "-"], Some(&patch))?;
             // staged too: out of the index as well, or the next commit would still have it
             // (not staged: the index never had it, and this does nothing)
-            let staged = git_acting(&repo, &["apply", "-R", "--cached", "-"], Some(&patch)).is_ok();
+            let staged = git(&repo, &["apply", "-R", "--cached", "-"], Some(&patch)).is_ok();
+            if patch.len() > UNDO_MAX {
+                return Ok(None);
+            }
             let id = NEXT_REVERT.fetch_add(1, Ordering::Relaxed);
             let mut kept = reverted();
-            kept.push(Reverted { id, path: path.to_owned(), patch, staged });
+            kept.push(Reverted { id, path: path.to_owned(), repo, patch, staged });
             let over = kept.len().saturating_sub(REVERTS_KEPT);
             kept.drain(..over);
             Ok(Some(id))
@@ -289,16 +300,25 @@ pub fn revert(path: &Path, hunk: Option<(usize, &str)>) -> Result<Option<u64>, S
 /// (git apply writes nothing unless every line around them still reads as it did; moved up
 /// or down is fine). Into the index too if they came out of it. Once only.
 pub fn unrevert(path: &Path, id: u64) -> Result<(), String> {
-    let mut kept = reverted();
-    let at = kept.iter().position(|r| r.id == id && r.path == path).ok_or("nothing to undo: undone already, or loomd restarted since")?;
-    let repo = crate::repos::repo_of(path).ok_or("it isn't in a git repository")?;
-    let undo = &kept[at];
-    git_acting(&repo, &["apply", "-"], Some(&undo.patch)).map_err(|_| "the lines around it changed since".to_owned())?;
+    // Taken out first (once only), and the lock not held while git runs.
+    let undo = {
+        let mut kept = reverted();
+        let at = kept.iter().position(|r| r.id == id && r.path == path).ok_or("nothing to undo: undone already, or loomd restarted since")?;
+        kept.remove(at)
+    };
+    // The patch's names are from the repo the revert ran in: in another (its .git moved
+    // since), they would name other files.
+    if crate::repos::repo_of(path).as_deref() != Some(undo.repo.as_path()) {
+        return Err("its git repository isn't the same as when it was reverted".into());
+    }
+    if git(&undo.repo, &["apply", "-"], Some(&undo.patch)).is_err() {
+        reverted().push(undo);
+        return Err("the lines around it changed since".to_owned());
+    }
     // (staged before: back in the index as well; one changed there since keeps it as it is)
     if undo.staged {
-        let _ = git_acting(&repo, &["apply", "--cached", "-"], Some(&undo.patch));
+        let _ = git(&undo.repo, &["apply", "--cached", "-"], Some(&undo.patch));
     }
-    kept.remove(at);
     Ok(())
 }
 
@@ -356,6 +376,30 @@ mod tests {
         assert!(unrevert(&dir.join("other.txt"), id).is_err(), "only the file it was reverted in");
         // a whole file's revert has no undo
         assert_eq!(revert(&file, None).unwrap(), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_the_repo_filters_itself_is_not_gone_back_on() {
+        let dir = std::env::temp_dir().join(format!("loom-changes-{}", crate::rt::uuid()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let run = |args: &[&str]| assert!(Command::new("git").arg("-C").arg(&dir).args(args).output().unwrap().status.success(), "{args:?}");
+        run(&["init", "-q"]);
+        std::fs::write(dir.join(".gitattributes"), "*.txt filter=x\n").unwrap();
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        run(&["add", "."]);
+        run(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "1"]);
+        // set after the commit: only what loom runs could trip it
+        let ran = dir.join("ran");
+        let payload = format!("touch {}; cat", ran.display());
+        run(&["config", "filter.x.clean", &payload]);
+        run(&["config", "filter.x.smudge", &payload]);
+        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+        let file = dir.join("a.txt");
+        assert!(revert(&file, None).unwrap_err().contains("its own git filter"));
+        assert!(revert(&file, Some((0, "@@ -1 +1 @@\n-one\n+two"))).is_err());
+        assert!(!ran.exists(), "the repo's filter ran");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "two\n");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

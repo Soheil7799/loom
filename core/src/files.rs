@@ -65,7 +65,7 @@ pub fn git_command(repo: &Path, args: &[&str]) -> std::process::Command {
 }
 
 /// The filters `repo`'s own config defines (not the user's global or system one), by name.
-fn own_filters(repo: &Path) -> Vec<String> {
+pub(crate) fn own_filters(repo: &Path) -> Vec<String> {
     let listed = std::process::Command::new("git").arg("-C").arg(repo).args(["config", "-z", "--show-scope", "--get-regexp", r"^filter\..*\.(clean|smudge|process)$"]).output();
     let Ok(listed) = listed else { return Vec::new() };
     // each: "<scope>\0<key>\n<value>\0"
