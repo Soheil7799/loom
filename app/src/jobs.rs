@@ -179,9 +179,9 @@ impl Tray {
         self.jobs.as_ref().map_or_else(Vec::new, |f| f.items().iter().filter(|j| j["status"] != "exited").filter_map(|j| j["cwd"].as_str().map(PathBuf::from)).collect())
     }
 
-    /// Every project's jobs still running (what quitting would stop).
-    pub fn running_all(&self) -> usize {
-        self.jobs.as_ref().map_or(0, |f| f.items().iter().filter(|j| j["status"] != "exited").count())
+    /// Every project's jobs still running, by name (what quitting would stop).
+    pub fn running_all(&self) -> Vec<String> {
+        self.jobs.as_ref().map_or_else(Vec::new, |f| f.items().iter().filter(|j| j["status"] != "exited").map(|j| j["name"].as_str().unwrap_or("a job").to_owned()).collect())
     }
 
     /// Agent `agent`'s job `name`'s progress while it runs, as its last lines show it (cargo's
