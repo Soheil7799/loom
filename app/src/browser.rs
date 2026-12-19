@@ -2,6 +2,9 @@
 //! the user's clicks, scrolls and keys passed to it, so a login or a captcha can be taken over
 //! from loom. Its bar: Back, Forward, Reload (Stop while loading), the address (Ctrl+L; Enter
 //! goes there) and Close (back to the chat). loom's own shortcuts still work over the page.
+//! Select element (Ctrl+Shift+S): the browser's inspector outlines what is under the pointer,
+//! and the element clicked goes to the agent's message box, described (`browser::described`),
+//! to read and send; Esc cancels.
 
 use std::sync::Arc;
 
@@ -14,7 +17,7 @@ use loom_core::browser::{Screencast, Shown};
 use loom_ui::theme::Theme;
 use serde_json::{Value, json};
 
-gpui::actions!(browser, [Back, Forward, Reload, ToAddress, Copy, Cut, Paste]);
+gpui::actions!(browser, [Back, Forward, Reload, ToAddress, Copy, Cut, Paste, PickElement]);
 
 /// The browser's keys over its page (the address box keeps its own).
 pub fn bind_keys(cx: &mut gpui::App) {
@@ -25,6 +28,7 @@ pub fn bind_keys(cx: &mut gpui::App) {
         gpui::KeyBinding::new("f5", Reload, page),
         gpui::KeyBinding::new("ctrl-r", Reload, page),
         gpui::KeyBinding::new("ctrl-l", ToAddress, Some("Browser")),
+        gpui::KeyBinding::new("ctrl-shift-s", PickElement, Some("Browser")),
         gpui::KeyBinding::new("ctrl-c", Copy, page),
         gpui::KeyBinding::new("ctrl-x", Cut, page),
         gpui::KeyBinding::new("ctrl-v", Paste, page),
@@ -35,6 +39,11 @@ pub fn bind_keys(cx: &mut gpui::App) {
 pub struct Close;
 
 impl EventEmitter<Close> for BrowserView {}
+
+/// An element picked on the page, described for the agent's message box (to read, then send).
+pub struct Picked(pub String);
+
+impl EventEmitter<Picked> for BrowserView {}
 
 pub struct BrowserView {
     /// The browser's port (the one shown again is not opened twice).
@@ -61,6 +70,8 @@ pub struct BrowserView {
     drivers: Vec<(u32, String)>,
     /// Where the frame is drawn (to turn the pointer into page pixels).
     bounds: Bounds<Pixels>,
+    /// Picking an element (Ctrl+Shift+S): the page's clicks are the inspector's.
+    picking: bool,
     focus_handle: FocusHandle,
     _follow: Task<()>,
 }
@@ -91,9 +102,17 @@ impl BrowserView {
                         Shown::Loading(on) => b.loading = on,
                         Shown::History { back, forward } => b.can_go = (back, forward),
                         Shown::Copied(text) => cx.write_to_clipboard(gpui::ClipboardItem::new_string(text)),
+                        Shown::Picked(picked) => {
+                            let was = std::mem::take(&mut b.picking);
+                            match picked {
+                                Some(picked) => cx.emit(Picked(loom_core::browser::described(&picked, &b.url))),
+                                None if was => loom_core::window::conn::tell("No element picked: the page changed."),
+                                None => {}
+                            }
+                        }
                         Shown::Ended(why) => {
                             b.ended = Some(why);
-                            b.loading = false;
+                            (b.loading, b.picking) = (false, false);
                         }
                     }
                     cx.notify();
@@ -120,7 +139,7 @@ impl BrowserView {
             }
         })
         .detach();
-        BrowserView { port, cast: Some(cast), address, address_shown: String::new(), loading: false, can_go: (None, None), fitted: (0, 0), fitting: None, frame: None, page: (0., 0.), title: String::new(), url: String::new(), ended: None, drivers: Vec::new(), bounds: Bounds::default(), focus_handle, _follow: follow }
+        BrowserView { port, cast: Some(cast), address, address_shown: String::new(), loading: false, can_go: (None, None), fitted: (0, 0), fitting: None, frame: None, page: (0., 0.), title: String::new(), url: String::new(), ended: None, drivers: Vec::new(), bounds: Bounds::default(), picking: false, focus_handle, _follow: follow }
     }
 
     /// Who drives the browser now (the window's agent list says, each time it changes).
@@ -222,6 +241,18 @@ impl BrowserView {
 
     fn reload_or_stop(&self) {
         if self.loading { self.send("Page.stopLoading", json!({})) } else { self.send("Page.reload", json!({})) }
+    }
+
+    /// Picking an element on or off (Ctrl+Shift+S, its button; Esc, a pick, turn it off).
+    pub fn set_picking(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(cast) = self.cast.as_ref().filter(|_| self.ended.is_none() && self.frame.is_some()) else {
+            return loom_core::window::conn::tell("No page to pick from yet.");
+        };
+        cast.pick(on);
+        self.picking = on;
+        // (Esc must reach the view, not the address box)
+        self.focus_handle.focus(window, cx);
+        cx.notify();
     }
 
     /// The address box, its text selected to type over (Ctrl+L).
@@ -416,6 +447,11 @@ impl BrowserView {
                     cx.open_url(&b.url);
                 }
             }, theme))
+            .child(
+                button("browser-pick", crate::icons::PICK, "Select an element for the agent (Ctrl+Shift+S)", self.frame.is_some() && self.ended.is_none(), |b, window, cx| b.set_picking(!b.picking, window, cx), theme)
+                    .aria_toggled(if self.picking { gpui::Toggled::True } else { gpui::Toggled::False })
+                    .when(self.picking, |d| d.bg(theme.accent.opacity(0.25))),
+            )
             .child(button("browser-close", crate::icons::CLOSE, "Close the browser (back to the chat)", true, |_, _, cx| cx.emit(Close), theme))
             // loading: a thin line under the bar
             .when(self.loading, |d| d.child(div().absolute().left_0().right_0().bottom_0().h(px(2.)).bg(theme.accent)))
@@ -429,6 +465,28 @@ fn driving_text(drivers: &[(u32, String)]) -> Option<String> {
         [(_, title)] => Some(format!("{title} is using this browser")),
         more => Some(format!("{} agents are using this browser", more.len())),
     }
+}
+
+/// While picking: what a click does, and how to cancel. Over the page's bottom, never in the
+/// pointer's way (the page's clicks are the inspector's).
+fn picking_pill(theme: &Theme) -> impl IntoElement + use<> {
+    let says = "Click an element to give it to the agent · Esc cancels";
+    div().absolute().bottom(px(12.)).left_0().right_0().flex().justify_center().child(
+        div()
+            .id("browser-picking")
+            .role(Role::Status)
+            .aria_label(says)
+            .px(px(12.))
+            .py(px(5.))
+            .rounded_full()
+            .bg(theme.pane)
+            .border_1()
+            .border_color(theme.accent)
+            .shadow_md()
+            .text_size(px(12.))
+            .text_color(theme.fg)
+            .child(says),
+    )
 }
 
 /// What the page's place says when there is no page to draw.
@@ -504,10 +562,15 @@ impl Render for BrowserView {
             .on_action(cx.listener(|b, _: &Reload, _, _| b.reload_or_stop()))
             .on_action(cx.listener(|b, _: &ToAddress, window, cx| b.focus_address(window, cx)))
             .on_action(cx.listener(|b, _: &Paste, _, cx| b.paste(cx)))
+            .on_action(cx.listener(|b, _: &PickElement, window, cx| b.set_picking(!b.picking, window, cx)))
             .on_key_down(cx.listener(|b, e: &KeyDownEvent, window, cx| {
                 // (the address box has its own keys)
                 if !b.focus_handle.is_focused(window) {
                     return;
+                }
+                if b.picking && e.keystroke.key == "escape" {
+                    b.set_picking(false, window, cx);
+                    return cx.stop_propagation();
                 }
                 let m = e.keystroke.modifiers;
                 // loom's shortcuts (Alt+1, Ctrl+K…) stay loom's; the page gets typing and editing
@@ -532,6 +595,7 @@ impl Render for BrowserView {
                     .min_h_0()
                     .relative()
                     .bg(theme.sidebar)
+                    .when(self.picking, |d| d.cursor_crosshair())
                     .on_mouse_down(MouseButton::Left, cx.listener(|b, e: &MouseDownEvent, window, cx| {
                         b.focus_handle.focus(window, cx);
                         b.mouse("mousePressed", "left", e.position, e.click_count);
@@ -567,7 +631,8 @@ impl Render for BrowserView {
                         (None, Some(frame)) => d.child(img(frame.clone()).size_full().object_fit(gpui::ObjectFit::Contain)),
                         (None, None) => d.child(empty(&theme, "Opening the page…", String::new())),
                     })
-                    .when_some(self.driving(&theme), |d, pill| d.child(pill)),
+                    .when_some(self.driving(&theme), |d, pill| d.child(pill))
+                    .when(self.picking, |d| d.child(picking_pill(&theme))),
             )
     }
 }

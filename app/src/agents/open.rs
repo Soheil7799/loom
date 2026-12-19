@@ -183,6 +183,15 @@ impl Agents {
             a.close_overlay(window, cx);
         })
         .detach();
+        // an element picked: described in the agent's box, the browser closed, to read and send
+        cx.subscribe_in(&view, window, |a, _, crate::browser::Picked(text): &crate::browser::Picked, window, cx| {
+            a.page = None;
+            a.close_overlay(window, cx);
+            if let Some(chat) = a.shown.clone() {
+                chat.update(cx, |c, cx| c.add_to_composer(text, window, cx));
+            }
+        })
+        .detach();
         self.page = Some(view.into());
         self.view = View::Workshop;
         self.tell_browser_drivers(cx);

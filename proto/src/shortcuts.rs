@@ -94,6 +94,15 @@ pub const SECTIONS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "Browser (its panel)",
+        &[
+            ("Ctrl+L", "The address"),
+            ("Alt+← / Alt+→", "Back / forward"),
+            ("F5 / Ctrl+R", "Reload"),
+            ("Ctrl+Shift+S", "Select an element for the agent (Esc cancels)"),
+        ],
+    ),
+    (
         "Tray and terminals",
         &[
             ("Ctrl+`", "Scratch terminal"),

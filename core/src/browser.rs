@@ -382,6 +382,9 @@ pub enum Shown {
     History { back: Option<i64>, forward: Option<i64> },
     /// The text selected in the page (`Screencast::copy`), for loom's clipboard.
     Copied(String),
+    /// The element the user picked (`Screencast::pick`): what the page says of it (`DESCRIBE`'s
+    /// answer: the page's own text, untrusted); none when picking ended without one.
+    Picked(Option<Value>),
     /// The connection ended (the browser stopped): why.
     Ended(String),
 }
@@ -422,11 +425,132 @@ impl Screencast {
     pub fn copy(&self) {
         self.send(COPY, json!({}));
     }
+
+    /// Picking an element on (the browser's own inspector: the element under the pointer
+    /// outlined, a click picks it, as `Shown::Picked`, and is not the page's) or off.
+    pub fn pick(&self, on: bool) {
+        self.send(PICK, json!({ "on": on }));
+    }
 }
 
-/// `Screencast::fit`'s and `copy`'s requests, handled by `follow` (no CDP method has these names).
+/// `Screencast::fit`'s, `copy`'s and `pick`'s requests, handled by `follow` (no CDP method has
+/// these names).
 const FIT: &str = "loom.fit";
 const COPY: &str = "loom.copy";
+const PICK: &str = "loom.pick";
+
+/// How the element under the pointer is outlined while picking (DevTools' colours).
+fn highlight() -> Value {
+    json!({ "showInfo": true, "contentColor": { "r": 111, "g": 168, "b": 220, "a": 0.66 }, "paddingColor": { "r": 147, "g": 196, "b": 125, "a": 0.55 }, "marginColor": { "r": 246, "g": 178, "b": 107, "a": 0.66 } })
+}
+
+/// What the picked element (`this`) says of itself, run on it once (`Runtime.callFunctionOn`):
+/// nothing is left in the page. Its path up (tag, id if unique, place among its kind), its
+/// attributes, text and outer HTML, each cut short here and again by `described`.
+const DESCRIBE: &str = "function () {
+  const el = this.nodeType === 1 ? this : this.parentElement;
+  if (!el) return null;
+  const cut = (s, n) => String(s == null ? '' : s).slice(0, n);
+  const doc = el.ownerDocument;
+  const path = [];
+  for (let e = el; e && e.nodeType === 1 && path.length < 40; e = e.parentElement) {
+    let nth = 1, of = 0;
+    for (const s of e.parentElement ? e.parentElement.children : [e]) { if (s.localName === e.localName) { of++; if (s === e) nth = of; } }
+    let unique = false;
+    try { unique = !!e.id && doc.querySelectorAll('#' + CSS.escape(e.id)).length === 1; } catch (_) {}
+    path.push({ tag: cut(e.localName, 60), id: cut(e.id, 200), unique, nth, of });
+  }
+  const attrs = Array.from(el.attributes).slice(0, 40).map(a => [cut(a.name, 60), cut(a.value, 300)]);
+  return { path, attrs, text: cut(el.innerText ?? el.textContent, 1000), html: cut(el.outerHTML, 8000) };
+}";
+
+/// Most of a picked element's outer HTML that goes to the composer, in bytes; of its text, in
+/// characters.
+const PICKED_HTML: usize = 2048;
+const PICKED_TEXT: usize = 200;
+
+/// `text` cut to at most `max` bytes on a character's edge, with "…" if it was cut.
+fn clip(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_owned();
+    }
+    let end = (0..=max).rev().find(|&i| text.is_char_boundary(i)).unwrap_or(0);
+    format!("{}…", &text[..end])
+}
+
+/// `name` as a CSS identifier (`#name`): what is not a letter, digit, - or _ escaped, as
+/// `CSS.escape` does.
+fn css_ident(name: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in name.chars().enumerate() {
+        let leads = i == 0 || (i == 1 && name.starts_with('-'));
+        match c {
+            '0'..='9' if leads => out.push_str(&format!("\\{:x} ", c as u32)),
+            c if c.is_ascii_alphanumeric() || c == '-' || c == '_' || !c.is_ascii() => out.push(c),
+            c if c.is_ascii_control() => out.push_str(&format!("\\{:x} ", c as u32)),
+            c => {
+                out.push('\\');
+                out.push(c);
+            }
+        }
+    }
+    out
+}
+
+/// A CSS selector for the element whose path up is `path` (`DESCRIBE`'s): from the nearest
+/// unique id (or the body) down, each step its tag and its place among its kind when it has
+/// siblings of that kind.
+pub fn selector(path: &[Value]) -> String {
+    let mut steps = Vec::new();
+    for node in path {
+        let id = node["id"].as_str().unwrap_or_default();
+        if node["unique"] == true && !id.is_empty() {
+            steps.push(format!("#{}", css_ident(id)));
+            break;
+        }
+        // (a tag name as the page gives it: only what a tag can hold)
+        let tag: String = node["tag"].as_str().unwrap_or_default().chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+        if tag == "html" {
+            break;
+        }
+        let (nth, of) = (node["nth"].as_u64().unwrap_or(1), node["of"].as_u64().unwrap_or(1));
+        let tag = if tag.is_empty() { "*".to_owned() } else { tag };
+        steps.push(if of > 1 { format!("{tag}:nth-of-type({nth})") } else { tag });
+    }
+    steps.reverse();
+    steps.join(" > ")
+}
+
+/// The attributes worth naming an element by (never `value`: a form's typed text).
+const KEY_ATTRIBUTES: &[&str] = &["id", "class", "name", "type", "role", "aria-label", "href", "src", "alt", "title", "placeholder", "for", "data-testid"];
+
+/// The element the user picked (`Shown::Picked`'s), as text for the agent's message box: its
+/// selector, tag and key attributes, visible text and outer HTML, each cut short. The page's
+/// words are only quoted: the user reads them there before sending anything.
+pub fn described(picked: &Value, url: &str) -> String {
+    let path = picked["path"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let tag = path.first().and_then(|n| n["tag"].as_str()).unwrap_or("element");
+    let one_line = |s: &str, max: usize| clip(&s.split_whitespace().collect::<Vec<_>>().join(" "), max);
+    let attrs: String = picked["attrs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|a| Some((a[0].as_str()?, a[1].as_str()?)))
+        .filter(|(name, _)| KEY_ATTRIBUTES.contains(name))
+        .map(|(name, value)| format!(" {name}=\"{}\"", one_line(value, 80).replace('"', "&quot;")))
+        .collect();
+    let mut text = format!("The element I picked in the browser ({url}):\n- selector: `{}`\n- element: `<{tag}{attrs}>`\n", selector(path));
+    let visible = one_line(picked["text"].as_str().unwrap_or_default(), PICKED_TEXT);
+    if !visible.is_empty() {
+        text.push_str(&format!("- text: \"{visible}\"\n"));
+    }
+    let html = clip(picked["html"].as_str().unwrap_or_default(), PICKED_HTML);
+    // a fence longer than any run of backticks in it: the page's text can't close it
+    let run = html.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(run.max(2) + 1);
+    text.push_str(&format!("- outer HTML:\n{fence}html\n{html}\n{fence}\n"));
+    text
+}
 
 /// The selection's text: in a text box, its selected part; else the page's selection.
 const SELECTION: &str = "(() => { const e = document.activeElement; if (e && (e.tagName === 'INPUT' || e.tagName === 'TEXTAREA') && e.selectionStart != null) return e.value.substring(e.selectionStart, e.selectionEnd); return String(getSelection()); })()";
@@ -441,6 +565,17 @@ fn apply_size(call: &mut impl FnMut(&str, Value) -> Result<u64, String>, size: O
     call("Page.stopScreencast", json!({}))?;
     let device = |n: u32| (n as f32 * scale).round() as u32;
     call("Page.startScreencast", json!({ "format": "jpeg", "quality": 70, "maxWidth": device(w), "maxHeight": device(h), "everyNthFrame": 1 }))?;
+    Ok(())
+}
+
+/// The inspector off and its outline gone (and the DOM domain, when nothing is left to ask of it).
+fn stop_picking(call: &mut impl FnMut(&str, Value) -> Result<u64, String>, dom_too: bool) -> Result<(), String> {
+    call("Overlay.setInspectMode", json!({ "mode": "none", "highlightConfig": {} }))?;
+    call("Overlay.hideHighlight", json!({}))?;
+    call("Overlay.disable", json!({}))?;
+    if dom_too {
+        call("DOM.disable", json!({}))?;
+    }
     Ok(())
 }
 
@@ -493,6 +628,11 @@ fn follow(port: u16, outgoing: &mpsc::Receiver<Value>, shown: &impl Fn(Shown)) -
         // the answers awaited: Page.getNavigationHistory's (back and forward), the selection's
         let mut asked = Some(call(&mut socket, "Page.getNavigationHistory", json!({}))?);
         let mut copying: Option<u64> = None;
+        // Picking: the inspector on; the picked node's object asked for, then its description
+        // (with the object, released after).
+        let mut picking = false;
+        let mut resolving: Option<u64> = None;
+        let mut describing: Option<(u64, String)> = None;
         loop {
             // what the user did, to the page
             loop {
@@ -509,6 +649,17 @@ fn follow(port: u16, outgoing: &mpsc::Receiver<Value>, shown: &impl Fn(Shown)) -
                     Ok(command) if command["method"] == COPY => {
                         copying = Some(call(&mut socket, "Runtime.evaluate", json!({ "expression": SELECTION, "returnByValue": true }))?);
                     }
+                    Ok(command) if command["method"] == PICK => {
+                        let on = command["params"]["on"] == true;
+                        if on && !picking {
+                            call(&mut socket, "DOM.enable", json!({}))?;
+                            call(&mut socket, "Overlay.enable", json!({}))?;
+                            call(&mut socket, "Overlay.setInspectMode", json!({ "mode": "searchForNode", "highlightConfig": highlight() }))?;
+                        } else if !on && picking {
+                            stop_picking(&mut |m, p| call(&mut socket, m, p), true)?;
+                        }
+                        picking = on;
+                    }
                     Ok(command) => {
                         call(&mut socket, command["method"].as_str().unwrap_or_default(), command["params"].clone())?;
                     }
@@ -524,6 +675,24 @@ fn follow(port: u16, outgoing: &mpsc::Receiver<Value>, shown: &impl Fn(Shown)) -
                         shown(history_of(&message["result"]));
                         continue;
                     }
+                    if resolving.is_some() && message["id"].as_u64() == resolving {
+                        resolving = None;
+                        match message["result"]["object"]["objectId"].as_str() {
+                            Some(object) => describing = Some((call(&mut socket, "Runtime.callFunctionOn", json!({ "objectId": object, "functionDeclaration": DESCRIBE, "returnByValue": true }))?, object.to_owned())),
+                            None => {
+                                call(&mut socket, "DOM.disable", json!({}))?;
+                                shown(Shown::Picked(None));
+                            }
+                        }
+                        continue;
+                    }
+                    if let Some((_, object)) = describing.take_if(|(asked, _)| message["id"].as_u64() == Some(*asked)) {
+                        call(&mut socket, "Runtime.releaseObject", json!({ "objectId": object }))?;
+                        call(&mut socket, "DOM.disable", json!({}))?;
+                        let value = &message["result"]["result"]["value"];
+                        shown(Shown::Picked(value.is_object().then(|| value.clone())));
+                        continue;
+                    }
                     if copying.is_some() && message["id"].as_u64() == copying {
                         copying = None;
                         let text = message["result"]["result"]["value"].as_str().unwrap_or_default();
@@ -533,6 +702,13 @@ fn follow(port: u16, outgoing: &mpsc::Receiver<Value>, shown: &impl Fn(Shown)) -
                         continue;
                     }
                     match message["method"].as_str() {
+                        // a click while picking: that element, the inspector off (DOM stays on
+                        // until it is described)
+                        Some("Overlay.inspectNodeRequested") if picking => {
+                            picking = false;
+                            stop_picking(&mut |m, p| call(&mut socket, m, p), false)?;
+                            resolving = Some(call(&mut socket, "DOM.resolveNode", json!({ "backendNodeId": message["params"]["backendNodeId"] }))?);
+                        }
                         Some("Page.screencastFrame") => {
                             let p = &message["params"];
                             let jpeg = crate::api::wire::bytes_of(p["data"].as_str().unwrap_or_default());
@@ -576,6 +752,10 @@ fn follow(port: u16, outgoing: &mpsc::Receiver<Value>, shown: &impl Fn(Shown)) -
             if checked.elapsed() > Duration::from_secs(2) {
                 checked = Instant::now();
                 if front_page(port).map(|(front, ..)| front != id).unwrap_or(false) {
+                    // (the inspector ends with this connection: the view is told picking did)
+                    if picking || resolving.is_some() || describing.is_some() {
+                        shown(Shown::Picked(None));
+                    }
                     let _ = socket.close(None);
                     break;
                 }
@@ -611,6 +791,35 @@ mod tests {
         assert_eq!(at(1), (Some(10), Some(12)));
         assert_eq!(at(2), (Some(11), None));
         assert!(matches!(history_of(&json!({})), Shown::History { back: None, forward: None }));
+    }
+
+    #[test]
+    fn a_picked_element_is_described_by_a_selector_and_its_page_text_only_quoted() {
+        let node = |tag: &str, id: &str, unique: bool, nth: u64, of: u64| json!({ "tag": tag, "id": id, "unique": unique, "nth": nth, "of": of });
+        let path = [node("a", "", false, 2, 3), node("li", "", false, 1, 1), node("ul", "dup", false, 1, 1), node("main", "app", true, 1, 1), node("body", "", false, 1, 1), node("html", "", false, 1, 1)];
+        assert_eq!(selector(&path), "#app > ul > li > a:nth-of-type(2)", "from the nearest unique id");
+        assert_eq!(selector(&path[..2]), "li > a:nth-of-type(2)");
+        assert_eq!(selector(&[node("div", "", false, 1, 1), node("body", "", false, 1, 1), node("html", "", false, 1, 1)]), "body > div");
+        assert_eq!(selector(&[node("p onclick=x", "", false, 1, 1)]), "ponclickx", "only a tag's characters");
+        assert_eq!(css_ident("1st:item"), "\\31 st\\:item");
+        assert_eq!(css_ident("a b\"c"), "a\\ b\\\"c");
+        assert_eq!(css_ident("-2x"), "-\\32 x");
+        assert_eq!(clip("añb", 2), "a…", "never inside a character");
+        assert_eq!(clip("abc", 3), "abc");
+        let picked = json!({
+            "path": [node("button", "", false, 1, 1), node("body", "", false, 1, 1)],
+            "attrs": [["class", "btn  primary"], ["value", "secret"], ["onclick", "steal()"], ["aria-label", "Say \"hi\""]],
+            "text": "  Sign\n  in  ",
+            "html": format!("<button>```{}</button>", "x".repeat(3000)),
+        });
+        let text = described(&picked, "file:///tmp/p.html");
+        assert!(text.contains("- selector: `body > button`"), "{text}");
+        assert!(text.contains("- element: `<button class=\"btn primary\" aria-label=\"Say &quot;hi&quot;\">`"), "key attributes only: {text}");
+        assert!(!text.contains("secret") && !text.contains("steal"));
+        assert!(text.contains("- text: \"Sign in\""));
+        assert!(text.contains("````html\n<button>```xx") && text.ends_with("…\n````\n"), "a longer fence, cut at 2 KB: {text}");
+        assert!(text.len() < PICKED_HTML + 400);
+        assert!(!described(&json!({}), "x").contains("text:"), "nothing said: no text line");
     }
 
     #[test]

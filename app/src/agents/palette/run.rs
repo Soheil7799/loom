@@ -288,6 +288,13 @@ impl Agents {
                     }
                 }
             }
+            "browser" => {
+                if let Some(browser) = self.page.clone().and_then(|p| p.downcast::<crate::browser::BrowserView>().ok()) {
+                    self.close_overlay(window, cx);
+                    browser.update(cx, |b, cx| b.set_picking(true, window, cx));
+                    return false;
+                }
+            }
             "field" => {
                 self.close_overlay(window, cx);
                 let name = rest.to_owned();

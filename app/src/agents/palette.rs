@@ -96,6 +96,9 @@ impl Agents {
                 items.push(if id == "revert" { item.danger() } else { item });
             }
         }
+        if self.page.as_ref().is_some_and(|p| p.clone().downcast::<crate::browser::BrowserView>().is_ok()) {
+            items.push(Item::new("browser:pick", "Select an element for the agent").group("Browser").keywords("pick inspect page").key(Some("Ctrl+Shift+S".into())));
+        }
         // Kept subscribed by the window (a feed made here would still be empty).
         if let Some(scribe) = self.feeds.scribe.as_ref() {
             scribe.update();
