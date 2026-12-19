@@ -275,10 +275,13 @@ impl Settings {
 
     #[allow(clippy::too_many_arguments)]
     pub(super) fn open_menu(&mut self, name: &'static str, label: &'static str, choices: &[Choice], current: &str, at: gpui::Bounds<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        // A number setting's choices are saved as numbers (loomd keeps each setting's kind).
+        let number = self.values()[name].is_number();
         let menu = cx.new(|cx| {
             choices.iter().fold(Menu::new(label, window, cx).min_width(px(240.)), |menu, (value, text, detail)| {
                 let (saved, chosen) = (value.clone(), value == current);
-                let menu = menu.item(text.clone(), move |_, _| Settings::set(name, json!(saved))).chosen(chosen);
+                let saved = if number { saved.parse::<u64>().map(serde_json::Value::from).unwrap_or_default() } else { json!(saved) };
+                let menu = menu.item(text.clone(), move |_, _| Settings::set(name, saved.clone())).chosen(chosen);
                 if detail.is_empty() { menu } else { menu.detail(*detail) }
             })
         });
