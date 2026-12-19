@@ -34,6 +34,7 @@ Who: window, cli, bridge, agent.
 | `project` | string | its project's name |
 | `project_id` | string | its project's id (folder) |
 | `cwd` | string | the folder it works in (its project's, or a worktree of it) |
+| `parent` | string? | the open agent that started it (loom_new_agent), null when none is |
 | `status` | string | idle, working, asking, suspended, … |
 | `unseen` | boolean | something new the user hasn't seen |
 | `busy` | boolean | a turn under way |
@@ -1060,7 +1061,7 @@ Who: window, cli. Result: `the `embeddings` item`, once done.
 
 ### `usage_history`
 
-What the agents' turns used, by day (the last 14, today first, a day with none too), project and model: tokens by kind, and the cost Claude Code gave (null: none). Kept on this computer only.
+What the agents' turns used, by day (the last 90, today first, a day with none too), project and model: tokens by kind, and the cost Claude Code gave (null: none). Kept on this computer only.
 
 Who: window, cli. Result: `{days: [{day, rows: [{project, model, turns, input, output, cache_read, cache_write, cost}]}]}`.
 

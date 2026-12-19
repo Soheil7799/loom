@@ -128,6 +128,8 @@ pub struct SideAgent {
     pub can_stall: bool,
     /// Its turn drives the project's browser now.
     pub browsing: bool,
+    /// The open agent that started it (loom_new_agent): its row nests under that one's.
+    pub parent: Option<u32>,
 }
 
 impl SideAgent {
@@ -152,6 +154,7 @@ impl SideAgent {
             stalled: line.is_some_and(|l| l.stalled),
             can_stall: crate::agent::can_stall(item["phase"]["kind"].as_str().unwrap_or_default()),
             browsing: item["browsing"].as_bool().unwrap_or(false),
+            parent: item["parent"].as_str().and_then(|p| p.parse().ok()),
         })
     }
 

@@ -40,7 +40,7 @@ impl Agent {
             return;
         };
         let mut params = self.session_params();
-        params["sessionId"] = session.into();
+        params["sessionId"] = session.clone().into();
         if let Some(at) = &at {
             params["_meta"]["jetbrains"] = json!({ "air": { "fork": { "version": 1, "messageId": at } } });
         }
@@ -56,6 +56,8 @@ impl Agent {
                     saved.title = title.clone();
                     saved.named = true;
                     saved.draft = draft.clone();
+                    // A copy loom_new_agent made is this one's helper; any other copy stands alone.
+                    saved.parent = (send.first().map(String::as_str) == Some(crate::workspace::FORK_COMPACT)).then(|| session.clone());
                     // The fork's own process opens it; this one is not needed for it.
                     let _ = conn_close(&agent, id);
                     agent.emit(Event::Forked(Box::new(saved), send.clone()));

@@ -296,6 +296,8 @@ pub struct Agent {
     pub cwd: PathBuf,
     /// The repository it works in (see app::project_of).
     pub project: PathBuf,
+    /// The session of the agent that started it (loom_new_agent), if one did.
+    pub parent: Option<String>,
     pub view: Rc<dyn View>,
     /// The same view, keeping the conversation as data too (for `history`).
     recorded: Rc<transcript::Recorded>,
@@ -509,6 +511,7 @@ impl Agent {
         let agent = Rc::new(Agent {
             id,
             project,
+            parent: saved.parent,
             cwd: saved.cwd,
             view: recorded.clone(),
             recorded,
@@ -795,7 +798,7 @@ mod tests {
     #[test]
     fn a_resting_agent_takes_a_mode_for_when_it_starts() {
         let dir = std::env::temp_dir();
-        let saved = Saved { cwd: dir.clone(), session_id: None, title: String::new(), named: false, draft: String::new(), dirs: Vec::new(), used: 1, awake: false, quiet: false, options: Value::Null, chosen: json!({}), mode: String::new() };
+        let saved = Saved { cwd: dir.clone(), session_id: None, title: String::new(), named: false, draft: String::new(), dirs: Vec::new(), used: 1, awake: false, quiet: false, options: Value::Null, chosen: json!({}), mode: String::new(), parent: None };
         let agent = Agent::new(9_001, saved, dir.clone(), crate::jobs::Jobs::new(dir).0);
         assert!(agent.modes().1.contains(&"plan".to_owned()));
         assert_eq!(agent.choose_mode("plan"), Ok(()));
@@ -808,7 +811,7 @@ mod tests {
     #[test]
     fn a_turn_the_usage_limit_stopped_waits_for_the_reset_and_can_be_called_off() {
         let dir = std::env::temp_dir();
-        let saved = Saved { cwd: dir.clone(), session_id: None, title: String::new(), named: false, draft: String::new(), dirs: Vec::new(), used: 1, awake: false, quiet: false, options: Value::Null, chosen: json!({}), mode: String::new() };
+        let saved = Saved { cwd: dir.clone(), session_id: None, title: String::new(), named: false, draft: String::new(), dirs: Vec::new(), used: 1, awake: false, quiet: false, options: Value::Null, chosen: json!({}), mode: String::new(), parent: None };
         let agent = Agent::new(9_002, saved, dir.clone(), crate::jobs::Jobs::new(dir).0);
         let now = crate::state::now() as i64;
         agent.continue_after(now - 5);
@@ -829,7 +832,7 @@ mod tests {
     #[test]
     fn an_unattended_run_waits_while_the_plan_is_over_its_brake() {
         let dir = std::env::temp_dir();
-        let saved = Saved { cwd: dir.clone(), session_id: None, title: "Nightly".into(), named: true, draft: String::new(), dirs: Vec::new(), used: 1, awake: false, quiet: false, options: Value::Null, chosen: json!({}), mode: String::new() };
+        let saved = Saved { cwd: dir.clone(), session_id: None, title: "Nightly".into(), named: true, draft: String::new(), dirs: Vec::new(), used: 1, awake: false, quiet: false, options: Value::Null, chosen: json!({}), mode: String::new(), parent: None };
         let agent = Agent::new(9_003, saved, dir.clone(), crate::jobs::Jobs::new(dir).0);
         let now = crate::state::now() as i64;
         agent.recorded.set_limits(json!({ "windows": [{ "kind": "five_hour", "utilization": 0.85, "resetsAt": now + 3600 }] }));
@@ -854,7 +857,7 @@ mod tests {
 
     fn test_agent(id: u32) -> Rc<Agent> {
         let dir = std::env::temp_dir();
-        let saved = Saved { cwd: dir.clone(), session_id: None, title: "Nightly".into(), named: true, draft: String::new(), dirs: Vec::new(), used: 1, awake: false, quiet: false, options: Value::Null, chosen: json!({}), mode: String::new() };
+        let saved = Saved { cwd: dir.clone(), session_id: None, title: "Nightly".into(), named: true, draft: String::new(), dirs: Vec::new(), used: 1, awake: false, quiet: false, options: Value::Null, chosen: json!({}), mode: String::new(), parent: None };
         Agent::new(id, saved, dir.clone(), crate::jobs::Jobs::new(dir).0)
     }
 
@@ -1068,7 +1071,7 @@ mod tests {
         let vault = std::env::temp_dir().join(format!("loom-notes-bridges-{}", std::process::id()));
         std::fs::create_dir_all(&vault).unwrap();
         crate::settings::adopt(crate::settings::Settings { notes_enabled: true, notes_vault: vault.to_string_lossy().into_owned(), ..crate::settings::Settings::default() });
-        let saved = Saved { cwd: vault.clone(), session_id: None, title: "Notes".into(), named: true, draft: String::new(), dirs: Vec::new(), used: 1, awake: false, quiet: false, options: Value::Null, chosen: json!({}), mode: String::new() };
+        let saved = Saved { cwd: vault.clone(), session_id: None, title: "Notes".into(), named: true, draft: String::new(), dirs: Vec::new(), used: 1, awake: false, quiet: false, options: Value::Null, chosen: json!({}), mode: String::new(), parent: None };
         let chat = Agent::new(9_022, saved, vault.clone(), crate::jobs::Jobs::new(vault.clone()).0);
         chat.turn.set(true);
         chat.ready.set(true);

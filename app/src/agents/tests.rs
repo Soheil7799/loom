@@ -29,7 +29,7 @@ fn the_hint_bar_follows_the_innermost_pane() {
 #[test]
 fn the_open_count_says_how_many_work() {
     use loom_core::{agent::Status, window::feed::SideAgent};
-    let agent = |status| SideAgent { id: 0, title: String::new(), project: Default::default(), project_name: String::new(), status, unseen: false, used: 0, place: String::new(), edited: 0, awake: false, failed: String::new(), questions: 0, overlaps: Vec::new(), doing: None, stalled: false, can_stall: false, browsing: false };
+    let agent = |status| SideAgent { id: 0, title: String::new(), project: Default::default(), project_name: String::new(), status, unseen: false, used: 0, place: String::new(), edited: 0, awake: false, failed: String::new(), questions: 0, overlaps: Vec::new(), doing: None, stalled: false, can_stall: false, browsing: false, parent: None };
     let (done, working, waiting, resting) = (agent(Status::Idle), agent(Status::Working), agent(Status::Blocked), agent(Status::Suspended));
     assert_eq!(open_count(&[&done, &resting]), "2");
     assert_eq!(open_count(&[&done, &working, &waiting]), "3 · 1 working · 1 waiting", "waiting on the user isn't working");
@@ -39,7 +39,7 @@ fn the_open_count_says_how_many_work() {
 #[test]
 fn each_state_has_its_own_mark_and_name() {
     use loom_core::{agent::Status, window::feed::SideAgent};
-    let agent = |status, unseen, questions| SideAgent { id: 0, title: String::new(), project: Default::default(), project_name: String::new(), status, unseen, used: 0, place: String::new(), edited: 0, awake: false, failed: String::new(), questions, overlaps: Vec::new(), doing: None, stalled: false, can_stall: false, browsing: false };
+    let agent = |status, unseen, questions| SideAgent { id: 0, title: String::new(), project: Default::default(), project_name: String::new(), status, unseen, used: 0, place: String::new(), edited: 0, awake: false, failed: String::new(), questions, overlaps: Vec::new(), doing: None, stalled: false, can_stall: false, browsing: false, parent: None };
     let cases = [
         (agent(Status::Working, false, 0), Mark::Working),
         (agent(Status::Idle, false, 0), Mark::Idle),
@@ -145,7 +145,7 @@ fn a_conflicting_merge_names_its_base() {
 fn the_new_agents_project_is_the_one_in_front_then_the_last_used() {
     use loom_core::window::feed::SideAgent;
     use std::path::{Path, PathBuf};
-    let agent = |project: &str, used: u64| SideAgent { id: 0, title: String::new(), project: PathBuf::from(project), project_name: String::new(), status: loom_core::agent::Status::Idle, unseen: false, used, place: String::new(), edited: 0, awake: false, failed: String::new(), questions: 0, overlaps: Vec::new(), doing: None, stalled: false, can_stall: false, browsing: false };
+    let agent = |project: &str, used: u64| SideAgent { id: 0, title: String::new(), project: PathBuf::from(project), project_name: String::new(), status: loom_core::agent::Status::Idle, unseen: false, used, place: String::new(), edited: 0, awake: false, failed: String::new(), questions: 0, overlaps: Vec::new(), doing: None, stalled: false, can_stall: false, browsing: false, parent: None };
     let agents = [agent("/a", 10), agent("/b", 50), agent("/c", 30)];
     let mut projects = ["/a", "/b", "/c", "/d"].map(Path::new);
     projects.sort_by_key(|p| likelihood(p, None, &agents));
@@ -165,10 +165,25 @@ fn saved_widths_stay_in_bounds() {
 fn an_overlap_names_the_other_agents_and_counts_files_once() {
     use super::chrome::{overlap_files, overlap_words};
     use loom_core::window::feed::SideAgent;
-    let agent = |id: u32, title: &str, overlaps: &[(u32, &str)]| SideAgent { id, title: title.into(), project: Default::default(), project_name: String::new(), status: loom_core::agent::Status::Idle, unseen: false, used: 0, place: String::new(), edited: 0, awake: false, failed: String::new(), questions: 0, overlaps: overlaps.iter().map(|(o, f)| (*o, (*f).to_owned())).collect(), doing: None, stalled: false, can_stall: false, browsing: false };
+    let agent = |id: u32, title: &str, overlaps: &[(u32, &str)]| SideAgent { id, title: title.into(), project: Default::default(), project_name: String::new(), status: loom_core::agent::Status::Idle, unseen: false, used: 0, place: String::new(), edited: 0, awake: false, failed: String::new(), questions: 0, overlaps: overlaps.iter().map(|(o, f)| (*o, (*f).to_owned())).collect(), doing: None, stalled: false, can_stall: false, browsing: false, parent: None };
     let agents = [agent(1, "auth", &[(2, "src/api.rs"), (3, "src/api.rs"), (2, "README.md")]), agent(2, "docs", &[]), agent(3, "tests", &[])];
     assert_eq!(overlap_words(&agents[0], &agents).as_deref(), Some("docs also edited src/api.rs, README.md; tests also edited src/api.rs"));
     assert_eq!(overlap_files(&agents[0]), 2, "a file two agents also edited counts once");
     assert_eq!(overlap_words(&agents[1], &agents), None);
     assert_eq!(overlap_words(&agent(4, "x", &[(9, "a")]), &agents).as_deref(), Some("agent 9 also edited a"), "one not listed yet");
+}
+
+#[test]
+fn helpers_nest_under_the_agent_that_started_them() {
+    use super::sidebar::nested;
+    // 1 started 3 and 4; 3 started 5 (one level in, under 3); 2 stands alone.
+    let rows = [(1, None), (2, None), (3, Some(1)), (5, Some(3)), (4, Some(1))];
+    assert_eq!(nested(&rows), vec![(1, false), (3, true), (5, true), (4, true), (2, false)]);
+    // The one that started it closed (not listed): at the top level, in its place.
+    assert_eq!(nested(&[(2, None), (3, Some(9)), (4, None)]), vec![(2, false), (3, false), (4, false)]);
+    // A loop of parents (or its own) still draws every row once.
+    let drawn = nested(&[(1, Some(2)), (2, Some(1)), (3, Some(3))]);
+    assert_eq!(drawn.len(), 3);
+    assert_eq!(drawn[0], (3, false));
+    assert!(drawn.contains(&(1, false)) && drawn.contains(&(2, true)));
 }

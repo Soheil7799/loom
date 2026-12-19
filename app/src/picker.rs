@@ -18,7 +18,7 @@ use crate::field::Input;
 use gpui::Focusable as _;
 use loom_ui::theme::Theme;
 
-actions!(picker, [Up, Down, PageUp, PageDown, Take, Close, Back, More, Second, Snooze, NextTab, PreviousTab]);
+actions!(picker, [Up, Down, PageUp, PageDown, Take, Close, Back, More, Second, Snooze, Elsewhere, NextTab, PreviousTab]);
 
 /// How far PageUp and PageDown move.
 const PAGE: isize = 8;
@@ -41,6 +41,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-enter", Second, Some("Picker > Input")),
         // The row put off until it has news (the inbox: snooze it).
         KeyBinding::new("alt-s", Snooze, Some("Picker > Input")),
+        // The row taken another way, if its owner has one (new agent: in its own worktree).
+        KeyBinding::new("alt-enter", Elsewhere, Some("Picker > Input")),
         // A picker with tabs switches them; one without lets the keys move the focus as before.
         KeyBinding::new("tab", NextTab, context),
         KeyBinding::new("shift-tab", PreviousTab, context),
@@ -58,6 +60,9 @@ pub struct SecondOf(pub String);
 
 /// Alt+S on an item: its id (the owner puts it off, if it can).
 pub struct SnoozeOf(pub String);
+
+/// Alt+Enter on an item: its id (the owner takes it another way, if it has one).
+pub struct ElsewhereOf(pub String);
 
 /// Another tab was switched to (`tab()` says which); the owner lists its items.
 pub struct Tabbed;
@@ -167,6 +172,7 @@ pub struct Picker {
 impl EventEmitter<MoreOf> for Picker {}
 impl EventEmitter<SecondOf> for Picker {}
 impl EventEmitter<SnoozeOf> for Picker {}
+impl EventEmitter<ElsewhereOf> for Picker {}
 impl EventEmitter<Tabbed> for Picker {}
 impl EventEmitter<Picked> for Picker {}
 impl EventEmitter<DismissEvent> for Picker {}
@@ -524,6 +530,13 @@ impl Picker {
         }
     }
 
+    /// Alt+Enter: the selected item taken another way, its owner's to do.
+    fn elsewhere(&mut self, cx: &mut Context<Self>) {
+        if let Some((item, _)) = self.shown(cx).get(self.selected) {
+            cx.emit(ElsewhereOf(item.id.clone()));
+        }
+    }
+
     /// Tab, Shift+Tab: the next or previous tab, round the ends (on the first page only; with
     /// no tabs, the key goes on).
     fn turn(&mut self, by: isize, cx: &mut Context<Self>) {
@@ -661,6 +674,7 @@ impl Render for Picker {
             .on_action(cx.listener(|p, _: &More, _, cx| p.more(cx)))
             .on_action(cx.listener(|p, _: &Second, _, cx| p.second(cx)))
             .on_action(cx.listener(|p, _: &Snooze, _, cx| p.snooze(cx)))
+            .on_action(cx.listener(|p, _: &Elsewhere, _, cx| p.elsewhere(cx)))
             .on_action(cx.listener(|p, _: &NextTab, _, cx| p.turn(1, cx)))
             .on_action(cx.listener(|p, _: &PreviousTab, _, cx| p.turn(-1, cx)))
             .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)))

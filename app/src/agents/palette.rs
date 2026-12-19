@@ -255,6 +255,7 @@ impl Agents {
             Item::new(format!("new:{path}"), "New agent here"),
             Item::new(format!("wt:{path}"), "New agent in a worktree of its own…").keywords("branch git"),
             Item::new(format!("wt-setup:{path}"), "Worktree setup command…").keywords("install npm cargo branch git"),
+            Item::new(format!("wt-list:{path}"), "Worktrees of this project…").keywords("stale merged remove clean branch git"),
             Item::new(format!("board:{path}"), "Board and past conversations"),
             Item::new(format!("term:{path}"), "Scratch terminal here"),
             Item::new(format!("p:files:{path}"), "Open in the file manager"),

@@ -45,7 +45,7 @@ pub const STALLED: Duration = Duration::from_secs(180);
 pub type Looking = Rc<dyn Fn(&Agent) -> bool>;
 
 /// What a copy made by loom_new_agent keeps when it compacts, before its brief.
-const FORK_COMPACT: &str = "/compact You are a copy of this conversation, about to be given a side task. Keep what that needs: decisions made and why, the files and code involved, what is done and what is open.";
+pub(crate) const FORK_COMPACT: &str = "/compact You are a copy of this conversation, about to be given a side task. Keep what that needs: decisions made and why, the files and code involved, what is done and what is open.";
 
 pub struct Workspace {
     pub app_id: String,
@@ -281,8 +281,8 @@ impl Workspace {
             .map(|p| json!({ "id": p.path.to_string_lossy(), "name": self.project_label(&p.path), "collapsed": p.collapsed }))
             .collect();
         crate::api::hub().store("projects").set(projects);
-        let items = self
-            .agents_in_order()
+        let agents = self.agents_in_order();
+        let items = agents
             .iter()
             .map(|agent| {
                 let phase = agent.phase();
@@ -297,6 +297,8 @@ impl Workspace {
                     "questions": agent.open_questions().len(),
                     "used": crate::api::time(agent.used.get() as i64),
                     "project_id": agent.project.to_string_lossy(),
+                    // The open agent that started it (loom_new_agent), if one is.
+                    "parent": agent.parent.as_ref().and_then(|s| agents.iter().find(|p| p.id != agent.id && p.session_id().as_deref() == Some(s.as_str()))).map(|p| p.id.to_string()),
                     "cwd": agent.cwd.to_string_lossy(),
                     "place": agent.place(),
                     "edited": agent.files().len(),
@@ -584,6 +586,7 @@ impl Workspace {
                 if let Some(title) = title {
                     (saved.title, saved.named) = (title, true);
                 }
+                saved.parent = a.session_id();
                 let new = self.add_agent(saved);
                 new.submit_with(brief, Vec::new());
                 self.publish_agents();
@@ -790,7 +793,7 @@ impl Workspace {
                 return Ok(json!({ "agent": open.id.to_string() }));
             }
             // A folder gone since: its project, else home (as the window resumes it).
-            let saved = Saved { cwd: start_folder(&folder), session_id: Some(session.to_owned()), title: params["title"].as_str().unwrap_or("").to_owned(), named: false, draft: String::new(), dirs: Vec::new(), used: state::now(), awake: false, quiet: false, options: Value::Null, chosen: json!({}), mode: String::new() };
+            let saved = Saved { cwd: start_folder(&folder), session_id: Some(session.to_owned()), title: params["title"].as_str().unwrap_or("").to_owned(), named: false, draft: String::new(), dirs: Vec::new(), used: state::now(), awake: false, quiet: false, options: Value::Null, chosen: json!({}), mode: String::new(), parent: None };
             let agent = ws.add_agent(saved);
             Ok(json!({ "agent": agent.id.to_string() }))
         });
@@ -884,7 +887,7 @@ impl Workspace {
         let agent = match &schedule.session_id {
             Some(session) => self.agent_with_session(session).unwrap_or_else(|| {
                 self.closed.borrow_mut().retain(|c| c.session_id.as_deref() != Some(session.as_str()));
-                self.add_agent(Saved { cwd, session_id: Some(session.clone()), title: schedule.title.clone(), named: false, draft: String::new(), used: state::now(), awake: false, quiet: false, dirs: Vec::new(), options: Value::Null, chosen: json!({}), mode: String::new() })
+                self.add_agent(Saved { cwd, session_id: Some(session.clone()), title: schedule.title.clone(), named: false, draft: String::new(), used: state::now(), awake: false, quiet: false, dirs: Vec::new(), options: Value::Null, chosen: json!({}), mode: String::new(), parent: None })
             }),
             None => self.add_agent(Saved::new(cwd)),
         };

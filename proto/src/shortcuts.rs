@@ -9,6 +9,7 @@ pub const SECTIONS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("Ctrl+Shift+P", "Command palette: every action by name"),
             ("Ctrl+N", "New agent, or resume a past conversation"),
+            ("Alt+Enter (new agent)", "Start it in a worktree of its own"),
             ("Ctrl+Shift+N", "Open a project folder"),
             ("Ctrl+K", "Go to an agent"),
             ("Ctrl+Tab / Alt+↓", "Next agent"),
