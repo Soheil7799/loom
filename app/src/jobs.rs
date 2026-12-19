@@ -76,6 +76,11 @@ pub struct Tray {
     menu: loom_ui::menu::Open,
     /// While a job of the project runs: the panel redrawn each second (its running time).
     ticking: Option<Task<()>>,
+    /// The Jobs panel's own view (set by the window): the tick redraws it alone, not every
+    /// view showing the tray.
+    pub panel_view: Option<gpui::EntityId>,
+    /// The cards that have just come, and when (they fade in; the rest are drawn at once).
+    arrived: HashMap<String, std::time::Instant>,
     _follow: Task<()>,
 }
 
@@ -94,7 +99,7 @@ impl Tray {
                 }
             }
         });
-        let mut tray = Tray { jobs, browsers, shown: HashMap::new(), project: None, project_name: String::new(), screens: HashMap::new(), seen: HashMap::new(), command: None, return_focus: None, wake, pinned: None, menu: None, mine: Vec::new(), ticking: None, _follow: follow };
+        let mut tray = Tray { jobs, browsers, shown: HashMap::new(), project: None, project_name: String::new(), screens: HashMap::new(), seen: HashMap::new(), command: None, return_focus: None, wake, pinned: None, menu: None, mine: Vec::new(), ticking: None, panel_view: None, arrived: HashMap::new(), _follow: follow };
         tray.refresh(true, cx);
         tray
     }
@@ -139,6 +144,7 @@ impl Tray {
             }
         }
         if jobs_changed {
+            let old = std::mem::take(&mut self.mine);
             self.mine = match (&self.project, &self.jobs) {
                 (Some(project), Some(jobs)) => {
                     let project = project.to_string_lossy();
@@ -146,6 +152,11 @@ impl Tray {
                 }
                 _ => Vec::new(),
             };
+            self.arrived.retain(|_, at| at.elapsed() < FRESH);
+            if !anew {
+                let at = std::time::Instant::now();
+                self.arrived.extend(arrivals(&old, &self.mine, jiff_now()).into_iter().map(|id| (id, at)));
+            }
             self.notice_exits(cx);
             self.follow_screens();
         }
@@ -381,6 +392,19 @@ fn tail(screen: &vt100::Screen, n: usize) -> Vec<String> {
     rows[rows.len().saturating_sub(n)..].to_vec()
 }
 
+/// How long a card that has just come counts as new (its fade's time, and some).
+const FRESH: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The jobs in `new` not in `old` that started just now (`now`, Unix seconds): not the ones
+/// a first load or a reopened panel finds already there.
+fn arrivals(old: &[Value], new: &[Value], now: i64) -> Vec<String> {
+    let had = |id: &str| old.iter().any(|j| j["id"].as_str() == Some(id));
+    new.iter()
+        .filter(|j| loom_core::api::seconds(&j["started"]).is_none_or(|s| now - s < 5))
+        .filter_map(|j| j["id"].as_str().filter(|id| !had(id)).map(str::to_owned))
+        .collect()
+}
+
 /// A small text button of a job's (Stop, Restart…).
 /// Now, in Unix seconds.
 fn jiff_now() -> i64 {
@@ -436,7 +460,11 @@ impl Tray {
                 loop {
                     cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
                     let go_on = this.update(cx, |t, cx| {
-                        cx.notify();
+                        match t.panel_view {
+                            // Only the panel shows the time: the window around it isn't drawn again.
+                            Some(panel) => App::notify(cx, panel),
+                            None => cx.notify(),
+                        }
                         t.mine.iter().any(|j| j["status"] == "running")
                     });
                     if !matches!(go_on, Ok(true)) {
@@ -490,8 +518,12 @@ impl Tray {
                 .when(!lines.is_empty(), |d| {
                     d.child(div().flex().flex_col().font(mono.clone()).text_size(px(12.)).text_color(theme.quiet).children(lines.into_iter().map(|l| div().truncate().child(l))))
                 });
-            // A job's card fades in as it joins.
-            loom_ui::motion::fade_in(card, SharedString::from(format!("job-in-{id}")), 180)
+            // A job's card fades in as it joins (only then: not again as the panel reopens).
+            if self.arrived.get(&id).is_some_and(|at| at.elapsed() < FRESH) {
+                loom_ui::motion::fade_in(card, SharedString::from(format!("job-in-{id}")), 180).into_any_element()
+            } else {
+                card.into_any_element()
+            }
         }).collect::<Vec<_>>();
         let command = self.command.clone().map(|input| div().key_context("Command").child(input));
         let empty = jobs.is_empty() && command.is_none();
@@ -576,6 +608,16 @@ impl Render for Tray {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn only_jobs_just_started_count_as_arrived() {
+        let t = |s: i64| loom_core::api::time(s);
+        let job = |id: &str, started: i64| serde_json::json!({ "id": id, "started": t(started) });
+        let old = [job("a", 900)];
+        let new = [job("a", 900), job("b", 998), job("c", 100)];
+        assert_eq!(super::arrivals(&old, &new, 1000), ["b"]);
+        assert!(super::arrivals(&new, &new, 1000).is_empty());
+    }
 
     #[test]
     fn a_job_says_how_long_it_runs_and_ran() {

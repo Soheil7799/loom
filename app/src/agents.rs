@@ -411,8 +411,16 @@ impl Agents {
         .detach();
         let tray = cx.new(Tray::new);
         tray.update(cx, |t, _| t.return_focus_to(focus_handle.clone()));
-        // The jobs' panel and their count are drawn here: redrawn as the tray changes.
-        cx.observe(&tray, |_, _, cx| cx.notify()).detach();
+        // The jobs' count is drawn here (their panel is its own view): redrawn as it changes,
+        // not each second a running job's time ticks.
+        let mut jobs_count = None;
+        cx.observe(&tray, move |_, tray, cx| {
+            let count = tray.read(cx).count();
+            if jobs_count.replace(count) != Some(count) {
+                cx.notify();
+            }
+        })
+        .detach();
         let todos = cx.new(|cx| crate::widgets::Todos::new(tray.clone(), cx));
         // Its panel is drawn here: redrawn as it changes, while the Widgets panel shows.
         cx.observe(&todos, |a, _, cx| {
@@ -429,6 +437,7 @@ impl Agents {
         let me = cx.entity();
         let sidebar = cx.new(|cx| crate::part::Part::new(&me, Agents::side_list, cx));
         let jobs_panel = cx.new(|cx| crate::part::Part::new(&tray, |t, _, cx| t.panel(cx).into_any_element(), cx));
+        tray.update(cx, |t, _| t.panel_view = Some(jobs_panel.entity_id()));
         let todo_panel = cx.new(|cx| crate::part::Part::new(&todos, |t, window, cx| t.panel(window, cx).into_any_element(), cx));
         let files = cx.new(Files::new);
         let file_reader = cx.new(|cx| crate::part::Part::new(&files, |f, window, cx| f.file_reader(&Theme::of(cx), window, cx).unwrap_or_else(|| div().into_any_element()), cx));
