@@ -16,7 +16,11 @@ jobs:
   release:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      # Actions pinned by commit (a moved tag runs nothing new); no token left in .git/config
+      # for build scripts to read.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
 
       - name: Check the tag is Cargo.toml version
         run: |
