@@ -22,6 +22,8 @@ loom drives it, playing turns for loomd's tests (this folder goes first on PATH)
   the asides before it; one holding "no answer" is never answered.
 - "ask": asks a question (AskUserQuestion, as Claude Code asks loom through can_use_tool) and,
   once answered, says what it was told.
+- "permit": asks to run a command (Bash, through can_use_tool) and, once answered, says what it
+  was told.
 Anything else ends the turn with nothing said.
 With CLAUDE_CONFIG_DIR set (never otherwise: a test's own folder), the conversation is kept in
 <it>/projects/fake/<session>.jsonl as Claude Code keeps it, for loom to read back (a message
@@ -148,6 +150,10 @@ def turn(prompt):
         say("told")
         result("told")
         return
+    if "permit" in prompt:
+        assistant({"type": "tool_use", "id": "bash1", "name": "Bash", "input": {"command": "deploy prod"}})
+        send({"type": "control_request", "request_id": "ask-1", "request": {"subtype": "can_use_tool", "tool_name": "Bash", "tool_use_id": "bash1", "input": {"command": "deploy prod"}}})
+        return  # the turn goes on when loom answers (below)
     if "ask" in prompt:
         assistant({"type": "tool_use", "id": "ask1", "name": "AskUserQuestion", "input": QUESTION})
         send({"type": "control_request", "request_id": "ask-1", "request": {"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "tool_use_id": "ask1", "input": QUESTION}})

@@ -515,6 +515,8 @@ pub enum Act {
     Link(String),
     /// Send findings card `entry`'s checked findings to the agent.
     FixFindings(String),
+    /// Deny permission question `entry`, saying why: its reason box opened.
+    DenyWhy(String),
 }
 
 /// How a row reaches the chat.
@@ -755,6 +757,15 @@ fn question_row(q: &Question, act: &Do, forms: &Forms, boxes: &FormBoxes, cwd: O
                 .aria_label(name.clone())
                 .when_some(key, |b, key| b.aria_keyshortcuts(key))
         }));
+        // A deny can say why (Claude is told): its box opens over the message box.
+        let row = row.when(q.keyed(false).is_some(), |row| {
+            let entry = q.entry.clone();
+            row.child(
+                card_button(format!("deny-why-{}", q.entry).into(), "Deny, saying why…  Alt+Shift+N".into(), false, act, move || Act::DenyWhy(entry.clone()))
+                    .aria_label("Deny, saying why")
+                    .aria_keyshortcuts("Alt+Shift+N"),
+            )
+        });
         card = card.child(row);
     } else if q.form.is_some() {
         let forms = forms.borrow();

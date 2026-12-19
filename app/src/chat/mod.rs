@@ -57,7 +57,7 @@ actions!(
         CopySelection, Allow, Deny, SendForm, Stop, SendNow, NextMode, TakeSuggestion, Older, Newer, Top, End, PageUp,
         PageDown, PreviousMine, NextMine, NextAttention, PreviousAttention, BackToInput, Find, FindNext, FindPrevious,
         CloseFind, CompleteUp, CompleteDown, CompleteTake, CompleteClose, LinkMenu, Dictate,
-        EveryTool, SideQuestion, SideToAgent, CloseSide
+        EveryTool, SideQuestion, SideToAgent, CloseSide, DenyWhy, CloseWhy
     ]
 );
 
@@ -82,6 +82,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-c", CopySelection, Some("Window")),
         KeyBinding::new("alt-y", Allow, Some("Chat")),
         KeyBinding::new("alt-n", Deny, Some("Chat")),
+        KeyBinding::new("alt-shift-n", DenyWhy, Some("Chat")),
+        // The deny's reason box, ahead of the chat's Esc (stop the turn).
+        KeyBinding::new("escape", CloseWhy, Some("DenyWhy")),
         KeyBinding::new("alt-enter", SendForm, Some("Chat")),
         KeyBinding::new("escape", Stop, Some("Chat")),
         KeyBinding::new("ctrl-enter", SendNow, Some("Chat")),
@@ -240,6 +243,8 @@ pub struct Chat {
     images: Vec<std::sync::Arc<gpui::Image>>,
     /// Ctrl+;: a side question's card (side.rs).
     side: Option<side::Side>,
+    /// Alt+Shift+N: the box for why permission question `.0` is denied (ask.rs).
+    why: Option<(String, Entity<Input>)>,
     /// Ctrl+F: the find box, the matches, and which one is shown.
     finding: Option<Entity<Input>>,
     found: Vec<select::Selection>,
@@ -383,6 +388,7 @@ impl Render for Chat {
                         chat.message_menu(n, at, window, cx);
                     }
                 }
+                render::Act::DenyWhy(entry) => chat.deny_why(Some(entry), window, cx),
                 act => chat.act(act, cx),
             })
             .ok();
@@ -506,6 +512,8 @@ impl Render for Chat {
             .on_action(cx.listener(|c, _: &libnevis::input::InputCopy, w, cx| c.copy(&CopySelection, w, cx)))
             .on_action(cx.listener(|c, _: &Allow, _, _| c.allow(true)))
             .on_action(cx.listener(|c, _: &Deny, _, _| c.allow(false)))
+            .on_action(cx.listener(|c, _: &DenyWhy, window, cx| c.deny_why(None, window, cx)))
+            .on_action(cx.listener(|c, _: &CloseWhy, window, cx| c.close_why(window, cx)))
             .on_action(cx.listener(|c, _: &SendForm, _, _| {
                 if let Some(q) = c.waiting() {
                     c.send_form(&q.entry, false);
@@ -516,7 +524,7 @@ impl Render for Chat {
                 // (a digit searched for must not answer a question); otherwise they are typed.
                 let empty = c.composer.as_ref().is_none_or(|i| i.read(cx).text().is_empty());
                 // (nor from a form's answer box: typed there)
-                let in_box = c.form_boxes.borrow().values().any(|b| b.read(cx).is_focused(window));
+                let in_box = c.form_boxes.borrow().values().chain(c.why.as_ref().map(|(_, b)| b)).any(|b| b.read(cx).is_focused(window));
                 if in_box || c.side_typing() || c.finding_focused(window, cx) || !(empty && c.pick(*n, cx)) {
                     cx.propagate();
                 }
@@ -678,6 +686,7 @@ impl Render for Chat {
             .children(self.crew_strip(&theme, cx))
             .children(self.jobs_strip(&theme))
             .children(self.side_card(&theme, cx))
+            .children(self.why_card(&theme, cx))
             .children(self.input_bar(&theme, window, line.as_ref(), cx))
             .children(self.option_menu.as_ref().map(|(menu, at)| loom_ui::popover::place(*at, menu.clone())))
             .children(self.composer.clone().map(|composer| {

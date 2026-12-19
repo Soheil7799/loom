@@ -783,6 +783,20 @@ pub fn permission_result(option: Option<&str>, tool: &str, input: &Value, sugges
     }
 }
 
+/// A refusal (`response`, from `permission_result`) given with the user's `reason`: Claude
+/// hears it in Claude Code's own words for "No, and tell Claude what to do differently", and
+/// its turn goes on (no interrupt) to act on it. An allow is left as it is.
+pub fn refused_because(response: &mut Value, reason: &str) {
+    let reason = reason.trim();
+    if response["behavior"] != "deny" || reason.is_empty() {
+        return;
+    }
+    response["message"] = format!("The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). To tell you how to proceed, the user said:\n{reason}").into();
+    if let Some(response) = response.as_object_mut() {
+        response.remove("interrupt");
+    }
+}
+
 // ---- questions (AskUserQuestion) ------------------------------------------------------
 
 /// Claude's questions as a form (one choice and one "Other" text per question).
@@ -1025,6 +1039,28 @@ mod tests {
         let (result, mode) = permission_result(Some("exit-plan-default"), "ExitPlanMode", &json!({}), &Value::Null, "t1");
         assert_eq!(result["behavior"], "allow");
         assert_eq!(mode, Some("default"));
+    }
+
+    #[test]
+    fn a_deny_with_a_reason_tells_claude_why_and_lets_it_go_on() {
+        let (mut result, _) = permission_result(Some(REJECT), "Bash", &json!({ "command": "deploy prod" }), &Value::Null, "t1");
+        refused_because(&mut result, "  not prod, use staging \n");
+        assert_eq!(result["behavior"], "deny");
+        assert!(result["message"].as_str().unwrap().ends_with("the user said:\nnot prod, use staging"), "{result}");
+        assert_eq!((result["toolUseID"].as_str(), result["decisionClassification"].as_str()), (Some("t1"), Some("user_reject")));
+        // Keep planning, and why: the turn goes on to act on it.
+        let (mut result, _) = permission_result(Some(REJECT), "ExitPlanMode", &json!({}), &Value::Null, "t1");
+        assert_eq!(result["interrupt"], true);
+        refused_because(&mut result, "split step 2");
+        assert!(result.get("interrupt").is_none() && result["message"].as_str().unwrap().ends_with("split step 2"), "{result}");
+        // A blank reason is a plain deny; an allow is never touched.
+        let (mut plain, _) = permission_result(Some(REJECT), "Bash", &json!({}), &Value::Null, "t1");
+        refused_because(&mut plain, " ");
+        assert_eq!(plain["message"], "User refused permission to run tool");
+        let (mut allowed, _) = permission_result(Some(ALLOW_ONCE), "Bash", &json!({}), &Value::Null, "t1");
+        let before = allowed.clone();
+        refused_because(&mut allowed, "why");
+        assert_eq!(allowed, before);
     }
 
     #[test]

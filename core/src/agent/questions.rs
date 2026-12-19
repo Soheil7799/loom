@@ -34,7 +34,7 @@ impl Agent {
             let Some((id, _, _)) = question.options.get(option) else { return false };
             id.clone()
         };
-        self.choose(index, &id);
+        self.choose(index, &id, None);
         true
     }
 
@@ -102,11 +102,12 @@ impl Agent {
         Some((question.serial, question.options.clone(), question.form.is_some()))
     }
 
-    /// Permission question `serial` answered with option `option_id` (if still open).
-    pub fn choose_serial(self: &Rc<Self>, serial: u64, option_id: &str) {
+    /// Permission question `serial` answered with option `option_id` (if still open); a
+    /// deny's `reason` told to Claude with it.
+    pub fn choose_serial(self: &Rc<Self>, serial: u64, option_id: &str, reason: Option<&str>) {
         let index = self.pending.borrow().iter().position(|p| p.serial == serial);
         if let Some(index) = index {
-            self.choose(index, option_id);
+            self.choose(index, option_id, reason);
         }
     }
 
@@ -181,7 +182,7 @@ impl Agent {
                 let Some(agent) = weak.upgrade() else { return };
                 let index = agent.pending.borrow().iter().position(|p| p.serial == serial);
                 if let Some(index) = index {
-                    agent.choose(index, &id);
+                    agent.choose(index, &id, None);
                 }
             });
             let card = self.view.permission(&message, Some(&url), false, &options, choose);
@@ -227,7 +228,7 @@ impl Agent {
         self.emit(Event::Asked(message));
     }
 
-    pub(super) fn choose(self: &Rc<Self>, index: usize, option_id: &str) {
+    pub(super) fn choose(self: &Rc<Self>, index: usize, option_id: &str, reason: Option<&str>) {
         let question = {
             let mut pending = self.pending.borrow_mut();
             if index >= pending.len() {
@@ -247,11 +248,14 @@ impl Agent {
                     json!({ "action": "accept" })
                 }
                 Some(_) => json!({ "action": "decline" }),
-                None => json!({ "outcome": { "outcome": "selected", "optionId": option_id } }),
+                None => json!({ "outcome": { "outcome": "selected", "optionId": option_id, "reason": reason } }),
             };
             conn.respond(question.rpc, answer);
         }
-        question.card.resolve(&format!("→ {name}"));
+        question.card.resolve(&match reason {
+            Some(reason) => format!("→ {name}: {reason}"),
+            None => format!("→ {name}"),
+        });
         self.last_active.set(Instant::now());
         self.refresh_status();
         // Still blocked on another question: the status did not change, the inbox did.
@@ -287,7 +291,7 @@ impl Agent {
             let Some(agent) = weak.upgrade() else { return };
             let index = agent.pending.borrow().iter().position(|p| p.serial == serial);
             if let Some(index) = index {
-                agent.choose(index, &id);
+                agent.choose(index, &id, None);
             }
         });
         let asker = params["sessionId"].as_str().and_then(|id| self.subs.borrow().iter().find(|s| s.id == id).map(|s| s.title.borrow().clone()));

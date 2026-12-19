@@ -513,7 +513,7 @@ impl Link {
             self.fresh_context(mode, ask.tool.input["plan"].as_str().unwrap_or("").to_owned());
             return;
         }
-        let (response, mode) = if ask.form {
+        let (mut response, mode) = if ask.form {
             match tools::question_answers(&ask.tool.input, &result) {
                 Some(input) => (json!({ "behavior": "allow", "updatedInput": input, "toolUseID": ask.tool.id }), None),
                 None => tools::permission_result(None, &ask.tool.name, &ask.tool.input, &ask.suggestions, &ask.tool.id),
@@ -522,6 +522,9 @@ impl Link {
             let option = (result["outcome"]["outcome"] == "selected").then(|| result["outcome"]["optionId"].as_str()).flatten();
             tools::permission_result(option, &ask.tool.name, &ask.tool.input, &ask.suggestions, &ask.tool.id)
         };
+        if let Some(reason) = result["outcome"]["reason"].as_str() {
+            tools::refused_because(&mut response, reason);
+        }
         self.answer_control(&ask.request, response);
         if let Some(mode) = mode {
             *self.mode.borrow_mut() = mode.to_owned();

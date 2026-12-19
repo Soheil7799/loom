@@ -3,8 +3,8 @@
 //! Code's documentation, and loom's other tests run a fake claude, so a change in the real one
 //! shows only here.
 //!
-//! It runs two short turns and a side question on Haiku with the user's own login, so it is
-//! opt-in:
+//! It runs three short turns, a compaction and a side question on Haiku with the user's own
+//! login, so it is opt-in:
 //! `LOOM_REAL_CLAUDE=1 cargo test -p loom-core --test claude_contract -- --ignored --nocapture`
 
 use serde_json::{Value, json};
@@ -232,22 +232,35 @@ fn control_requests_get_the_answers_loom_reads() {
 
     // An agent's message (loom_tell, a recipe's step) holding a /command: only text, so
     // Claude answers it and the command does not run (/cost would print the session's cost
-    // with no turn of Claude's).
+    // with no turn of Claude's, /compact would compact the conversation).
+    let compacted = |m: &Value| m["type"] == "system" && m["subtype"] == "compact_boundary";
+    for command in ["/cost", "/compact"] {
+        claude.seen.clear();
+        let told = claude.say(&session, command, Some("agent"));
+        let result = claude.result();
+        let turn = std::mem::take(&mut claude.seen);
+        eprintln!("an agent's {command}: {result}");
+        assert_eq!(result["subtype"], "success", "the agent's turn: {result}");
+        assert!(turn.iter().any(|m| m["type"] == "assistant"), "Claude answered the agent's {command} as words: {turn:?}");
+        let ran = |m: &Value| m.to_string().contains("local-command-stdout") || compacted(m);
+        assert!(!turn.iter().any(ran) && !ran(&result), "the agent's {command} did not run as a command: {result}");
+        let line = transcript(&session).into_iter().find(|l| l["uuid"] == told.as_str()).expect("the agent's message is in the conversation's file");
+        eprintln!("its line in the conversation's file: {line}");
+        // (Claude Code 2.1.353 keeps it as meta, marked as no user's, slash commands skipped)
+        let text = line["message"]["content"][0]["text"].as_str().unwrap_or_default();
+        assert!(line["isMeta"] == true && text.starts_with("[MESSAGE FROM NON-USER SOURCE") && text.ends_with(command), "kept as no person's: {line}");
+        assert_eq!(line["queueSkipSlashCommands"], true, "kept as no command: {line}");
+    }
+
+    // The user's own /compact (the message box, or the palette's Claude's commands): still a
+    // command, the conversation compacted (loom shows it from `compact_boundary`).
     claude.seen.clear();
-    let told = claude.say(&session, "/cost", Some("agent"));
+    claude.say(&session, "/compact", Some("person"));
     let result = claude.result();
     let turn = std::mem::take(&mut claude.seen);
-    eprintln!("an agent's /cost: {result}");
-    assert_eq!(result["subtype"], "success", "the agent's turn: {result}");
-    assert!(turn.iter().any(|m| m["type"] == "assistant"), "Claude answered the agent's /cost as words: {turn:?}");
-    let ran = |m: &Value| m.to_string().contains("local-command-stdout");
-    assert!(!turn.iter().any(ran) && !ran(&result), "the agent's /cost did not run as a command: {result}");
-    let line = transcript(&session).into_iter().find(|l| l["uuid"] == told.as_str()).expect("the agent's message is in the conversation's file");
-    eprintln!("its line in the conversation's file: {line}");
-    // (Claude Code 2.1.353 keeps it as meta, marked as no user's, slash commands skipped)
-    let text = line["message"]["content"][0]["text"].as_str().unwrap_or_default();
-    assert!(line["isMeta"] == true && text.starts_with("[MESSAGE FROM NON-USER SOURCE") && text.ends_with("/cost"), "kept as no person's: {line}");
-    assert_eq!(line["queueSkipSlashCommands"], true, "kept as no command: {line}");
+    eprintln!("the user's /compact: {result}");
+    assert_eq!(result["subtype"], "success", "the user's /compact: {result}");
+    assert!(turn.iter().any(compacted), "the user's /compact compacted: {turn:?}");
 
     // A side question: answered beside the conversation (side.rs reads `response`).
     let side = claude.control(json!({ "subtype": "side_question", "question": "Which word did you reply with first?", "history": [] })).expect("side_question");

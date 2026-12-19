@@ -130,23 +130,30 @@ pub fn gone(agent: u32, pid: u32) {
 
 /// `agent`'s notice, if one shows, closed.
 pub fn close(agent: u32) {
-    if let Some((pid, _)) = lock(&SHOWN).remove(&agent) {
-        interrupt(pid);
+    let mut shown = lock(&SHOWN);
+    if let Some((pid, _)) = shown.remove(&agent) {
+        interrupt(pid, &shown);
     }
 }
 
 /// Every notice shown closed (loomd stops: none is left to a notify-send of no one's).
 pub fn close_all() {
-    for (pid, _) in std::mem::take(&mut *lock(&SHOWN)).into_values() {
-        interrupt(pid);
+    let mut shown = lock(&SHOWN);
+    for (pid, _) in std::mem::take(&mut *shown).into_values() {
+        interrupt(pid, &shown);
     }
 }
 
-/// notify-send's `pid` told to close its notice and end.
-fn interrupt(pid: u32) {
+/// notify-send's `pid` told to close its notice and end. Signalled only with `SHOWN` held:
+/// its reaper calls `gone` (which takes `SHOWN`) before `wait`, so until the lock is let go
+/// `pid` is still loomd's child, at worst a zombie, never a process id used again since.
+/// std's `Child::kill` sends SIGKILL, which leaves the notice on screen.
+fn interrupt(pid: u32, _shown: &MutexGuard<'_, BTreeMap<u32, (u32, bool)>>) {
     let Ok(pid) = i32::try_from(pid) else { return };
-    // SAFETY: plain kill(2); `pid` is a child not yet waited for (see `gone`).
-    unsafe { libc::kill(pid, libc::SIGINT) };
+    // SAFETY: kill(2) takes no pointers; `pid` is a live or zombie child (see above).
+    if unsafe { libc::kill(pid, libc::SIGINT) } != 0 {
+        eprintln!("loomd: closing a notice: {}", std::io::Error::last_os_error());
+    }
 }
 
 /// `agent` seen in loom's window: its notice closed, and the hold has nothing to say of it.
