@@ -272,10 +272,10 @@ impl Render for Files {
         let fg = theme.fg.to_rgb();
         let fg = [fg.r, fg.g, fg.b].map(|c| (c * 255.0).round() as u8);
         let (body, label) = match self.tab {
-            Tab::Files => (self.files_tab(&theme, fg, cx), "Files"),
+            // (Widgets: the window draws its todo panel instead of this view)
+            Tab::Files | Tab::Widgets => (self.files_tab(&theme, fg, cx), "Files"),
             Tab::Changes => (self.changes_tab(self.repo_scope, &theme, fg, cx), "Changes"),
             Tab::Graph => (self.graph_tab(&theme, cx), "Graph"),
-            Tab::Widgets => (div().p(px(16.)).text_color(theme.quiet).child("Widgets will live here.").into_any_element(), "Widgets"),
         };
         div()
             .id("files")
