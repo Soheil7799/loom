@@ -1,5 +1,5 @@
-//! Home as a deck: widgets of fixed places and sizes on a grid (four columns, two when the main
-//! view is narrow), each a glance at one thing. A widget with nothing to show folds into one
+//! Home as a deck: widgets of fixed places on a grid (four columns, two when the main view is
+//! narrow), each a glance at one thing, at least a row high and as tall as what it holds. A widget with nothing to show folds into one
 //! quiet line under the deck; one still loading shows its frame, never "nothing"; Needs you
 //! comes first, full width, while it holds anything. Needs you and Agents grow to two rows only
 //! when they hold more than three. The user orders and hides them (Settings, or Arrange… under
@@ -26,8 +26,9 @@ use serde_json::{Value, json};
 
 use super::{Open, Overview, overlap_pairs, status_color, todo_line};
 
-/// A grid row's height, and the gap between widgets.
-const ROW: f32 = 148.;
+/// A widget's least height a grid row high (it grows with what it holds, up to `FIT` rows; the
+/// others in its grid row stretch to it), and the gap between widgets.
+const ROW: f32 = 96.;
 const GAP: f32 = 14.;
 /// From this width, four columns; narrower, two.
 pub(super) const FOUR_FROM: f32 = 720.;
@@ -49,7 +50,7 @@ fn shell(id: &str, label: SharedString, (w, h): (u16, u16), cols: u16, theme: &T
         .aria_label(label)
         .col_span(w.min(cols))
         .row_span(h)
-        .h(px(ROW * h as f32 + GAP * (h as f32 - 1.)))
+        .min_h(px(ROW * h as f32 + GAP * (h as f32 - 1.)))
         .min_w_0()
         .flex()
         .flex_col()
@@ -89,6 +90,8 @@ fn synced(feed: &Option<loom_core::window::feed::Feed>) -> bool {
 /// line under the deck (its icon and what it would say).
 enum Drawn {
     Card(AnyElement),
+    /// Its frame while its source hasn't answered.
+    Loading(AnyElement),
     Quiet(&'static str, String),
 }
 
@@ -212,6 +215,25 @@ impl Settle {
     }
 }
 
+/// How long after an answer from it Needs you keeps its height (the next row stays put under
+/// the pointer, as the answered one goes).
+const HOLD: std::time::Duration = std::time::Duration::from_millis(1500);
+
+/// The longest tool line Allow stands beside on Home: at two columns, a row wraps it to two
+/// lines at most.
+const READABLE: usize = 80;
+
+/// Whether all that permission question `q` (`allow`: its allow-once option) asks can be read
+/// on its Home row, so Allow there allows only what was read: a tool's plain permission (a
+/// plan to approve, a page to open, say what in their conversation only), its line whole (not
+/// a heredoc's first line, not cut) and short.
+fn readable(q: &Value, allow: &str) -> bool {
+    let title = q["title"].as_str().unwrap_or_default();
+    // (the allow-once id of core's provider::claude::tools: renamed there, Home only stops
+    // offering Allow)
+    allow == "allow-once" && !title.contains(['\n', '…']) && title.chars().count() <= READABLE
+}
+
 /// The row ↑/↓ (`by`) goes to from row `at` of `len`: it stays at either end.
 fn stopped_at(at: usize, by: isize, len: usize) -> usize {
     (at as isize + by).clamp(0, len as isize - 1) as usize
@@ -220,6 +242,22 @@ fn stopped_at(at: usize, by: isize, len: usize) -> usize {
 /// A count big, for a widget's header.
 fn count(n: usize, color: Hsla) -> AnyElement {
     said(n.to_string(), color)
+}
+
+/// Needs you's count, said by a screen reader as it changes ("2 need you").
+fn needs_count(n: usize, theme: &Theme) -> AnyElement {
+    let said = format!("{n} {}", word(n, "needs you", "need you"));
+    div()
+        .id("deck-needs-count")
+        .role(Role::Status)
+        .aria_label(said.clone())
+        .a11y_synthetic_children(move |b| {
+            let node = b.parent_node();
+            node.set_live(gpui::accesskit::Live::Polite);
+            node.set_value(said.clone());
+        })
+        .child(count(n, theme.wait))
+        .into_any_element()
 }
 
 /// A count with its words ("2 running"), for a widget's header.
@@ -415,7 +453,7 @@ impl Overview {
     fn answer(&mut self, agent: u32, allow: bool, by_key: bool, cx: &mut Context<Self>) -> bool {
         let id = agent.to_string();
         let question = self.overview.as_ref().and_then(|f| f.items().iter().find(|c| c["id"].as_str() == Some(id.as_str())).map(|c| c["questions"][0].clone()));
-        let Some((entry, yes, no)) = question.as_ref().and_then(crate::pill::permission) else { return false };
+        let Some((entry, yes, no)) = question.as_ref().and_then(|q| crate::pill::permission(q).filter(|(_, yes, _)| readable(q, yes))) else { return false };
         // (not taken in yet: not shown long enough either)
         let Some(since) = self.asks.get(&agent).filter(|(e, _)| *e == entry).map(|(_, at)| *at) else { return false };
         let now = Instant::now();
@@ -425,6 +463,12 @@ impl Overview {
         conn::command("loom window", "answer", json!({ "agent": id, "entry": entry, "option": if allow { yes } else { no } }));
         self.settle.borrow_mut().answer(agent, entry, allow, by_key, now);
         self.notify_settled(cx);
+        self.needs_held_until = Some(now + HOLD);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(HOLD).await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
         cx.notify();
         true
     }
@@ -445,6 +489,7 @@ impl Overview {
         let handle = r.agent.map(|_| self.handle(&r.id, entry.as_ref() == Some(&r.id), cx));
         let selected = handle.is_some() && handle == self.focused;
         let quiet = if selected { theme.on_selected_quiet() } else { theme.quiet };
+        let asks = r.ask.is_some();
         let row = div()
             .id(r.id)
             .role(Role::ListItem)
@@ -461,11 +506,12 @@ impl Overview {
             .text_size(px(scale::TEXT_MD))
             .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(r.dot))
             // (a permission's tool line is what to read: its name takes less)
-            .child(div().flex_shrink_0().max_w(gpui::relative(if r.ask.is_some() { 0.35 } else { 0.55 })).truncate().font_weight(FontWeight::MEDIUM).child(r.text))
+            .child(div().flex_shrink_0().max_w(gpui::relative(if asks { 0.35 } else { 0.55 })).truncate().font_weight(FontWeight::MEDIUM).child(r.text))
             // (what it says takes the room left, the aside at the right either way)
             .when(r.sub.is_none(), |d| d.child(div().flex_1()))
-            .children(r.sub.map(|s| div().flex_1().min_w_0().truncate().text_color(quiet).child(s)))
-            .children(r.aside.map(|s| div().flex_shrink_0().text_size(px(scale::TEXT_SM)).font(fonts::digits(FontWeight::NORMAL)).text_color(quiet).child(s)))
+            // (a permission's line wraps, never cut: Allow allows all of it)
+            .children(r.sub.map(|s| div().flex_1().min_w_0().when(!asks, |d| d.truncate()).text_color(quiet).child(s)))
+            .children(r.aside.map(|s| div().flex_shrink_0().max_w(gpui::relative(0.3)).truncate().text_size(px(scale::TEXT_SM)).font(fonts::digits(FontWeight::NORMAL)).text_color(quiet).child(s)))
             .when_some(r.ask.zip(r.agent), |d, (ask, agent)| {
                 let settle = self.settle.borrow();
                 // Answered here: said in the buttons' place (a second click there goes nowhere)
@@ -517,8 +563,15 @@ impl Overview {
         let working = agents.iter().filter(|a| matches!(a.status, Status::Working | Status::Starting)).count();
         let idle = agents.iter().filter(|a| a.status == Status::Idle).count();
         let resting = agents.iter().filter(|a| a.status == Status::Suspended).count();
-        let states: Vec<(usize, &str, Hsla)> = [(need, "need you", theme.wait), (working, "working", theme.accent), (idle, "idle", theme.ok), (resting, "resting", theme.quiet)].into_iter().filter(|(n, ..)| *n > 0).collect();
-        let calm = (need == 0 && self.agents.as_ref().is_some_and(|f| f.synced())).then_some(if agents.is_empty() { "No agents open" } else { "Nothing needs you" });
+        let states: Vec<(usize, &str, Hsla)> = [(need, word(need, "needs you", "need you"), theme.wait), (working, "working", theme.accent), (idle, "idle", theme.ok), (resting, "resting", theme.quiet)].into_iter().filter(|(n, ..)| *n > 0).collect();
+        // (no agent: how to start one, in a project open, else how to open one)
+        let projects = self.projects.as_ref().filter(|f| f.synced()).map(|f| !f.items().is_empty());
+        let none = match projects {
+            Some(true) => "No agents open: Ctrl+N starts one",
+            Some(false) => "No agents open: Ctrl+Shift+N opens a project",
+            None => "No agents open",
+        };
+        let calm = (need == 0 && self.agents.as_ref().is_some_and(|f| f.synced())).then_some(if agents.is_empty() { none } else { "Nothing needs you" });
         let said = calm.into_iter().map(str::to_owned).chain(states.iter().map(|(n, w, _)| format!("{n} {w}"))).collect::<Vec<_>>().join(", ");
         div()
             .id("deck-clock")
@@ -545,7 +598,7 @@ impl Overview {
     /// The plan's limits as rings, one widget each (two kept in place before any is known).
     fn limits(&self, cols: u16, theme: &Theme) -> Vec<Drawn> {
         if !synced(&self.usage) {
-            return ["five_hour", "seven_day"].iter().enumerate().map(|(i, kind)| Drawn::Card(self.loading(&format!("limit-{i}"), &limit_name(kind), crate::icons::CUP, (1, 1), cols, theme))).collect();
+            return ["five_hour", "seven_day"].iter().enumerate().map(|(i, kind)| Drawn::Loading(self.loading(&format!("limit-{i}"), &limit_name(kind), crate::icons::CUP, (1, 1), cols, theme))).collect();
         }
         let account = self.usage.as_ref().and_then(|f| f.items().iter().find(|i| i["id"] == "account").cloned());
         let windows: Vec<Value> = account.as_ref().and_then(|a| a["windows"].as_array().cloned()).unwrap_or_default();
@@ -586,10 +639,11 @@ impl Overview {
     /// What needs the user: agents' questions, permissions and failures, stalled turns, what
     /// they asked the user to do, and two agents on the same files.
     /// None while nothing does (the clock's line says so): Needs you is never folded away.
-    fn needs(&self, agents: &[SideAgent], moves: &[Value], cols: u16, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// With it, its rows' ids in order.
+    fn needs(&self, agents: &[SideAgent], moves: &[Value], cols: u16, theme: &Theme, cx: &mut Context<Self>) -> (Option<AnyElement>, Vec<SharedString>) {
         // (not known yet: not drawn, nothing claimed)
         if !synced(&self.agents) {
-            return None;
+            return (None, Vec::new());
         }
         let cards: Vec<Value> = self.overview.as_ref().map(|f| f.items().clone()).unwrap_or_default();
         let mut rows: Vec<Row> = Vec::new();
@@ -598,10 +652,17 @@ impl Overview {
             let first = cards.iter().find(|c| c["id"].as_str() == Some(a.id.to_string().as_str())).map(|c| c["questions"][0].clone()).unwrap_or_default();
             if a.questions > 0
                 && a.status != Status::Failed
-                && let Some((entry, ..)) = crate::pill::permission(&first)
+                && let Some((entry, allow, _)) = crate::pill::permission(&first)
             {
+                let title = first["title"].as_str().unwrap_or("a tool");
+                if !readable(&first, &allow) {
+                    // (more than the row can show: read in its conversation, answered there)
+                    let sub = if allow == "allow-once" { "Wants to run a long command: open it to read it".to_owned() } else { format!("{}: open it to read it", super::one_paragraph(title)) };
+                    rows.push(Row::new(SharedString::from(format!("deck-need-{}", a.id)), theme.wait, a.title.clone(), Some(sub), None, Some(a.id)));
+                    continue;
+                }
                 let since = self.asks.get(&a.id).filter(|(e, _)| *e == entry).map_or_else(Instant::now, |(_, at)| *at);
-                let mut row = Row::new(SharedString::from(format!("deck-need-{}", a.id)), theme.wait, a.title.clone(), Some(format!("Wants to run: {}", first["title"].as_str().unwrap_or("a tool"))), None, Some(a.id));
+                let mut row = Row::new(SharedString::from(format!("deck-need-{}", a.id)), theme.wait, a.title.clone(), Some(format!("Wants to run: {title}")), None, Some(a.id));
                 row.ask = Some(Ask { entry, since });
                 rows.push(row);
                 continue;
@@ -627,30 +688,42 @@ impl Overview {
         for ((a, b), said, files) in overlap_pairs(agents) {
             rows.push(Row::new(SharedString::from(format!("deck-overlap-{a}-{b}")), theme.wait, format!("{said} both edited"), Some(files), None, Some(a)));
         }
-        // Rows moved (one came, went or changed places): what is now under the pointer, or has
-        // the keyboard, waits the settle delay before it takes an answer.
         let order: Vec<SharedString> = rows.iter().map(|r| r.id.clone()).collect();
-        if *self.needs_order.borrow() != order {
-            self.needs_order.replace(order);
-            self.settle.borrow_mut().moved(Instant::now());
-            self.notify_settled(cx);
-        }
+        // Under the pointer, or just answered from: its last height kept, empty or not.
+        let held = self.needs_hovered || self.needs_held_until.is_some_and(|until| Instant::now() < until);
         let n = rows.len();
-        if n == 0 {
-            return None;
+        if n == 0 && !held {
+            return (None, order);
         }
         let h = if n > FIT[0] { 2 } else { 1 };
-        Some(card("needs", "Needs you", crate::icons::MARK_ASK, (cols, h as u16), cols, Some(count(n, theme.wait)), theme).child(self.rows("needs", rows, FIT[h - 1], theme, cx)).into_any_element())
+        let height = self.needs_height.clone();
+        let measure = gpui::canvas(move |bounds, _, _| height.set(bounds.size.height / px(1.)), |_, _, _, _| {}).absolute().inset_0();
+        let body = if n == 0 { div().text_size(px(scale::TEXT_MD)).text_color(theme.quiet).child("Nothing else needs you").into_any_element() } else { self.rows("needs", rows, FIT[h - 1], theme, cx) };
+        let card = Some(
+            card("needs", "Needs you", crate::icons::MARK_ASK, (cols, h as u16), cols, (n > 0).then(|| needs_count(n, theme)), theme)
+                .relative()
+                .when(held, |d| d.min_h(px(self.needs_height.get())))
+                // (the pointer resting on it while keys answer still holds it)
+                .hover_listener_mode(gpui::HoverListenerMode::InputModalityIndependent)
+                .on_hover(cx.listener(|o, hovered: &bool, _, cx| {
+                    o.needs_hovered = *hovered;
+                    cx.notify();
+                }))
+                .child(measure)
+                .child(body)
+                .into_any_element(),
+        );
+        (card, order)
     }
 
-    /// Every agent: its state, what it does now or how far its todo is, going to it.
-    fn agents_widget(&self, agents: &[SideAgent], cols: u16, theme: &Theme, cx: &mut Context<Self>) -> Drawn {
+    /// Every agent: its state, what it does now or how far its todo is, going to it. None
+    /// without any (the clock's line says so, and how to start one).
+    fn agents_widget(&self, agents: &[SideAgent], cols: u16, theme: &Theme, cx: &mut Context<Self>) -> Option<Drawn> {
         if !synced(&self.agents) {
-            return Drawn::Card(self.loading("agents", "Agents", crate::icons::WORKSHOP, (2, 1), cols, theme));
+            return Some(Drawn::Loading(self.loading("agents", "Agents", crate::icons::WORKSHOP, (2, 1), cols, theme)));
         }
         if agents.is_empty() {
-            // (the clock's line says "No agents open")
-            return Drawn::Quiet(crate::icons::WORKSHOP, "Ctrl+Shift+N opens a project".to_owned());
+            return None;
         }
         let rows: Vec<Row> = by_state(agents)
             .into_iter()
@@ -666,13 +739,13 @@ impl Overview {
             .collect();
         let n = rows.len();
         let h = if n > FIT[0] { 2 } else { 1 };
-        Drawn::Card(card("agents", "Agents", crate::icons::WORKSHOP, (2, h as u16), cols, Some(count(n, theme.quiet)), theme).child(self.rows("agents", rows, FIT[h - 1], theme, cx)).into_any_element())
+        Some(Drawn::Card(card("agents", "Agents", crate::icons::WORKSHOP, (2, h as u16), cols, Some(count(n, theme.quiet)), theme).child(self.rows("agents", rows, FIT[h - 1], theme, cx)).into_any_element()))
     }
 
     /// Today's scheduled prompts, time first; how many come later.
     fn today(&self, cols: u16, theme: &Theme, cx: &mut Context<Self>) -> Drawn {
         if !synced(&self.schedules) {
-            return Drawn::Card(self.loading("today", "Today", crate::icons::HISTORY, (2, 1), cols, theme));
+            return Drawn::Loading(self.loading("today", "Today", crate::icons::HISTORY, (2, 1), cols, theme));
         }
         let now = loom_core::schedule::now();
         let schedules: Vec<Value> = self.schedules.as_ref().map(|f| f.items().clone()).unwrap_or_default();
@@ -697,7 +770,7 @@ impl Overview {
     /// The jobs: those running with how long, then the last finished ones.
     fn jobs_widget(&self, agents: &[SideAgent], cols: u16, theme: &Theme, cx: &mut Context<Self>) -> Drawn {
         if !synced(&self.jobs) {
-            return Drawn::Card(self.loading("jobs", "Jobs", crate::icons::JOBS, (2, 1), cols, theme));
+            return Drawn::Loading(self.loading("jobs", "Jobs", crate::icons::JOBS, (2, 1), cols, theme));
         }
         let mut jobs: Vec<Value> = self.jobs.as_ref().map(|f| f.items().clone()).unwrap_or_default();
         let running = |j: &Value| j["status"] != "exited";
@@ -725,7 +798,7 @@ impl Overview {
 
     /// What got done since midnight (`digest`): turns, files, commits and todo steps, big.
     fn done_today(&self, cols: u16, theme: &Theme) -> Drawn {
-        let Some(done) = &self.done else { return Drawn::Card(self.loading("done", "Done today", crate::icons::MARK_CHECK, (2, 1), cols, theme)) };
+        let Some(done) = &self.done else { return Drawn::Loading(self.loading("done", "Done today", crate::icons::MARK_CHECK, (2, 1), cols, theme)) };
         let Some((turns, files, commits, steps)) = day_done(done.as_array().map(Vec::as_slice).unwrap_or_default()) else {
             return Drawn::Quiet(crate::icons::MARK_CHECK, "Nothing done yet today".to_owned());
         };
@@ -743,7 +816,7 @@ impl Overview {
 
     /// The last 7 days' tokens as bars, today's at the right.
     fn tokens_widget(&self, cols: u16, theme: &Theme) -> Drawn {
-        let Some(days) = &self.days else { return Drawn::Card(self.loading("tokens", "Tokens, last 7 days", crate::icons::SLIDERS, (2, 1), cols, theme)) };
+        let Some(days) = &self.days else { return Drawn::Loading(self.loading("tokens", "Tokens, last 7 days", crate::icons::SLIDERS, (2, 1), cols, theme)) };
         let week: Vec<(String, u64)> = days.iter().take(7).rev().map(|d| (d["day"].as_str().unwrap_or_default().to_owned(), day_tokens(d))).collect();
         let most = week.iter().map(|(_, n)| *n).max().unwrap_or(0);
         let today = week.last().map_or(0, |(_, n)| *n);
@@ -779,7 +852,7 @@ impl Overview {
     /// The repos with something to say: branch, changes, commits not pushed.
     fn repos(&self, cols: u16, theme: &Theme) -> Drawn {
         if !synced(&self.projects) || !self.branches.known() {
-            return Drawn::Card(self.loading("repos", "Repos", crate::icons::GRAPH, (2, 1), cols, theme));
+            return Drawn::Loading(self.loading("repos", "Repos", crate::icons::GRAPH, (2, 1), cols, theme));
         }
         let rows = self.branches.rows(theme);
         if rows.is_empty() {
@@ -791,7 +864,7 @@ impl Overview {
     /// The files each agent edited lately, newest first.
     fn who(&self, cols: u16, theme: &Theme) -> Drawn {
         if self.edits.is_null() {
-            return Drawn::Card(self.loading("who", "Who's on what", crate::icons::CHANGES, (2, 1), cols, theme));
+            return Drawn::Loading(self.loading("who", "Who's on what", crate::icons::CHANGES, (2, 1), cols, theme));
         }
         let mut edits: Vec<&Value> = self.edits["projects"].as_array().into_iter().flatten().flat_map(|p| p["edits"].as_array().into_iter().flatten()).collect();
         edits.sort_by_key(|e| e["minutes"].as_u64().unwrap_or(u64::MAX));
@@ -906,16 +979,20 @@ impl Overview {
         let (order, hidden) = self.deck_settings();
         let mut drawn = Vec::new();
         // Needs you first, whatever the order, while it holds anything.
-        let mut first = None;
+        let (mut first, mut needs) = (None, Vec::new());
+        let mut clock = None;
         for (key, hidden) in loom_core::settings::deck(&order, &hidden) {
             if hidden {
                 continue;
             }
             match key {
-                "clock" => drawn.push(Drawn::Card(self.clock(agents, moves.len(), cols, theme))),
+                "clock" => {
+                    clock = Some(drawn.len());
+                    drawn.push(Drawn::Card(self.clock(agents, moves.len(), cols, theme)));
+                }
                 "limits" => drawn.extend(self.limits(cols, theme)),
-                "needs" => first = self.needs(agents, &moves, cols, theme, cx),
-                "agents" => drawn.push(self.agents_widget(agents, cols, theme, cx)),
+                "needs" => (first, needs) = self.needs(agents, &moves, cols, theme, cx),
+                "agents" => drawn.extend(self.agents_widget(agents, cols, theme, cx)),
                 "today" => drawn.push(self.today(cols, theme, cx)),
                 "jobs" => drawn.push(self.jobs_widget(agents, cols, theme, cx)),
                 "done" => drawn.push(self.done_today(cols, theme)),
@@ -928,11 +1005,26 @@ impl Overview {
                 _ => {}
             }
         }
+        // Home just shown with some still loading, or its width not measured yet: the clock
+        // alone (it spans every column) until all is known or `LATE`, so the deck lays out once,
+        // not as each answer comes (or in four columns, then two).
+        let late = self.shown_at.is_none_or(|at| at.elapsed() >= LATE);
+        if self.width.get() <= 0. || !late && drawn.iter().any(|d| matches!(d, Drawn::Loading(_))) {
+            self.needs_order.borrow_mut().clear();
+            return clock.map(|at| drawn.swap_remove(at)).into_iter().filter_map(|d| if let Drawn::Card(c) = d { Some(c) } else { None }).collect();
+        }
+        // Needs you's rows moved (one came, went or changed places): what is now under the
+        // pointer, or has the keyboard, waits the settle delay before it takes an answer.
+        if *self.needs_order.borrow() != needs {
+            self.needs_order.replace(needs);
+            self.settle.borrow_mut().moved(Instant::now());
+            self.notify_settled(cx);
+        }
         let mut deck: Vec<AnyElement> = first.into_iter().collect();
         let mut quiet = Vec::new();
         for d in drawn {
             match d {
-                Drawn::Card(card) => deck.push(card),
+                Drawn::Card(card) | Drawn::Loading(card) => deck.push(card),
                 Drawn::Quiet(icon, said) => quiet.push((icon, said)),
             }
         }
@@ -1108,6 +1200,17 @@ mod tests {
     #[test]
     fn one_of_a_thing_is_singular() {
         assert_eq!((word(1, "commit", "commits"), word(0, "commit", "commits"), word(2, "commit", "commits")), ("commit", "commits", "commits"));
+    }
+
+    #[test]
+    fn allow_stands_only_beside_what_can_be_read_whole() {
+        let q = |title: &str| json!({ "title": title });
+        assert!(readable(&q("deploy prod"), "allow-once"));
+        assert!(!readable(&q("cat > notes.txt <<EOF\nline one\nEOF"), "allow-once"), "a heredoc");
+        assert!(!readable(&q("cat > notes.txt <<EOF …"), "allow-once"), "a line cut");
+        assert!(!readable(&q(&"x".repeat(READABLE + 1)), "allow-once"), "too long for the row");
+        assert!(!readable(&q("Approve Plan"), "exit-plan-default"), "a plan, read in its conversation");
+        assert!(!readable(&q("Sign in"), "open"), "a page to open");
     }
 
     #[test]

@@ -90,9 +90,14 @@ pub struct Overview {
     settle: RefCell<deck::Settle>,
     /// Needs you's rows as last drawn (a change moves rows under the pointer).
     needs_order: RefCell<Vec<SharedString>>,
+    /// Needs you under the pointer, or just answered from (until then): it keeps its height
+    /// (`needs_height`, as last laid out), never pulling the deck from under the pointer.
+    needs_hovered: bool,
+    needs_held_until: Option<std::time::Instant>,
+    needs_height: Rc<Cell<f32>>,
     /// What had the keyboard as the deck was last drawn (that row is filled).
     focused: Option<FocusHandle>,
-    /// The deck's width, as last drawn (its columns follow it).
+    /// The deck's width, as last drawn (its columns follow it; 0 until first laid out).
     width: Rc<Cell<f32>>,
     pub(crate) branches: crate::branches::Branches,
     /// loomd runs an older build than the one installed (its `loomd_build`).
@@ -249,7 +254,7 @@ impl Overview {
                 }
             }
         });
-        let mut o = Overview { agents, overview, schedules, usage, projects, moves, jobs, widgets, settings, arranging: false, days: None, done: None, shown_at: None, handles: RefCell::default(), cursor: HashMap::new(), asks: HashMap::new(), settle: RefCell::default(), needs_order: RefCell::default(), focused: None, width: Rc::new(Cell::new(deck::WIDEST)), branches: Default::default(), loomd_older: false, shown: false, todos: HashMap::new(), edits: Value::Null, wake, asking: None, outside: None, outside_at: None, digest, _follow: follow, _edits: edits, _repos: repos, _tick: tick, _outside: outside };
+        let mut o = Overview { agents, overview, schedules, usage, projects, moves, jobs, widgets, settings, arranging: false, days: None, done: None, shown_at: None, handles: RefCell::default(), cursor: HashMap::new(), asks: HashMap::new(), settle: RefCell::default(), needs_order: RefCell::default(), needs_hovered: false, needs_held_until: None, needs_height: Rc::default(), focused: None, width: Rc::new(Cell::new(0.)), branches: Default::default(), loomd_older: false, shown: false, todos: HashMap::new(), edits: Value::Null, wake, asking: None, outside: None, outside_at: None, digest, _follow: follow, _edits: edits, _repos: repos, _tick: tick, _outside: outside };
         o.follow_todos();
         o
     }
@@ -260,6 +265,8 @@ impl Overview {
             return;
         }
         self.shown = shown;
+        // (gone from view, the pointer's leaving isn't seen)
+        self.needs_hovered = false;
         if shown {
             self.shown_at = Some(std::time::Instant::now());
             // (drawn again then: what is still loading shows its placeholder)
@@ -843,8 +850,8 @@ impl Render for Overview {
         let (width, this) = (self.width.clone(), cx.entity().downgrade());
         let measure = gpui::canvas(
             move |bounds, _, cx| {
-                let was = deck::columns(width.replace(bounds.size.width / px(1.)));
-                if was != deck::columns(width.get()) {
+                let was = width.replace(bounds.size.width / px(1.));
+                if was <= 0. || deck::columns(was) != deck::columns(width.get()) {
                     this.update(cx, |_, cx| cx.notify()).ok();
                 }
             },
