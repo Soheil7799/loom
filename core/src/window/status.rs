@@ -63,8 +63,9 @@ pub fn clock(seconds: i64) -> String {
     }
 }
 
-/// "40 s", "12 min", "1 h 04 min": a quiet's length, in whole minutes past the first.
-fn minutes(seconds: i64) -> String {
+/// "40 s", "12 min", "1 h 04 min": a quiet's (or a job's) length, in whole minutes past the
+/// first.
+pub fn minutes(seconds: i64) -> String {
     match seconds.max(0) / 60 {
         0 => format!("{} s", seconds.max(0)),
         m if m < 60 => format!("{m} min"),

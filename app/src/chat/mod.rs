@@ -252,8 +252,8 @@ pub struct Chat {
     /// ↑/↓ through the messages sent: which one is shown, and what was typed before.
     history_at: Option<usize>,
     history_draft: String,
-    /// A redraw a second from now is due (a call under way shows how long it has run).
-    ticking: bool,
+    /// When a redraw is due (a time shown changes then: how long a call or job has run).
+    ticking: Option<std::time::Instant>,
     _follow: Option<Task<()>>,
     /// The streaming reply shown a little at a time: its id, how much of it shows (bytes),
     /// and how much has come; the task revealing more each frame.
@@ -398,17 +398,22 @@ impl Render for Chat {
         let first_turn = self.messages.borrow().iter().position(|m| m.role == model::Role::User);
         let working = self.mine(&self.agents).is_some_and(|me| matches!(me["status"].as_str(), Some("working" | "starting")));
         // Drawn again when a time shown can change: a call under way (among the last messages)
-        // each second, the status line as its `tick` says.
+        // each second, its jobs and the status line as their ticks say.
         let line = self.status_line();
         let calling = working && self.messages.borrow().iter().rev().take(4).any(|m| m.tools.iter().any(|t| model::running(&t.status)));
-        let tick = if calling || self.runs_jobs() { Some(1) } else { line.as_ref().and_then(|l| l.tick) };
-        if let Some(tick) = tick.filter(|_| !self.ticking) {
-            self.ticking = true;
+        let tick = if calling { Some(1) } else { [self.jobs_tick(), line.as_ref().and_then(|l| l.tick)].into_iter().flatten().min() };
+        // (one due sooner than the one waited for, a job just started, is waited for too)
+        let due = tick.map(|tick| std::time::Instant::now() + std::time::Duration::from_secs(tick));
+        if let Some(due) = due.filter(|due| self.ticking.is_none_or(|at| at > *due)) {
+            self.ticking = Some(due);
             cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(std::time::Duration::from_secs(tick)).await;
+                cx.background_executor().timer(due.saturating_duration_since(std::time::Instant::now())).await;
                 this.update(cx, |c, cx| {
-                    c.ticking = false;
-                    cx.notify();
+                    // (else a sooner one took its place, and drew)
+                    if c.ticking == Some(due) {
+                        c.ticking = None;
+                        cx.notify();
+                    }
                 })
                 .ok();
             })

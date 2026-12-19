@@ -65,9 +65,12 @@ impl Chat {
         self.jobs.as_ref().map(|f| f.items().iter().filter(|j| j["agent"].as_u64() == Some(u64::from(agent)) && j["status"] != "exited").cloned().collect()).unwrap_or_default()
     }
 
-    /// Whether a job of its own runs (its time shown counts up).
-    pub(super) fn runs_jobs(&self) -> bool {
-        !self.own_jobs().is_empty()
+    /// In how many seconds a time its jobs show changes: each second through a job's first
+    /// minute, then at its next whole minute (a job running for hours redraws the chat once a
+    /// minute, not each second). None when none runs.
+    pub(super) fn jobs_tick(&self) -> Option<u64> {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        self.own_jobs().iter().filter_map(|j| loom_core::api::seconds(&j["started"])).map(|at| (now - at).max(0)).map(|age| if age < 60 { 1 } else { (60 - age % 60) as u64 }).min()
     }
 
     pub(super) fn jobs_strip(&self, theme: &Theme) -> Option<impl IntoElement + use<>> {
@@ -108,7 +111,7 @@ impl Chat {
                             .child(div().size(px(7.)).rounded_full().flex_shrink_0().bg(if queued { theme.wait } else { theme.accent }))
                             .child(div().flex_shrink_0().font(fonts::font(fonts::MONO, gpui::FontWeight::NORMAL)).child(name.clone()))
                             .child(div().flex_1().min_w_0().truncate().text_color(theme.quiet).child(if queued { loom_core::jobs::QUEUED.to_owned() } else { j["command"].as_str().unwrap_or_default().to_owned() }))
-                            .children(loom_core::api::seconds(&j["started"]).map(|at| div().flex_shrink_0().text_color(theme.quiet).child(loom_core::window::status::clock(now - at))))
+                            .children(loom_core::api::seconds(&j["started"]).map(|at| div().flex_shrink_0().text_color(theme.quiet).child(loom_core::window::status::minutes(now - at))))
                             // The tray's own Stop.
                             .child(loom_ui::button::small(gpui::SharedString::from(format!("stop-job-{i}")), "Stop", theme, move |_, _| {
                                 conn::command("loom window", "stop_job", serde_json::json!({ "job": id }));
