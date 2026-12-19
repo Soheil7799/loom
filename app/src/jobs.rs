@@ -76,8 +76,10 @@ pub struct Tray {
     menu: loom_ui::menu::Open,
     /// While a job of the project runs: the panel redrawn each second (its running time).
     ticking: Option<Task<()>>,
-    /// The Jobs panel's own view (set by the window): the tick redraws it alone, not every
-    /// view showing the tray.
+    /// The Jobs panel's own view (set by the window): the tick notifies it alone, not the
+    /// tray's observers (the Widgets panel, the window's job count), which a tick changes
+    /// nothing for. GPUI still draws the views around the panel again (a view's notify dirties
+    /// its ancestors); other cached views are reused.
     pub panel_view: Option<gpui::EntityId>,
     /// The cards that have just come, and when (they fade in; the rest are drawn at once).
     arrived: HashMap<String, std::time::Instant>,
@@ -461,7 +463,7 @@ impl Tray {
                     cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
                     let go_on = this.update(cx, |t, cx| {
                         match t.panel_view {
-                            // Only the panel shows the time: the window around it isn't drawn again.
+                            // Only the panel shows the time: the tray's observers aren't told.
                             Some(panel) => App::notify(cx, panel),
                             None => cx.notify(),
                         }
