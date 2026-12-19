@@ -107,7 +107,9 @@ own tray commands are not sandboxed; your `!` commands in an agent's chat are). 
 it edits that something else runs later outside it (your `.bashrc`, a git hook you trigger).
 loom's own settings file is one of them: the API takes the switch only from loom's window,
 but an agent can still write `"strictSandbox": false` into `settings.json`, which loomd reads
-when it next starts. The same holds for a schedule set in the window, kept in `state.json`
+when it next starts. Your Home widgets' commands (`commandWidgets`) are in that file too:
+loomd runs them every few minutes, as you and in no agent's scope, under the strict sandbox
+when it is on. The same holds for a schedule set in the window, kept in `state.json`
 as one whose `!command` runs: an agent can write a forged one there while loomd is down
 (it still runs scoped and sandboxed). loom's API socket and the SSH agent are reached by
 their sockets alone (`$LOOM_SOCKET`, `$SSH_AUTH_SOCK`), never their folders: loom's holds the

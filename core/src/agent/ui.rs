@@ -40,12 +40,12 @@ impl Agent {
         match &event {
             Event::TurnEnded => {
                 self.turns_ended.set(self.turns_ended.get() + 1);
-                crate::digest::note(self.id, crate::digest::Noted::Turn(self.turn_files_shown()));
+                crate::digest::note(self.id, self.session_id().as_deref(), crate::digest::Noted::Turn(self.turn_files_shown()));
             }
             Event::Failed(why) => {
                 let mut failures = self.failures.borrow_mut();
                 *failures = (failures.0 + 1, why.clone());
-                crate::digest::note(self.id, crate::digest::Noted::Failed(why.clone()));
+                crate::digest::note(self.id, self.session_id().as_deref(), crate::digest::Noted::Failed(why.clone()));
             }
             Event::Unsent(count) => self.unsent.set((self.unsent.get().0 + 1, *count as u64)),
             Event::Guarded(why, stops_turn) => {

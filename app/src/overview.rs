@@ -6,6 +6,8 @@
 
 mod deck;
 
+pub(crate) use deck::arrange_rows;
+
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -37,6 +39,9 @@ const EDITS_EVERY: Duration = Duration::from_secs(30);
 /// How often the projects' git (and loomd's build) are read again, beside an agent's change.
 const REPOS_EVERY: Duration = Duration::from_secs(60);
 
+/// How often Claude Code's own sessions are asked for while Home is in view.
+const OUTSIDE_EVERY: Duration = Duration::from_secs(120);
+
 /// How often the deck is drawn again while in view (its clock, the jobs' times); what got done
 /// today is asked every 4th time, the week's tokens every 20th (`usage_history` reads its file).
 const TICK: Duration = Duration::from_secs(30);
@@ -52,6 +57,10 @@ pub struct Overview {
     jobs: Option<Feed>,
     /// The agents' own cards (`loom_widget`).
     widgets: Option<Feed>,
+    /// loomd's settings (the deck's order and the widgets hidden).
+    settings: Option<Feed>,
+    /// Arrange… open under the deck: each widget moved or hidden there.
+    arranging: bool,
     /// The last days' usage (`usage_history`'s days, today first).
     days: Vec<Value>,
     /// What got done since midnight (`digest`'s projects).
@@ -70,12 +79,17 @@ pub struct Overview {
     wake: async_channel::Sender<()>,
     /// Schedule… asked (from the palette): for which agent, what and when.
     asking: Option<Asking>,
+    /// Claude Code's own sessions, outside loom (`provider::outside_sessions`; None: its CLI
+    /// has no `claude agents --json`, or not asked yet), and when they were last asked.
+    outside: Option<Vec<Value>>,
+    outside_at: Option<std::time::Instant>,
     /// What happened while the user was away (the window's, kept across overviews).
     digest: Entity<crate::digest::Digest>,
     _follow: Task<()>,
     _edits: Task<()>,
     _repos: Task<()>,
     _tick: Task<()>,
+    _outside: Task<()>,
 }
 
 /// A schedule being made: for which agent (its id and title), the prompt and when, and
@@ -136,7 +150,7 @@ impl Overview {
             })
         };
         let (agents, overview, schedules, usage, projects, moves) = (feed("agents"), feed("overview"), feed("schedules"), feed("usage"), feed("projects"), feed("your_move"));
-        let (jobs, widgets) = (feed("jobs"), feed("widgets"));
+        let (jobs, widgets, settings) = (feed("jobs"), feed("widgets"), feed("settings"));
         let follow = cx.spawn(async move |this, cx| {
             while woken.recv().await.is_ok() {
                 if this.update(cx, |o, cx| o.update(cx)).is_err() {
@@ -199,7 +213,15 @@ impl Overview {
                 }
             }
         });
-        let mut o = Overview { agents, overview, schedules, usage, projects, moves, jobs, widgets, days: Vec::new(), done: Value::Null, width: Rc::new(Cell::new(deck::WIDEST)), branches: Default::default(), loomd_older: false, shown: false, todos: HashMap::new(), edits: Value::Null, wake, asking: None, digest, _follow: follow, _edits: edits, _repos: repos, _tick: tick };
+        let outside = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(OUTSIDE_EVERY).await;
+                if this.update(cx, |o, cx| if o.shown { o.ask_outside(cx) }).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut o = Overview { agents, overview, schedules, usage, projects, moves, jobs, widgets, settings, arranging: false, days: Vec::new(), done: Value::Null, width: Rc::new(Cell::new(deck::WIDEST)), branches: Default::default(), loomd_older: false, shown: false, todos: HashMap::new(), edits: Value::Null, wake, asking: None, outside: None, outside_at: None, digest, _follow: follow, _edits: edits, _repos: repos, _tick: tick, _outside: outside };
         o.follow_todos();
         o
     }
@@ -215,7 +237,25 @@ impl Overview {
             self.check_loomd(cx);
             self.ask_edits(cx);
             self.ask_day(true, true, cx);
+            if self.outside_at.is_none_or(|at| at.elapsed() >= OUTSIDE_EVERY) {
+                self.ask_outside(cx);
+            }
         }
+    }
+
+    /// Claude Code's own sessions asked for again (its CLI run off the UI's thread).
+    fn ask_outside(&mut self, cx: &mut Context<Self>) {
+        self.outside_at = Some(std::time::Instant::now());
+        let asked = cx.background_spawn(async { loom_core::provider::outside_sessions() });
+        cx.spawn(async move |this, cx| {
+            let outside = asked.await;
+            this.update(cx, |o, cx| {
+                o.outside = outside;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// What got done since midnight (`done`) and the last days' tokens (`week`) asked again.
@@ -291,7 +331,7 @@ impl Overview {
 
     /// What came, taken in.
     fn update(&mut self, cx: &mut Context<Self>) {
-        for f in [&self.agents, &self.overview, &self.schedules, &self.usage, &self.projects, &self.moves, &self.jobs, &self.widgets].into_iter().flatten() {
+        for f in [&self.agents, &self.overview, &self.schedules, &self.usage, &self.projects, &self.moves, &self.jobs, &self.widgets, &self.settings].into_iter().flatten() {
             f.update();
         }
         // An agent's files changed (its place moved: loomd read its repo again), or the
@@ -772,7 +812,8 @@ impl Render for Overview {
                     .children(asking)
                     .children(left_off)
                     .children(digest)
-                    .when_some(deck, |d, deck| d.child(div().relative().w_full().grid().grid_cols(cols).gap(px(14.)).child(measure).children(deck))),
+                    .when_some(deck, |d, deck| d.child(div().relative().w_full().grid().grid_cols(cols).gap(px(14.)).child(measure).children(deck)))
+                    .when(!first_run, |d| d.child(self.arrange(&theme, cx))),
             )
             .when(first_run, |d| d.child(welcome(&theme)))
     }

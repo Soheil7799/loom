@@ -362,19 +362,21 @@ Who: window, cli.
 
 ### `widgets`
 
-Agents' own cards on Home (`loom_widget`), every agent's, at most 4 each, kept with their conversations: people's alone.
+Agents' own cards on Home (`loom_widget`), every agent's, at most 4 each, kept with their conversations; and the user's own (`yours`), from the commands in their settings (`command_widgets`: `{title, command, every_minutes}`, set in loom's window only), each run with `sh -c` in the home folder at most every `every_minutes` (1 at least), stopped after 20 s, its first line the `value`, the next 4 its `lines`: people's alone.
 
 Who: window, cli.
 
 | Field | Type | |
 |---|---|---|
 | `id` | string |  |
-| `agent` | string | whose (its id) |
+| `agent` | string | whose (its id; empty: the user's own) |
 | `title` | string | the card's name, one per title |
 | `value` | string? | a big short value |
 | `lines` | array | a few short lines (up to 6) |
 | `progress` | number? | a bar, from 0 to 1 |
 | `at` | string | when it was last set |
+| `yours` | boolean? | the user's own card: a command of theirs (Settings), run by loomd |
+| `failed` | boolean? | the user's own: its command failed (`lines` say how) |
 
 ### `todo/<agent>`
 
@@ -1237,7 +1239,7 @@ Who: window, cli. Result: `{}`.
 
 ### `set_settings`
 
-Changes settings. What may send things off this machine, decides what agents may do or names a program loom runs (bridges, pairing, speech to text, the agent program, the default mode, the editor, the notes vault) only from loom's window.
+Changes settings. What may send things off this machine, decides what agents may do or names a program loom runs (bridges, pairing, speech to text, the agent program, the default mode, the editor, the notes vault, the user's command widgets, Home's widgets order and those hidden) only from loom's window.
 
 Who: window, cli. Result: `{}`.
 
