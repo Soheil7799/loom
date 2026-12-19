@@ -2,6 +2,7 @@
 # Runs the release workflow's build and tests (.github/workflows/release.yml) as GitHub will:
 # in an Ubuntu 24.04 container, with only the packages the workflow installs. A release is
 # tagged only once this passes (release.sh runs it), so a pushed tag's build doesn't fail.
+# Then ci.yml's lints: clippy and cargo-deny.
 #
 # Needs podman. The cargo and rustup caches are kept in podman volumes and the build in
 # target/ci, so only the first run builds everything. CI_JOBS sets the build jobs (default 4:
@@ -38,5 +39,10 @@ podman run --rm \
         cargo build --locked --workspace
         cargo test --locked --workspace
         cargo build --release --locked --workspace
+        # As ci.yml's Clippy and deny jobs (cargo-deny kept in the cargo volume).
+        rustup component add clippy
+        cargo clippy --locked --workspace --all-targets -- -D warnings
+        [ -x /root/.cargo/bin/cargo-deny ] || cargo install --locked cargo-deny
+        cargo deny check
         echo 'ci-check: passed'
     "

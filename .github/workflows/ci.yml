@@ -1,7 +1,8 @@
 # Build and tests on every push and pull request, as the release workflow (release.yml) runs
 # them, so a regression shows here before a version is tagged. ci-check.sh runs the same in a
 # local container. A debug build only (the end-to-end tests need it; the release build is
-# release.yml's), with the cargo registry and target cached between runs.
+# release.yml's), with the cargo registry and target cached between runs. Clippy and cargo-deny
+# (deny.toml) run here too.
 name: CI
 
 on:
@@ -50,3 +51,13 @@ jobs:
           # Built first: the daemon's tests start loom-remote beside loomd.
           cargo build --locked --workspace
           cargo test --locked --workspace
+
+      - name: Clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+  # Dependencies' licences (loom is GPL-3.0-or-later), known advisories and sources: deny.toml.
+  deny:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: EmbarkStudios/cargo-deny-action@v2

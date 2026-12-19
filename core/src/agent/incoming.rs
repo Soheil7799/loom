@@ -226,6 +226,8 @@ impl Agent {
                     Some(more) => format!("{}: {more}", update["title"].as_str().unwrap_or("Notice")),
                     None => update["title"].as_str().unwrap_or("Notice").to_owned(),
                 };
+                // (clippy's unwrap_or would pass any severity through, not only these two)
+                #[allow(clippy::manual_unwrap_or)]
                 let class = match update["severity"].as_str() {
                     Some(severity @ ("error" | "warning")) => severity,
                     _ => "dim",

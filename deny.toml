@@ -1,0 +1,59 @@
+# cargo-deny: the dependencies' licences (loom is GPL-3.0-or-later), known advisories and
+# where crates come from. CI and ci-check.sh run `cargo deny check`.
+
+[graph]
+# loom is built for Linux only (release.yml): crates only other systems pull in don't ship.
+targets = ["x86_64-unknown-linux-gnu"]
+
+[advisories]
+ignore = []
+
+[licenses]
+# Each one can be combined with GPL-3.0-or-later code (MPL-2.0 through its secondary-licence
+# clause, Apache-2.0 as GPLv3 allows).
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "GPL-3.0-or-later",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+confidence-threshold = 0.8
+exceptions = [
+    # Its bundled fonts: the OFL lets them ship inside software under any licence.
+    { allow = ["OFL-1.1"], crate = "libnevis" },
+    # Mozilla's root certificates, as data (ureq's TLS).
+    { allow = ["CDLA-Permissive-2.0"], crate = "webpki-roots" },
+]
+
+[bans]
+# Several versions of one crate cost build time, not correctness: shown, never failing.
+multiple-versions = "warn"
+wildcards = "allow"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+# libnevis (GPUI and its cosmic-text) and the forks Zed patches GPUI's dependencies with
+# (Cargo.toml's [patch.crates-io], and what libnevis pulls in).
+allow-git = [
+    "https://github.com/Soheil7799/libnevis",
+    "https://github.com/gfx-rs/wgpu",
+    "https://github.com/smol-rs/async-task",
+    "https://github.com/zed-industries/calloop",
+    "https://github.com/zed-industries/font-kit",
+    "https://github.com/zed-industries/khronos-egl",
+    "https://github.com/zed-industries/oo7",
+    "https://github.com/zed-industries/xim-rs.git",
+]

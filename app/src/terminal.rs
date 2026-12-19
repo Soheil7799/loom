@@ -552,6 +552,7 @@ impl Terminal {
 
     /// A mouse event handed to the program when it asked for the mouse (and Shift isn't
     /// held); false when it goes to loom's own selection instead.
+    #[allow(clippy::wrong_self_convention)] // ("to" as in sent to, not a conversion)
     fn to_program(&mut self, action: ghostty_vt::mouse::Action, button: Option<gpui::MouseButton>, at: Point<Pixels>, m: &gpui::Modifiers, pressed: bool) -> bool {
         use ghostty_vt::mouse::Button;
         if m.shift || !self.screen.wants_mouse() {
