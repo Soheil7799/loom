@@ -52,14 +52,14 @@ pub fn inside(path: &str, projects: &[PathBuf]) -> Result<PathBuf, Error> {
 }
 
 /// A repository `path` (absolute) the git commands may act on: inside a project of the
-/// sidebar's, or a worktree loom made of one (`<project>.worktrees/<branch>`, beside it: an
-/// agent's own, which Review commits in).
+/// sidebar's, or a worktree loom made of one (`<project>.worktrees/<branch>`, beside it, and git
+/// lists it: an agent's own, which Review commits in).
 fn repo_inside(path: &str, projects: &[PathBuf]) -> Result<PathBuf, Error> {
     let refused = match inside(path, projects) {
         Ok(repo) => return Ok(repo),
         Err(refused) => refused,
     };
-    let worktree = Path::new(path).canonicalize().ok().filter(|dir| crate::worktrees::made_from(dir).is_some_and(|main| inside(&main.to_string_lossy(), projects).is_ok()));
+    let worktree = Path::new(path).canonicalize().ok().filter(|dir| crate::worktrees::made_from(dir).is_some_and(|main| inside(&main.to_string_lossy(), projects).is_ok() && crate::worktrees::git_lists(&main, dir)));
     worktree.ok_or(refused)
 }
 
@@ -414,6 +414,14 @@ mod tests {
         assert_eq!(repo_inside(&at(&worktree), &projects).ok(), worktree.canonicalize().ok(), "loom's worktree of a project");
         assert!(matches!(repo_inside(&at(&stray), &projects), Err(Error::Forbidden(_))), "a worktree loom didn't make");
         assert!(matches!(repo_inside(&at(&worktree), &[other]), Err(Error::Forbidden(_))), "its project not in the sidebar");
+        // folders made to look like loom's worktrees: a .git file pointing into the project's
+        let gitdir = format!("gitdir: {}\n", project.join(".git/worktrees/fix").display());
+        for forged in [root.join("elsewhere/p.worktrees/fix"), root.join("p.worktrees/forged")] {
+            std::fs::create_dir_all(&forged).unwrap();
+            std::fs::write(forged.join(".git"), &gitdir).unwrap();
+            assert!(matches!(repo_inside(&at(&forged), &projects), Err(Error::Forbidden(_))), "forged: {}", forged.display());
+        }
+        assert!(crate::worktrees::made_from(&root.join("elsewhere/p.worktrees/fix")).is_none(), "not beside its project");
         let _ = std::fs::remove_dir_all(&root);
     }
 }
