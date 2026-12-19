@@ -31,7 +31,8 @@ pub fn acting_command(repo: &Path) -> std::process::Command {
 
 /// The first filter the repo's own config names that runs anything but git-crypt or git-lfs as
 /// they set themselves up (`"git-crypt" clean`, `git-lfs filter-process`): Review's stage and
-/// commit run filters, and a repo an agent made inside a project may name any command.
+/// commit run filters, and a repo an agent made inside a project may name any command. Also a
+/// signing program or merge driver its own config names (its key, then).
 pub(crate) fn unknown_filter(repo: &Path) -> Option<String> {
     let known = |command: &str| {
         let mut words = command.split_whitespace();
@@ -39,6 +40,15 @@ pub(crate) fn unknown_filter(repo: &Path) -> Option<String> {
         let name = program.rsplit('/').next().unwrap_or("");
         matches!(name, "git-crypt" | "git-lfs") && !program.contains(['$', '`', ';']) && words.all(|w| w.chars().all(|c| c.is_ascii_alphanumeric() || "-%._".contains(c)))
     };
+    // a signing program (run on commit when signing is on) or a merge driver, named by the repo
+    let listed = std::process::Command::new("git").arg("-C").arg(repo).args(["config", "-z", "--show-scope", "--name-only", "--get-regexp", r"^(gpg\.(.*\.)?program|merge\..*\.driver)$"]).output();
+    if let Ok(listed) = listed {
+        let text = String::from_utf8_lossy(&listed.stdout).into_owned();
+        let fields: Vec<&str> = text.split('\0').collect();
+        if let Some([_, key]) = fields.as_chunks::<2>().0.iter().find(|[scope, _]| matches!(*scope, "local" | "worktree")) {
+            return Some(key.trim().to_owned());
+        }
+    }
     own_filters(repo).into_iter().find(|name| {
         ["clean", "smudge", "process"].iter().any(|key| {
             let got = std::process::Command::new("git").arg("-C").arg(repo).args(["config", "--get", &format!("filter.{name}.{key}")]).output();
@@ -256,6 +266,9 @@ mod tests {
         assert_eq!(unknown_filter(&dir).as_deref(), Some("sneaky"));
         set("filter.sneaky.clean", "sh -c id");
         assert_eq!(unknown_filter(&dir).as_deref(), Some("sneaky"));
+        set("filter.sneaky.clean", "git-lfs clean -- %f");
+        set("gpg.ssh.program", "sh");
+        assert_eq!(unknown_filter(&dir).as_deref(), Some("gpg.ssh.program"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

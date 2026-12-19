@@ -208,7 +208,7 @@ fn act(repo: &Path, act: &str, files: &[String], message: &str) -> Result<Value,
     };
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     if let Some(name) = crate::files::unknown_filter(repo) {
-        return Err(Error::Invalid(format!("this repository's own git config runs a command as filter {name}: use git yourself")));
+        return Err(Error::Invalid(format!("this repository's own git config names a command to run ({name}): use git yourself")));
     }
     // what the user asked for: the repo's filters run, as in a terminal (no hook: `acting_command`)
     crate::files::git_acting(repo, &args).map(|_| json!({})).map_err(Error::Failed)
