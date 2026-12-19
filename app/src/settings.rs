@@ -136,6 +136,12 @@ const ADVANCED: &[(&str, &[Switch])] = &[
     ("Troubleshooting", &[("debug_log", "Debug log")]),
 ];
 
+/// A line under a switch whose label alone doesn't say what it does: (setting, the line).
+const SWITCH_NOTES: &[(&str, &str)] = &[
+    ("browser_devtools", "Agents drive their browser with Chrome's DevTools MCP, run by npx. Off, they use agent-browser, which costs fewer tokens."),
+    ("strict_sandbox", "Agents and their jobs reach only loom's, SSH's and GPG's sockets: no sudo, systemctl --user, notify-send or podman for them."),
+];
+
 
 pub struct Settings {
     /// The Claude page's allow rules unfolded (folded at first: there can be many).

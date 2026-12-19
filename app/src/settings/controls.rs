@@ -68,12 +68,14 @@ pub(super) fn nav_heading(title: &'static str, theme: &Theme) -> Div {
     div().px(px(8.)).pb(px(4.)).text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(theme.quiet).child(title)
 }
 
-/// A row with a switch for setting `name`.
+/// A row with a switch for setting `name` (and its line from SWITCH_NOTES, if it has one).
 pub(super) fn switch_row(name: &'static str, label: &'static str, on: bool, theme: &Theme) -> impl IntoElement {
+    let note = super::SWITCH_NOTES.iter().find(|(n, _)| *n == name).map(|(_, note)| *note);
     let row = div()
         .id(name)
         .role(Role::Switch)
         .aria_label(label)
+        .when_some(note, |d, note| d.aria_description(note))
         .aria_toggled(if on { gpui::Toggled::True } else { gpui::Toggled::False })
         .tab_index(0)
         .flex()
@@ -86,7 +88,7 @@ pub(super) fn switch_row(name: &'static str, label: &'static str, on: bool, them
         .cursor_pointer()
         .hover(|d| d.bg(theme.hover()))
         .on_click(move |_, _, _| Settings::set(name, json!(!on)))
-        .child(div().flex_1().child(label))
+        .child(div().flex_1().min_w_0().flex().flex_col().child(label).when_some(note, |d, note| d.child(div().text_size(px(12.)).text_color(theme.quiet).child(note))))
         .child(switch_knob(on, theme));
     focus::ring(row, theme)
 }
