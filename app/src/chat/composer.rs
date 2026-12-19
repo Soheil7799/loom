@@ -137,6 +137,27 @@ impl Chat {
         });
     }
 
+    /// The menu of the agent's permission modes, at `at` (the mode chip's), the current one
+    /// marked; the one picked is set. Bypass is in it, in the error colour.
+    pub(super) fn open_mode_menu(&mut self, at: gpui::Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(agent) = self.agent else { return };
+        let (modes, now, ..) = self.palette_facts();
+        let menu = cx.new(|cx| {
+            modes.into_iter().fold(loom_ui::menu::Menu::new("Permissions", window, cx), |menu, (id, name)| {
+                let name = if name == id { crate::agents::palette::mode_name(&id) } else { name };
+                let menu = menu.item(name, {
+                    let id = id.clone();
+                    move |_, _| conn::command("loom window", "set_mode", json!({ "agent": agent.to_string(), "mode": id }))
+                });
+                let menu = menu.chosen(id == now);
+                if id == "bypassPermissions" { menu.danger() } else { menu }
+            })
+        });
+        loom_ui::menu::show(self, |v| &mut v.option_menu, menu, at, window, cx, |v, window, cx| {
+            v.focus(window, cx);
+        });
+    }
+
     /// The key bound to `action` in the chat, as people read it (`fallback` before the chat is
     /// first drawn), so the line above the composer and Send's tip say the key that works.
     pub(super) fn key_of(&self, action: &dyn gpui::Action, fallback: &str, window: &Window) -> String {
@@ -339,9 +360,14 @@ impl Chat {
                     "bypassPermissions" => (theme.err, true),
                     _ => (theme.quiet, false),
                 };
-                pill("mode".into(), "Permissions".into(), crate::agents::palette::mode_name(&mode), Some(colour)).on_click(move |_, window, cx| {
-                    this.update(cx, |c, cx| c.next_mode(&NextMode, window, cx)).ok();
-                })
+                // A menu, as its chevron says (Shift+Tab in the message box still steps through).
+                let placed = Rc::new(std::cell::Cell::new(gpui::Bounds::default()));
+                let at = placed.clone();
+                pill("mode".into(), "Permissions".into(), crate::agents::palette::mode_name(&mode), Some(colour))
+                    .on_click(move |_, window, cx| {
+                        this.update(cx, |c, cx| c.open_mode_menu(at.get(), window, cx)).ok();
+                    })
+                    .child(gpui::canvas(move |b, _, _| placed.set(b), |_, _, _, _| {}).absolute().inset_0())
             }))
             .children(options.into_iter().enumerate().map(|(i, option)| {
                 let current = option["currentValue"].as_str().unwrap_or_default().to_owned();
