@@ -8,20 +8,30 @@ mod deck;
 
 pub(crate) use deck::arrange_rows;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
 use crate::field::{Input, InputEvent};
 use gpui::Focusable as _;
-use gpui::{Context, Entity, EventEmitter, FontWeight, Hsla, Role, Task, Window, accesskit, div, prelude::*, px};
+use gpui::{Context, Entity, EventEmitter, FocusHandle, FontWeight, Hsla, Role, SharedString, Task, Window, accesskit, actions, div, prelude::*, px};
 use loom_core::agent::Status;
 use loom_core::window::conn;
 use loom_core::window::feed::{Feed, SideAgent};
 use loom_ui::button::small;
 use loom_ui::theme::Theme;
 use serde_json::{Value, json};
+
+actions!(
+    overview,
+    [
+        /// The row before, in a widget of Home's.
+        DeckUp,
+        /// The row after, in a widget of Home's.
+        DeckDown
+    ]
+);
 
 /// A card was picked: go to its agent.
 pub struct Open(pub u32);
@@ -67,6 +77,13 @@ pub struct Overview {
     done: Option<Value>,
     /// When Home came into view: a widget still loading shows its placeholder after a moment.
     shown_at: Option<std::time::Instant>,
+    /// The deck's rows that go somewhere, each one's focus handle (made as first drawn): a
+    /// widget is one Tab stop, ↑/↓ move inside it.
+    handles: RefCell<HashMap<SharedString, FocusHandle>>,
+    /// Each widget's row last stepped to (where Tab enters it again).
+    cursor: HashMap<&'static str, SharedString>,
+    /// What had the keyboard as the deck was last drawn (that row is filled).
+    focused: Option<FocusHandle>,
     /// The deck's width, as last drawn (its columns follow it).
     width: Rc<Cell<f32>>,
     pub(crate) branches: crate::branches::Branches,
@@ -224,7 +241,7 @@ impl Overview {
                 }
             }
         });
-        let mut o = Overview { agents, overview, schedules, usage, projects, moves, jobs, widgets, settings, arranging: false, days: None, done: None, shown_at: None, width: Rc::new(Cell::new(deck::WIDEST)), branches: Default::default(), loomd_older: false, shown: false, todos: HashMap::new(), edits: Value::Null, wake, asking: None, outside: None, outside_at: None, digest, _follow: follow, _edits: edits, _repos: repos, _tick: tick, _outside: outside };
+        let mut o = Overview { agents, overview, schedules, usage, projects, moves, jobs, widgets, settings, arranging: false, days: None, done: None, shown_at: None, handles: RefCell::default(), cursor: HashMap::new(), focused: None, width: Rc::new(Cell::new(deck::WIDEST)), branches: Default::default(), loomd_older: false, shown: false, todos: HashMap::new(), edits: Value::Null, wake, asking: None, outside: None, outside_at: None, digest, _follow: follow, _edits: edits, _repos: repos, _tick: tick, _outside: outside };
         o.follow_todos();
         o
     }
@@ -782,8 +799,9 @@ fn welcome(theme: &Theme) -> gpui::AnyElement {
 }
 
 impl Render for Overview {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx);
+        self.focused = window.focused(cx);
         let agents: Vec<SideAgent> = {
             let cards = self.overview.as_ref().map(|f| f.items());
             let cards = cards.as_deref().map(Vec::as_slice).unwrap_or_default();

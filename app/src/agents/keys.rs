@@ -17,6 +17,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("up", SideUp, Some("SideList")),
         KeyBinding::new("down", SideDown, Some("SideList")),
         KeyBinding::new("space", PeekAgent, Some("SideList")),
+        KeyBinding::new("up", crate::overview::DeckUp, Some("DeckWidget")),
+        KeyBinding::new("down", crate::overview::DeckDown, Some("DeckWidget")),
         KeyBinding::new("alt-shift-down", MoveDown, Some("Agents")),
         KeyBinding::new("ctrl-tab", NextAgent, Some("Agents")),
         KeyBinding::new("alt-down", NextAgent, Some("Agents")),

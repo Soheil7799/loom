@@ -12,7 +12,7 @@
 
 use std::f32::consts::{FRAC_PI_2, TAU};
 
-use gpui::{AnyElement, Context, FontWeight, Hsla, Role, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, Context, FocusHandle, FontWeight, Hsla, Role, SharedString, Window, div, prelude::*, px};
 use loom_core::agent::Status;
 use loom_core::schedule::Schedule;
 use loom_core::window::feed::SideAgent;
@@ -128,6 +128,28 @@ fn capped(mut rows: Vec<AnyElement>, fit: usize, theme: &Theme) -> Vec<AnyElemen
         rows.push(div().pl(px(16.)).text_size(px(scale::TEXT_SM)).text_color(theme.quiet).child(format!("and {more} more")).into_any_element());
     }
     rows
+}
+
+/// A one-line row of a widget: its dot, what it is, more about it, a time or place at the
+/// right; with `agent`, it goes there (a stop of its widget's ↑/↓).
+struct Row {
+    id: SharedString,
+    dot: Hsla,
+    text: String,
+    sub: Option<String>,
+    aside: Option<String>,
+    agent: Option<u32>,
+}
+
+impl Row {
+    fn new(id: SharedString, dot: Hsla, text: String, sub: Option<String>, aside: Option<String>, agent: Option<u32>) -> Row {
+        Row { id, dot, text, sub, aside, agent }
+    }
+}
+
+/// The row ↑/↓ (`by`) goes to from row `at` of `len`: it stays at either end.
+fn stopped_at(at: usize, by: isize, len: usize) -> usize {
+    (at as isize + by).clamp(0, len as isize - 1) as usize
 }
 
 /// A count big, for a widget's header.
@@ -262,12 +284,57 @@ impl Overview {
         card(id, title, icon, size, cols, None, theme).aria_label(format!("{title}, loading")).child(div().flex_1().flex().flex_col().gap(px(8.)).pt(px(4.)).when(late, |d| d.child(bar(0.7)).child(bar(0.45)))).into_any_element()
     }
 
-    /// A one-line row; with `agent`, a button going to it.
-    #[allow(clippy::too_many_arguments)]
-    fn deck_row(&self, id: SharedString, dot: Hsla, text: String, sub: Option<String>, aside: Option<String>, agent: Option<u32>, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let label = [Some(text.clone()), sub.clone(), aside.clone()].into_iter().flatten().collect::<Vec<_>>().join(", ");
+    /// The focus handle of row `id` (made the first time it is drawn), a tab stop or not.
+    fn handle(&self, id: &SharedString, stop: bool, cx: &mut Context<Self>) -> FocusHandle {
+        self.handles.borrow_mut().entry(id.clone()).or_insert_with(|| cx.focus_handle()).clone().tab_stop(stop)
+    }
+
+    /// A widget's rows, as many as fit (`fit`; the last then "and N more"): one Tab stop for
+    /// all those going somewhere (the one last stepped to, else the first), ↑/↓ between them.
+    fn rows(&self, widget: &'static str, mut rows: Vec<Row>, fit: usize, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let more = (rows.len() > fit).then(|| rows.len() - (fit - 1));
+        if more.is_some() {
+            rows.truncate(fit - 1);
+        }
+        let stops: Vec<SharedString> = rows.iter().filter(|r| r.agent.is_some()).map(|r| r.id.clone()).collect();
+        let entry = self.cursor.get(widget).filter(|c| stops.contains(c)).or(stops.first()).cloned();
+        let drawn: Vec<AnyElement> = rows.into_iter().map(|r| self.row(r, &entry, theme, cx)).collect();
+        let up = stops.clone();
+        let (step_up, step_down) = (cx.listener(move |o, _: &super::DeckUp, window, cx| o.step(widget, &up, -1, window, cx)), cx.listener(move |o, _: &super::DeckDown, window, cx| o.step(widget, &stops, 1, window, cx)));
+        div()
+            .key_context("DeckWidget")
+            .flex_1()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .on_action(step_up)
+            .on_action(step_down)
+            .children(drawn)
+            .children(more.map(|more| div().pl(px(16.)).text_size(px(scale::TEXT_SM)).text_color(theme.quiet).child(format!("and {more} more"))))
+            .into_any_element()
+    }
+
+    /// ↑/↓ in a widget: the focus to the row before or after the focused one among `stops`.
+    fn step(&mut self, widget: &'static str, stops: &[SharedString], by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let handles = self.handles.borrow();
+        let Some(at) = stops.iter().position(|id| handles.get(id).is_some_and(|h| h.is_focused(window))) else { return };
+        let next = stopped_at(at, by, stops.len());
+        let Some(handle) = handles.get(&stops[next]).cloned() else { return };
+        drop(handles);
+        handle.focus(window, cx);
+        self.cursor.insert(widget, stops[next].clone());
+        cx.notify();
+    }
+
+    /// A one-line row; with `agent`, a button going to it, filled while it has the keyboard;
+    /// `entry`: the row of its widget Tab stops at.
+    fn row(&self, r: Row, entry: &Option<SharedString>, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let label = [Some(r.text.clone()), r.sub.clone(), r.aside.clone()].into_iter().flatten().collect::<Vec<_>>().join(", ");
+        let handle = r.agent.map(|_| self.handle(&r.id, entry.as_ref() == Some(&r.id), cx));
+        let selected = handle.is_some() && handle == self.focused;
+        let quiet = if selected { theme.on_selected_quiet() } else { theme.quiet };
         let row = div()
-            .id(id)
+            .id(r.id)
             .role(Role::ListItem)
             .aria_label(label.clone())
             .flex()
@@ -278,21 +345,22 @@ impl Overview {
             .py(px(3.))
             .rounded(px(scale::RADIUS_MD))
             .text_size(px(scale::TEXT_MD))
-            .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(dot))
-            .child(div().flex_shrink_0().max_w(gpui::relative(0.55)).truncate().font_weight(FontWeight::MEDIUM).child(text))
-            .children(sub.map(|s| div().flex_1().min_w_0().truncate().text_color(theme.quiet).child(s)))
+            .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(r.dot))
+            .child(div().flex_shrink_0().max_w(gpui::relative(0.55)).truncate().font_weight(FontWeight::MEDIUM).child(r.text))
+            .children(r.sub.map(|s| div().flex_1().min_w_0().truncate().text_color(quiet).child(s)))
             .child(div().flex_1())
-            .children(aside.map(|s| div().flex_shrink_0().text_size(px(scale::TEXT_SM)).font(fonts::digits(FontWeight::NORMAL)).text_color(theme.quiet).child(s)));
-        match agent {
-            Some(agent) => loom_ui::focus::ring(row, theme)
+            .children(r.aside.map(|s| div().flex_shrink_0().text_size(px(scale::TEXT_SM)).font(fonts::digits(FontWeight::NORMAL)).text_color(quiet).child(s)));
+        match (r.agent, handle) {
+            (Some(agent), Some(handle)) => loom_ui::focus::ring(row, theme)
+                .track_focus(&handle)
                 .role(Role::Button)
                 .aria_label(format!("Go to it: {label}"))
-                .tab_index(0)
                 .cursor_pointer()
+                .when(selected, |d| d.bg(theme.selected()))
                 .hover(|d| d.bg(theme.hover()))
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(Open(agent))))
                 .into_any_element(),
-            None => row.into_any_element(),
+            _ => row.into_any_element(),
         }
     }
 
@@ -378,7 +446,7 @@ impl Overview {
         if !synced(&self.agents) {
             return None;
         }
-        let mut rows = Vec::new();
+        let mut rows: Vec<Row> = Vec::new();
         for a in agents {
             let (sub, color) = if a.status == Status::Failed || !a.failed.is_empty() && a.status != Status::Working {
                 (format!("failed: {}", super::one_paragraph(&a.failed)), theme.err)
@@ -391,22 +459,22 @@ impl Overview {
             } else {
                 continue;
             };
-            rows.push(self.deck_row(SharedString::from(format!("deck-need-{}", a.id)), color, a.title.clone(), Some(sub), None, Some(a.id), theme, cx));
+            rows.push(Row::new(SharedString::from(format!("deck-need-{}", a.id)), color, a.title.clone(), Some(sub), None, Some(a.id)));
         }
         for (i, m) in moves.iter().enumerate() {
             let agent = agents.iter().find(|a| m["agent"].as_str() == Some(a.id.to_string().as_str()));
             let eta = m["eta"].as_str().filter(|e| !e.is_empty()).map(str::to_owned);
-            rows.push(self.deck_row(SharedString::from(format!("deck-move-{i}")), theme.accent, m["text"].as_str().unwrap_or_default().to_owned(), agent.map(|a| format!("for {}", a.title)), eta, agent.map(|a| a.id), theme, cx));
+            rows.push(Row::new(SharedString::from(format!("deck-move-{i}")), theme.accent, m["text"].as_str().unwrap_or_default().to_owned(), agent.map(|a| format!("for {}", a.title)), eta, agent.map(|a| a.id)));
         }
         for ((a, b), said, files) in overlap_pairs(agents) {
-            rows.push(self.deck_row(SharedString::from(format!("deck-overlap-{a}-{b}")), theme.wait, format!("{said} both edited"), Some(files), None, Some(a), theme, cx));
+            rows.push(Row::new(SharedString::from(format!("deck-overlap-{a}-{b}")), theme.wait, format!("{said} both edited"), Some(files), None, Some(a)));
         }
         let n = rows.len();
         if n == 0 {
             return None;
         }
         let h = if n > FIT[0] { 2 } else { 1 };
-        Some(card("needs", "Needs you", crate::icons::MARK_ASK, (cols, h as u16), cols, Some(count(n, theme.wait)), theme).child(div().flex_1().flex().flex_col().gap(px(2.)).children(capped(rows, FIT[h - 1], theme))).into_any_element())
+        Some(card("needs", "Needs you", crate::icons::MARK_ASK, (cols, h as u16), cols, Some(count(n, theme.wait)), theme).child(self.rows("needs", rows, FIT[h - 1], theme, cx)).into_any_element())
     }
 
     /// Every agent: its state, what it does now or how far its todo is, going to it.
@@ -418,7 +486,7 @@ impl Overview {
             // (the clock's line says "No agents open")
             return Drawn::Quiet(crate::icons::WORKSHOP, "Ctrl+Shift+N opens a project".to_owned());
         }
-        let rows: Vec<AnyElement> = by_state(agents)
+        let rows: Vec<Row> = by_state(agents)
             .into_iter()
             .map(|a| {
                 let todo = self.todo_of(a.id).and_then(|t| todo_line(&t));
@@ -427,12 +495,12 @@ impl Overview {
                     Status::Suspended => Some("resting".to_owned()),
                     _ => todo.or_else(|| (a.used > 0).then(|| loom_core::paths::ago((loom_core::state::now()).saturating_sub(a.used)))),
                 };
-                self.deck_row(SharedString::from(format!("deck-agent-{}", a.id)), status_color(a.status, theme), a.title.clone(), sub, Some(a.project_name.clone()), Some(a.id), theme, cx)
+                Row::new(SharedString::from(format!("deck-agent-{}", a.id)), status_color(a.status, theme), a.title.clone(), sub, Some(a.project_name.clone()), Some(a.id))
             })
             .collect();
         let n = rows.len();
         let h = if n > FIT[0] { 2 } else { 1 };
-        Drawn::Card(card("agents", "Agents", crate::icons::WORKSHOP, (2, h as u16), cols, Some(count(n, theme.quiet)), theme).child(div().flex_1().flex().flex_col().gap(px(2.)).children(capped(rows, FIT[h - 1], theme))).into_any_element())
+        Drawn::Card(card("agents", "Agents", crate::icons::WORKSHOP, (2, h as u16), cols, Some(count(n, theme.quiet)), theme).child(self.rows("agents", rows, FIT[h - 1], theme, cx)).into_any_element())
     }
 
     /// Today's scheduled prompts, time first; how many come later.
@@ -444,20 +512,20 @@ impl Overview {
         let schedules: Vec<Value> = self.schedules.as_ref().map(|f| f.items().clone()).unwrap_or_default();
         let (mut today, later): (Vec<&Value>, Vec<&Value>) = schedules.iter().partition(|s| s["paused"] != true && Schedule::from_item(s).is_some_and(|s| loom_core::schedule::due_today(&s, &now)));
         today.sort_by_key(|s| loom_core::api::seconds(&s["next"]).unwrap_or(i64::MAX));
-        let rows: Vec<AnyElement> = today
+        let rows: Vec<Row> = today
             .iter()
             .enumerate()
             .map(|(i, s)| {
                 let at = when(&s["next"]).unwrap_or_else(|| "today".to_owned());
-                self.deck_row(SharedString::from(format!("deck-today-{i}")), theme.accent, at, Some(super::one_paragraph(s["prompt"].as_str().unwrap_or_default())), s["title"].as_str().map(str::to_owned), None, theme, cx)
+                Row::new(SharedString::from(format!("deck-today-{i}")), theme.accent, at, Some(super::one_paragraph(s["prompt"].as_str().unwrap_or_default())), s["title"].as_str().map(str::to_owned), None)
             })
             .collect();
         if rows.is_empty() {
             return Drawn::Quiet(crate::icons::HISTORY, if later.is_empty() { "No prompts scheduled".to_owned() } else { format!("Nothing scheduled for today, {} later", later.len()) });
         }
-        let rows = capped(rows, if later.is_empty() { FIT[0] } else { FIT[0] - 1 }, theme);
+        let rows = self.rows("today", rows, if later.is_empty() { FIT[0] } else { FIT[0] - 1 }, theme, cx);
         let later = (!later.is_empty()).then(|| div().text_size(px(scale::TEXT_SM)).text_color(theme.quiet).child(format!("{} more scheduled later", later.len())));
-        Drawn::Card(card("today", "Today", crate::icons::HISTORY, (2, 1), cols, None, theme).child(div().flex_1().flex().flex_col().gap(px(2.)).children(rows)).children(later).into_any_element())
+        Drawn::Card(card("today", "Today", crate::icons::HISTORY, (2, 1), cols, None, theme).child(rows).children(later).into_any_element())
     }
 
     /// The jobs: those running with how long, then the last finished ones.
@@ -471,7 +539,7 @@ impl Overview {
         jobs.sort_by_key(|j| (!running(j), std::cmp::Reverse(ended(j))));
         let now = loom_core::state::now() as i64;
         let n = jobs.iter().filter(|j| running(j)).count();
-        let rows: Vec<AnyElement> = jobs
+        let rows: Vec<Row> = jobs
             .iter()
             .map(|j| {
                 let (color, aside) = match (j["status"].as_str(), j["exit_code"].as_i64()) {
@@ -480,13 +548,13 @@ impl Overview {
                 };
                 let by = j["agent"].as_str().and_then(|a| a.parse::<u32>().ok()).filter(|a| agents.iter().any(|s| s.id == *a));
                 let name = j["name"].as_str().filter(|n| !n.is_empty()).or(j["command"].as_str()).unwrap_or("job").to_owned();
-                self.deck_row(SharedString::from(format!("deck-job-{}", j["id"].as_str().unwrap_or_default())), color, name, None, Some(aside), by, theme, cx)
+                Row::new(SharedString::from(format!("deck-job-{}", j["id"].as_str().unwrap_or_default())), color, name, None, Some(aside), by)
             })
             .collect();
         if rows.is_empty() {
             return Drawn::Quiet(crate::icons::JOBS, "No jobs".to_owned());
         }
-        Drawn::Card(card("jobs", "Jobs", crate::icons::JOBS, (2, 1), cols, (n > 0).then(|| said(format!("{n} running"), theme.accent)), theme).child(div().flex_1().flex().flex_col().gap(px(2.)).children(capped(rows, FIT[0], theme))).into_any_element())
+        Drawn::Card(card("jobs", "Jobs", crate::icons::JOBS, (2, 1), cols, (n > 0).then(|| said(format!("{n} running"), theme.accent)), theme).child(self.rows("jobs", rows, FIT[0], theme, cx)).into_any_element())
     }
 
     /// What got done since midnight (`digest`): turns, files, commits and todo steps, big.
@@ -596,7 +664,12 @@ impl Overview {
                 let title = w["title"].as_str().unwrap_or_default();
                 let wide = lines(w) > 0;
                 let whose = div().max_w(px(140.)).truncate().text_size(px(scale::TEXT_SM)).text_color(theme.quiet).child(agent.title.clone()).into_any_element();
-                let card = card(&format!("agent-{}", w["id"].as_str().unwrap_or_default()), title, crate::icons::WIDGETS, (if wide { 2 } else { 1 }, 1), cols, Some(whose), theme)
+                let key = SharedString::from(format!("agent-{}", w["id"].as_str().unwrap_or_default()));
+                let handle = self.handle(&key, true, cx);
+                let card = loom_ui::focus::ring(card(&key, title, crate::icons::WIDGETS, (if wide { 2 } else { 1 }, 1), cols, Some(whose), theme), theme)
+                    .track_focus(&handle)
+                    .role(Role::Button)
+                    .aria_label(format!("{title}, from {}: go to it", agent.title))
                     .cursor_pointer()
                     .hover(|d| d.bg(theme.hover()))
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(Open(id))))
@@ -615,7 +688,7 @@ impl Overview {
         // (one loom resumed is loom's)
         let ours: Vec<String> = self.overview.as_ref().map(|f| f.items().iter().filter_map(|c| c["session"].as_str().map(str::to_owned)).collect()).unwrap_or_default();
         let now = loom_core::state::now() as i64;
-        let rows: Vec<AnyElement> = all
+        let rows: Vec<Row> = all
             .iter()
             .filter(|s| !ours.iter().any(|o| s["session"].as_str() == Some(o.as_str())) && active_lately(s, now))
             .map(|s| {
@@ -630,14 +703,14 @@ impl Overview {
                 let name = s["name"].as_str().filter(|n| !n.is_empty()).unwrap_or("Unnamed session").to_owned();
                 let sub = [Some(state.to_owned()), (!folder.is_empty()).then_some(folder)].into_iter().flatten().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ");
                 let started = s["started"].as_i64().map(|at| loom_core::paths::ago(now.saturating_sub(at).max(0) as u64));
-                self.deck_row(SharedString::from(format!("deck-outside-{}", s["id"].as_str().unwrap_or_default())), color, name, Some(sub).filter(|s| !s.is_empty()), started, None, theme, cx)
+                Row::new(SharedString::from(format!("deck-outside-{}", s["id"].as_str().unwrap_or_default())), color, name, Some(sub).filter(|s| !s.is_empty()), started, None)
             })
             .collect();
         let n = rows.len();
         if n == 0 {
             return Some(Drawn::Quiet(crate::icons::TAIL, "No Claude Code sessions outside loom".to_owned()));
         }
-        Some(Drawn::Card(card("outside", "Outside loom", crate::icons::TAIL, (2, 1), cols, Some(count(n, theme.quiet)), theme).child(div().flex_1().flex().flex_col().gap(px(2.)).children(capped(rows, FIT[0], theme))).into_any_element()))
+        Some(Drawn::Card(card("outside", "Outside loom", crate::icons::TAIL, (2, 1), cols, Some(count(n, theme.quiet)), theme).child(self.rows("outside", rows, FIT[0], theme, cx)).into_any_element()))
     }
 
     /// The user's own cards (commands in Settings, run by loomd): a big value and a few lines,
@@ -824,6 +897,11 @@ mod tests {
         assert_eq!(day_done(&idle), None, "agents with no turns: nothing done");
         let busy = [json!({ "agents": [{ "turns": 2, "files": 3, "done": ["Write the test"] }], "commits": ["abc"] })];
         assert_eq!(day_done(&busy), Some((2, 3, 1, vec!["Write the test".to_owned()])));
+    }
+
+    #[test]
+    fn arrows_stop_at_a_widgets_ends() {
+        assert_eq!((stopped_at(0, -1, 3), stopped_at(0, 1, 3), stopped_at(2, 1, 3), stopped_at(1, -1, 3)), (0, 1, 2, 0));
     }
 
     #[test]

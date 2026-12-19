@@ -20,6 +20,7 @@ fn the_hint_bar_follows_the_innermost_pane() {
     assert_eq!(pane_of(&stack(&["Agents Window", "SideList"])), Some(Pane::Sidebar));
     assert_eq!(pane_of(&stack(&["Agents Window", "Chat", "Review"])), Some(Pane::Review));
     assert_eq!(pane_of(&stack(&["Agents Window"])), None);
+    assert_eq!(pane_of(&stack(&["Agents Window", "DeckWidget"])), Some(Pane::Home));
     assert!(hints(Some(Pane::Chat), true).len() <= 5 && hints(None, false).len() <= 5);
     let said = |busy| hints(Some(Pane::Chat), busy).into_iter().map(|(what, _)| what).collect::<Vec<_>>();
     assert!(said(true).contains(&"stop"), "a turn under way stops");

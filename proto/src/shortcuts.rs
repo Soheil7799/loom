@@ -24,6 +24,14 @@ pub const SECTIONS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "Home (Ctrl+Alt+3)",
+        &[
+            ("Tab", "The next widget"),
+            ("↑ / ↓", "The row before / after in the widget"),
+            ("Enter", "Go to the row's agent"),
+        ],
+    ),
+    (
         "Notes (while Notes is on)",
         &[
             ("Ctrl+Shift+M", "The Notes view, and back to the agents"),
