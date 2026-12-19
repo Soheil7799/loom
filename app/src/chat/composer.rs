@@ -210,7 +210,7 @@ impl Chat {
             .child(div().min_w_0().truncate().when(stalled, |d| d.text_color(theme.wait)).child(said))
             // The phase's time in figures of one width, in a box of its own: the line beside it
             // doesn't shift as it ticks.
-            .children(line.and_then(|l| l.elapsed.clone()).map(|t| div().flex_shrink_0().min_w(px(40.)).font_family(loom_ui::fonts::MONO).child(t)))
+            .children(line.and_then(|l| l.elapsed.clone()).map(|t| div().flex_shrink_0().min_w(px(40.)).font(loom_ui::fonts::digits(gpui::FontWeight::NORMAL)).child(t)))
             // Its subagents: the strip, folded or not.
             .when(crew && !stalled, |d| {
                 let this = this.clone();

@@ -88,7 +88,7 @@ fn capped(mut rows: Vec<AnyElement>, fit: usize, theme: &Theme) -> Vec<AnyElemen
 
 /// A count big, for a widget's header.
 fn count(n: usize, color: Hsla) -> AnyElement {
-    div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(color).child(n.to_string()).into_any_element()
+    div().text_size(px(13.)).font(fonts::digits(FontWeight::SEMIBOLD)).text_color(color).child(n.to_string()).into_any_element()
 }
 
 /// A share as a ring (0 to 1), from the top, clockwise.
@@ -210,7 +210,7 @@ impl Overview {
             .child(div().flex_shrink_0().max_w(gpui::relative(0.55)).truncate().font_weight(FontWeight::MEDIUM).child(text))
             .children(sub.map(|s| div().flex_1().min_w_0().truncate().text_color(theme.quiet).child(s)))
             .child(div().flex_1())
-            .children(aside.map(|s| div().flex_shrink_0().text_size(px(12.)).text_color(theme.quiet).child(s)));
+            .children(aside.map(|s| div().flex_shrink_0().text_size(px(12.)).font(fonts::digits(FontWeight::NORMAL)).text_color(theme.quiet).child(s)));
         match agent {
             Some(agent) => loom_ui::focus::ring(row, theme)
                 .role(Role::Button)
@@ -238,7 +238,7 @@ impl Overview {
             .px(px(8.))
             .justify_center()
             .gap(px(4.))
-            .child(div().text_size(px(56.)).line_height(px(60.)).font_weight(FontWeight::LIGHT).child(now.strftime("%H:%M").to_string()))
+            .child(div().text_size(px(56.)).line_height(px(60.)).font(fonts::digits(FontWeight::LIGHT)).child(now.strftime("%H:%M").to_string()))
             .child(div().text_size(px(15.)).text_color(theme.quiet).child(now.strftime("%A %-d %B").to_string()))
             .child(
                 div()
@@ -287,7 +287,7 @@ impl Overview {
                             .items_center()
                             .justify_center()
                             .gap(px(4.))
-                            .child(div().relative().size(px(64.)).flex_shrink_0().child(ring(used.unwrap_or(0.) as f32 / 100., color, theme.fg.opacity(0.08), 64.)).child(div().absolute().inset_0().flex().items_center().justify_center().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(said)))
+                            .child(div().relative().size(px(64.)).flex_shrink_0().child(ring(used.unwrap_or(0.) as f32 / 100., color, theme.fg.opacity(0.08), 64.)).child(div().absolute().inset_0().flex().items_center().justify_center().text_size(px(15.)).font(fonts::digits(FontWeight::SEMIBOLD)).child(said)))
                             .child(div().max_w_full().truncate().text_size(px(12.)).text_color(theme.quiet).child(under)),
                     )
                     .into_any_element()
@@ -407,7 +407,7 @@ impl Overview {
         }
         let commits: usize = projects.iter().map(|p| p["commits"].as_array().map_or(0, Vec::len)).sum();
         let stats = [(turns as usize, "turns"), (files as usize, "files changed"), (commits, "commits"), (steps.len(), "steps done")];
-        let stat = |(n, word): (usize, &str)| div().flex().flex_col().child(div().text_size(px(28.)).font_weight(FontWeight::LIGHT).child(n.to_string())).child(div().text_size(px(12.)).text_color(theme.quiet).child(word.to_owned()));
+        let stat = |(n, word): (usize, &str)| div().flex().flex_col().child(div().text_size(px(28.)).font(fonts::digits(FontWeight::LIGHT)).child(n.to_string())).child(div().text_size(px(12.)).text_color(theme.quiet).child(word.to_owned()));
         let body = if turns == 0 && commits == 0 {
             calm("Nothing done yet today", theme)
         } else {
@@ -452,7 +452,7 @@ impl Overview {
                 }))
                 .into_any_element()
         };
-        card("tokens", "Tokens, last 7 days", crate::icons::SLIDERS, (2, 1), cols, Some(div().text_size(px(12.)).text_color(theme.quiet).child(format!("today {}", tokens(today))).into_any_element()), theme)
+        card("tokens", "Tokens, last 7 days", crate::icons::SLIDERS, (2, 1), cols, Some(div().text_size(px(12.)).font(fonts::digits(FontWeight::NORMAL)).text_color(theme.quiet).child(format!("today {}", tokens(today))).into_any_element()), theme)
             .child(body)
             .into_any_element()
     }
