@@ -7,6 +7,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Instant;
 
 use gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
 use gpui::{App, AppContext as _, Bounds, Context, SharedString, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, div, point, prelude::*, px, size};
@@ -38,8 +39,13 @@ pub fn first_ask(overview: &[Value], agents: &[Value]) -> Option<Ask> {
     let id = first["id"].as_str()?;
     let q = &first["questions"][0];
     let title = agents.iter().find(|a| a["id"].as_str() == Some(id)).and_then(|a| a["title"].as_str()).unwrap_or("An agent").to_owned();
-    let permission = permission(q);
-    Some(Ask { agent: id.parse().ok()?, title, question: q["title"].as_str().unwrap_or("asks you something").to_owned(), permission, more: waiting.len() - 1 })
+    // A permission it can't show whole: no Allow here, opened to be read.
+    let (question, permission) = match permission(q) {
+        Some((entry, allow, deny)) if readable(q, &allow, PILL_READABLE) => (q["title"].as_str().unwrap_or_default().to_owned(), Some((entry, allow, deny))),
+        Some((_, allow, _)) => (read_it_there(q, &allow), None),
+        None => (q["title"].as_str().unwrap_or("asks you something").to_owned(), None),
+    };
+    Some(Ask { agent: id.parse().ok()?, title, question, permission, more: waiting.len() - 1 })
 }
 
 /// Question `q` (an `overview` item's) as a permission answerable outside the chat: its entry
@@ -53,6 +59,82 @@ pub fn permission(q: &Value) -> Option<(String, String, String)> {
         (false, Some(entry), Some(allow), Some(deny)) => Some((entry.to_owned(), allow, deny)),
         _ => None,
     }
+}
+
+/// What keeps Allow and Deny (and Alt+Y / Alt+N) on Home and in a chat from answering a
+/// permission nobody read: each waits `SETTLE` from when it came, from the last answer (the
+/// keyboard then on the next one, a second click on the place) and from what is shown last
+/// moving; a key that answered one answers nothing more until let go (a held key repeats);
+/// one answered here takes no second answer.
+#[derive(Default)]
+pub(crate) struct Settle {
+    from: Option<Instant>,
+    held: bool,
+    /// Answered here, until loomd says it is gone: each agent's entry, and whether allowed.
+    answered: std::collections::HashMap<u32, (String, bool)>,
+}
+
+impl Settle {
+    /// Whether agent `agent`'s permission `entry`, shown `since`, takes an answer at `now`
+    /// (`by_key`: from Alt+Y / Alt+N).
+    pub(crate) fn ready(&self, agent: u32, entry: &str, since: Instant, by_key: bool, now: Instant) -> bool {
+        !(by_key && self.held) && self.answered(agent, entry).is_none() && !self.settling(since, now)
+    }
+
+    /// Whether a permission shown `since` still settles at `now` (its buttons look off).
+    pub(crate) fn settling(&self, since: Instant, now: Instant) -> bool {
+        now.saturating_duration_since(self.from.map_or(since, |from| from.max(since))) < SETTLE
+    }
+
+    /// Whether agent `agent`'s permission `entry` was answered here: allowed or not.
+    pub(crate) fn answered(&self, agent: u32, entry: &str) -> Option<bool> {
+        self.answered.get(&agent).filter(|(e, _)| e == entry).map(|(_, allowed)| *allowed)
+    }
+
+    /// One answered at `now`: every other waits the settle delay again.
+    pub(crate) fn answer(&mut self, agent: u32, entry: String, allow: bool, by_key: bool, now: Instant) {
+        self.answered.insert(agent, (entry, allow));
+        self.held = by_key;
+        self.from = Some(now);
+    }
+
+    /// The rows moved at `now`: every permission waits the settle delay again.
+    pub(crate) fn moved(&mut self, now: Instant) {
+        self.from = Some(now);
+    }
+
+    /// A key let go.
+    pub(crate) fn released(&mut self) {
+        self.held = false;
+    }
+
+    /// The permissions still waiting (`asks`, each agent's entry): the others' answers forgotten.
+    pub(crate) fn gone(&mut self, asks: &std::collections::HashMap<u32, String>) {
+        self.answered.retain(|agent, (entry, _)| asks.get(agent) == Some(entry));
+    }
+}
+
+/// The longest tool line the pill's Allow stands beside: what fits beside its buttons, whole.
+const PILL_READABLE: usize = 30;
+
+/// Whether all that permission question `q` (`allow`: its allow-once option) asks can be read
+/// where it is shown with Allow (Home's row, the pill), at most `longest` characters, so Allow
+/// allows only what was read: a tool's plain permission (a plan to approve, a page to open,
+/// say what in their conversation only), its line whole (not a heredoc's first line, not cut).
+pub(crate) fn readable(q: &Value, allow: &str, longest: usize) -> bool {
+    let title = q["title"].as_str().unwrap_or_default();
+    // (the allow-once id of core's provider::claude::tools: renamed there, Allow is only no
+    // longer offered outside the chat)
+    allow == "allow-once" && !title.contains(['\n', '…']) && title.chars().count() <= longest
+}
+
+/// What a permission says instead where Allow isn't offered for it (`readable` false).
+pub(crate) fn read_it_there(q: &Value, allow: &str) -> String {
+    if allow == "allow-once" {
+        return "Wants to run a long command: open it to read it".to_owned();
+    }
+    let title = q["title"].as_str().unwrap_or("It asks something").split_whitespace().collect::<Vec<_>>().join(" ");
+    format!("{title}: open it to read it")
 }
 
 /// The pill's window, and what it shows.
@@ -72,10 +154,7 @@ impl Render for Pill {
         let theme = Theme::of(cx);
         let ask = self.ask.clone();
         let main = self.main;
-        let mut text = format!("{} · {}", ask.title, ask.question);
-        if ask.more > 0 {
-            text.push_str(&format!(" (+{} waiting)", ask.more));
-        }
+        let more = if ask.more > 0 { format!(" (+{} waiting)", ask.more) } else { String::new() };
         let changed = self.changed;
         let open = move |_: &mut Window, cx: &mut App| {
             main.update(cx, |agents, window, cx| {
@@ -104,7 +183,8 @@ impl Render for Pill {
             .text_size(px(13.))
             .text_color(theme.fg)
             .child(div().size(px(8.)).flex_shrink_0().rounded_full().bg(theme.wait))
-            .child(div().flex_1().min_w_0().truncate().child(SharedString::from(text)));
+            // (who asks gives way: a permission with Allow is shown whole, `PILL_READABLE`)
+            .child(div().flex_1().min_w_0().flex().child(div().min_w_0().truncate().child(SharedString::from(format!("{} · ", ask.title)))).child(div().when(ask.permission.is_some(), |d| d.flex_shrink_0()).min_w_0().truncate().child(SharedString::from(format!("{}{more}", ask.question)))));
         // Just changed: its buttons look off until they take clicks, then it draws again.
         let settling = self.changed.elapsed() < SETTLE;
         if settling {
@@ -190,7 +270,7 @@ fn refresh(watch: &Rc<RefCell<Watch>>, cx: &mut App) {
                 .update(cx, |pill, _, cx| {
                     if pill.ask != ask {
                         pill.ask = ask.clone();
-                        pill.changed = std::time::Instant::now();
+                        pill.changed = Instant::now();
                         cx.notify();
                     }
                 })
@@ -217,7 +297,7 @@ fn refresh(watch: &Rc<RefCell<Watch>>, cx: &mut App) {
                 show: true,
                 ..Default::default()
             };
-            match cx.open_window(options, |_, cx| cx.new(|_| Pill { ask, main, changed: std::time::Instant::now() })) {
+            match cx.open_window(options, |_, cx| cx.new(|_| Pill { ask, main, changed: Instant::now() })) {
                 Ok(shown) => w.shown = Some(shown),
                 Err(err) => {
                     eprintln!("loom: no needs-you pill on this desktop: {err}");
@@ -238,16 +318,75 @@ mod tests {
         let agents = json!([{ "id": "3", "title": "fix auth" }, { "id": "4", "title": "docs" }]);
         let overview = json!([
             { "id": "2", "questions": [] },
-            { "id": "3", "questions": [{ "entry": "e9", "title": "Run cargo test", "form": false, "options": [{ "id": "o1", "kind": "allow_once" }, { "id": "o2", "kind": "reject_once" }] }] },
+            { "id": "3", "questions": [{ "entry": "e9", "title": "Run cargo test", "form": false, "options": [{ "id": "allow-once", "kind": "allow_once" }, { "id": "o2", "kind": "reject_once" }] }] },
             { "id": "4", "questions": [{ "entry": "e2", "title": "Which one?", "form": true, "options": [] }] },
         ]);
         let ask = first_ask(overview.as_array().unwrap(), agents.as_array().unwrap()).unwrap();
         assert_eq!((ask.agent, ask.title.as_str(), ask.question.as_str(), ask.more), (3, "fix auth", "Run cargo test", 1));
-        assert_eq!(ask.permission, Some(("e9".into(), "o1".into(), "o2".into())));
+        assert_eq!(ask.permission, Some(("e9".into(), "allow-once".into(), "o2".into())));
         let plan = json!([{ "id": "3", "questions": [{ "entry": "e5", "title": "Ready to code?", "form": false, "options": [{ "id": "bypass", "kind": "allow_always" }, { "id": "edits", "kind": "allow_always" }, { "id": "keep", "kind": "reject_once" }] }] }]);
         assert_eq!(first_ask(plan.as_array().unwrap(), agents.as_array().unwrap()).unwrap().permission, None, "a plan's standing allows are answered in the chat");
         let form = json!([{ "id": "4", "questions": [{ "entry": "e2", "title": "Which one?", "form": true, "options": [{ "id": "a", "kind": "allow_once" }, { "id": "b", "kind": "reject_once" }] }] }]);
         assert_eq!(first_ask(form.as_array().unwrap(), agents.as_array().unwrap()).unwrap().permission, None, "a form is answered in the chat");
         assert_eq!(first_ask(&[], agents.as_array().unwrap()), None);
+    }
+
+    #[test]
+    fn a_permission_just_shown_takes_no_answer() {
+        let now = Instant::now();
+        assert!(!Settle::default().ready(1, "e1", now, false, now + SETTLE / 2), "within the settle delay: nothing sent");
+        assert!(Settle::default().ready(1, "e1", now, false, now + SETTLE));
+    }
+
+    #[test]
+    fn a_second_press_never_answers_the_next_permission_unread() {
+        // Two permissions, both shown long ago: A is answered by Alt+Y, the keyboard moves to B.
+        let t0 = Instant::now();
+        let shown = t0;
+        let at = |ms: u64| t0 + SETTLE * 3 + std::time::Duration::from_millis(ms);
+        let mut settle = Settle::default();
+        assert!(settle.ready(1, "a", shown, true, at(0)));
+        settle.answer(1, "a".into(), true, true, at(0));
+        // Pressed again fast (or a double click): B waits the settle delay again, A takes no second answer.
+        assert!(!settle.ready(2, "b", shown, true, at(80)), "double press: B is not answered");
+        assert!(!settle.ready(2, "b", shown, false, at(80)), "double click: B is not answered");
+        assert!(!settle.ready(1, "a", shown, false, at(2000)), "A answered once only");
+        assert_eq!(settle.answered(1, "a"), Some(true));
+        // Held: the key's repeats answer nothing, however long it is held.
+        assert!(!settle.ready(2, "b", shown, true, at(5000)), "held key: B is not answered");
+        assert!(settle.ready(2, "b", shown, false, at(5000)), "a click on B, read and settled, is");
+        // Let go and pressed again, once B has settled: B is answered.
+        settle.released();
+        assert!(settle.ready(2, "b", shown, true, at(5000)));
+        // Rows moving under the pointer: the settle delay again.
+        settle.moved(at(6000));
+        assert!(!settle.ready(2, "b", shown, false, at(6100)) && settle.ready(2, "b", shown, false, at(7000)));
+        // A gone from loomd: its answer forgotten.
+        settle.gone(&std::collections::HashMap::from([(2, "b".to_owned())]));
+        assert_eq!(settle.answered(1, "a"), None);
+    }
+
+    #[test]
+    fn allow_stands_only_beside_what_can_be_read_whole() {
+        let q = |title: &str| json!({ "title": title });
+        assert!(readable(&q("deploy prod"), "allow-once", 80));
+        assert!(!readable(&q("cat > notes.txt <<EOF\nline one\nEOF"), "allow-once", 80), "a heredoc");
+        assert!(!readable(&q("cat > notes.txt <<EOF …"), "allow-once", 80), "a line cut");
+        assert!(!readable(&q(&"x".repeat(81)), "allow-once", 80), "too long for the row");
+        assert!(!readable(&q("Approve Plan"), "exit-plan-default", 80), "a plan, read in its conversation");
+        assert!(!readable(&q("Sign in"), "open", 80), "a page to open");
+    }
+
+    #[test]
+    fn the_pill_offers_allow_only_beside_a_line_it_shows_whole() {
+        let agents = json!([{ "id": "3", "title": "fix auth" }]);
+        let asking = |title: &str, allow: &str| json!([{ "id": "3", "questions": [{ "entry": "e1", "title": title, "form": false, "options": [{ "id": allow, "kind": "allow_once" }, { "id": "no", "kind": "reject_once" }] }] }]);
+        let ask = |o: Value| first_ask(o.as_array().unwrap(), agents.as_array().unwrap()).unwrap();
+        assert!(ask(asking("cargo test", "allow-once")).permission.is_some());
+        let heredoc = ask(asking("cat > a <<EOF\nx\nEOF", "allow-once"));
+        assert_eq!((heredoc.permission, heredoc.question.as_str()), (None, "Wants to run a long command: open it to read it"));
+        assert_eq!(ask(asking(&"x".repeat(PILL_READABLE + 1), "allow-once")).permission, None, "longer than the pill shows");
+        let plan = ask(asking("Approve Plan", "exit-plan-default"));
+        assert_eq!((plan.permission, plan.question.as_str()), (None, "Approve Plan: open it to read it"));
     }
 }

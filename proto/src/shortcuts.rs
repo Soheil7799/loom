@@ -29,6 +29,7 @@ pub const SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("Tab", "The next widget"),
             ("↑ / ↓", "The row before / after in the widget"),
             ("Enter", "Go to the row's agent"),
+            ("Space", "Peek at the row's agent: its last reply, and a reply to it"),
             ("Alt+Y / Alt+N (Needs you)", "Allow / deny the permission of the row, once"),
         ],
     ),

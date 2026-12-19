@@ -16,6 +16,12 @@ impl Agents {
     /// A peek at agent `id` under its sidebar row (near the sidebar's top when it isn't
     /// drawn); the focus goes back where it was once it closes.
     pub(super) fn peek(&mut self, id: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let at = self.row_bounds.borrow().get(&id).copied().map_or(loom_ui::popover::Place::At(gpui::point(px(24.), px(96.))), loom_ui::popover::Place::Below);
+        self.peek_at(id, at, window, cx);
+    }
+
+    /// A peek at agent `id`, placed `at` (under a row of Home's, or the sidebar's).
+    pub(super) fn peek_at(&mut self, id: u32, at: loom_ui::popover::Place, window: &mut Window, cx: &mut Context<Self>) {
         let Some(title) = self.agents().iter().find(|a| a.id == id).map(|a| a.title.clone()) else { return };
         let back = window.focused(cx);
         let peek = cx.new(|cx| crate::peek::Peek::new(id, title, window, cx));
@@ -31,7 +37,6 @@ impl Agents {
             cx.notify();
         })
         .detach();
-        let at = self.row_bounds.borrow().get(&id).copied().map_or(loom_ui::popover::Place::At(gpui::point(px(24.), px(96.))), loom_ui::popover::Place::Below);
         self.peek = Some((peek, at));
         cx.notify();
     }

@@ -38,6 +38,11 @@ pub struct Open(pub u32);
 
 impl EventEmitter<Open> for Overview {}
 
+/// Space on a row of Home's: a peek at its agent, under the row (its bounds).
+pub struct Peek(pub u32, pub gpui::Bounds<gpui::Pixels>);
+
+impl EventEmitter<Peek> for Overview {}
+
 /// The loomd notice's button: restart it (the window asks first).
 pub struct RestartLoomd;
 
@@ -52,9 +57,18 @@ const REPOS_EVERY: Duration = Duration::from_secs(60);
 /// How often Claude Code's own sessions are asked for while Home is in view.
 const OUTSIDE_EVERY: Duration = Duration::from_secs(120);
 
-/// How often the deck is drawn again while in view (its clock, the jobs' times); what got done
-/// today is asked every 4th time, the week's tokens every 20th (`usage_history` reads its file).
+/// How often the deck is drawn again while in view (its clock, the jobs' times), on the minute
+/// and the half; what got done today is asked every 4th time, the week's tokens every 20th
+/// (`usage_history` reads its file).
 const TICK: Duration = Duration::from_secs(30);
+
+/// The time to the next `TICK` counted from the minute (the clock turns as the minute does;
+/// 10 ms over, never a moment before it).
+fn to_next_tick() -> Duration {
+    let tick = TICK.as_millis() as u64;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+    Duration::from_millis(tick - now % tick + 10)
+}
 
 pub struct Overview {
     agents: Option<Feed>,
@@ -80,14 +94,26 @@ pub struct Overview {
     /// The deck's rows that go somewhere, each one's focus handle (made as first drawn): a
     /// widget is one Tab stop, ↑/↓ move inside it.
     handles: RefCell<HashMap<SharedString, FocusHandle>>,
+    /// Where each of those rows was last laid out (a peek opens under it).
+    bounds: Rc<RefCell<HashMap<SharedString, gpui::Bounds<gpui::Pixels>>>>,
     /// Each widget's row last stepped to (where Tab enters it again).
     cursor: HashMap<&'static str, SharedString>,
     /// Each agent's permission Needs you shows (its question's entry), and since when: its
     /// Allow and Deny wait the pill's settle delay, never a click meant for the row before.
     asks: HashMap<u32, (String, std::time::Instant)>,
+    /// What else keeps those buttons (and Alt+Y / Alt+N) waiting: an answer, the rows moving,
+    /// a key still held from an answer; and the permissions answered here.
+    settle: RefCell<crate::pill::Settle>,
+    /// Needs you's rows as last drawn (a change moves rows under the pointer).
+    needs_order: RefCell<Vec<SharedString>>,
+    /// Needs you under the pointer, or just answered from (until then): it keeps its height
+    /// (`needs_height`, as last laid out), never pulling the deck from under the pointer.
+    needs_hovered: bool,
+    needs_held_until: Option<std::time::Instant>,
+    needs_height: Rc<Cell<f32>>,
     /// What had the keyboard as the deck was last drawn (that row is filled).
     focused: Option<FocusHandle>,
-    /// The deck's width, as last drawn (its columns follow it).
+    /// The deck's width, as last drawn (its columns follow it; 0 until first laid out).
     width: Rc<Cell<f32>>,
     pub(crate) branches: crate::branches::Branches,
     /// loomd runs an older build than the one installed (its `loomd_build`).
@@ -223,7 +249,7 @@ impl Overview {
         let tick = cx.spawn(async move |this, cx| {
             let mut n: u32 = 0;
             loop {
-                cx.background_executor().timer(TICK).await;
+                cx.background_executor().timer(to_next_tick()).await;
                 n = n.wrapping_add(1);
                 let alive = this.update(cx, |o, cx| {
                     if o.shown {
@@ -244,7 +270,7 @@ impl Overview {
                 }
             }
         });
-        let mut o = Overview { agents, overview, schedules, usage, projects, moves, jobs, widgets, settings, arranging: false, days: None, done: None, shown_at: None, handles: RefCell::default(), cursor: HashMap::new(), asks: HashMap::new(), focused: None, width: Rc::new(Cell::new(deck::WIDEST)), branches: Default::default(), loomd_older: false, shown: false, todos: HashMap::new(), edits: Value::Null, wake, asking: None, outside: None, outside_at: None, digest, _follow: follow, _edits: edits, _repos: repos, _tick: tick, _outside: outside };
+        let mut o = Overview { agents, overview, schedules, usage, projects, moves, jobs, widgets, settings, arranging: false, days: None, done: None, shown_at: None, handles: RefCell::default(), bounds: Rc::default(), cursor: HashMap::new(), asks: HashMap::new(), settle: RefCell::default(), needs_order: RefCell::default(), needs_hovered: false, needs_held_until: None, needs_height: Rc::default(), focused: None, width: Rc::new(Cell::new(0.)), branches: Default::default(), loomd_older: false, shown: false, todos: HashMap::new(), edits: Value::Null, wake, asking: None, outside: None, outside_at: None, digest, _follow: follow, _edits: edits, _repos: repos, _tick: tick, _outside: outside };
         o.follow_todos();
         o
     }
@@ -255,6 +281,8 @@ impl Overview {
             return;
         }
         self.shown = shown;
+        // (gone from view, the pointer's leaving isn't seen)
+        self.needs_hovered = false;
         if shown {
             self.shown_at = Some(std::time::Instant::now());
             // (drawn again then: what is still loading shows its placeholder)
@@ -386,6 +414,7 @@ impl Overview {
         let asks: HashMap<u32, String> = self.overview.as_ref().map(|f| f.items().iter().filter_map(|c| Some((c["id"].as_str()?.parse().ok()?, crate::pill::permission(&c["questions"][0])?.0))).collect()).unwrap_or_default();
         self.asks.retain(|id, (entry, _)| asks.get(id) == Some(entry));
         let fresh = asks.iter().any(|(id, _)| !self.asks.contains_key(id));
+        self.settle.borrow_mut().gone(&asks);
         for (id, entry) in asks {
             self.asks.entry(id).or_insert_with(|| (entry, std::time::Instant::now()));
         }
@@ -837,8 +866,8 @@ impl Render for Overview {
         let (width, this) = (self.width.clone(), cx.entity().downgrade());
         let measure = gpui::canvas(
             move |bounds, _, cx| {
-                let was = deck::columns(width.replace(bounds.size.width / px(1.)));
-                if was != deck::columns(width.get()) {
+                let was = width.replace(bounds.size.width / px(1.));
+                if was <= 0. || deck::columns(was) != deck::columns(width.get()) {
                     this.update(cx, |_, cx| cx.notify()).ok();
                 }
             },
@@ -850,6 +879,8 @@ impl Render for Overview {
             .id("overview")
             .role(Role::Region)
             .aria_label("Home")
+            // (a key let go: Alt+Y answers again, once settled; a held one's repeats don't)
+            .on_key_up(cx.listener(|o, _: &gpui::KeyUpEvent, _, _| o.settle.borrow_mut().released()))
             .size_full()
             .overflow_y_scroll()
             .p(px(24.))
