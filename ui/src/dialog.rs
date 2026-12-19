@@ -36,6 +36,8 @@ pub struct Dialog {
     restore: Option<WeakFocusHandle>,
     /// Opened by a key: shown at once, no fade (as the menu).
     keyed: bool,
+    /// Dims the window under it (not over an overlay that dims it already).
+    scrim: bool,
 }
 
 impl EventEmitter<DismissEvent> for Dialog {}
@@ -48,7 +50,15 @@ impl Focusable for Dialog {
 
 impl Dialog {
     pub fn new(title: impl Into<SharedString>, text: impl Into<SharedString>, cx: &mut Context<Self>) -> Dialog {
-        Dialog { title: title.into(), text: text.into(), buttons: Vec::new(), body: None, focus_handle: cx.focus_handle(), restore: None, keyed: false }
+        Dialog { title: title.into(), text: text.into(), buttons: Vec::new(), body: None, focus_handle: cx.focus_handle(), restore: None, keyed: false, scrim: true }
+    }
+
+    /// Shown over an overlay that already dims the window: no second scrim, which would make
+    /// it twice as dark.
+    #[must_use]
+    pub fn over_scrim(mut self) -> Dialog {
+        self.scrim = false;
+        self
     }
 
     /// Draws `body` instead of the title and text (which still name it for a screen reader):
@@ -123,7 +133,7 @@ impl Render for Dialog {
             .flex()
             .items_center()
             .justify_center()
-            .bg(theme.scrim())
+            .when(self.scrim, |d| d.bg(theme.scrim()))
             .occlude()
             .child(
                 div()
