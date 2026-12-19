@@ -109,10 +109,43 @@ fn bridge(name: Option<&str>) -> i32 {
 /// Set once loomd was stopped on purpose (a restart into a newer loom): quitting leaves it.
 pub static LOOMD_STOPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Whether quitting stops loomd (this window started it, and Settings don't keep agents
-/// working).
+/// Set by the quit question's "Leave them working": this quit leaves loomd and its work
+/// running, as Settings' keep_working does every time.
+static LEAVE_WORKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether quitting stops loomd (this window started it, and neither Settings nor the quit
+/// question keep agents working).
 fn stops_loomd() -> bool {
-    conn::started_loomd() && !loom_core::settings::get().keep_working
+    conn::started_loomd() && !loom_core::settings::get().keep_working && !LEAVE_WORKING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The quit question's text and its Quit button's words: one cause a line, what runs named
+/// ("2 agents: slow, ask"), the button saying what quitting does ("Quit and stop 2 jobs").
+fn quit_question(agents: &[String], jobs: &[String], unsaved: bool) -> (String, String) {
+    let plural = |n: usize, one: &str| if n == 1 { format!("{n} {one}") } else { format!("{n} {one}s") };
+    // (a few names, then how many more: a line, not a paragraph)
+    let named = |one: &str, names: &[String]| {
+        let more = match names.len().saturating_sub(3) {
+            0 => String::new(),
+            n => format!(" and {n} more"),
+        };
+        (!names.is_empty()).then(|| format!("{}: {}{more}", plural(names.len(), one), names.iter().take(3).map(String::as_str).collect::<Vec<_>>().join(", ")))
+    };
+    let mut lines: Vec<String> = [named("agent", agents), named("job", jobs)].into_iter().flatten().collect();
+    if !lines.is_empty() {
+        lines.push("Quitting stops that work; conversations are kept and go on next time.".to_owned());
+    }
+    if unsaved {
+        lines.push("The file open to edit has unsaved changes, lost if you quit.".to_owned());
+    }
+    let quit = match (agents.len(), jobs.len()) {
+        (0, 0) if unsaved => "Quit without saving".to_owned(),
+        (0, 0) => "Quit".to_owned(),
+        (n, 0) => format!("Quit and stop {}", plural(n, "agent")),
+        (0, n) => format!("Quit and stop {}", plural(n, "job")),
+        _ => "Quit and stop them".to_owned(),
+    };
+    (lines.join("\n"), quit)
 }
 
 /// Closing or Ctrl+Q: true to go now. With agents working that quitting would stop (and
@@ -131,22 +164,32 @@ fn may_quit(window: &mut gpui::Window, cx: &mut App) -> bool {
     let Some(agents) = window.root::<agents::Agents>().flatten() else { return true };
     // Unsaved changes always ask; work only when quitting stops it and Settings ask first.
     let unsaved = agents.read(cx).unsaved(cx);
-    let busy = if stops_loomd() && loom_core::settings::get().confirm_quit { agents.read(cx).busy(cx) } else { Vec::new() };
-    if !unsaved && busy.is_empty() {
+    let (working, jobs) = if stops_loomd() && loom_core::settings::get().confirm_quit { agents.read(cx).busy(cx) } else { Default::default() };
+    let busy = !working.is_empty() || !jobs.is_empty();
+    if !unsaved && !busy {
         return true;
     }
-    let mut what = Vec::new();
-    if !busy.is_empty() {
-        what.push(format!("Working now: {}. Quitting stops that work; conversations are kept and go on next time.", busy.join(", ")));
-    }
-    if unsaved {
-        what.push("The file open to edit has unsaved changes, lost if you quit.".to_owned());
-    }
+    let (text, quit) = quit_question(&working, &jobs, unsaved);
     ASKING.store(true, Relaxed);
     // loom's own dialog, not GPUI's fallback prompt (Linux has no native one).
     let dialog = cx.new(|cx| {
-        loom_ui::dialog::Dialog::new("Quit loom?", what.join(" "), cx).destructive().button("Cancel", |_, _| {}, cx).button(
-            "Quit",
+        let dialog = loom_ui::dialog::Dialog::new("Quit loom?", text, cx).destructive().button("Cancel", |_, _| {}, cx);
+        // Work loomd does can go on without the window: quit it alone.
+        let dialog = if busy {
+            dialog.button(
+                "Leave them working",
+                |_, cx| {
+                    LEAVE_WORKING.store(true, Relaxed);
+                    ASKED.store(true, Relaxed);
+                    cx.quit();
+                },
+                cx,
+            )
+        } else {
+            dialog
+        };
+        dialog.button(
+            quit,
             |_, cx| {
                 ASKED.store(true, Relaxed);
                 cx.quit();
@@ -446,4 +489,22 @@ fn follow_launches(window: gpui::WindowHandle<agents::Agents>, socket: &std::pat
         }
     })
     .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::quit_question;
+
+    #[test]
+    fn the_quit_question_names_what_runs_one_cause_a_line() {
+        let names = |n: &[&str]| n.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let (text, quit) = quit_question(&names(&["slow", "ask"]), &[], false);
+        assert_eq!((text.lines().next(), quit.as_str()), (Some("2 agents: slow, ask"), "Quit and stop 2 agents"));
+        let (text, quit) = quit_question(&[], &names(&["build"]), true);
+        assert_eq!(text.lines().collect::<Vec<_>>(), ["1 job: build", "Quitting stops that work; conversations are kept and go on next time.", "The file open to edit has unsaved changes, lost if you quit."]);
+        assert_eq!(quit, "Quit and stop 1 job");
+        let (text, quit) = quit_question(&names(&["a"]), &names(&["b", "c", "d", "e", "f"]), false);
+        assert_eq!((text.lines().nth(1), quit.as_str()), (Some("5 jobs: b, c, d and 2 more"), "Quit and stop them"));
+        assert_eq!(quit_question(&[], &[], true), ("The file open to edit has unsaved changes, lost if you quit.".to_owned(), "Quit without saving".to_owned()));
+    }
 }

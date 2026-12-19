@@ -651,9 +651,9 @@ Who: window, cli. Result: `{files: [{path, mark: created|changed, repo, status: 
 
 ### `revert`
 
-Throws away changes to a file the agent touched, back to the last commit: all of them, or one hunk. It can't be undone. A file git doesn't know (new) is not reverted.
+Throws away changes to a file the agent touched, back to the last commit: all of them, or one hunk. A whole file's can't be undone; one hunk's can, with unrevert, while loomd runs. A file git doesn't know (new) is not reverted.
 
-Who: window, cli. Result: `{}`, once done.
+Who: window, cli. Result: `{} or, for one hunk, {undo}`, once done.
 
 | Param | Type | |
 |---|---|---|
@@ -661,6 +661,18 @@ Who: window, cli. Result: `{}`, once done.
 | `path` | string | one of its `changes`' files |
 | `hunk` | integer? | one hunk of that file's diff (from 0); none: the whole file |
 | `hunk_text` | string? | with `hunk`: that hunk as shown, from its @@ line (a conflict if the file's diff has changed there) |
+
+### `unrevert`
+
+Undoes one hunk's revert: its lines put back, all of them or none (a conflict when the lines around them changed since). Once each.
+
+Who: window, cli. Result: `{}`, once done.
+
+| Param | Type | |
+|---|---|---|
+| `agent` | string | the agent's id |
+| `path` | string | the file reverted |
+| `undo` | integer | what revert answered for that hunk |
 
 ### `fork`
 

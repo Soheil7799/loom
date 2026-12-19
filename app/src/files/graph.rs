@@ -141,8 +141,11 @@ fn graph_list(commits: &[loom_core::lanes::GraphCommit], remotes: &[String], the
     }))
 }
 
-/// "4 minutes ago" as "4 min".
+/// "4 minutes ago" as "4 min"; under a minute "just now" ("30 seconds" read as a length).
 fn short_age(age: &str) -> String {
+    if age.contains(" second") {
+        return "just now".to_owned();
+    }
     let mut short = age.replace(" ago", "");
     for (long, s) in [(" minutes", " min"), (" minute", " min"), (" hours", " h"), (" hour", " h"), (" days", " d"), (" day", " d"), (" weeks", " w"), (" week", " w"), (" months", " mo"), (" month", " mo"), (" years", " y"), (" year", " y")] {
         short = short.replace(long, s);

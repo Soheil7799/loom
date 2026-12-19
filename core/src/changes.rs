@@ -1,8 +1,10 @@
 //! An agent's changes for the core API: the files it created or changed, each with git's
 //! word on it and its diff against the last commit (`changes`), and going back on one, a
-//! whole file or one hunk of its diff (`revert`).
+//! whole file or one hunk of its diff (`revert`), and a hunk's revert undone (`unrevert`).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Value, json};
 
@@ -229,18 +231,36 @@ fn hunk_patch(diff: &str, n: usize) -> Option<String> {
     Some(lines[..first].concat() + &lines[start..end].concat())
 }
 
+/// A hunk's revert, kept for its Undo: the file, the patch taken out (as git made it, so its
+/// header names that file only), and whether it came out of the index too.
+struct Reverted {
+    id: u64,
+    path: PathBuf,
+    patch: String,
+    staged: bool,
+}
+
+/// The latest hunk reverts, newest last (each offers Undo for a few seconds: a few are plenty).
+static REVERTED: Mutex<Vec<Reverted>> = Mutex::new(Vec::new());
+const REVERTS_KEPT: usize = 20;
+static NEXT_REVERT: AtomicU64 = AtomicU64::new(1);
+
+fn reverted() -> std::sync::MutexGuard<'static, Vec<Reverted>> {
+    REVERTED.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Goes back on `path`'s changes since the last commit: all of them, or hunk `(n, shown)` of
 /// its diff: the `n`th (from 0), only if it still reads `shown` (from its `@@` line, as
 /// `describe` gave it: the file may have changed since). A file git doesn't know (new) is not
-/// reverted here.
-pub fn revert(path: &Path, hunk: Option<(usize, &str)>) -> Result<(), String> {
+/// reverted here. A hunk's revert answers its number, for `unrevert`.
+pub fn revert(path: &Path, hunk: Option<(usize, &str)>) -> Result<Option<u64>, String> {
     let repo = crate::repos::repo_of(path).ok_or("it isn't in a git repository")?;
     let file = path.strip_prefix(&repo).unwrap_or(path).to_string_lossy().into_owned();
     if git(&repo, &["ls-files", "--error-unmatch", "--", &file], None).is_err() {
         return Err("git doesn't know it yet (a new file): delete it instead".into());
     }
     match hunk {
-        None => git_acting(&repo, &["restore", "--staged", "--worktree", "--source=HEAD", "--", &file], None).map(drop),
+        None => git_acting(&repo, &["restore", "--staged", "--worktree", "--source=HEAD", "--", &file], None).map(|_| None),
         Some((n, shown)) => {
             // HEAD to the work tree, as `describe` showed it: undone in the work tree only
             let diff = git(&repo, &["diff", "HEAD", "--", &file], None)?;
@@ -254,10 +274,32 @@ pub fn revert(path: &Path, hunk: Option<(usize, &str)>) -> Result<(), String> {
             git_acting(&repo, &["apply", "-R", "-"], Some(&patch))?;
             // staged too: out of the index as well, or the next commit would still have it
             // (not staged: the index never had it, and this does nothing)
-            let _ = git_acting(&repo, &["apply", "-R", "--cached", "-"], Some(&patch));
-            Ok(())
+            let staged = git_acting(&repo, &["apply", "-R", "--cached", "-"], Some(&patch)).is_ok();
+            let id = NEXT_REVERT.fetch_add(1, Ordering::Relaxed);
+            let mut kept = reverted();
+            kept.push(Reverted { id, path: path.to_owned(), patch, staged });
+            let over = kept.len().saturating_sub(REVERTS_KEPT);
+            kept.drain(..over);
+            Ok(Some(id))
         }
     }
+}
+
+/// Hunk revert `id` of `path` undone: the lines it took out put back, all of them or none
+/// (git apply writes nothing unless every line around them still reads as it did; moved up
+/// or down is fine). Into the index too if they came out of it. Once only.
+pub fn unrevert(path: &Path, id: u64) -> Result<(), String> {
+    let mut kept = reverted();
+    let at = kept.iter().position(|r| r.id == id && r.path == path).ok_or("nothing to undo: undone already, or loomd restarted since")?;
+    let repo = crate::repos::repo_of(path).ok_or("it isn't in a git repository")?;
+    let undo = &kept[at];
+    git_acting(&repo, &["apply", "-"], Some(&undo.patch)).map_err(|_| "the lines around it changed since".to_owned())?;
+    // (staged before: back in the index as well; one changed there since keeps it as it is)
+    if undo.staged {
+        let _ = git_acting(&repo, &["apply", "--cached", "-"], Some(&undo.patch));
+    }
+    kept.remove(at);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -277,6 +319,44 @@ mod tests {
         let diff = "diff --git a/my notes.md b/my notes.md\n--- a/my notes.md\t\n+++ b/my notes.md\t\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/logo.png b/logo.png\nBinary files a/logo.png and b/logo.png differ\n";
         let files = by_file(diff);
         assert_eq!(files.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(), ["my notes.md", "logo.png"]);
+    }
+
+    #[test]
+    fn a_reverted_hunk_comes_back_whole_or_not_at_all() {
+        let dir = std::env::temp_dir().join(format!("loom-unrevert-{}", crate::rt::uuid()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let run = |args: &[&str]| assert!(Command::new("git").arg("-C").arg(&dir).args(args).output().unwrap().status.success(), "{args:?}");
+        run(&["init", "-q"]);
+        let file = dir.join("a.txt");
+        let before: String = (1..=30).map(|i| format!("line {i}\n")).collect();
+        std::fs::write(&file, &before).unwrap();
+        run(&["add", "a.txt"]);
+        run(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "1"]);
+        let edited = before.replace("line 2\n", "two\n").replace("line 28\n", "twenty-eight\n");
+        std::fs::write(&file, &edited).unwrap();
+        let hunk = |n: usize| {
+            let mut budget = NEW_FILES_BYTES;
+            let parts = hunks(describe(&file, Mark::Changed, &mut budget)["diff"].as_str().unwrap());
+            std::iter::once(parts[n].0.clone()).chain(parts[n].1.clone()).collect::<Vec<_>>().join("\n")
+        };
+        // back as it was, lines added above it since or not; once only (not the first hunk:
+        // git holds one from line 1 to the file's start)
+        let id = revert(&file, Some((1, &hunk(1)))).unwrap().unwrap();
+        std::fs::write(&file, format!("new top\n{}", std::fs::read_to_string(&file).unwrap())).unwrap();
+        unrevert(&file, id).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), format!("new top\n{edited}"));
+        assert!(unrevert(&file, id).is_err(), "undone already");
+        // the lines around it changed since: refused, and the file left exactly as it is
+        let id = revert(&file, Some((1, &hunk(1)))).unwrap().unwrap();
+        let changed = std::fs::read_to_string(&file).unwrap().replace("line 27\n", "mine\n");
+        std::fs::write(&file, &changed).unwrap();
+        let why = unrevert(&file, id).unwrap_err();
+        assert!(why.contains("changed since"), "{why}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), changed, "nothing written");
+        assert!(unrevert(&dir.join("other.txt"), id).is_err(), "only the file it was reverted in");
+        // a whole file's revert has no undo
+        assert_eq!(revert(&file, None).unwrap(), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

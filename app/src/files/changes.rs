@@ -204,6 +204,7 @@ impl Files {
         let this = cx.entity().downgrade();
         let dialog = cx.new(|cx| {
             loom_ui::dialog::Dialog::new(format!("Revert {path}?"), "Its changes since the last commit are thrown away. This can't be undone.", cx)
+                .destructive()
                 .button("Keep it", |_, _| {}, cx)
                 .button("Revert", move |_, cx| {
                     this.update(cx, |f, cx| f.revert(&path, cx)).ok();

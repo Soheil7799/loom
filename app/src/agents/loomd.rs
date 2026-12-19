@@ -84,20 +84,21 @@ impl Agents {
             "blocked" if conn::update_installed() => cx.new(|cx| {
                 // shortcut: restarts now only; add "when quiet" (once no agent works) if asked for.
                 loom_ui::dialog::Dialog::new("Restart into the new loom?", format!("Restarting stops loomd and this window and starts the new ones; conversations are kept.{stops}"), cx)
+                    .destructive()
                     .button("Later", |_, _| {}, cx)
                     .button("Restart now", move |_, cx| relaunch(cx), cx)
             }),
             "blocked" => cx.new(|cx| {
                 // (the footer's tooltip says "Click to restart"; here the button is beside it)
                 let tip = tip.replace("Click to restart it", "Restarting starts it");
-                loom_ui::dialog::Dialog::new("Restart loomd?", format!("{tip}{stops}"), cx).button("Cancel", |_, _| {}, cx).button("Restart", move |_, cx| {
+                loom_ui::dialog::Dialog::new("Restart loomd?", format!("{tip}{stops}"), cx).destructive().button("Cancel", |_, _| {}, cx).button("Restart", move |_, cx| {
                     this.update(cx, |a, cx| a.restart_loomd(cx)).ok();
                 }, cx)
             }),
             "failed" => cx.new(|cx| loom_ui::dialog::Dialog::new("loomd refuses this window", tip, cx).button("Close", |_, _| {}, cx)),
             "done" if older_build => cx.new(|cx| {
                 let tip = "loomd runs an older build than the one installed. Restarting starts the installed one.";
-                loom_ui::dialog::Dialog::new("Restart loomd?", format!("{tip}{stops}"), cx).button("Cancel", |_, _| {}, cx).button("Restart", move |_, cx| {
+                loom_ui::dialog::Dialog::new("Restart loomd?", format!("{tip}{stops}"), cx).destructive().button("Cancel", |_, _| {}, cx).button("Restart", move |_, cx| {
                     this.update(cx, |a, cx| a.restart_loomd(cx)).ok();
                 }, cx)
             }),

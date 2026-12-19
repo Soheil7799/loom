@@ -42,7 +42,7 @@ impl Settings {
     fn confirm_restore(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.entity().downgrade();
         let dialog = cx.new(|cx| {
-            loom_ui::dialog::Dialog::new(format!("Restore {name}?"), "loom's own version replaces yours, and your edits to it are lost.", cx).over_scrim().button("Keep mine", |_, _| {}, cx).button("Restore", move |_, cx| match loom_core::plugin::restore(&name) {
+            loom_ui::dialog::Dialog::new(format!("Restore {name}?"), "loom's own version replaces yours, and your edits to it are lost.", cx).over_scrim().destructive().button("Keep mine", |_, _| {}, cx).button("Restore", move |_, cx| match loom_core::plugin::restore(&name) {
                 Ok(()) => {
                     loom_core::plugin::changed();
                     this.update(cx, |s, cx| {

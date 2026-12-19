@@ -685,15 +685,11 @@ impl Agents {
         self.feeds.agents.as_ref().map(|f| f.items().iter().filter_map(SideAgent::from).map(|a| a.with_overlaps(cards)).collect()).unwrap_or_default()
     }
 
-    /// What quitting would stop, said for a question: the agents working or waiting on one,
+    /// What quitting would stop, named for a question: the agents working or waiting on one,
     /// and the jobs running in any project.
-    pub fn busy(&self, cx: &App) -> Vec<String> {
-        let mut busy: Vec<String> = self.agents().iter().filter(|a| matches!(a.status, Status::Working | Status::Blocked)).map(|a| a.title.clone()).collect();
-        let jobs = self.tray.read(cx).running_all();
-        if jobs > 0 {
-            busy.push(if jobs == 1 { "a job".to_owned() } else { format!("{jobs} jobs") });
-        }
-        busy
+    pub fn busy(&self, cx: &App) -> (Vec<String>, Vec<String>) {
+        let agents = self.agents().iter().filter(|a| matches!(a.status, Status::Working | Status::Blocked)).map(|a| a.title.clone()).collect();
+        (agents, self.tray.read(cx).running_all())
     }
 
     /// Whether the file open to edit has changes not yet saved.

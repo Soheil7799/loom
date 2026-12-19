@@ -92,7 +92,7 @@ impl Agents {
             items.push(Item::new("sel:trash", format!("Move to the trash: {name}")).group(group).danger());
         }
         if self.page.as_ref().is_some_and(|p| p.clone().downcast::<crate::review::ReviewPage>().is_ok()) {
-            for (id, label, key) in [("next", "Next change", "J"), ("previous", "Previous change", "K"), ("comment", "Comment on this change", "C"), ("turn", "Every change or the latest turn's", "T"), ("send", "Send the comments to the agent", "Ctrl+Enter"), ("revert", "Revert this change", "R"), ("stage", "Stage or unstage this file", "A"), ("commit", "Commit what is staged…", "Ctrl+Shift+Enter"), ("close", "Close the review", "Esc")] {
+            for (id, label, key) in [("next", "Next change", "J"), ("previous", "Previous change", "K"), ("comment", "Comment on this change", "C"), ("turn", "Every change or the latest turn's", "T"), ("send", "Send the comments to the agent", "Ctrl+Enter"), ("revert", "Revert this change", "R"), ("unrevert", "Undo the last revert", "Ctrl+Z"), ("stage", "Stage or unstage this file", "A"), ("commit", "Commit what is staged…", "Ctrl+Shift+Enter"), ("close", "Close the review", "Esc")] {
                 let item = Item::new(format!("review:{id}"), label).group("Review").key(Some(key.into()));
                 items.push(if id == "revert" { item.danger() } else { item });
             }

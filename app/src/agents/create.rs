@@ -210,6 +210,7 @@ impl Agents {
                     format!("{}: merged into the default branch, nothing uncommitted, no agent in them. Each folder is deleted (files git ignores too) and its branch with it.", names.join(", ")),
                     cx,
                 )
+                .destructive()
                 .button("Keep them", |_, _| {}, cx)
                 .button("Remove them", move |_, cx| {
                     this.update(cx, |a, cx| {
@@ -310,6 +311,7 @@ impl Agents {
             let this = cx.entity().downgrade();
             let dialog = cx.new(|cx| {
                 loom_ui::dialog::Dialog::new("Remove its worktree?", "The agent closes and its folder is deleted, files git ignores (an installed node_modules, a copied .env) too. Its branch stays unless it was merged.", cx)
+                    .destructive()
                     .button("Keep it", |_, _| {}, cx)
                     .button("Remove it", move |window, cx| {
                         this.update(cx, |a, cx| a.worktree_git_now(id, "worktree_remove", window, cx)).ok();

@@ -93,6 +93,7 @@ impl Agents {
             a.close_overlay(window, cx);
         })
         .detach();
+        cx.subscribe(&page, |a, _, crate::review::Toasted(toast): &crate::review::Toasted, cx| a.put_toast(toast.clone(), cx)).detach();
         // the comments drafted in its box, the review closed: read over, then sent
         cx.subscribe_in(&page, window, |a, _, crate::review::Send(text): &crate::review::Send, window, cx| {
             a.page = None;
