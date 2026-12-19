@@ -3813,6 +3813,7 @@ name = "loomd"
 version = "0.8.3-rc.8"
 dependencies = [
  "image",
+ "libc",
  "loom-core",
  "serde_json",
  "tokio",

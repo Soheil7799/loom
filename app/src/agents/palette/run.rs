@@ -22,6 +22,7 @@ impl Agents {
             // As Ctrl+Q: it asks first when quitting would lose something.
             "quit" => window.defer(cx, |window, cx| window.dispatch_action(Box::new(crate::Quit), cx)),
             "away-end" => conn::command("loom window", "set_settings", json!({ "changes": { "away_until": 0 } })),
+            "hold-end" => conn::command("loom window", "set_settings", json!({ "changes": { "notices_held_until": 0 } })),
             // Enter goes to it; Ctrl+K opens its page (`more_of`).
             "agent" => {
                 if let Ok(agent) = rest.parse::<u32>() {
