@@ -120,7 +120,9 @@ impl Settings {
         let devices: Vec<(String, String)> = values["remote_devices"].as_array().into_iter().flatten().map(|d| (str_of_in(d, "id"), str_of_in(d, "name"))).collect();
         // A ticket without the relay would be good on this network only.
         let can_pair = up && (!state["relay"].is_null() || !state["problem"].is_null());
-        let mut body = body.child(card).section("Devices");
+        // Off, the switch above says so: no row repeating it.
+        let off = state["state"].as_str().unwrap_or("off") == "off";
+        let mut body = if off { body } else { body.child(card) }.section("Devices");
         for (i, (id, name)) in devices.iter().enumerate() {
             let short: String = id.chars().take(10).collect();
             let kept: Vec<Value> = devices.iter().filter(|(d, _)| d != id).map(|(id, name)| json!({ "id": id, "name": name })).collect();
