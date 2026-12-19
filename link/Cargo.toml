@@ -1,6 +1,6 @@
 [package]
 name = "loom-link"
-version = "0.8.3-rc.7"
+version = "0.8.3-rc.8"
 edition = "2024"
 description = "A device's side of loom's remote bridge: pair with loom, then talk to its agents, over iroh"
 license = "GPL-3.0-or-later"
