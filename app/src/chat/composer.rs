@@ -242,13 +242,24 @@ impl Chat {
                             .child(div().text_color(theme.quiet).child("Queued"))
                             .child(div().flex_1().truncate().child(text))
                             .child(
-                                div()
+                                // A 24 px target, its outer 4 px over the row's padding (the
+                                // row keeps its height).
+                                loom_ui::focus::ring(div(), theme)
                                     .id(("unqueue", i))
                                     .role(A11yRole::Button)
                                     .aria_label("Take it back")
                                     .tab_index(0)
+                                    .size(px(24.))
+                                    .my(px(-4.))
+                                    .mr(px(-6.))
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(4.))
                                     .cursor_pointer()
                                     .text_color(theme.quiet)
+                                    .hover(|s| s.bg(theme.fg.opacity(0.08)).text_color(theme.fg))
                                     .on_click(move |_, _, _| conn::command("loom window", "unqueue", json!({ "agent": agent.to_string(), "index": i })))
                                     .child("×"),
                             )
