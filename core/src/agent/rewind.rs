@@ -57,7 +57,7 @@ impl Agent {
                     saved.named = true;
                     saved.draft = draft.clone();
                     // A copy loom_new_agent made is this one's helper; any other copy stands alone.
-                    saved.parent = (send.first().map(String::as_str) == Some(crate::workspace::FORK_COMPACT)).then(|| session.clone());
+                    saved.parent = (send.first().map(|(text, _)| text.as_str()) == Some(crate::workspace::FORK_COMPACT)).then(|| session.clone());
                     // The fork's own process opens it; this one is not needed for it.
                     let _ = conn_close(&agent, id);
                     agent.emit(Event::Forked(Box::new(saved), send.clone()));
