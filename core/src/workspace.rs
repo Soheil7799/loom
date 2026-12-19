@@ -300,6 +300,8 @@ impl Workspace {
                     // The open agent that started it (loom_new_agent), if one is.
                     "parent": agent.parent.as_ref().and_then(|s| agents.iter().find(|p| p.id != agent.id && p.session_id().as_deref() == Some(s.as_str()))).map(|p| p.id.to_string()),
                     "cwd": agent.cwd.to_string_lossy(),
+                    // Folders it may work in too (a worktree there is in use).
+                    "dirs": agent.dirs.borrow().iter().map(|d| d.to_string_lossy().into_owned()).collect::<Vec<_>>(),
                     "place": agent.place(),
                     "edited": agent.files().len(),
                     "awake": agent.awake.get(),

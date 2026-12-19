@@ -233,6 +233,19 @@ pub fn list(project: &Path) -> Result<Vec<Worktree>, String> {
         .collect())
 }
 
+/// Whether worktree `dir` is in use: one of `busy` (folders agents work in, running jobs
+/// run in) is in it. Both canonical, as git's are.
+pub fn in_use(dir: &Path, busy: &[PathBuf]) -> bool {
+    busy.iter().any(|b| b.starts_with(dir))
+}
+
+/// Those of `dirs` that are stale still, `project`'s worktrees listed again now (made
+/// canonical): one an agent or job came to, or that changed, since `dirs` were offered is kept.
+pub fn still_stale(project: &Path, dirs: &[PathBuf], busy: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+    let busy: Vec<PathBuf> = busy.iter().map(|b| std::fs::canonicalize(b).unwrap_or_else(|_| b.clone())).collect();
+    Ok(list(project)?.into_iter().filter(|w| dirs.contains(&w.dir) && w.stale(in_use(&w.dir, &busy))).map(|w| w.dir).collect())
+}
+
 /// The file in `project`'s git folder naming what its checkout had before pairing (a branch,
 /// or a commit if it was detached): a plain file, so the window reads it without running git.
 fn pairing_file(project: &Path) -> PathBuf {
@@ -460,6 +473,12 @@ mod tests {
         assert!(!of(&done).stale(true), "an open agent works there");
         assert!(!of(&wip).merged && !of(&wip).stale(false), "unmerged work is kept");
         assert!(of(&messy).merged && of(&messy).dirty && !of(&messy).stale(false), "a file git doesn't know of is kept");
+        // Offered, then confirmed: only what is stale still goes.
+        let offered = [done.clone(), messy.clone()];
+        assert_eq!(still_stale(&project, &offered, &[]).unwrap(), std::slice::from_ref(&done));
+        assert!(still_stale(&project, &offered, &[done.join("web")]).unwrap().is_empty(), "a job runs there, or an agent may work there too");
+        std::fs::write(done.join("late.txt"), "x\n").unwrap();
+        assert!(still_stale(&project, &offered, &[]).unwrap().is_empty(), "changed since it was offered");
         // A detached one, and the porcelain's other lines.
         let text = "worktree /p\nHEAD aaa\nbranch refs/heads/main\n\nworktree /p.worktrees/x\nHEAD bbb\ndetached\n\nworktree /p.worktrees/y z\nHEAD ccc\nbranch refs/heads/fix/y\nlocked\n\n";
         assert_eq!(listed(text), vec![("/p.worktrees/x".into(), None, "bbb".into()), ("/p.worktrees/y z".into(), Some("fix/y".into()), "ccc".into())]);

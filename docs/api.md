@@ -34,6 +34,7 @@ Who: window, cli, bridge, agent.
 | `project` | string | its project's name |
 | `project_id` | string | its project's id (folder) |
 | `cwd` | string | the folder it works in (its project's, or a worktree of it) |
+| `dirs` | array | folders it may work in too |
 | `parent` | string? | the open agent that started it (loom_new_agent), null when none is |
 | `status` | string | idle, working, asking, suspended, … |
 | `unseen` | boolean | something new the user hasn't seen |
@@ -131,6 +132,7 @@ Who: window, cli.
 |---|---|---|
 | `id` | string |  |
 | `project_id` | string |  |
+| `cwd` | string | the folder it runs in |
 | `name` | string |  |
 | `command` | string |  |
 | `status` | string | running, restarting, exited |

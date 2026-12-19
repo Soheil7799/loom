@@ -130,17 +130,21 @@ impl Agents {
     /// are offered for removal, in one confirm; nothing else is removed from here, nothing forced.
     pub(crate) fn worktree_list(&mut self, project: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let agents: Vec<(u32, PathBuf)> = self.agents_cwds();
+        let busy = self.busy_dirs(cx);
+        let root = project.clone();
         let listing = cx.background_spawn(async move {
             let all = loom_core::worktrees::list(&project)?;
             // (git's folders are canonical: the agents' as well, to compare)
-            let agents: Vec<(u32, PathBuf)> = agents.into_iter().map(|(id, cwd)| (id, std::fs::canonicalize(&cwd).unwrap_or(cwd))).collect();
-            Ok::<_, String>(all.into_iter().map(|w| (agents.iter().find(|(_, cwd)| cwd.starts_with(&w.dir)).map(|(id, _)| *id), w)).collect::<Vec<_>>())
+            let canonical = |dir: PathBuf| std::fs::canonicalize(&dir).unwrap_or(dir);
+            let agents: Vec<(u32, PathBuf)> = agents.into_iter().map(|(id, cwd)| (id, canonical(cwd))).collect();
+            let busy: Vec<PathBuf> = busy.into_iter().map(canonical).collect();
+            Ok::<_, String>(all.into_iter().map(|w| (agents.iter().find(|(_, cwd)| cwd.starts_with(&w.dir)).map(|(id, _)| *id), loom_core::worktrees::in_use(&w.dir, &busy), w)).collect::<Vec<_>>())
         });
         cx.spawn_in(window, async move |this, cx| {
             let listed = listing.await;
             this.update_in(cx, |a, window, cx| match listed {
                 Ok(all) if all.is_empty() => a.show_toast("No worktrees besides the project's own checkout.".into(), cx),
-                Ok(all) => a.show_worktrees(all, window, cx),
+                Ok(all) => a.show_worktrees(root, all, window, cx),
                 Err(why) => a.show_error(why, cx),
             })
             .ok();
@@ -154,27 +158,38 @@ impl Agents {
         items.iter().filter_map(|a| Some((a["id"].as_str()?.parse().ok()?, PathBuf::from(a["cwd"].as_str()?)))).collect()
     }
 
-    fn show_worktrees(&mut self, all: Vec<(Option<u32>, loom_core::worktrees::Worktree)>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Folders in use besides each open agent's own: those agents may work in too, and where
+    /// running jobs run.
+    fn busy_dirs(&self, cx: &App) -> Vec<PathBuf> {
+        let items = self.feeds.agents.as_ref().map(|f| f.items().to_vec()).unwrap_or_default();
+        let mut busy: Vec<PathBuf> = items.iter().flat_map(|a| a["dirs"].as_array().cloned().unwrap_or_default()).filter_map(|d| d.as_str().map(PathBuf::from)).collect();
+        busy.extend(self.tray.read(cx).running_cwds());
+        busy
+    }
+
+    /// Each worktree with the open agent in it and whether something else uses it (a job,
+    /// an agent's extra folder).
+    fn show_worktrees(&mut self, project: PathBuf, all: Vec<(Option<u32>, bool, loom_core::worktrees::Worktree)>, window: &mut Window, cx: &mut Context<Self>) {
         let titles = self.agents();
-        let stale: Vec<PathBuf> = all.iter().filter(|(agent, w)| w.stale(agent.is_some())).map(|(_, w)| w.dir.clone()).collect();
+        let stale: Vec<PathBuf> = all.iter().filter(|(agent, used, w)| w.stale(agent.is_some() || *used)).map(|(_, _, w)| w.dir.clone()).collect();
         let name = |w: &loom_core::worktrees::Worktree| w.branch.clone().unwrap_or_else(|| w.dir.file_name().map_or_else(|| w.dir.display().to_string(), |n| format!("{} (detached)", n.to_string_lossy())));
         let mut items: Vec<crate::picker::Item> = Vec::new();
         if !stale.is_empty() {
             let n = stale.len();
             items.push(crate::picker::Item::new("remove", format!("Remove {n} merged worktree{} no agent uses…", if n == 1 { "" } else { "s" })).group("Clean up").keywords("delete prune stale"));
         }
-        for (agent, w) in &all {
+        for (agent, used, w) in &all {
             let user = agent.and_then(|id| titles.iter().find(|t| t.id == id)).map(|t| format!("{} works there", t.title));
             let said = [
                 if w.merged { "merged" } else { "not merged" }.to_owned(),
                 if w.dirty { "changes not committed" } else { "clean" }.to_owned(),
-                user.unwrap_or_else(|| "no agent".to_owned()),
+                user.unwrap_or_else(|| if *used { "a job or an agent uses it" } else { "no agent" }.to_owned()),
             ];
             let id = agent.map_or_else(|| format!("dir:{}", w.dir.display()), |id| format!("agent:{id}"));
-            let group = if w.stale(agent.is_some()) { "Can be removed" } else { "Kept" };
+            let group = if w.stale(agent.is_some() || *used) { "Can be removed" } else { "Kept" };
             items.push(crate::picker::Item::new(id, format!("{} · {}", name(w), said.join(" · "))).group(group).keywords(w.dir.to_string_lossy().into_owned()));
         }
-        let names: Vec<String> = all.iter().filter(|(_, w)| stale.contains(&w.dir)).map(|(_, w)| name(w)).collect();
+        let names: Vec<String> = all.iter().filter(|(_, _, w)| stale.contains(&w.dir)).map(|(_, _, w)| name(w)).collect();
         let picker = cx.new(|cx| {
             let mut picker = Picker::new("Worktrees of this project", items, window, cx);
             picker.set_foot("Enter on one an agent works in opens it", cx);
@@ -188,7 +203,7 @@ impl Agents {
             if id != "remove" {
                 return;
             }
-            let (this, stale) = (cx.entity().downgrade(), stale.clone());
+            let (this, stale, project) = (cx.entity().downgrade(), stale.clone(), project.clone());
             let dialog = cx.new(|cx| {
                 loom_ui::dialog::Dialog::new(
                     "Remove these worktrees?",
@@ -198,17 +213,24 @@ impl Agents {
                 .button("Keep them", |_, _| {}, cx)
                 .button("Remove them", move |_, cx| {
                     this.update(cx, |a, cx| {
-                        // (an agent opened in one since the list was made keeps it)
-                        let busy: Vec<PathBuf> = a.agents_cwds().into_iter().map(|(_, cwd)| std::fs::canonicalize(&cwd).unwrap_or(cwd)).collect();
-                        let dirs: Vec<PathBuf> = stale.iter().filter(|d| !busy.iter().any(|cwd| cwd.starts_with(d))).cloned().collect();
+                        let mut busy = a.busy_dirs(cx);
+                        busy.extend(a.agents_cwds().into_iter().map(|(_, cwd)| cwd));
+                        let (project, stale) = (project.clone(), stale.clone());
                         a.git_toast(move || {
+                            // Listed again: one an agent or a job came to, or that changed, since
+                            // the list was made is kept.
+                            let dirs = loom_core::worktrees::still_stale(&project, &stale, &busy)?;
+                            let since = match stale.len() - dirs.len() {
+                                0 => String::new(),
+                                n => format!(" {n} kept: in use or changed since."),
+                            };
                             // Never forced: git refuses a worktree with changes, and an unmerged branch is kept.
                             let (removed, failed): (Vec<_>, Vec<_>) = dirs.iter().map(|d| loom_core::worktrees::remove(d).map_err(|e| format!("{}: {e}", d.display()))).partition(Result::is_ok);
                             let failed: Vec<String> = failed.into_iter().filter_map(Result::err).collect();
                             if failed.is_empty() {
-                                Ok(format!("Removed {} worktree{}.", removed.len(), if removed.len() == 1 { "" } else { "s" }))
+                                Ok(format!("Removed {} worktree{}.{since}", removed.len(), if removed.len() == 1 { "" } else { "s" }))
                             } else {
-                                Err(format!("Removed {}; kept {}", removed.len(), failed.join("; ")))
+                                Err(format!("Removed {}; kept {}.{since}", removed.len(), failed.join("; ")))
                             }
                         }, cx);
                     })

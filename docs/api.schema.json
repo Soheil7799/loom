@@ -270,6 +270,10 @@
             "type": "string",
             "description": "the folder it works in (its project's, or a worktree of it)"
           },
+          "dirs": {
+            "type": "array",
+            "description": "folders it may work in too"
+          },
           "parent": {
             "type": "string",
             "description": "the open agent that started it (loom_new_agent), null when none is"
@@ -361,6 +365,7 @@
           "project",
           "project_id",
           "cwd",
+          "dirs",
           "status",
           "unseen",
           "busy",
@@ -593,6 +598,10 @@
             "type": "string",
             "description": ""
           },
+          "cwd": {
+            "type": "string",
+            "description": "the folder it runs in"
+          },
           "name": {
             "type": "string",
             "description": ""
@@ -633,6 +642,7 @@
         "required": [
           "id",
           "project_id",
+          "cwd",
           "name",
           "command",
           "status",

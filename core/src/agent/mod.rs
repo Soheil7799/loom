@@ -369,7 +369,7 @@ pub struct Agent {
     /// Commands running in the background, shown in the strip: key → since when.
     commands: RefCell<HashMap<String, Instant>>,
     /// Folders beyond `cwd` it may work in.
-    dirs: RefCell<Vec<PathBuf>>,
+    pub(crate) dirs: RefCell<Vec<PathBuf>>,
     /// A turn Claude started by itself (a background task ended): since when, and the timer
     /// that ends it once quiet.
     autonomous: Cell<Option<Instant>>,

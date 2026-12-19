@@ -392,6 +392,7 @@ pub const RESOURCES: &[Resource] = &[
             ("project", "string", true, "its project's name"),
             ("project_id", "string", true, "its project's id (folder)"),
             ("cwd", "string", true, "the folder it works in (its project's, or a worktree of it)"),
+            ("dirs", "array", true, "folders it may work in too"),
             ("parent", "string", false, "the open agent that started it (loom_new_agent), null when none is"),
             ("status", "string", true, "idle, working, asking, suspended, …"),
             ("unseen", "boolean", true, "something new the user hasn't seen"),
@@ -458,7 +459,7 @@ pub const RESOURCES: &[Resource] = &[
     Resource {
         name: "jobs",
         who: PEOPLE,
-        item: &[("id", "string", true, ""), ("project_id", "string", true, ""), ("name", "string", true, ""), ("command", "string", true, ""), ("status", "string", true, "running, restarting, exited"), ("exit_code", "integer", false, ""), ("agent", "integer", false, "the agent that started it (none: the user)"), ("runs", "integer", true, "runs started"), ("started", "string", false, "when its last run started"), ("ended", "string", false, "when its last run ended (none while it runs)"), ("queued", "boolean", true, "running, but its command waits for a lock first (a `flock` that has started nothing yet)")],
+        item: &[("id", "string", true, ""), ("project_id", "string", true, ""), ("cwd", "string", true, "the folder it runs in"), ("name", "string", true, ""), ("command", "string", true, ""), ("status", "string", true, "running, restarting, exited"), ("exit_code", "integer", false, ""), ("agent", "integer", false, "the agent that started it (none: the user)"), ("runs", "integer", true, "runs started"), ("started", "string", false, "when its last run started"), ("ended", "string", false, "when its last run ended (none while it runs)"), ("queued", "boolean", true, "running, but its command waits for a lock first (a `flock` that has started nothing yet)")],
         about: "Every project's jobs, oldest first.",
     },
     Resource {

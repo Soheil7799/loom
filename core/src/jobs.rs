@@ -58,6 +58,8 @@ pub struct Info {
     pub exit_code: Option<i64>,
     /// The agent that started it (None: the user).
     pub by: Option<u32>,
+    /// Where it runs, when not in its project's folder (relative to that, or not).
+    pub cwd: Option<PathBuf>,
 }
 
 /// One project's jobs. Cheap to clone; every clone is the same set.
@@ -476,6 +478,7 @@ fn info(job: &Job) -> Info {
         running: state.outcome.is_none(),
         exit_code: state.outcome.flatten(),
         by: state.by,
+        cwd: state.cwd.clone(),
     }
 }
 
