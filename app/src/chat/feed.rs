@@ -66,6 +66,7 @@ impl Chat {
         let plan = feed_of(format!("plan/{agent}"), plan_wake.clone());
         let crew = feed_of(format!("crew/{agent}"), plan_wake.clone());
         let usage = feed_of("usage".into(), plan_wake.clone());
+        let jobs = feed_of("jobs".into(), plan_wake.clone());
         let inputs = feed_of("inputs".into(), plan_wake.clone());
         let agents = feed_of("agents".into(), plan_wake);
         let follow = cx.spawn(async move |this, cx| {
@@ -81,6 +82,7 @@ impl Chat {
         chat.plan = plan;
         chat.crew = crew;
         chat.usage = usage;
+        chat.jobs = jobs;
         chat.inputs = inputs;
         chat.agents = agents;
         chat._follow = Some(follow);
@@ -174,12 +176,12 @@ impl Chat {
         });
         // The theme changed: the messages' code coloured for the new one.
         cx.observe_global::<Theme>(|c: &mut Chat, cx| c.recolour(cx)).detach();
-        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, scale: 1.0, sel: SharedSel::default(), drag: Rc::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, hint_shown: gpui::SharedString::default(), agent: None, forms: Rc::default(), diagrams: Rc::default(), pictures: Rc::default(), form_boxes: Rc::default(), form_of: Default::default(), plan: None, crew: None, usage: None, draft_seen: String::new(), inputs: None, agents: None, history_at: None, history_draft: String::new(), ticking: false, completion: None, completing: None, completed_at: (String::new(), 0), send_focus: cx.focus_handle().tab_stop(true), jump_focus: cx.focus_handle().tab_stop(true), mic_focus: cx.focus_handle().tab_stop(true), dictation: None, option_menu: None, images: Vec::new(), finding: None, found: Vec::new(), found_at: 0, found_query: String::new(), _follow: None, pace: None, stream_cache: Default::default(), settled: 0, visible: false, marked: false, _pacer: None, _copied: None, pressed: Default::default(), opens_links: false, crew_hidden: false, said_aloud: RefCell::default(), coloured_for: rgb(&Theme::of(cx)) }
+        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, scale: 1.0, sel: SharedSel::default(), drag: Rc::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, hint_shown: gpui::SharedString::default(), agent: None, forms: Rc::default(), diagrams: Rc::default(), pictures: Rc::default(), form_boxes: Rc::default(), form_of: Default::default(), plan: None, crew: None, usage: None, jobs: None, draft_seen: String::new(), inputs: None, agents: None, history_at: None, history_draft: String::new(), ticking: false, completion: None, completing: None, completed_at: (String::new(), 0), send_focus: cx.focus_handle().tab_stop(true), jump_focus: cx.focus_handle().tab_stop(true), mic_focus: cx.focus_handle().tab_stop(true), dictation: None, option_menu: None, images: Vec::new(), finding: None, found: Vec::new(), found_at: 0, found_query: String::new(), _follow: None, pace: None, stream_cache: Default::default(), settled: 0, visible: false, marked: false, _pacer: None, _copied: None, pressed: Default::default(), opens_links: false, crew_hidden: false, said_aloud: RefCell::default(), coloured_for: rgb(&Theme::of(cx)) }
     }
 
     /// Applies what loomd sent: compared from the first message it changed.
     pub(super) fn update(&mut self, cx: &mut Context<Self>) {
-        for side in [&self.plan, &self.crew, &self.usage].into_iter().flatten() {
+        for side in [&self.plan, &self.crew, &self.usage, &self.jobs].into_iter().flatten() {
             if side.update() != Changed::Nothing {
                 cx.notify();
             }

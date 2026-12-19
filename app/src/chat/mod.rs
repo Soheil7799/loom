@@ -208,6 +208,8 @@ pub struct Chat {
     crew: Option<Feed>,
     /// Its context used, cost and the account's limits (`usage`).
     usage: Option<Feed>,
+    /// Every project's jobs (`jobs`): its own show above the composer.
+    jobs: Option<Feed>,
     /// The draft loomd last gave the input (a rewind's message, a queued one taken back).
     draft_seen: String,
     /// What waits in the agents' inputs (queued messages, a suggestion), and the agents (this
@@ -389,7 +391,7 @@ impl Render for Chat {
         // each second, the status line as its `tick` says.
         let line = self.status_line();
         let calling = working && self.messages.borrow().iter().rev().take(4).any(|m| m.tools.iter().any(|t| model::running(&t.status)));
-        let tick = if calling { Some(1) } else { line.as_ref().and_then(|l| l.tick) };
+        let tick = if calling || self.runs_jobs() { Some(1) } else { line.as_ref().and_then(|l| l.tick) };
         if let Some(tick) = tick.filter(|_| !self.ticking) {
             self.ticking = true;
             cx.spawn(async move |this, cx| {
@@ -655,6 +657,7 @@ impl Render for Chat {
             })
             .children(self.plan_card(&theme))
             .children(self.crew_strip(&theme, cx))
+            .children(self.jobs_strip(&theme))
             .children(self.input_bar(&theme, window, line.as_ref(), cx))
             .children(self.option_menu.as_ref().map(|(menu, at)| loom_ui::popover::place(*at, menu.clone())))
             .children(self.composer.clone().map(|composer| {
