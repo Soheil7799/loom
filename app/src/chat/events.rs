@@ -17,16 +17,8 @@ impl Chat {
         }
         if id.starts_with("diagram-") {
             // A diagram shown as its code, or back: only its row changes height.
-            let (messages, index) = (self.messages.borrow(), self.index.borrow());
-            for (at, m) in messages.iter().enumerate() {
-                for (block, b) in m.blocks.iter().enumerate() {
-                    if let loom_proto::blocks::Block::Code { lang, code, .. } = b
-                        && format!("diagram-{:x}", diagram::diagram_key(lang, code)) == id
-                        && let Some(row) = index.row_of(at, block, 0)
-                    {
-                        self.list.remeasure_items(row..row + 1);
-                    }
-                }
+            for row in self.index.borrow().diagram_rows(&self.messages.borrow(), id) {
+                self.list.remeasure_items(row..row + 1);
             }
             return cx.notify();
         }

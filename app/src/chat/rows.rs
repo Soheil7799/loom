@@ -191,6 +191,23 @@ impl RowIndex {
             .find(|&r| self.rows[r].1.block == block && self.rows[r].1.chunk == chunk)
     }
 
+    /// The rows where diagram `id` (`diagram-<key>`) is drawn: each code block it is, by its
+    /// first row (a diagram is one).
+    pub fn diagram_rows(&self, messages: &[Message], id: &str) -> Vec<usize> {
+        let mut rows = Vec::new();
+        for (at, m) in messages.iter().enumerate() {
+            for (block, b) in m.blocks.iter().enumerate() {
+                if let Block::Code { lang, code, .. } = b
+                    && format!("diagram-{:x}", super::diagram::diagram_key(lang, code)) == id
+                    && let Some(row) = self.row_of(at, block, 0)
+                {
+                    rows.push(row);
+                }
+            }
+        }
+        rows
+    }
+
     /// The last message changed from `old` to `new`: its rows are re-cut. Returns the list
     /// splice: the old rows from the first changed one, and how many new rows replace them.
     /// The message's old last row is always included (its bottom padding may change).
@@ -283,6 +300,19 @@ mod tests {
         let code: Vec<_> = p.iter().filter(|p| p.block == 1).collect();
         assert!(code[0].first_chunk() && !code[0].last_chunk());
         assert!(code.last().unwrap().last_chunk());
+    }
+
+    #[test]
+    fn a_diagram_is_found_by_its_id() {
+        let tool = Message::new(Role::Tool, vec![Block::Text(vec![text_line("ls")])]);
+        let chart = || Block::Code { lang: "mermaid".into(), code: "graph TD; a-->b".into(), lines: vec![vec![Run { text: "graph TD; a-->b".into(), rgb: [0; 3], bold: false, italic: false }]] };
+        let reply = Message::new(Role::Agent, vec![Block::Text(vec![text_line("here")]), chart()]);
+        let messages = [tool, reply];
+        let index = RowIndex::new(&messages);
+        let id = format!("diagram-{:x}", super::super::diagram::diagram_key("mermaid", "graph TD; a-->b"));
+        assert_eq!(index.diagram_rows(&messages, &id), [index.row_of(1, 1, 0).unwrap()]);
+        assert_ne!(index.row_of(1, 1, 0), index.row_of(1, 0, 0), "its own row, not the text's");
+        assert!(index.diagram_rows(&messages, "diagram-0").is_empty());
     }
 
     #[test]
