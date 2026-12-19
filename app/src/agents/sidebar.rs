@@ -580,7 +580,7 @@ impl Agents {
                 .bg(theme.wait.opacity(0.18))
                 .text_size(px(12.))
                 .cursor_pointer()
-                .focus_visible(|d| d.border_1().border_color(theme.accent.opacity(0.7)))
+                .focus_visible(|d| d.border_1().border_color(theme.ring()))
                 .on_click(|_, _, _| conn::command("loom window", "set_settings", json!({ "changes": { "away_until": 0 } })))
                 .child(format!("Away until {}: agents decide · End", loom_core::settings::clock(away_until)))
         });

@@ -511,7 +511,7 @@ impl Tray {
                 .cursor_pointer()
                 .when(!shown, |d| d.hover(|s| s.bg(theme.hover())))
                 .active(|s| s.bg(theme.pressed()))
-                .focus_visible(|s| s.border_color(theme.accent.opacity(0.7)))
+                .focus_visible(|s| s.border_color(theme.ring()))
                 .on_click(cx.listener(move |tray, _, _, cx| tray.toggle_pin(&click, cx)))
                 .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |tray, e: &gpui::MouseDownEvent, window, cx| tray.job_menu(for_menu.clone(), e.position, window, cx)))
                 .child(
