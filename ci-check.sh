@@ -35,7 +35,8 @@ podman run --rm \
         export PATH=/root/.cargo/zig:\$PATH
         [ -x /root/.cargo/bin/cargo ] || curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --no-modify-path
         export PATH=/root/.cargo/bin:\$PATH
-        rustup update stable --no-self-update
+        # Pinned: a new Rust release changes nothing here until this line does.
+        rustup toolchain install 1.100.1 --profile minimal --component clippy --no-self-update && rustup default 1.100.1
         cargo build --locked --workspace
         cargo test --locked --workspace
         cargo build --release --locked --workspace

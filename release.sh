@@ -5,9 +5,9 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-version=${1:?usage: ./release.sh <version>, such as 0.2.0}
-if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-    echo "Not a version: $version (one such as 0.2.0)" >&2
+version=${1:?usage: ./release.sh <version>, such as 0.2.0 or 0.2.0-rc.1}
+if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]]; then
+    echo "Not a version: $version (one such as 0.2.0 or 0.2.0-rc.1)" >&2
     exit 1
 fi
 if [[ -n $(git status --porcelain) ]]; then
