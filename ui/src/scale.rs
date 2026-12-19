@@ -11,6 +11,8 @@ pub const TEXT_MD: f32 = 13.;
 pub const TEXT_LG: f32 = 15.;
 /// Titles: a page's, a dialog's, a new chat's project.
 pub const TEXT_XL: f32 = 17.;
+/// Big figures: Home's counts and the values of its cards.
+pub const TEXT_BIG: f32 = 28.;
 
 /// Small controls, chips, check boxes.
 pub const RADIUS_XS: f32 = 4.;

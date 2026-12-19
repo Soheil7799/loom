@@ -8,20 +8,30 @@ mod deck;
 
 pub(crate) use deck::arrange_rows;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
 use crate::field::{Input, InputEvent};
 use gpui::Focusable as _;
-use gpui::{Context, Entity, EventEmitter, FontWeight, Hsla, Role, Task, Window, accesskit, div, prelude::*, px};
+use gpui::{Context, Entity, EventEmitter, FocusHandle, FontWeight, Hsla, Role, SharedString, Task, Window, accesskit, actions, div, prelude::*, px};
 use loom_core::agent::Status;
 use loom_core::window::conn;
 use loom_core::window::feed::{Feed, SideAgent};
 use loom_ui::button::small;
 use loom_ui::theme::Theme;
 use serde_json::{Value, json};
+
+actions!(
+    overview,
+    [
+        /// The row before, in a widget of Home's.
+        DeckUp,
+        /// The row after, in a widget of Home's.
+        DeckDown
+    ]
+);
 
 /// A card was picked: go to its agent.
 pub struct Open(pub u32);
@@ -61,10 +71,22 @@ pub struct Overview {
     settings: Option<Feed>,
     /// Arrange… open under the deck: each widget moved or hidden there.
     arranging: bool,
-    /// The last days' usage (`usage_history`'s days, today first).
-    days: Vec<Value>,
-    /// What got done since midnight (`digest`'s projects).
-    done: Value,
+    /// The last days' usage (`usage_history`'s days, today first; None: not answered yet).
+    days: Option<Vec<Value>>,
+    /// What got done since midnight (`digest`'s projects; None: not answered yet).
+    done: Option<Value>,
+    /// When Home came into view: a widget still loading shows its placeholder after a moment.
+    shown_at: Option<std::time::Instant>,
+    /// The deck's rows that go somewhere, each one's focus handle (made as first drawn): a
+    /// widget is one Tab stop, ↑/↓ move inside it.
+    handles: RefCell<HashMap<SharedString, FocusHandle>>,
+    /// Each widget's row last stepped to (where Tab enters it again).
+    cursor: HashMap<&'static str, SharedString>,
+    /// Each agent's permission Needs you shows (its question's entry), and since when: its
+    /// Allow and Deny wait the pill's settle delay, never a click meant for the row before.
+    asks: HashMap<u32, (String, std::time::Instant)>,
+    /// What had the keyboard as the deck was last drawn (that row is filled).
+    focused: Option<FocusHandle>,
     /// The deck's width, as last drawn (its columns follow it).
     width: Rc<Cell<f32>>,
     pub(crate) branches: crate::branches::Branches,
@@ -74,13 +96,14 @@ pub struct Overview {
     shown: bool,
     /// Each agent's todo (`todo/<agent>`), by its id.
     todos: HashMap<u32, Feed>,
-    /// Who is on what, as loomd last said (`recent_edits`; Null: nothing known).
+    /// Who is on what, as loomd last said (`recent_edits`; Null: not answered yet).
     edits: Value,
     wake: async_channel::Sender<()>,
     /// Schedule… asked (from the palette): for which agent, what and when.
     asking: Option<Asking>,
-    /// Claude Code's own sessions, outside loom (`provider::outside_sessions`; None: its CLI
-    /// has no `claude agents --json`, or not asked yet), and when they were last asked.
+    /// Claude Code's own sessions, outside loom (`provider::outside_sessions`, each with when
+    /// its conversation's file last changed, `updated`; None: its CLI has no `claude agents
+    /// --json`, or not asked yet), and when they were last asked.
     outside: Option<Vec<Value>>,
     outside_at: Option<std::time::Instant>,
     /// What happened while the user was away (the window's, kept across overviews).
@@ -170,7 +193,7 @@ impl Overview {
                 }
                 let (done, answer) = async_channel::bounded::<Value>(1);
                 conn::command_result("loom window", "recent_edits", json!({}), move |result| {
-                    let _ = done.try_send(result.unwrap_or(Value::Null));
+                    let _ = done.try_send(result.unwrap_or_else(|_| json!({})));
                 });
                 let edits = answer.recv().await.unwrap_or(Value::Null);
                 let alive = this.update(cx, |o, cx| {
@@ -221,7 +244,7 @@ impl Overview {
                 }
             }
         });
-        let mut o = Overview { agents, overview, schedules, usage, projects, moves, jobs, widgets, settings, arranging: false, days: Vec::new(), done: Value::Null, width: Rc::new(Cell::new(deck::WIDEST)), branches: Default::default(), loomd_older: false, shown: false, todos: HashMap::new(), edits: Value::Null, wake, asking: None, outside: None, outside_at: None, digest, _follow: follow, _edits: edits, _repos: repos, _tick: tick, _outside: outside };
+        let mut o = Overview { agents, overview, schedules, usage, projects, moves, jobs, widgets, settings, arranging: false, days: None, done: None, shown_at: None, handles: RefCell::default(), cursor: HashMap::new(), asks: HashMap::new(), focused: None, width: Rc::new(Cell::new(deck::WIDEST)), branches: Default::default(), loomd_older: false, shown: false, todos: HashMap::new(), edits: Value::Null, wake, asking: None, outside: None, outside_at: None, digest, _follow: follow, _edits: edits, _repos: repos, _tick: tick, _outside: outside };
         o.follow_todos();
         o
     }
@@ -233,6 +256,13 @@ impl Overview {
         }
         self.shown = shown;
         if shown {
+            self.shown_at = Some(std::time::Instant::now());
+            // (drawn again then: what is still loading shows its placeholder)
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(deck::LATE).await;
+                this.update(cx, |_, cx| cx.notify()).ok();
+            })
+            .detach();
             self.branches.ask_all(cx);
             self.check_loomd(cx);
             self.ask_edits(cx);
@@ -246,7 +276,16 @@ impl Overview {
     /// Claude Code's own sessions asked for again (its CLI run off the UI's thread).
     fn ask_outside(&mut self, cx: &mut Context<Self>) {
         self.outside_at = Some(std::time::Instant::now());
-        let asked = cx.background_spawn(async { loom_core::provider::outside_sessions() });
+        let asked = cx.background_spawn(async {
+            let mut sessions = loom_core::provider::outside_sessions()?;
+            // (`claude agents --json` says when a session started, not when it last did
+            // something: its conversation's file does)
+            for s in &mut sessions {
+                let modified = s["session"].as_str().and_then(loom_core::state::claude_file).and_then(|f| std::fs::metadata(f).ok()?.modified().ok());
+                s["updated"] = modified.and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).into();
+            }
+            Some(sessions)
+        });
         cx.spawn(async move |this, cx| {
             let outside = asked.await;
             this.update(cx, |o, cx| {
@@ -279,10 +318,10 @@ impl Overview {
         };
         if done {
             let midnight = loom_core::schedule::now().start_of_day().map_or(0, |d| d.timestamp().as_second());
-            ask("digest", json!({ "since": loom_core::api::time(midnight) }), cx, |o, said| o.done = said["projects"].clone());
+            ask("digest", json!({ "since": loom_core::api::time(midnight) }), cx, |o, said| o.done = Some(said["projects"].clone()));
         }
         if week {
-            ask("usage_history", json!({}), cx, |o, said| o.days = said["days"].as_array().cloned().unwrap_or_default());
+            ask("usage_history", json!({}), cx, |o, said| o.days = Some(said["days"].as_array().cloned().unwrap_or_default()));
         }
     }
 
@@ -315,7 +354,7 @@ impl Overview {
     fn ask_edits(&self, cx: &mut Context<Self>) {
         let (done, answer) = async_channel::bounded::<Value>(1);
         conn::command_result("loom window", "recent_edits", json!({}), move |result| {
-            let _ = done.try_send(result.unwrap_or(Value::Null));
+            let _ = done.try_send(result.unwrap_or_else(|_| json!({})));
         });
         cx.spawn(async move |this, cx| {
             if let Ok(edits) = answer.recv().await {
@@ -342,6 +381,20 @@ impl Overview {
         self.branches.seen(&agents, projects, shown, cx);
         for f in self.todos.values() {
             f.update();
+        }
+        // A permission new in Needs you: drawn again once its buttons take clicks.
+        let asks: HashMap<u32, String> = self.overview.as_ref().map(|f| f.items().iter().filter_map(|c| Some((c["id"].as_str()?.parse().ok()?, crate::pill::permission(&c["questions"][0])?.0))).collect()).unwrap_or_default();
+        self.asks.retain(|id, (entry, _)| asks.get(id) == Some(entry));
+        let fresh = asks.iter().any(|(id, _)| !self.asks.contains_key(id));
+        for (id, entry) in asks {
+            self.asks.entry(id).or_insert_with(|| (entry, std::time::Instant::now()));
+        }
+        if fresh {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(crate::pill::SETTLE).await;
+                this.update(cx, |_, cx| cx.notify()).ok();
+            })
+            .detach();
         }
         // An agent closed: who is on what asked again now, not at the next poll.
         if self.follow_todos() && self.shown {
@@ -472,7 +525,7 @@ impl Overview {
                 .flex_col()
                 .gap(px(6.))
                 .p(px(12.))
-                .rounded(px(10.))
+                .rounded(px(loom_ui::scale::RADIUS_LG))
                 .bg(theme.pane)
                 .border_1()
                 .border_color(theme.accent)
@@ -540,14 +593,14 @@ impl Overview {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .rounded(px(6.))
+                    .rounded(px(loom_ui::scale::RADIUS_SM))
                     .cursor_pointer()
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(Open(id))))
                     .child(div().size(px(8.)).flex_shrink_0().rounded_full().bg(status_color(agent.status, theme)))
                     .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(agent.title.clone()))
-                    .child(div().min_w_0().max_w(px(180.)).truncate().text_size(px(12.)).text_color(theme.quiet).child(agent.project_name.clone())),
+                    .child(div().min_w_0().max_w(px(180.)).truncate().text_size(px(loom_ui::scale::TEXT_SM)).text_color(theme.quiet).child(agent.project_name.clone())),
             )
-            .when_some(detail.filter(|d| !d.is_empty()), |d, text| d.child(div().pl(px(16.)).text_size(px(13.)).text_color(detail_color).child(text)))
+            .when_some(detail.filter(|d| !d.is_empty()), |d, text| d.child(div().pl(px(16.)).text_size(px(loom_ui::scale::TEXT_MD)).text_color(detail_color).child(text)))
     }
 
     /// While you were away: per project, its commits and what each agent did, an agent going
@@ -561,7 +614,7 @@ impl Overview {
             Tone::Waiting => theme.wait,
             Tone::Failed => theme.err,
         };
-        let lines = |a: &Value| div().pl(px(16.)).flex().flex_col().gap(px(2.)).text_size(px(13.)).children(agent_lines(a).into_iter().map(|(text, t)| div().text_color(tone(t)).child(text)));
+        let lines = |a: &Value| div().pl(px(16.)).flex().flex_col().gap(px(2.)).text_size(px(loom_ui::scale::TEXT_MD)).children(agent_lines(a).into_iter().map(|(text, t)| div().text_color(tone(t)).child(text)));
         let title = format!("While you were away ({})", away_for(away));
         let projects: Vec<gpui::AnyElement> = projects
             .iter()
@@ -585,7 +638,7 @@ impl Overview {
                     .flex_col()
                     .gap(px(8.))
                     .child(div().text_color(theme.quiet).child(name))
-                    .when_some(commits_line(p), |d, line| d.child(div().text_size(px(13.)).child(line)))
+                    .when_some(commits_line(p), |d, line| d.child(div().text_size(px(loom_ui::scale::TEXT_MD)).child(line)))
                     .children(rows)
                     .into_any_element()
             })
@@ -599,7 +652,7 @@ impl Overview {
                 .flex_col()
                 .gap(px(14.))
                 .p(px(14.))
-                .rounded(px(10.))
+                .rounded(px(loom_ui::scale::RADIUS_LG))
                 .border_1()
                 .border_color(theme.line)
                 .child(
@@ -629,9 +682,9 @@ impl Overview {
                 let todo = self.todo_of(agent.id).and_then(|t| todo_line(&t));
                 let reply = Some(one_paragraph(&reply)).filter(|r| !r.is_empty());
                 self.agent_line(&agent, reply, theme.fg.opacity(0.8), theme, cx)
-                    .when(agent.status == Status::Suspended, |d| d.child(div().pl(px(16.)).text_size(px(12.)).text_color(theme.quiet).child("Resting: it starts when you open it or send to it")))
-                    .when(in_view, |d| d.child(div().pl(px(16.)).text_size(px(12.)).text_color(theme.quiet).child("Was in view: Ctrl+Alt+1 brings it back")))
-                    .when_some(todo, |d, todo| d.child(div().pl(px(16.)).text_size(px(12.)).text_color(theme.quiet).child(format!("Todo: {todo}"))))
+                    .when(agent.status == Status::Suspended, |d| d.child(div().pl(px(16.)).text_size(px(loom_ui::scale::TEXT_SM)).text_color(theme.quiet).child("Resting: it starts when you open it or send to it")))
+                    .when(in_view, |d| d.child(div().pl(px(16.)).text_size(px(loom_ui::scale::TEXT_SM)).text_color(theme.quiet).child("Was in view: Ctrl+Alt+1 brings it back")))
+                    .when_some(todo, |d, todo| d.child(div().pl(px(16.)).text_size(px(loom_ui::scale::TEXT_SM)).text_color(theme.quiet).child(format!("Todo: {todo}"))))
                     .into_any_element()
             })
             .collect();
@@ -644,7 +697,7 @@ impl Overview {
                 .flex_col()
                 .gap(px(12.))
                 .p(px(14.))
-                .rounded(px(10.))
+                .rounded(px(loom_ui::scale::RADIUS_LG))
                 .border_1()
                 .border_color(theme.line)
                 .child(
@@ -677,9 +730,9 @@ impl Overview {
                 .gap(px(8.))
                 .px(px(10.))
                 .py(px(6.))
-                .rounded(px(6.))
+                .rounded(px(loom_ui::scale::RADIUS_SM))
                 .bg(theme.wait.opacity(0.12))
-                .text_size(px(13.))
+                .text_size(px(loom_ui::scale::TEXT_MD))
                 .child(
                     div()
                         .id("home-loomd-said")
@@ -737,7 +790,7 @@ fn welcome(theme: &Theme) -> gpui::AnyElement {
             .gap(px(8.))
             .px(px(12.))
             .py(px(6.))
-            .rounded(px(8.))
+            .rounded(px(loom_ui::scale::RADIUS_MD))
             .cursor_pointer()
             .map(|d| if primary { d.bg(theme.accent).text_color(theme.on_accent).hover(|d| d.bg(theme.accent.opacity(0.85))) } else { d.hover(|d| d.bg(theme.hover())).active(|d| d.bg(theme.pressed())) })
             .on_click(move |_, window, cx| window.dispatch_action(action(), cx))
@@ -763,8 +816,9 @@ fn welcome(theme: &Theme) -> gpui::AnyElement {
 }
 
 impl Render for Overview {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx);
+        self.focused = window.focused(cx);
         let agents: Vec<SideAgent> = {
             let cards = self.overview.as_ref().map(|f| f.items());
             let cards = cards.as_deref().map(Vec::as_slice).unwrap_or_default();

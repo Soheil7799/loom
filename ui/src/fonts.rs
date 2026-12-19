@@ -36,6 +36,12 @@ pub fn font(family: &'static str, weight: FontWeight) -> Font {
     }
 }
 
+/// Onest with figures of one width (`tnum`), for numbers that tick: they don't jiggle the
+/// text beside them as they change.
+pub fn digits(weight: FontWeight) -> Font {
+    Font { features: FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])), ..font(SANS, weight) }
+}
+
 fn arabic_script(c: char) -> bool {
     matches!(c as u32, 0x0600..=0x06FF | 0x0750..=0x077F | 0x08A0..=0x08FF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFF)
 }

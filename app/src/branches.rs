@@ -1,7 +1,8 @@
 //! Home's Branches: per sidebar project, each repo with something to say in one line (branch,
 //! changes, commits not pushed or pulled), from loomd's `git_repos` (git read off its core's
-//! thread). Asked only while Home shows: when it comes into view, every minute, and 2 s after
-//! an agent's place moves (its files changed), for that agent's project only. One question per
+//! thread). Asked only while Home shows: when it comes into view (or the project first does),
+//! every minute, and 2 s after an agent's place moves (its files changed), for that agent's
+//! project only. One question per
 //! project at a time; an answer that comes after a newer question, or after 30 s, is dropped.
 
 use std::collections::{HashMap, HashSet};
@@ -60,9 +61,11 @@ pub struct Branches {
 
 impl Branches {
     /// The agents and projects as loomd last said: removed projects dropped; with Home
-    /// `shown`, the new ones and those whose agents' places moved asked after a moment.
+    /// `shown`, the new ones asked at once and those whose agents' places moved after a moment.
     pub fn seen(&mut self, agents: &[SideAgent], projects: Vec<(String, String)>, shown: bool, cx: &mut Context<Overview>) {
-        let mut moved: HashSet<String> = projects.iter().filter(|(id, _)| !self.projects.iter().any(|(known, _)| known == id)).map(|(id, _)| id.clone()).collect();
+        // (a project new here is asked at once: until it answers, Repos isn't known)
+        let new: Vec<String> = projects.iter().filter(|(id, _)| !self.projects.iter().any(|(known, _)| known == id)).map(|(id, _)| id.clone()).collect();
+        let mut moved: HashSet<String> = HashSet::new();
         let places: HashMap<u32, (String, String)> = agents.iter().map(|a| (a.id, (a.project.to_string_lossy().into_owned(), a.place.clone()))).collect();
         for (id, (project, place)) in &places {
             if self.places.get(id).is_none_or(|(_, before)| before != place) {
@@ -73,7 +76,12 @@ impl Branches {
         self.projects = projects;
         let known: HashSet<&String> = self.projects.iter().map(|(id, _)| id).collect();
         self.read.retain(|id, _| known.contains(id));
-        moved.retain(|id| known.contains(id));
+        moved.retain(|id| known.contains(id) && !new.contains(id));
+        if shown {
+            for id in new {
+                self.ask(id, cx);
+            }
+        }
         if shown && !moved.is_empty() {
             self.due.extend(moved);
             self.settle(cx);
@@ -151,6 +159,12 @@ impl Branches {
         }
     }
 
+    /// Whether every project's git has been read (or failed to be): until then, "every repo
+    /// is clean" isn't known.
+    pub fn known(&self) -> bool {
+        self.projects.iter().all(|(id, _)| self.read.contains_key(id))
+    }
+
     /// The section's rows, in the sidebar's order.
     pub fn rows(&self, theme: &Theme) -> Vec<gpui::AnyElement> {
         let mut rows = Vec::new();
@@ -179,9 +193,9 @@ fn line(id: SharedString, place: String, said: String, label: String, theme: &Th
         .flex()
         .gap(px(8.))
         .min_w_0()
-        .text_size(px(13.))
+        .text_size(px(loom_ui::scale::TEXT_MD))
         .child(div().flex_shrink_0().max_w(px(260.)).truncate().child(place))
-        .child(div().flex_1().min_w_0().truncate().font(fonts::font(fonts::MONO, FontWeight::NORMAL)).text_size(px(12.)).text_color(theme.quiet).child(said))
+        .child(div().flex_1().min_w_0().truncate().font(fonts::font(fonts::MONO, FontWeight::NORMAL)).text_size(px(loom_ui::scale::TEXT_SM)).text_color(theme.quiet).child(said))
         .into_any_element()
 }
 
@@ -207,7 +221,7 @@ fn read(project: &str, name: &str, found: Option<&Value>) -> Read {
 }
 
 /// A repo of `git_repos` in a line, when it has something to say (changes, commits not pushed
-/// or pulled, a branch other than main): ("main ●3 ↑1", the same in words); None when not.
+/// or pulled, a branch other than main): ("main 3 changed ↑1", the same in words); None when not.
 fn repo_line(repo: &Value) -> Option<(String, String)> {
     let count = |key: &str| repo[key].as_u64().unwrap_or(0) as u32;
     let (branch, changes, ahead, behind) = (repo["branch"].as_str().unwrap_or_default(), repo["changes"].as_array().map_or(0, Vec::len) as u32, count("ahead"), count("behind"));
@@ -216,9 +230,10 @@ fn repo_line(repo: &Value) -> Option<(String, String)> {
     }
     let mut line = branch.to_owned();
     let mut words = vec![format!("branch {branch}")];
-    for (n, mark, one, many) in [(changes, "●", "uncommitted change", "uncommitted changes"), (ahead, "↑", "commit not pushed", "commits not pushed"), (behind, "↓", "commit not pulled", "commits not pulled")] {
+    for (n, short, one, many) in [(changes, format!("{changes} changed"), "uncommitted change", "uncommitted changes"), (ahead, format!("↑{ahead}"), "commit not pushed", "commits not pushed"), (behind, format!("↓{behind}"), "commit not pulled", "commits not pulled")] {
         if n > 0 {
-            line.push_str(&format!(" {mark}{n}"));
+            line.push(' ');
+            line.push_str(&short);
             words.push(format!("{n} {}", if n == 1 { one } else { many }));
         }
     }
@@ -233,9 +248,19 @@ mod tests {
     fn a_repo_line_says_only_what_is_worth_saying() {
         assert_eq!(repo_line(&json!({ "branch": "main", "ahead": 0, "behind": 0, "changes": [] })), None, "clean on main");
         let busy = json!({ "branch": "main", "ahead": 2, "behind": 0, "changes": [{ "code": " M", "file": "a.rs" }] });
-        assert_eq!(repo_line(&busy), Some(("main ●1 ↑2".to_owned(), "branch main, 1 uncommitted change, 2 commits not pushed".to_owned())));
+        assert_eq!(repo_line(&busy), Some(("main 1 changed ↑2".to_owned(), "branch main, 1 uncommitted change, 2 commits not pushed".to_owned())));
         let feature = json!({ "branch": "t19", "ahead": 0, "behind": 1, "changes": [] });
         assert_eq!(repo_line(&feature), Some(("t19 ↓1".to_owned(), "branch t19, 1 commit not pulled".to_owned())));
+    }
+
+    #[test]
+    fn repos_are_known_once_every_project_answered() {
+        let mut branches = Branches { projects: vec![("/nowhere/a".into(), "a".into()), ("/nowhere/b".into(), "b".into())], ..Default::default() };
+        assert!(!branches.known(), "nothing read yet: not known to be clean");
+        branches.read.insert("/nowhere/a".into(), read("/nowhere/a", "a", Some(&json!({ "repos": [] }))));
+        assert!(!branches.known());
+        branches.read.insert("/nowhere/b".into(), read("/nowhere/b", "b", None));
+        assert!(branches.known(), "a failure is an answer too");
     }
 
     #[test]

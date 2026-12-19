@@ -207,7 +207,13 @@ impl Agents {
                 .collect()
         };
         // (not on the first frame: the keys are looked up from what was drawn last)
-        let mut keys = if self.drawn { bound(pane_of(&window.context_stack()), focus.as_ref()) } else { Vec::new() };
+        // (the keys' path only once a frame is drawn: before, it has none)
+        let pane = if self.drawn { pane_of(&window.context_stack()) } else { None };
+        let mut keys = if self.drawn { bound(pane, focus.as_ref()) } else { Vec::new() };
+        // Home's widgets: their arrows, Enter (a click) and Tab, none of them one action of its own.
+        if pane == Some(Pane::Home) {
+            keys = vec![("↑↓".to_owned(), "move"), ("Enter".to_owned(), "open"), ("Tab".to_owned(), "next widget")];
+        }
         if keys.is_empty() && self.drawn {
             keys = bound(None, None);
         }
@@ -262,11 +268,13 @@ pub(super) enum Pane {
     Sidebar,
     Files,
     Review,
+    /// A widget of Home's.
+    Home,
 }
 
 /// The pane holding the focus, from the key contexts on its path (the innermost known one).
 pub(super) fn pane_of(stack: &[gpui::KeyContext]) -> Option<Pane> {
-    const PANES: [(&str, Pane); 5] = [("Review", Pane::Review), ("FileTree", Pane::Files), ("Files", Pane::Files), ("SideList", Pane::Sidebar), ("Chat", Pane::Chat)];
+    const PANES: [(&str, Pane); 6] = [("Review", Pane::Review), ("FileTree", Pane::Files), ("Files", Pane::Files), ("SideList", Pane::Sidebar), ("Chat", Pane::Chat), ("DeckWidget", Pane::Home)];
     stack.iter().rev().find_map(|context| PANES.iter().find(|(name, _)| context.contains(name)).map(|(_, pane)| *pane))
 }
 
@@ -280,6 +288,8 @@ pub(super) fn hints(pane: Option<Pane>, busy: bool) -> Vec<(&'static str, Box<dy
         Some(Pane::Sidebar) => vec![("next", Box::new(SideDown)), ("previous", Box::new(SideUp)), ("rename", Box::new(Rename)), ("its menu", Box::new(RowMenu)), ("rest", Box::new(RestAgent)), ("remove", Box::new(CloseAgent))],
         Some(Pane::Files) => vec![("open", Box::new(crate::files::TreeOpen)), ("unfold", Box::new(crate::files::TreeIn)), ("rename", Box::new(crate::files::TreeRename)), ("trash", Box::new(crate::files::TreeTrash)), ("find a file", Box::new(FindFile))],
         Some(Pane::Review) => vec![("next", Box::new(crate::review::NextHunk)), ("previous", Box::new(crate::review::PreviousHunk)), ("viewed", Box::new(crate::review::ViewedFile)), ("revert", Box::new(crate::review::RevertHunk)), ("comment", Box::new(crate::review::CommentHere)), ("send comments", Box::new(crate::review::SendComments)), ("stage", Box::new(crate::review::StageFile)), ("commit", Box::new(crate::review::CommitStaged)), ("close", Box::new(crate::review::CloseReview))],
+        // (the bar writes Home's itself)
+        Some(Pane::Home) => Vec::new(),
         None => vec![("every action", Box::new(Palette)), ("go to an agent", Box::new(GoToAgent)), ("new agent", Box::new(NewAgent)), ("every key", Box::new(ShowCheatsheet))],
     }
 }
