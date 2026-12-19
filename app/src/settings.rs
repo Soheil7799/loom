@@ -55,7 +55,7 @@ const PAGE_ICONS: &[&str] = &[crate::icons::GEAR, crate::icons::PALETTE, crate::
 const ADDON_PAGES: usize = 5;
 
 /// The settings with a control of their own to focus (a choice, a slider, a dropdown).
-const CONTROLS: &[&str] = &["theme", "theme_mode", "text_scale", "terminal_font", "default_mode", "scribe_model", "scribe_effort", "stt_local"];
+const CONTROLS: &[&str] = &["theme", "theme_mode", "text_scale", "terminal_font", "default_mode", "compact_tokens", "idle_minutes", "rest_compact_tokens", "scribe_model", "scribe_effort", "embed_model", "stt_local"];
 
 /// The text sizes the slider stops at: Ctrl+= and Ctrl+- go between them.
 const SCALES: &[f64] = &[0.9, 1.0, 1.1, 1.25, 1.4];
@@ -102,6 +102,32 @@ const ADDONS: &[(&str, &str, &str)] = &[
     ("Remote", "remote_enabled", "Reach your agents from your other devices"),
     ("Speech to text", "stt_enabled", "Use speech to text"),
 ];
+
+/// Meaning search's models (embed.rs words each family's questions its own way): (Ollama's
+/// name, what it reads, a line on it).
+const EMBED_MODELS: &[(&str, &str, &str)] = &[
+    ("embeddinggemma-2:270m-q8_0-text", "EmbeddingGemma 2", "Google's, 300 MB, 100+ languages. Recommended"),
+    ("embeddinggemma", "EmbeddingGemma", "Its first version, 620 MB"),
+    ("qwen3-embedding:0.6b", "Qwen3 Embedding 0.6B", "640 MB, 100+ languages"),
+    ("nomic-embed-text", "Nomic Embed Text", "270 MB, English"),
+];
+/// Context sizes offered for the compact thresholds, in tokens.
+const TOKENS: &[u64] = &[50_000, 100_000, 150_000, 200_000, 300_000, 500_000];
+/// Minutes offered before an idle agent is suspended (0: never).
+const IDLE: &[u64] = &[0, 15, 30, 45, 60, 120, 240];
+
+fn tokens(n: u64) -> String {
+    format!("{}k tokens", n / 1000)
+}
+
+fn minutes(n: u64) -> String {
+    match n {
+        0 => "Never".to_owned(),
+        60 => "1 hour".to_owned(),
+        n if n % 60 == 0 => format!("{} hours", n / 60),
+        n => format!("{n} minutes"),
+    }
+}
 
 const ADVANCED: &[(&str, &[Switch])] = &[
     ("Meaning search", &[("embed_code", "Search code by meaning"), ("embed_notes", "Search notes by meaning")]),
@@ -216,6 +242,8 @@ impl Settings {
             field("stt_model", "Speech to text: model", "none", window, cx),
             field("stt_language", "Speech to text: language", "fa, en…", window, cx),
             field("remote_relay", "Remote: relay", "empty: n0's public relays", window, cx),
+            field("editor", "Program that opens files", "empty: the system's default app", window, cx),
+            field("embed_url", "Meaning search: Ollama's address", "http://127.0.0.1:11434", window, cx),
         ];
         let new_names = Kind::ALL
             .iter()
@@ -305,7 +333,13 @@ impl Settings {
             ("Appearance", "theme_mode", "Dark or light"),
             ("Appearance", "text_scale", "Conversation text size"),
             ("Appearance", "terminal_font", "Terminal font"),
+            ("General", "editor", "Program that opens files"),
             ("Agents", "default_mode", "Permission mode for agents with none of their own"),
+            ("Agents", "compact_tokens", "Remind me to compact at"),
+            ("Agents", "idle_minutes", "Suspend idle agents after"),
+            ("Agents", "rest_compact_tokens", "Compact before suspending at"),
+            ("Advanced", "embed_model", "Meaning search: model"),
+            ("Advanced", "embed_url", "Meaning search: Ollama's address"),
             ("Notes", "scribe_model", "Scribe's model"),
             ("Notes", "scribe_effort", "Scribe's effort"),
             ("Speech to text", "stt_local", "Speech to text: engine"),
@@ -359,15 +393,26 @@ impl Render for Settings {
         let on = |name: &str| values[name].as_bool().unwrap_or(false);
         // One column, as wide as reads well: the switches line up at its right edge.
         let mut body = Sheet::new(&theme);
-        let switches = |body: Sheet, groups: &[(&'static str, &[Switch])]| {
+        // Each group's switches, then the rows `extra` has for that group.
+        let switches_and = |body: Sheet, groups: &[(&'static str, &[Switch])], extra: &mut Vec<(&'static str, gpui::AnyElement)>| {
             let mut body = body;
             for (title, rows) in groups {
                 body = body.section(*title);
                 for (name, label) in rows.iter() {
                     body = body.child(switch_row(name, label, on(name), &theme));
                 }
+                for (_, row) in extra.extract_if(.., |(group, _)| group == title) {
+                    body = body.child(row);
+                }
             }
             body
+        };
+        // A number setting's dropdown: `options` read by `say`, the value saved shown even when
+        // it is none of them (set in the file).
+        let number = |s: &Self, name: &'static str, label: &'static str, options: &[u64], say: fn(u64) -> String, cx: &mut Context<Self>| {
+            let current = values[name].as_u64().unwrap_or_default();
+            let choices: Vec<Choice> = options.iter().map(|n| (n.to_string(), say(*n), "")).collect();
+            s.dropdown(name, label, choices, &current.to_string(), Some(say(current)), &theme, cx).into_any_element()
         };
         // An add-on page's own on switch, at its top.
         let addon_switch = |page: &str| {
@@ -375,7 +420,10 @@ impl Render for Settings {
             switch_row(name, label, on(name), &theme)
         };
         match PAGES[self.page] {
-            "General" => body = switches(body, GENERAL),
+            "General" => {
+                let editor = div().flex().flex_col().gap(px(4.)).px(px(10.)).py(px(6.)).child("Program that opens files").child(div().text_size(px(12.)).text_color(theme.quiet).child("Ctrl+Shift+O opens the file in it: its command, as you'd type it. Empty: the system's default app. Enter saves it.")).child(self.field("editor"));
+                body = switches_and(body, GENERAL, &mut vec![("Editor and terminal", editor.into_any_element())]);
+            }
             "Appearance" => {
                 let dark = crate::themes::is_dark(values["theme_mode"].as_str().unwrap_or(""), cx);
                 // "system" is no palette of loom's: drawn as Nocturne until loom reads the desktop's colours.
@@ -415,7 +463,14 @@ impl Render for Settings {
                 for (name, label) in AGENTS[0].1 {
                     body = body.child(switch_row(name, label, on(name), &theme));
                 }
-                body = switches(body, &AGENTS[1..])
+                let mut extra = vec![("Background", control_row("Suspend idle agents after", "Agents you haven't looked at, done with their turn.", number(self, "idle_minutes", "Suspend idle agents after", IDLE, minutes, cx), &theme).into_any_element())];
+                if on("compact_alert") {
+                    extra.push(("Conversation", control_row("Remind me at", "The Compact button shows by the context meter from this size.", number(self, "compact_tokens", "Remind me to compact at", TOKENS, tokens, cx), &theme).into_any_element()));
+                }
+                if on("rest_compact") {
+                    extra.push(("Background", control_row("Compact from", "Only a conversation this big is compacted before it is suspended.", number(self, "rest_compact_tokens", "Compact before suspending at", TOKENS, tokens, cx), &theme).into_any_element()));
+                }
+                body = switches_and(body, &AGENTS[1..], &mut extra)
                     .section("Usage brake")
                     .child(brake_row("brake_five_hour", "5-hour window", values["brake_five_hour"].as_u64().unwrap_or(80), &theme))
                     .child(brake_row("brake_weekly", "Weekly window", values["brake_weekly"].as_u64().unwrap_or(90), &theme));
@@ -459,7 +514,13 @@ impl Render for Settings {
                     });
             }
             "Advanced" => {
-                body = switches(body, ADVANCED);
+                let model = values["embed_model"].as_str().unwrap_or_default().to_owned();
+                let models: Vec<Choice> = EMBED_MODELS.iter().map(|(v, n, d)| ((*v).to_owned(), (*n).to_owned(), *d)).collect();
+                let mut extra = vec![
+                    ("Meaning search", control_row("Model", "Changing it reads all code and notes again once; loom downloads it if it is missing.", self.dropdown("embed_model", "Meaning search model", models, &model, None, &theme, cx), &theme).into_any_element()),
+                    ("Meaning search", div().flex().flex_col().gap(px(4.)).px(px(10.)).py(px(6.)).child("Ollama's address").child(div().text_size(px(12.)).text_color(theme.quiet).child("Where Ollama answers on this computer. Enter saves it.")).child(self.field("embed_url")).into_any_element()),
+                ];
+                body = switches_and(body, ADVANCED, &mut extra);
                 if on("debug_log") {
                     body = body.child(
                         div()
