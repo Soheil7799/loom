@@ -143,7 +143,7 @@ impl Chat {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
                 self.show_copied(text, cx);
             }
-            Act::Menu(..) => {}
+            Act::Menu(..) | Act::DenyWhy(_) => {}
         }
     }
 

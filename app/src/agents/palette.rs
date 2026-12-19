@@ -65,6 +65,7 @@ impl Agents {
             for (id, label, key, words) in [
                 ("allow", "Allow what it asks", "Alt+Y", "yes permission approve"),
                 ("deny", "Deny what it asks", "Alt+N", "no permission refuse"),
+                ("deny-why", "Deny what it asks, saying why", "Alt+Shift+N", "no permission refuse reason because tell"),
                 ("attention", "Next message that needs you", "F8", "question waiting"),
                 ("attention-back", "Previous message that needs you", "Shift+F8", "question waiting"),
                 ("mine-back", "My previous message", "Ctrl+↑", "jump"),

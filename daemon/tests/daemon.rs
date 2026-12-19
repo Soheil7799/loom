@@ -177,6 +177,22 @@ fn an_agents_asks_of_the_user_and_its_decisions_wait_for_the_user() {
 }
 
 #[test]
+fn a_deny_with_a_reason_tells_the_agent_why() {
+    let (d, mut c) = start("DenyWhy", json!({}), &[fake_claude()], &[]);
+    let agent = command(&mut c, "new_agent", json!({ "folder": d.root.join("project") }))["agent"].as_str().unwrap().to_owned();
+    command(&mut c, "send", json!({ "agent": agent, "text": "permit" }));
+    let asked = until(&mut c, &format!("conversation/{agent}"), Duration::from_secs(20), "the permission question", |e| e.iter().any(|e| e["kind"] == "question" && e["options"].is_array()));
+    let question = asked.iter().find(|e| e["kind"] == "question").unwrap();
+    let option = |kind: &str| question["options"].as_array().unwrap().iter().find(|o| o["kind"] == kind).unwrap()["id"].clone();
+    // A reason goes with a deny only.
+    let allow = c.command(&new_id(), "answer", json!({ "agent": agent, "entry": question["id"], "option": option("allow_once"), "reason": "why not" }));
+    assert!(allow.is_err(), "{allow:?}");
+    command(&mut c, "answer", json!({ "agent": agent, "entry": question["id"], "option": option("reject_once"), "reason": "not prod, use staging" }));
+    let said = until(&mut c, &format!("conversation/{agent}"), Duration::from_secs(20), "what the fake was told", |e| replied(e, "told: "));
+    assert!(replied(&said, r"the user said:\nnot prod, use staging"), "{said:#?}");
+}
+
+#[test]
 fn a_side_question_is_answered_beside_the_conversation() {
     let (d, mut c) = start("Side", json!({}), &[fake_claude()], &[]);
     let agent = command(&mut c, "new_agent", json!({ "folder": d.root.join("project") }))["agent"].as_str().unwrap().to_owned();

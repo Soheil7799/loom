@@ -430,6 +430,7 @@ impl Agents {
             "send-now" => dispatch(Box::new(crate::chat::SendNow), window, cx),
             "allow" => dispatch(Box::new(crate::chat::Allow), window, cx),
             "deny" => dispatch(Box::new(crate::chat::Deny), window, cx),
+            "deny-why" => dispatch(Box::new(crate::chat::DenyWhy), window, cx),
             "attention" => dispatch(Box::new(crate::chat::NextAttention), window, cx),
             "attention-back" => dispatch(Box::new(crate::chat::PreviousAttention), window, cx),
             "mine" => dispatch(Box::new(crate::chat::NextMine), window, cx),

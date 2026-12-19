@@ -65,6 +65,7 @@ pub const SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("Alt+1…9", "Pick a choice while typing"),
             ("Alt+Y", "Allow once"),
             ("Alt+N", "Deny"),
+            ("Alt+Shift+N", "Deny, saying why (Claude is told)"),
             ("Alt+Enter", "Send the answers to Claude's question"),
             ("Ctrl+I", "Questions from every agent"),
             ("Tab / Shift+Tab (inbox)", "Needs you, Finished, All"),

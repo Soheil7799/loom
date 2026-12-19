@@ -152,7 +152,12 @@ fn handle() {
             return Err(Error::Invalid(format!("no option {option}")));
         };
         choice_allowed(who, kind)?;
-        agent.choose_serial(serial, option);
+        // Why the user denies, told to Claude with the refusal (loom's window: Alt+Shift+N).
+        let reason = params["reason"].as_str().map(str::trim).filter(|r| !r.is_empty());
+        if reason.is_some() && !kind.starts_with("reject") {
+            return Err(Error::Invalid("a reason goes with a deny only".into()));
+        }
+        agent.choose_serial(serial, option, reason);
         Ok(json!({}))
     });
     // A permission mode: "bypassPermissions" from loom's window only (as "Allow for this session").
