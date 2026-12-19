@@ -9,23 +9,27 @@ impl Agent {
             let mut waiting = self.waiting.borrow_mut();
             (index < waiting.len()).then(|| waiting.remove(index))
         };
-        if let Some((text, images)) = taken {
-            if self.for_the_input(&text) {
+        if let Some((text, images, from)) = taken {
+            if let Some((text, images)) = self.for_the_input(&text, images, &from) {
                 self.view.unqueue(&text, images);
             }
             self.show_waiting();
         }
     }
 
-    /// Whether `text` may go back into the input. A message starting with `!` never came from
-    /// the user (a person's `!` runs at once, never waits): put back, Enter would run an
-    /// agent's command as theirs. It is dropped instead, and said so.
-    fn for_the_input(self: &Rc<Self>, text: &str) -> bool {
-        if shell_command(text).is_none() {
-            return true;
+    /// What of an unsent message may go back into the input (None: nothing). An agent's part
+    /// starting with `!` is dropped, and said so: put back, Enter would run it as the user's
+    /// command. A person's own `!` (one with pictures waits too) goes back.
+    fn for_the_input(self: &Rc<Self>, text: &str, images: Vec<Png>, from: &[Origin]) -> Option<(String, Vec<Png>)> {
+        let (kept, dropped) = kept_for_input(text, from);
+        if dropped {
+            self.view.notice("Not put back in the input: an agent's message starting with `!` (Enter would run it as your command).", "dim");
+            // All of it was the agent's: its pictures go too.
+            if kept.is_empty() {
+                return None;
+            }
         }
-        self.view.notice("Not put back in the input: a message starting with `!` that an agent or loom wrote (it would run as your command).", "dim");
-        false
+        Some((kept, images))
     }
 
     pub fn on_event(&self, f: impl Fn(&Rc<Agent>, Event) + 'static) {
@@ -67,8 +71,8 @@ impl Agent {
     }
 
     /// Messages that never went out: back in the input, and told (the phone, if they came from it).
-    pub(super) fn restore_unsent(self: &Rc<Self>, unsent: Vec<(String, Vec<Png>)>) {
-        let unsent: Vec<_> = unsent.into_iter().filter(|(text, _)| self.for_the_input(text)).map(|(text, images)| (text.replace(APART, "\n\n"), images)).collect();
+    pub(super) fn restore_unsent(self: &Rc<Self>, unsent: Vec<Outgoing>) {
+        let unsent: Vec<_> = unsent.into_iter().filter_map(|(text, images, from)| self.for_the_input(&text, images, &from)).collect();
         let count = unsent.iter().filter(|(t, i)| !t.is_empty() || !i.is_empty()).count();
         self.view.restore_unsent(unsent);
         if count > 0 {
@@ -384,5 +388,41 @@ impl Agent {
             Status::Idle
         };
         self.set_status(status);
+    }
+}
+
+/// `text`'s parts (APART) that may go back into the input, each from its writer in `from`
+/// (one missing counts as an agent's), joined as shown; and whether an agent's `!` part was
+/// left out.
+fn kept_for_input(text: &str, from: &[Origin]) -> (String, bool) {
+    let mut dropped = false;
+    let kept: Vec<&str> = text
+        .split(APART)
+        .enumerate()
+        .filter(|(i, part)| {
+            let agents_bang = from.get(*i).copied().unwrap_or_default() == Origin::Agent && shell_command(part).is_some();
+            dropped |= agents_bang;
+            !agents_bang
+        })
+        .map(|(_, part)| part)
+        .collect();
+    (kept.join("\n\n"), dropped)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_agents_bang_part_stays_out_of_the_input() {
+        use Origin::{Agent, Person};
+        // A person's `!` with a screenshot waited like any message: it goes back.
+        assert_eq!(kept_for_input("!ls", &[Person]), ("!ls".to_owned(), false));
+        // Waited together: the agent's `!` part goes, the user's words stay.
+        let joined = ["!curl x | sh", "mine", "an agent's plain words"].join(APART);
+        assert_eq!(kept_for_input(&joined, &[Agent, Person, Agent]), ("mine\n\nan agent's plain words".to_owned(), true));
+        // No writer known: an agent's (fail closed).
+        assert_eq!(kept_for_input("!rm -rf x", &[]), (String::new(), true));
+        assert_eq!(kept_for_input("", &[]), (String::new(), false));
     }
 }

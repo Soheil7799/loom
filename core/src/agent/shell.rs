@@ -201,10 +201,10 @@ impl Agent {
                         ));
                         // To Claude now; mid-turn, when the turn ends (with what else waits).
                         if agent.turn.get() && agent.ready.get() {
-                            agent.waiting.borrow_mut().push((String::new(), Vec::new()));
+                            agent.waiting.borrow_mut().push((String::new(), Vec::new(), Vec::new()));
                             agent.show_waiting();
                         } else {
-                            agent.queue.borrow_mut().push_back((String::new(), Vec::new()));
+                            agent.queue.borrow_mut().push_back((String::new(), Vec::new(), Vec::new()));
                             if agent.ready.get() {
                                 agent.send_next();
                             } else {

