@@ -207,7 +207,7 @@ fn read(project: &str, name: &str, found: Option<&Value>) -> Read {
 }
 
 /// A repo of `git_repos` in a line, when it has something to say (changes, commits not pushed
-/// or pulled, a branch other than main): ("main ●3 ↑1", the same in words); None when not.
+/// or pulled, a branch other than main): ("main 3 changed ↑1", the same in words); None when not.
 fn repo_line(repo: &Value) -> Option<(String, String)> {
     let count = |key: &str| repo[key].as_u64().unwrap_or(0) as u32;
     let (branch, changes, ahead, behind) = (repo["branch"].as_str().unwrap_or_default(), repo["changes"].as_array().map_or(0, Vec::len) as u32, count("ahead"), count("behind"));
@@ -216,9 +216,10 @@ fn repo_line(repo: &Value) -> Option<(String, String)> {
     }
     let mut line = branch.to_owned();
     let mut words = vec![format!("branch {branch}")];
-    for (n, mark, one, many) in [(changes, "●", "uncommitted change", "uncommitted changes"), (ahead, "↑", "commit not pushed", "commits not pushed"), (behind, "↓", "commit not pulled", "commits not pulled")] {
+    for (n, short, one, many) in [(changes, format!("{changes} changed"), "uncommitted change", "uncommitted changes"), (ahead, format!("↑{ahead}"), "commit not pushed", "commits not pushed"), (behind, format!("↓{behind}"), "commit not pulled", "commits not pulled")] {
         if n > 0 {
-            line.push_str(&format!(" {mark}{n}"));
+            line.push(' ');
+            line.push_str(&short);
             words.push(format!("{n} {}", if n == 1 { one } else { many }));
         }
     }
@@ -233,7 +234,7 @@ mod tests {
     fn a_repo_line_says_only_what_is_worth_saying() {
         assert_eq!(repo_line(&json!({ "branch": "main", "ahead": 0, "behind": 0, "changes": [] })), None, "clean on main");
         let busy = json!({ "branch": "main", "ahead": 2, "behind": 0, "changes": [{ "code": " M", "file": "a.rs" }] });
-        assert_eq!(repo_line(&busy), Some(("main ●1 ↑2".to_owned(), "branch main, 1 uncommitted change, 2 commits not pushed".to_owned())));
+        assert_eq!(repo_line(&busy), Some(("main 1 changed ↑2".to_owned(), "branch main, 1 uncommitted change, 2 commits not pushed".to_owned())));
         let feature = json!({ "branch": "t19", "ahead": 0, "behind": 1, "changes": [] });
         assert_eq!(repo_line(&feature), Some(("t19 ↓1".to_owned(), "branch t19, 1 commit not pulled".to_owned())));
     }

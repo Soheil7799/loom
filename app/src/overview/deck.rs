@@ -88,7 +88,17 @@ fn capped(mut rows: Vec<AnyElement>, fit: usize, theme: &Theme) -> Vec<AnyElemen
 
 /// A count big, for a widget's header.
 fn count(n: usize, color: Hsla) -> AnyElement {
-    div().text_size(px(13.)).font(fonts::digits(FontWeight::SEMIBOLD)).text_color(color).child(n.to_string()).into_any_element()
+    said(n.to_string(), color)
+}
+
+/// A count with its words ("2 running"), for a widget's header.
+fn said(text: String, color: Hsla) -> AnyElement {
+    div().text_size(px(13.)).font(fonts::digits(FontWeight::SEMIBOLD)).text_color(color).child(text).into_any_element()
+}
+
+/// The word for `n` of a thing: `one` at 1, `many` otherwise.
+fn word<'a>(n: usize, one: &'a str, many: &'a str) -> &'a str {
+    if n == 1 { one } else { many }
 }
 
 /// A share as a ring (0 to 1), from the top, clockwise.
@@ -287,7 +297,7 @@ impl Overview {
                             .items_center()
                             .justify_center()
                             .gap(px(4.))
-                            .child(div().relative().size(px(64.)).flex_shrink_0().child(ring(used.unwrap_or(0.) as f32 / 100., color, theme.fg.opacity(0.08), 64.)).child(div().absolute().inset_0().flex().items_center().justify_center().text_size(px(15.)).font(fonts::digits(FontWeight::SEMIBOLD)).child(said)))
+                            .child(div().relative().size(px(64.)).flex_shrink_0().child(ring(used.unwrap_or(0.) as f32 / 100., color, theme.line, 64.)).child(div().absolute().inset_0().flex().items_center().justify_center().text_size(px(15.)).font(fonts::digits(FontWeight::SEMIBOLD)).child(said)))
                             .child(div().max_w_full().truncate().text_size(px(12.)).text_color(theme.quiet).child(under)),
                     )
                     .into_any_element()
@@ -392,7 +402,7 @@ impl Overview {
             })
             .collect();
         let body = if rows.is_empty() { vec![calm("No jobs", theme)] } else { capped(rows, FIT[0], theme) };
-        card("jobs", "Jobs", crate::icons::JOBS, (2, 1), cols, (n > 0).then(|| count(n, theme.accent)), theme).child(div().flex_1().flex().flex_col().gap(px(2.)).children(body)).into_any_element()
+        card("jobs", "Jobs", crate::icons::JOBS, (2, 1), cols, (n > 0).then(|| said(format!("{n} running"), theme.accent)), theme).child(div().flex_1().flex().flex_col().gap(px(2.)).children(body)).into_any_element()
     }
 
     /// What got done since midnight (`digest`): turns, files, commits and todo steps, big.
@@ -406,8 +416,8 @@ impl Overview {
             steps.extend(a["done"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned));
         }
         let commits: usize = projects.iter().map(|p| p["commits"].as_array().map_or(0, Vec::len)).sum();
-        let stats = [(turns as usize, "turns"), (files as usize, "files changed"), (commits, "commits"), (steps.len(), "steps done")];
-        let stat = |(n, word): (usize, &str)| div().flex().flex_col().child(div().text_size(px(28.)).font(fonts::digits(FontWeight::LIGHT)).child(n.to_string())).child(div().text_size(px(12.)).text_color(theme.quiet).child(word.to_owned()));
+        let stats = [(turns as usize, "turn", "turns"), (files as usize, "file changed", "files changed"), (commits, "commit", "commits"), (steps.len(), "step done", "steps done")];
+        let stat = |(n, one, many): (usize, &str, &str)| div().flex().flex_col().child(div().text_size(px(28.)).font(fonts::digits(FontWeight::LIGHT)).child(n.to_string())).child(div().text_size(px(12.)).text_color(theme.quiet).child(word(n, one, many).to_owned()));
         let body = if turns == 0 && commits == 0 {
             calm("Nothing done yet today", theme)
         } else {
@@ -696,6 +706,11 @@ mod tests {
         let day = json!({ "rows": [{ "input": 10, "output": 5, "cache_read": 1000, "cache_write": 2 }, { "input": 1 }] });
         assert_eq!(day_tokens(&day), 18);
         assert_eq!((tokens(950), tokens(12_400), tokens(1_250_000)), ("950".to_owned(), "12 k".to_owned(), "1.2 M".to_owned()));
+    }
+
+    #[test]
+    fn one_of_a_thing_is_singular() {
+        assert_eq!((word(1, "commit", "commits"), word(0, "commit", "commits"), word(2, "commit", "commits")), ("commit", "commits", "commits"));
     }
 
     #[test]
