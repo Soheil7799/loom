@@ -737,6 +737,10 @@ impl Render for Settings {
                                 .pl(px(32.))
                                 .pr(px(12.))
                                 .pt(px(12.))
+                                .pb(px(12.))
+                                // A divider once the page has scrolled up under the title.
+                                .border_b_1()
+                                .border_color(if self.page_scroll.offset().y < px(0.) { theme.line } else { gpui::transparent_black() })
                                 .child(div().id("settings-page-title").flex_1().min_w_0().pt(px(8.)).role(Role::Heading).aria_level(2).text_size(px(17.)).font_weight(FontWeight::MEDIUM).child(PAGES[page]))
                                 .child(esc)
                                 .child(close),
