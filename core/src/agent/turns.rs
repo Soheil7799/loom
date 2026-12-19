@@ -20,14 +20,16 @@ impl Agent {
 
     /// A recipe: its first step sent as a message (now, or when this turn ends), each next
     /// one when the turn before it ends; run within `bounds`. `by_hand`: the user started it
-    /// (the usage brake never holds it), else an agent did.
-    pub fn run_recipe(self: &Rc<Self>, steps: Vec<String>, bounds: Bounds, by_hand: bool) {
+    /// (the usage brake never holds it), else an agent did. `origin`: how its steps go
+    /// to Claude (loom's own from the window; an agent's from the CLI, which any agent can pass for).
+    pub fn run_recipe(self: &Rc<Self>, steps: Vec<String>, bounds: Bounds, by_hand: bool, origin: Origin) {
         let mut steps: VecDeque<String> = steps.into_iter().filter(|s| !s.trim().is_empty()).collect();
         let Some(first) = steps.pop_front() else { return };
         self.drop_steps();
         *self.recipe.borrow_mut() = steps;
         self.start_run(bounds);
         self.recipe_by_hand.set(by_hand);
+        self.recipe_origin.set(origin);
         self.submit_step(first);
     }
 
@@ -38,7 +40,7 @@ impl Agent {
             self.recipe.borrow_mut().push_front(text);
             return;
         }
-        self.submit_from(text, Vec::new(), Origin::Loom);
+        self.submit_from(text, Vec::new(), self.recipe_origin.get());
     }
 
     /// The plan's usage is over a brake (Settings) and this recipe isn't the user's own: its

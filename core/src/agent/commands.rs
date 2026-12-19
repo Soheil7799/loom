@@ -190,7 +190,9 @@ fn handle() {
             return Err(Error::Forbidden("a check command, but from loom's window".into()));
         }
         // From loom's window or the CLI: the user's own doing (never held by the usage brake).
-        agent.run_recipe(steps, bounds, matches!(who, Principal::Window | Principal::Cli));
+        // Sent as loom's own from the window only: an agent's process passes for the CLI.
+        let origin = if *who == Principal::Window { super::Origin::Loom } else { super::Origin::Agent };
+        agent.run_recipe(steps, bounds, matches!(who, Principal::Window | Principal::Cli), origin);
         Ok(json!({}))
     });
     hub.handle("set_quiet", |who, params| {
@@ -268,7 +270,7 @@ fn handle() {
             agent.fork(None, String::new(), Some(format!("{} (from summary)", agent.title())), vec![(SUMMARY_COMPACT.to_owned(), super::Origin::Loom)]);
         } else {
             // (a side question carried on as an agent: its first message, under its own title)
-            let send = params["send"].as_str().filter(|s| !s.trim().is_empty()).map(|s| (s.to_owned(), super::Origin::Loom)).into_iter().collect();
+            let send = params["send"].as_str().filter(|s| !s.trim().is_empty()).map(|s| (s.to_owned(), if *who == Principal::Window { super::Origin::Loom } else { super::Origin::Agent })).into_iter().collect();
             agent.fork(None, String::new(), params["title"].as_str().map(str::to_owned), send);
         }
         Ok(json!({}))

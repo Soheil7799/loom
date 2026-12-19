@@ -386,6 +386,8 @@ pub struct Agent {
     held_until: Cell<Option<i64>>,
     /// The recipe under way is the user's own (started by hand): the usage brake never holds it.
     recipe_by_hand: Cell<bool>,
+    /// How the running recipe's steps go to Claude (`run_recipe`).
+    recipe_origin: Cell<Origin>,
     /// Waiting for a login in the tray to end.
     login_watch: RefCell<Option<Timer>>,
     /// The `!command` running, if one is (its process group).
@@ -563,6 +565,7 @@ impl Agent {
             continue_at: Cell::new(None),
             held_until: Cell::new(None),
             recipe_by_hand: Cell::new(false),
+            recipe_origin: Cell::new(Origin::Agent),
             login_watch: RefCell::default(),
             modes: RefCell::default(),
             // Shown while it rests (its own, else Settings'), and asked of its session as it
@@ -840,7 +843,7 @@ mod tests {
         let agent = Agent::new(9_003, saved, dir.clone(), crate::jobs::Jobs::new(dir).0);
         let now = crate::state::now() as i64;
         agent.recorded.set_limits(json!({ "windows": [{ "kind": "five_hour", "utilization": 0.85, "resetsAt": now + 3600 }] }));
-        agent.run_recipe(vec!["first".into(), "second".into()], Bounds::default(), false);
+        agent.run_recipe(vec!["first".into(), "second".into()], Bounds::default(), false, Origin::Agent);
         assert_eq!(agent.recipe.borrow().iter().map(String::as_str).collect::<Vec<_>>(), ["first", "second"], "not started");
         assert_eq!(agent.held_until.get(), Some(now + 3660), "until a minute after the reset");
         let shown = agent.recorded.transcript.borrow().since("", 0).to_string();
@@ -857,6 +860,19 @@ mod tests {
         // The user's own recipe is never held.
         agent.recipe_by_hand.set(true);
         assert!(!agent.braked());
+    }
+
+    #[test]
+    fn a_recipe_from_the_cli_goes_as_an_agents_words() {
+        crate::rt::set_host(|_| {}, |_, _| {});
+        let agent = test_agent(9_031);
+        agent.turn.set(true);
+        agent.ready.set(true);
+        // (any agent can pass for the CLI: its `/command` must not run as the user's)
+        agent.run_recipe(vec!["/compact now".into()], Bounds::default(), true, Origin::Agent);
+        assert_eq!(agent.take_waiting().unwrap().2, [Origin::Agent]);
+        agent.run_recipe(vec!["/compact now".into()], Bounds::default(), true, Origin::Loom);
+        assert_eq!(agent.take_waiting().unwrap().2, [Origin::Loom]);
     }
 
     fn test_agent(id: u32) -> Rc<Agent> {
@@ -989,7 +1005,7 @@ mod tests {
         let agent = test_agent(9_009);
         agent.ready.set(true);
         agent.turn.set(true);
-        agent.run_recipe(vec!["one".into(), "two".into()], Bounds { max_minutes: Some(5), ..Bounds::default() }, true);
+        agent.run_recipe(vec!["one".into(), "two".into()], Bounds { max_minutes: Some(5), ..Bounds::default() }, true, Origin::Loom);
         assert!(agent.has_pending(), "waits for the turn's end");
         assert!(agent.run.borrow().as_ref().is_some_and(|r| r.started.is_some()));
     }
