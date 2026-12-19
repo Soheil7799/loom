@@ -44,8 +44,9 @@ pub struct Settings {
     /// Projects (their repository's folder) whose own Claude settings may run commands for
     /// loom's agents: hooks, env, .mcp.json servers (trust.rs). Trusted in loom's window only.
     pub trusted_projects: Vec<String>,
-    /// Folders code search (loom_find, by words and by meaning) leaves out, by their full
-    /// path: others' code kept beside a project's own. Quick open still lists their files.
+    /// Folders code search (loom_find, by words and by meaning) leaves out: others' code kept
+    /// beside a project's own. A full path leaves out that folder; a bare name (`research`)
+    /// every folder so named, in every project. Quick open still lists their files.
     pub not_indexed: Vec<String>,
     pub show_thinking: bool,
     /// Chat text size, as a factor of the normal one.

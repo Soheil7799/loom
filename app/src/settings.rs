@@ -162,6 +162,8 @@ pub struct Settings {
     confirming: Option<Entity<loom_ui::dialog::Dialog>>,
     /// Its "New skill / agent / command" names (Enter makes one).
     new_names: Vec<(Kind, Entity<Input>)>,
+    /// A folder name to leave out of code search in every project (Enter adds it).
+    skip_name: Entity<Input>,
     /// Each control's place in the Tab order, by its setting's name (`CONTROLS`).
     controls: Vec<(&'static str, FocusHandle)>,
     /// A dropdown's open menu, and whose.
@@ -260,6 +262,22 @@ impl Settings {
                 (kind, input)
             })
             .collect();
+        let skip_name = crate::field::new("Folder name to leave out in every project", "research, then Enter", cx);
+        cx.subscribe(&skip_name, |s, input, e: &InputEvent, cx| {
+            if let InputEvent::Submit(name) = e {
+                let name = name.trim().trim_end_matches('/');
+                if name.is_empty() {
+                    return;
+                }
+                let mut list: Vec<String> = s.values()["not_indexed"].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(str::to_owned)).collect();
+                if !list.iter().any(|f| f == name) {
+                    list.push(name.to_owned());
+                }
+                Settings::set("not_indexed", json!(list));
+                input.update(cx, |t, cx| t.set_text("", cx));
+            }
+        })
+        .detach();
         let fonts = cx.background_spawn(async { std::process::Command::new("fc-list").args([":", "family", "spacing"]).output().map(|o| mono_families(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default() });
         cx.spawn(async move |this, cx| {
             let fonts = fonts.await;
@@ -271,7 +289,7 @@ impl Settings {
         })
         .detach();
         let controls = CONTROLS.iter().map(|name| (*name, cx.focus_handle().tab_stop(true))).collect();
-        Settings { rules_open: false, user_themes: crate::themes::user_themes(), feed, bridges, pairing, claude: None, confirming: None, new_names, telegram_user, telegram_user_saved: String::new(), fields, stt_test: None, stt_fetch: None, controls, menu: None, menu_of: "", fonts: Vec::new(), page: 0, cursor: 0, page_scroll: gpui::ScrollHandle::new(), marks: Rc::default(), reveal: None, tabs: PAGES.iter().map(|_| cx.focus_handle().tab_stop(true)).collect(), focus_handle, _follow: follow }
+        Settings { rules_open: false, user_themes: crate::themes::user_themes(), feed, bridges, pairing, claude: None, confirming: None, new_names, skip_name, telegram_user, telegram_user_saved: String::new(), fields, stt_test: None, stt_fetch: None, controls, menu: None, menu_of: "", fonts: Vec::new(), page: 0, cursor: 0, page_scroll: gpui::ScrollHandle::new(), marks: Rc::default(), reveal: None, tabs: PAGES.iter().map(|_| cx.focus_handle().tab_stop(true)).collect(), focus_handle, _follow: follow }
     }
 
     fn update(&mut self, cx: &mut Context<Self>) {
@@ -525,7 +543,8 @@ impl Render for Settings {
                 // The folders code search leaves out, each with its Remove, under the Choose button.
                 let skipped: Vec<String> = values["not_indexed"].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(str::to_owned)).collect();
                 let all = skipped.clone();
-                extra.push(("Code search", control_row("Folders left out", "loom_find skips the code in them (others' code beside yours). Quick open still lists their files.", small("not-indexed-add", "Choose…", &theme, move |_, cx| choose_not_indexed(all.clone(), cx)).aria_label("Choose a folder to leave out of code search"), &theme).into_any_element()));
+                extra.push(("Code search", control_row("Folders left out", "loom_find skips the code in them (others' code beside yours). A name leaves out every folder so named, in every project. Quick open still lists their files.", small("not-indexed-add", "Choose…", &theme, move |_, cx| choose_not_indexed(all.clone(), cx)).aria_label("Choose a folder to leave out of code search"), &theme).into_any_element()));
+                extra.push(("Code search", div().px(px(10.)).py(px(6.)).child(self.skip_name.clone()).into_any_element()));
                 for (i, folder) in skipped.iter().enumerate() {
                     let kept: Vec<String> = skipped.iter().filter(|f| *f != folder).cloned().collect();
                     extra.push((
