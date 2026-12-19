@@ -15,6 +15,10 @@ impl Chat {
         if !self.toggled.remove(id) {
             self.toggled.insert(id.to_owned());
         }
+        // A finished turn's line (Enter or a click), or every turn (Alt+O): their groups.
+        if id.starts_with("turn-") || id == model::ALL_TOOLS {
+            return self.refold(|f| id == model::ALL_TOOLS || f.key == id, cx);
+        }
         if id.starts_with("diagram-") {
             // A diagram shown as its code, or back: only its row changes height.
             for row in self.index.borrow().diagram_rows(&self.messages.borrow(), id) {
@@ -35,6 +39,27 @@ impl Chat {
         let old = index.rows_of(at);
         *index = RowIndex::new(&messages);
         self.list.splice(old, index.rows_of(at).len());
+        cx.notify();
+    }
+
+    /// The groups of the finished turns `which` picks made again (folded or opened), and
+    /// their rows laid out again.
+    fn refold(&mut self, which: impl Fn(&model::Fold) -> bool, cx: &mut Context<Self>) {
+        let groups: Vec<usize> = self.sources.iter().enumerate().filter(|(_, s)| s.fold.as_ref().is_some_and(&which)).map(|(at, _)| at).collect();
+        let (Some(&first), Some(&last)) = (groups.first(), groups.last()) else { return cx.notify() };
+        let fg = Theme::of(cx).fg.to_rgb();
+        let fg = [fg.r, fg.g, fg.b].map(|c| (c * 255.0).round() as u8);
+        let mut messages = self.messages.borrow_mut();
+        for at in groups {
+            messages[at] = self.sources[at].message(fg, &self.toggled);
+        }
+        let mut index = self.index.borrow_mut();
+        let old = index.first[first]..index.rows_of(last).end;
+        *index = RowIndex::new(&messages);
+        // Only those rows: the ones before and after keep their measured heights.
+        self.list.splice(old, index.rows_of(last).end - index.first[first]);
+        drop((messages, index));
+        self.sel.borrow_mut().set_selection(None);
         cx.notify();
     }
 

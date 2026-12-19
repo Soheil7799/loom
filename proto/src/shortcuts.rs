@@ -44,6 +44,7 @@ pub const SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("Page Up / Page Down", "Scroll the conversation"),
             ("Ctrl+↑ / Ctrl+↓", "Your previous / next message"),
             ("F8 / Shift+F8", "The next / previous question or failure"),
+            ("Alt+O", "Every tool call of finished turns, or folded again"),
             ("Ctrl+Home / Ctrl+End", "Top / latest"),
             ("Ctrl+V", "Paste an image"),
             ("/clear", "A fresh conversation here"),

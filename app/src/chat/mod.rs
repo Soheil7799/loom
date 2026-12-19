@@ -55,7 +55,8 @@ actions!(
     [
         CopySelection, Allow, Deny, SendForm, Stop, SendNow, NextMode, TakeSuggestion, Older, Newer, Top, End, PageUp,
         PageDown, PreviousMine, NextMine, NextAttention, PreviousAttention, BackToInput, Find, FindNext, FindPrevious,
-        CloseFind, CompleteUp, CompleteDown, CompleteTake, CompleteClose, LinkMenu, Dictate
+        CloseFind, CompleteUp, CompleteDown, CompleteTake, CompleteClose, LinkMenu, Dictate,
+        EveryTool
     ]
 );
 
@@ -98,6 +99,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-l", BackToInput, Some("Chat")),
         KeyBinding::new("ctrl-f", Find, Some("Chat")),
         KeyBinding::new("ctrl-shift-space", Dictate, Some("Chat")),
+        KeyBinding::new("alt-o", EveryTool, Some("Chat")),
         KeyBinding::new("menu", LinkMenu, Some("Chat")),
         KeyBinding::new("shift-f10", LinkMenu, Some("Chat")),
         // At the find box itself, ahead of the text input's own Enter (send) and Shift+Enter.
@@ -168,6 +170,8 @@ pub struct Chat {
     item_ix: Vec<Range<usize>>,
     /// Groups and calls the user opened or closed against how they start (their ids).
     toggled: HashSet<String>,
+    /// The conversation's items before this one are of finished turns (model::settled).
+    settled: usize,
     messages: Shared<Vec<Message>>,
     /// The list's rows, finer than messages (rows.rs).
     index: Shared<RowIndex>,
@@ -533,6 +537,13 @@ impl Render for Chat {
             }))
             .on_action(cx.listener(|c, _: &Find, window, cx| c.open_find(window, cx)))
             .on_action(cx.listener(Self::toggle_dictation))
+            .on_action(cx.listener(|c, _: &EveryTool, window, cx| {
+                // A row focused moves (rows come or go before it): the chat keeps the keys.
+                if !c.composer_focused(window, cx) {
+                    c.focus_handle.focus(window, cx);
+                }
+                c.toggle(model::ALL_TOOLS, cx);
+            }))
             .on_action(cx.listener(|c, _: &LinkMenu, window, cx| c.keyed_link_menu(window, cx)))
             .on_action(cx.listener(|c, _: &CompleteUp, _, cx| c.complete_step(-1, cx)))
             .on_action(cx.listener(|c, _: &CompleteDown, _, cx| c.complete_step(1, cx)))

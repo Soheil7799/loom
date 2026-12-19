@@ -430,6 +430,7 @@ impl Agents {
             "top" => dispatch(Box::new(crate::chat::Top), window, cx),
             "end" => dispatch(Box::new(crate::chat::End), window, cx),
             "input" => dispatch(Box::new(crate::chat::BackToInput), window, cx),
+            "every-tool" => dispatch(Box::new(crate::chat::EveryTool), window, cx),
             "mode" => {
                 let items = modes.into_iter().map(|(id, name)| {
                     let name = if name == id { mode_name(&id) } else { name };

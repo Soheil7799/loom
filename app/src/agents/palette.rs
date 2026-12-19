@@ -71,6 +71,7 @@ impl Agents {
                 ("top", "To the conversation's start", "Ctrl+Home", "top first"),
                 ("end", "To the latest message", "Ctrl+End", "bottom last"),
                 ("input", "Back to the message box", "Ctrl+L", "composer type"),
+                ("every-tool", "Show or fold finished turns' tool calls", "Alt+O", "verbose collapse expand calls"),
             ] {
                 items.push(Item::new(format!("chat:{id}"), label).group(group).keywords(words).key(Some(key.into())));
             }
