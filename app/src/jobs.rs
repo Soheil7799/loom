@@ -447,7 +447,7 @@ fn timing(job: &Value, now: i64) -> String {
 }
 
 fn job_button(label: &'static str, theme: &Theme) -> gpui::Stateful<gpui::Div> {
-    div().id(label).role(Role::Button).aria_label(label).tab_index(0).px(px(8.)).rounded(px(6.)).cursor_pointer().text_color(theme.quiet).hover(|s| s.text_color(theme.fg).bg(theme.fg.opacity(0.08))).active(|s| s.bg(theme.fg.opacity(0.14))).child(label)
+    div().id(label).role(Role::Button).aria_label(label).tab_index(0).px(px(8.)).rounded(px(6.)).cursor_pointer().text_color(theme.quiet).hover(|s| s.text_color(theme.fg).bg(theme.hover())).active(|s| s.bg(theme.pressed())).child(label)
 }
 
 impl Tray {
@@ -502,8 +502,8 @@ impl Tray {
                 // Fills, not outlines: the one shown under the chat selected.
                 .bg(if shown { theme.selected() } else { theme.fg.opacity(0.04) })
                 .cursor_pointer()
-                .when(!shown, |d| d.hover(|s| s.bg(theme.fg.opacity(0.08))))
-                .active(|s| s.bg(theme.fg.opacity(0.12)))
+                .when(!shown, |d| d.hover(|s| s.bg(theme.hover())))
+                .active(|s| s.bg(theme.pressed()))
                 .focus_visible(|s| s.border_color(theme.accent.opacity(0.7)))
                 .on_click(cx.listener(move |tray, _, _, cx| tray.toggle_pin(&click, cx)))
                 .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |tray, e: &gpui::MouseDownEvent, window, cx| tray.job_menu(for_menu.clone(), e.position, window, cx)))

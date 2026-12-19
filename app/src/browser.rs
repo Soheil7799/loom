@@ -370,7 +370,7 @@ impl BrowserView {
                 .rounded(px(6.))
                 .cursor_pointer()
                 .hover(|d| d.bg(theme.hover()))
-                .active(|d| d.bg(theme.fg.opacity(0.14)))
+                .active(|d| d.bg(theme.pressed()))
                 .on_click(move |_, window, cx| {
                     if on {
                         this.update(cx, |b, cx| run(b, window, cx)).ok();

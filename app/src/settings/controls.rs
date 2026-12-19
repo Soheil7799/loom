@@ -260,9 +260,9 @@ impl Settings {
             .items_center()
             .gap(px(8.))
             .rounded(px(6.))
-            .bg(theme.fg.opacity(0.06))
+            .bg(theme.hover())
             .cursor_pointer()
-            .hover(|d| d.bg(theme.fg.opacity(0.1)))
+            .hover(|d| d.bg(theme.pressed()))
             .on_click(cx.listener(move |s, _, window, cx| {
                 s.open_menu(name, label, &choices, &current, bounds.get(), window, cx);
             }))

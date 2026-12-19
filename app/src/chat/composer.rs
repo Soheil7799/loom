@@ -287,10 +287,10 @@ impl Chat {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .rounded(px(4.))
+                                    .rounded(px(loom_ui::scale::RADIUS_XS))
                                     .cursor_pointer()
                                     .text_color(theme.quiet)
-                                    .hover(|s| s.bg(theme.fg.opacity(0.08)).text_color(theme.fg))
+                                    .hover(|s| s.bg(theme.hover()).text_color(theme.fg))
                                     .on_click(move |_, _, _| conn::command("loom window", "unqueue", json!({ "agent": agent.to_string(), "index": i })))
                                     .child("×"),
                             )

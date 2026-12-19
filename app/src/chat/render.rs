@@ -576,7 +576,7 @@ fn tool_row(m: &Message, part: &Part, segs: &mut Segs, act: &Do) -> AnyElement {
         .border_1()
         .border_color(gpui::transparent_black())
         .focus_visible(|s| s.border_color(accent(1.0)))
-        .hover(|s| s.bg(fg(0.05)))
+        .hover(|s| s.bg(theme().hover()))
         .cursor_pointer()
         .on_click(move |_, window, cx| on_click(Act::Toggle(click_id.clone()), window, cx))
         .child(line);

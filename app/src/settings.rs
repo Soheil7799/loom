@@ -514,7 +514,7 @@ impl Render for Settings {
                 .cursor_pointer()
                 .text_color(if selected { theme.fg } else { theme.quiet })
                 .when(selected, |d| d.bg(theme.selected()).font_weight(FontWeight::MEDIUM))
-                .when(!selected, |d| d.hover(|d| d.bg(theme.fg.opacity(0.06)).text_color(theme.fg)))
+                .when(!selected, |d| d.hover(|d| d.bg(theme.hover()).text_color(theme.fg)))
                 .on_click(cx.listener(move |s, _, _, cx| s.show_page(i, cx)))
                 .child(crate::icons::icon(PAGE_ICONS[i], if selected { theme.fg } else { theme.quiet }, 16.))
                 .child(name);
@@ -573,7 +573,7 @@ impl Render for Settings {
                         .pt(px(20.))
                         .flex()
                         .flex_col()
-                        .child(div().id("settings-title").role(Role::Heading).aria_level(1).px(px(10.)).pb(px(16.)).text_size(px(13.)).text_color(theme.quiet).font_weight(FontWeight::MEDIUM).child("Settings"))
+                        .child(div().id("settings-title").role(Role::Heading).aria_level(1).px(px(10.)).pb(px(16.)).text_size(px(loom_ui::scale::TEXT_MD)).text_color(theme.quiet).font_weight(FontWeight::MEDIUM).child("Settings"))
                         .child(
                             div()
                                 .id("settings-pages")
