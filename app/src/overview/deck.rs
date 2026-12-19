@@ -72,6 +72,15 @@ fn card(id: &str, title: &str, icon: &'static str, size: (u16, u16), cols: u16, 
     )
 }
 
+/// Under this long, a widget still loading shows only its frame and name; after it, two quiet
+/// bars where its rows will be (shown sooner, a placeholder only flickers).
+pub(super) const LATE: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// Whether `feed` has said what it holds (until then, an empty one isn't known to be empty).
+fn synced(feed: &Option<loom_core::window::feed::Feed>) -> bool {
+    feed.as_ref().is_some_and(|f| f.synced())
+}
+
 /// What a widget says with nothing to show, in its middle.
 fn calm(text: &str, theme: &Theme) -> AnyElement {
     div().flex_1().flex().items_center().justify_center().text_size(px(scale::TEXT_MD)).text_color(theme.quiet).child(text.to_owned()).into_any_element()
@@ -211,6 +220,14 @@ fn by_state(agents: &[SideAgent]) -> Vec<&SideAgent> {
 }
 
 impl Overview {
+    /// A widget whose source hasn't answered yet: its frame and name over an empty body (two
+    /// quiet bars, in its rows' place, once it is `LATE`), never a claim that it is empty.
+    fn loading(&self, id: &str, title: &str, icon: &'static str, size: (u16, u16), cols: u16, theme: &Theme) -> AnyElement {
+        let late = self.shown_at.is_some_and(|at| at.elapsed() >= LATE);
+        let bar = |share: f32| div().h(px(10.)).w(gpui::relative(share)).rounded(px(scale::RADIUS_XS)).bg(theme.fg.opacity(0.06));
+        card(id, title, icon, size, cols, None, theme).aria_label(format!("{title}, loading")).child(div().flex_1().flex().flex_col().gap(px(8.)).pt(px(4.)).when(late, |d| d.child(bar(0.7)).child(bar(0.45)))).into_any_element()
+    }
+
     /// A one-line row; with `agent`, a button going to it.
     #[allow(clippy::too_many_arguments)]
     fn deck_row(&self, id: SharedString, dot: Hsla, text: String, sub: Option<String>, aside: Option<String>, agent: Option<u32>, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -280,6 +297,9 @@ impl Overview {
 
     /// The plan's limits as rings, one widget each (two kept in place before any is known).
     fn limits(&self, cols: u16, theme: &Theme) -> Vec<AnyElement> {
+        if !synced(&self.usage) {
+            return ["five_hour", "seven_day"].iter().enumerate().map(|(i, kind)| self.loading(&format!("limit-{i}"), &limit_name(kind), crate::icons::CUP, (1, 1), cols, theme)).collect();
+        }
         let account = self.usage.as_ref().and_then(|f| f.items().iter().find(|i| i["id"] == "account").cloned());
         let windows: Vec<Value> = account.as_ref().and_then(|a| a["windows"].as_array().cloned()).unwrap_or_default();
         let shown: Vec<(String, Option<f64>, Option<String>)> = if windows.is_empty() {
@@ -324,6 +344,10 @@ impl Overview {
     /// they asked the user to do, and two agents on the same files.
     /// None while nothing does (the clock's line says so): Needs you is never folded away.
     fn needs(&self, agents: &[SideAgent], moves: &[Value], cols: u16, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        // (not known yet: not drawn, nothing claimed)
+        if !synced(&self.agents) {
+            return None;
+        }
         let mut rows = Vec::new();
         for a in agents {
             let (sub, color) = if a.status == Status::Failed || !a.failed.is_empty() && a.status != Status::Working {
@@ -357,6 +381,9 @@ impl Overview {
 
     /// Every agent: its state, what it does now or how far its todo is, going to it.
     fn agents_widget(&self, agents: &[SideAgent], cols: u16, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        if !synced(&self.agents) {
+            return self.loading("agents", "Agents", crate::icons::WORKSHOP, (2, 1), cols, theme);
+        }
         let rows: Vec<AnyElement> = by_state(agents)
             .into_iter()
             .map(|a| {
@@ -377,6 +404,9 @@ impl Overview {
 
     /// Today's scheduled prompts, time first; how many come later.
     fn today(&self, cols: u16, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        if !synced(&self.schedules) {
+            return self.loading("today", "Today", crate::icons::HISTORY, (2, 1), cols, theme);
+        }
         let now = loom_core::schedule::now();
         let schedules: Vec<Value> = self.schedules.as_ref().map(|f| f.items().clone()).unwrap_or_default();
         let (mut today, later): (Vec<&Value>, Vec<&Value>) = schedules.iter().partition(|s| s["paused"] != true && Schedule::from_item(s).is_some_and(|s| loom_core::schedule::due_today(&s, &now)));
@@ -401,6 +431,9 @@ impl Overview {
 
     /// The jobs: those running with how long, then the last finished ones.
     fn jobs_widget(&self, agents: &[SideAgent], cols: u16, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        if !synced(&self.jobs) {
+            return self.loading("jobs", "Jobs", crate::icons::JOBS, (2, 1), cols, theme);
+        }
         let mut jobs: Vec<Value> = self.jobs.as_ref().map(|f| f.items().clone()).unwrap_or_default();
         let running = |j: &Value| j["status"] != "exited";
         let ended = |j: &Value| loom_core::api::seconds(&j["ended"]).unwrap_or(0);
@@ -425,7 +458,8 @@ impl Overview {
 
     /// What got done since midnight (`digest`): turns, files, commits and todo steps, big.
     fn done_today(&self, cols: u16, theme: &Theme) -> AnyElement {
-        let projects = self.done.as_array().map(Vec::as_slice).unwrap_or_default();
+        let Some(done) = &self.done else { return self.loading("done", "Done today", crate::icons::MARK_CHECK, (2, 1), cols, theme) };
+        let projects = done.as_array().map(Vec::as_slice).unwrap_or_default();
         let agents = projects.iter().flat_map(|p| p["agents"].as_array().into_iter().flatten());
         let (mut turns, mut files, mut steps) = (0, 0, Vec::new());
         for a in agents {
@@ -453,7 +487,8 @@ impl Overview {
 
     /// The last 7 days' tokens as bars, today's at the right.
     fn tokens_widget(&self, cols: u16, theme: &Theme) -> AnyElement {
-        let week: Vec<(String, u64)> = self.days.iter().take(7).rev().map(|d| (d["day"].as_str().unwrap_or_default().to_owned(), day_tokens(d))).collect();
+        let Some(days) = &self.days else { return self.loading("tokens", "Tokens, last 7 days", crate::icons::SLIDERS, (2, 1), cols, theme) };
+        let week: Vec<(String, u64)> = days.iter().take(7).rev().map(|d| (d["day"].as_str().unwrap_or_default().to_owned(), day_tokens(d))).collect();
         let most = week.iter().map(|(_, n)| *n).max().unwrap_or(0);
         let today = week.last().map_or(0, |(_, n)| *n);
         let body = if most == 0 {
@@ -487,6 +522,9 @@ impl Overview {
 
     /// The repos with something to say: branch, changes, commits not pushed.
     fn repos(&self, cols: u16, theme: &Theme) -> AnyElement {
+        if !synced(&self.projects) || !self.branches.known() {
+            return self.loading("repos", "Repos", crate::icons::GRAPH, (2, 1), cols, theme);
+        }
         let rows = self.branches.rows(theme);
         let body = if rows.is_empty() { vec![calm("Every repo is clean", theme)] } else { capped(rows, FIT[0], theme) };
         card("repos", "Repos", crate::icons::GRAPH, (2, 1), cols, None, theme).child(div().flex_1().flex().flex_col().gap(px(4.)).children(body)).into_any_element()
@@ -494,6 +532,9 @@ impl Overview {
 
     /// The files each agent edited lately, newest first.
     fn who(&self, cols: u16, theme: &Theme) -> AnyElement {
+        if self.edits.is_null() {
+            return self.loading("who", "Who's on what", crate::icons::CHANGES, (2, 1), cols, theme);
+        }
         let mut edits: Vec<&Value> = self.edits["projects"].as_array().into_iter().flatten().flat_map(|p| p["edits"].as_array().into_iter().flatten()).collect();
         edits.sort_by_key(|e| e["minutes"].as_u64().unwrap_or(u64::MAX));
         let rows: Vec<AnyElement> = edits

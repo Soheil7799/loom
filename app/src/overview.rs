@@ -61,10 +61,12 @@ pub struct Overview {
     settings: Option<Feed>,
     /// Arrange… open under the deck: each widget moved or hidden there.
     arranging: bool,
-    /// The last days' usage (`usage_history`'s days, today first).
-    days: Vec<Value>,
-    /// What got done since midnight (`digest`'s projects).
-    done: Value,
+    /// The last days' usage (`usage_history`'s days, today first; None: not answered yet).
+    days: Option<Vec<Value>>,
+    /// What got done since midnight (`digest`'s projects; None: not answered yet).
+    done: Option<Value>,
+    /// When Home came into view: a widget still loading shows its placeholder after a moment.
+    shown_at: Option<std::time::Instant>,
     /// The deck's width, as last drawn (its columns follow it).
     width: Rc<Cell<f32>>,
     pub(crate) branches: crate::branches::Branches,
@@ -74,7 +76,7 @@ pub struct Overview {
     shown: bool,
     /// Each agent's todo (`todo/<agent>`), by its id.
     todos: HashMap<u32, Feed>,
-    /// Who is on what, as loomd last said (`recent_edits`; Null: nothing known).
+    /// Who is on what, as loomd last said (`recent_edits`; Null: not answered yet).
     edits: Value,
     wake: async_channel::Sender<()>,
     /// Schedule… asked (from the palette): for which agent, what and when.
@@ -171,7 +173,7 @@ impl Overview {
                 }
                 let (done, answer) = async_channel::bounded::<Value>(1);
                 conn::command_result("loom window", "recent_edits", json!({}), move |result| {
-                    let _ = done.try_send(result.unwrap_or(Value::Null));
+                    let _ = done.try_send(result.unwrap_or_else(|_| json!({})));
                 });
                 let edits = answer.recv().await.unwrap_or(Value::Null);
                 let alive = this.update(cx, |o, cx| {
@@ -222,7 +224,7 @@ impl Overview {
                 }
             }
         });
-        let mut o = Overview { agents, overview, schedules, usage, projects, moves, jobs, widgets, settings, arranging: false, days: Vec::new(), done: Value::Null, width: Rc::new(Cell::new(deck::WIDEST)), branches: Default::default(), loomd_older: false, shown: false, todos: HashMap::new(), edits: Value::Null, wake, asking: None, outside: None, outside_at: None, digest, _follow: follow, _edits: edits, _repos: repos, _tick: tick, _outside: outside };
+        let mut o = Overview { agents, overview, schedules, usage, projects, moves, jobs, widgets, settings, arranging: false, days: None, done: None, shown_at: None, width: Rc::new(Cell::new(deck::WIDEST)), branches: Default::default(), loomd_older: false, shown: false, todos: HashMap::new(), edits: Value::Null, wake, asking: None, outside: None, outside_at: None, digest, _follow: follow, _edits: edits, _repos: repos, _tick: tick, _outside: outside };
         o.follow_todos();
         o
     }
@@ -234,6 +236,13 @@ impl Overview {
         }
         self.shown = shown;
         if shown {
+            self.shown_at = Some(std::time::Instant::now());
+            // (drawn again then: what is still loading shows its placeholder)
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(deck::LATE).await;
+                this.update(cx, |_, cx| cx.notify()).ok();
+            })
+            .detach();
             self.branches.ask_all(cx);
             self.check_loomd(cx);
             self.ask_edits(cx);
@@ -289,10 +298,10 @@ impl Overview {
         };
         if done {
             let midnight = loom_core::schedule::now().start_of_day().map_or(0, |d| d.timestamp().as_second());
-            ask("digest", json!({ "since": loom_core::api::time(midnight) }), cx, |o, said| o.done = said["projects"].clone());
+            ask("digest", json!({ "since": loom_core::api::time(midnight) }), cx, |o, said| o.done = Some(said["projects"].clone()));
         }
         if week {
-            ask("usage_history", json!({}), cx, |o, said| o.days = said["days"].as_array().cloned().unwrap_or_default());
+            ask("usage_history", json!({}), cx, |o, said| o.days = Some(said["days"].as_array().cloned().unwrap_or_default()));
         }
     }
 
@@ -325,7 +334,7 @@ impl Overview {
     fn ask_edits(&self, cx: &mut Context<Self>) {
         let (done, answer) = async_channel::bounded::<Value>(1);
         conn::command_result("loom window", "recent_edits", json!({}), move |result| {
-            let _ = done.try_send(result.unwrap_or(Value::Null));
+            let _ = done.try_send(result.unwrap_or_else(|_| json!({})));
         });
         cx.spawn(async move |this, cx| {
             if let Ok(edits) = answer.recv().await {

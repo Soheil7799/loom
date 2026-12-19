@@ -151,6 +151,12 @@ impl Branches {
         }
     }
 
+    /// Whether every project's git has been read (or failed to be): until then, "every repo
+    /// is clean" isn't known.
+    pub fn known(&self) -> bool {
+        self.projects.iter().all(|(id, _)| self.read.contains_key(id))
+    }
+
     /// The section's rows, in the sidebar's order.
     pub fn rows(&self, theme: &Theme) -> Vec<gpui::AnyElement> {
         let mut rows = Vec::new();
@@ -237,6 +243,16 @@ mod tests {
         assert_eq!(repo_line(&busy), Some(("main 1 changed ↑2".to_owned(), "branch main, 1 uncommitted change, 2 commits not pushed".to_owned())));
         let feature = json!({ "branch": "t19", "ahead": 0, "behind": 1, "changes": [] });
         assert_eq!(repo_line(&feature), Some(("t19 ↓1".to_owned(), "branch t19, 1 commit not pulled".to_owned())));
+    }
+
+    #[test]
+    fn repos_are_known_once_every_project_answered() {
+        let mut branches = Branches { projects: vec![("/nowhere/a".into(), "a".into()), ("/nowhere/b".into(), "b".into())], ..Default::default() };
+        assert!(!branches.known(), "nothing read yet: not known to be clean");
+        branches.read.insert("/nowhere/a".into(), read("/nowhere/a", "a", Some(&json!({ "repos": [] }))));
+        assert!(!branches.known());
+        branches.read.insert("/nowhere/b".into(), read("/nowhere/b", "b", None));
+        assert!(branches.known(), "a failure is an answer too");
     }
 
     #[test]
