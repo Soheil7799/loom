@@ -2,7 +2,9 @@
 //! back. loomd notes turns (and the files they changed), failures, todo steps done and
 //! unattended runs' outcomes as they happen; `digest {since}` sums them per project and agent,
 //! with the questions waiting now and the commits `git log` finds in the agents' folders since
-//! then. Kept in loomd's memory only (the newest `KEPT`): nothing is written to disk.
+//! then. Kept in loomd's memory (the newest `KEPT`); today's are also written to a small file
+//! in loom's state folder (`digest.json`, the user's alone), by conversation, so Home's Done
+//! today still counts them after loomd restarts (its agents then have other ids).
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -35,23 +37,93 @@ pub enum Noted {
 }
 
 struct Note {
+    /// (0: noted before loomd restarted, known by its conversation alone)
     agent: u32,
+    session: Option<String>,
     at: i64,
     what: Noted,
 }
 
 thread_local! {
     static NOTES: RefCell<VecDeque<Note>> = RefCell::default();
+    /// Where today's notes are kept (none: in memory only, as in tests).
+    static FILE: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
 }
 
-/// Agent `agent` did `what`, now.
-pub fn note(agent: u32, what: Noted) {
-    note_at(agent, jiff::Timestamp::now().as_second(), what);
+/// Today's notes read back from loom's state folder (`app_id`'s: a test instance keeps its own).
+pub fn init(app_id: &str) {
+    let file = crate::state::dir().join(match crate::state::suffix(app_id) {
+        None => "digest.json".to_owned(),
+        Some(suffix) => format!("digest-{suffix}.json"),
+    });
+    load(&file);
+    FILE.with_borrow_mut(|f| *f = Some(file));
 }
 
-fn note_at(agent: u32, at: i64, what: Noted) {
+/// Local midnight today, in Unix seconds.
+fn midnight() -> i64 {
+    jiff::Zoned::now().start_of_day().map_or(0, |d| d.timestamp().as_second())
+}
+
+fn load(file: &Path) {
+    let Ok(text) = std::fs::read_to_string(file) else { return };
+    let today = midnight();
+    let notes: Vec<Note> = serde_json::from_str::<Vec<Value>>(&text).unwrap_or_default().iter().filter_map(from_json).filter(|n| n.at >= today).collect();
+    NOTES.with_borrow_mut(|kept| {
+        for note in notes.into_iter().rev() {
+            kept.push_front(note);
+        }
+        while kept.len() > KEPT {
+            kept.pop_front();
+        }
+    });
+}
+
+/// Today's notes with a conversation, written down (none outside loomd).
+fn save() {
+    let Some(file) = FILE.with_borrow(|f| f.clone()) else { return };
+    let today = midnight();
+    let notes: Vec<Value> = NOTES.with_borrow(|notes| notes.iter().filter(|n| n.at >= today && n.session.is_some()).map(to_json).collect());
+    if let Err(err) = crate::state::write_private(&file, Value::Array(notes).to_string().as_bytes()) {
+        crate::log::write("digest", &err);
+    }
+}
+
+fn to_json(note: &Note) -> Value {
+    let mut said = match &note.what {
+        Noted::Turn(files) => json!({ "turn": files }),
+        Noted::Failed(why) => json!({ "failed": why }),
+        Noted::StepDone(title) => json!({ "step": title }),
+        Noted::Run { text, failed } => json!({ "run": text, "run_failed": failed }),
+    };
+    said["at"] = json!(note.at);
+    said["session"] = json!(note.session);
+    said
+}
+
+fn from_json(said: &Value) -> Option<Note> {
+    let text = |key: &str| said[key].as_str().map(str::to_owned);
+    let what = if let Some(files) = said["turn"].as_array() {
+        Noted::Turn(files.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+    } else if let Some(why) = text("failed") {
+        Noted::Failed(why)
+    } else if let Some(title) = text("step") {
+        Noted::StepDone(title)
+    } else {
+        Noted::Run { text: text("run")?, failed: said["run_failed"].as_bool().unwrap_or(false) }
+    };
+    Some(Note { agent: 0, session: Some(text("session")?), at: said["at"].as_i64()?, what })
+}
+
+/// Agent `agent` (in conversation `session`) did `what`, now.
+pub fn note(agent: u32, session: Option<&str>, what: Noted) {
+    note_at(agent, session, jiff::Timestamp::now().as_second(), what);
+    save();
+}
+
+fn note_at(agent: u32, session: Option<&str>, at: i64, what: Noted) {
     NOTES.with_borrow_mut(|notes| {
-        notes.push_back(Note { agent, at, what });
+        notes.push_back(Note { agent, session: session.map(str::to_owned), at, what });
         while notes.len() > KEPT {
             notes.pop_front();
         }
@@ -59,11 +131,13 @@ fn note_at(agent: u32, at: i64, what: Noted) {
 }
 
 /// What agent `agent` did since `since`, summed: `{turns, files, named, failures, failed,
-/// done, runs}`; None when it did nothing.
-fn summary(agent: u32, since: i64) -> Option<Value> {
+/// done, runs}`; None when it did nothing. What was noted before loomd restarted is its by
+/// its conversation, `session`.
+fn summary(agent: u32, session: Option<&str>, since: i64) -> Option<Value> {
     let (mut turns, mut files, mut failed, mut done, mut runs) = (0, Vec::<String>::new(), Vec::<String>::new(), Vec::<String>::new(), Vec::<Value>::new());
+    let its = |n: &Note| n.agent == agent || n.agent == 0 && session.is_some() && n.session.as_deref() == session;
     NOTES.with_borrow(|notes| {
-        for note in notes.iter().filter(|n| n.agent == agent && n.at >= since) {
+        for note in notes.iter().filter(|n| its(n) && n.at >= since) {
             match &note.what {
                 Noted::Turn(changed) => {
                     turns += 1;
@@ -137,7 +211,7 @@ fn parts(agents: &[Rc<Agent>], since: i64) -> Vec<Part> {
         if !part.folders.contains(&agent.cwd) {
             part.folders.push(agent.cwd.clone());
         }
-        let summary = summary(agent.id, since).or_else(|| (!waiting.is_empty()).then(|| json!({ "turns": 0, "files": 0, "named": [], "failures": 0, "done": [], "runs": [] })));
+        let summary = summary(agent.id, agent.session_id().as_deref(), since).or_else(|| (!waiting.is_empty()).then(|| json!({ "turns": 0, "files": 0, "named": [], "failures": 0, "done": [], "runs": [] })));
         if let Some(mut summary) = summary {
             summary["agent"] = json!(agent.id.to_string());
             summary["title"] = json!(agent.title());
@@ -204,21 +278,45 @@ mod tests {
     #[test]
     fn an_agent_sums_what_it_did_since_then() {
         let (id, since) = (9_301, 1_000);
-        note_at(id, since - 1, Noted::Turn(vec!["old.rs".into()]));
-        note_at(id, since, Noted::Turn(vec!["a.rs".into(), "b.rs".into()]));
-        note_at(id, since + 5, Noted::Turn(vec!["b.rs".into(), "c.rs".into(), "d.rs".into()]));
-        note_at(id, since + 6, Noted::StepDone("Write the parser".into()));
-        note_at(id, since + 7, Noted::Failed("rate limited".into()));
-        note_at(id, since + 8, Noted::Run { text: "Unattended run failed: `make` failed (exit 2)".into(), failed: true });
-        note_at(9_302, since + 9, Noted::Turn(vec!["theirs.rs".into()]));
-        let said = summary(id, since).unwrap();
+        note_at(id, None, since - 1, Noted::Turn(vec!["old.rs".into()]));
+        note_at(id, None, since, Noted::Turn(vec!["a.rs".into(), "b.rs".into()]));
+        note_at(id, None, since + 5, Noted::Turn(vec!["b.rs".into(), "c.rs".into(), "d.rs".into()]));
+        note_at(id, None, since + 6, Noted::StepDone("Write the parser".into()));
+        note_at(id, None, since + 7, Noted::Failed("rate limited".into()));
+        note_at(id, None, since + 8, Noted::Run { text: "Unattended run failed: `make` failed (exit 2)".into(), failed: true });
+        note_at(9_302, None, since + 9, Noted::Turn(vec!["theirs.rs".into()]));
+        let said = summary(id, None, since).unwrap();
         assert_eq!(said["turns"], 2, "the one before `since` left out");
         assert_eq!(said["files"], 4, "each file once");
         assert_eq!(said["named"], json!(["a.rs", "b.rs", "c.rs"]));
         assert_eq!((said["failures"].as_u64(), said["failed"].as_str()), (Some(1), Some("rate limited")));
         assert_eq!(said["done"], json!(["Write the parser"]));
         assert_eq!(said["runs"][0]["failed"], true);
-        assert_eq!(summary(id, since + 100), None, "nothing since");
+        assert_eq!(summary(id, None, since + 100), None, "nothing since");
+    }
+
+    #[test]
+    fn todays_notes_survive_a_restart_by_their_conversation() {
+        let file = std::env::temp_dir().join(format!("loom-digest-{}.json", crate::rt::uuid()));
+        FILE.with_borrow_mut(|f| *f = Some(file.clone()));
+        let now = jiff::Timestamp::now().as_second();
+        note_at(9_401, Some("s-1"), midnight() - 60, Noted::Turn(vec!["yesterday.rs".into()]));
+        note_at(9_401, Some("s-1"), now, Noted::Turn(vec!["a.rs".into()]));
+        note_at(9_401, Some("s-1"), now, Noted::StepDone("Parse".into()));
+        note_at(9_401, Some("s-1"), now, Noted::Run { text: "checked".into(), failed: false });
+        note_at(9_402, None, now, Noted::Failed("no conversation: not kept".into()));
+        note(9_401, Some("s-1"), Noted::Failed("rate limited".into()));
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        // loomd restarts: its memory gone, the agent back under another id.
+        NOTES.with_borrow_mut(VecDeque::clear);
+        FILE.with_borrow_mut(|f| *f = None);
+        load(&file);
+        let said = summary(1, Some("s-1"), 0).unwrap();
+        assert_eq!((said["turns"].as_u64(), said["done"].clone(), said["failures"].as_u64(), said["runs"].as_array().map(Vec::len)), (Some(1), json!(["Parse"]), Some(1), Some(1)), "yesterday's left out: {said}");
+        assert_eq!(summary(2, Some("s-2"), 0), None, "another conversation's never");
+        assert_eq!(summary(9_402, None, 0), None);
+        let _ = std::fs::remove_file(&file);
     }
 
     #[test]
@@ -243,7 +341,7 @@ mod tests {
         git("@1800000000 +0000", "while away");
         let since = 1_700_000_000;
         let (busy, idle, also) = (agent(9_311, &dir, "busy"), agent(9_312, &dir, "idle"), agent(9_313, &dir, "same folder"));
-        note_at(busy.id, since + 1, Noted::Turn(vec!["src/lib.rs".into()]));
+        note_at(busy.id, None, since + 1, Noted::Turn(vec!["src/lib.rs".into()]));
         let found = parts(&[busy.clone(), idle, also], since);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].folders, vec![dir.clone()], "one folder, asked once");

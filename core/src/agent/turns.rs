@@ -212,7 +212,7 @@ impl Agent {
             self.checked.set(Some(checked.is_ok()));
         }
         self.view.notice(&outcome.text, if outcome.failed { "error" } else { "dim" });
-        crate::digest::note(self.id, crate::digest::Noted::Run { text: outcome.text.clone(), failed: outcome.failed });
+        crate::digest::note(self.id, self.session_id().as_deref(), crate::digest::Noted::Run { text: outcome.text.clone(), failed: outcome.failed });
         if let Some(session) = self.session_id()
             && let Err(err) = crate::board::note_run(&self.project, &session, self.card.get(), &outcome.text)
         {
