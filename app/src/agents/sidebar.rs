@@ -44,6 +44,11 @@ fn started_by(a: &SideAgent, nests: bool, agents: &[SideAgent]) -> String {
 }
 
 impl Agents {
+    /// Open's agents in the order Ctrl+1…9 numbers them (as opened, never moved by nesting).
+    pub(super) fn open_ids(&self, agents: &[SideAgent]) -> Vec<u32> {
+        self.running.iter().copied().filter(|id| agents.iter().any(|a| a.id == *id)).collect()
+    }
+
     /// Open's agents as drawn: helpers under the agent that started them.
     pub(super) fn open_rows<'a>(&self, agents: &'a [SideAgent]) -> Vec<(&'a SideAgent, bool)> {
         let listed: Vec<(u32, Option<u32>)> = self.running.iter().filter_map(|id| agents.iter().find(|a| a.id == *id)).map(|a| (a.id, a.parent)).collect();
@@ -496,8 +501,10 @@ impl Agents {
             }
             icons.insert(p.clone(), icon);
         }
-        // Open: the working set (resting ones too, dimmed), numbered for Ctrl+1…9 (never moved).
+        // Open: the working set (resting ones too, dimmed), numbered for Ctrl+1…9 (never moved:
+        // a helper nested under its agent keeps its own number, so the drawn ones can skip).
         let open_rows = self.open_rows(&agents);
+        let numbers = self.open_ids(&agents);
         let running: Vec<&SideAgent> = open_rows.iter().map(|(a, _)| *a).collect();
         // The rows ↑/↓ go through, in the order they are drawn (one tab stop among them).
         let mut order: Vec<SharedString> = vec!["side-overview".into(), "side-running".into()];
@@ -538,9 +545,10 @@ impl Agents {
         // Open is always there (the working set); its count says how many work or wait.
         list = list.child(self.section_head("running", "Open", open_count(&running), self.running_folded, &theme, cx));
         if !self.running_folded {
-            for (i, (a, nests)) in open_rows.iter().enumerate() {
+            for (a, nests) in &open_rows {
                 let icon = icons.get(&a.project).cloned().flatten();
-                list = list.child(self.running_row(a, (i < 9).then_some(i + 1), *nests, focused == Some(a.id), icon, &theme, cx));
+                let number = numbers.iter().position(|id| *id == a.id).filter(|i| *i < 9).map(|i| i + 1);
+                list = list.child(self.running_row(a, number, *nests, focused == Some(a.id), icon, &theme, cx));
             }
         }
         let in_open = !self.running_folded && running.iter().any(|a| Some(a.id) == focused);
