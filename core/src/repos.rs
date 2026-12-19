@@ -3,7 +3,6 @@
 //! shows each one's branch and changes.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Repo {
@@ -48,10 +47,8 @@ pub fn repo_of(path: &Path) -> Option<PathBuf> {
 pub fn status(repo: &Path) -> Option<Repo> {
     // No optional locks (an agent's own `git commit` must not find index.lock taken), and
     // file names as they are (Persian ones would come out as octal escapes otherwise).
-    let output = Command::new("git")
-        .args(["--no-optional-locks", "-c", "core.quotePath=false", "-C"])
-        .arg(repo)
-        .args(["status", "--porcelain=v1", "--branch", "--untracked-files=normal"])
+    // (nothing the repo's config names runs: an agent may have made it)
+    let output = crate::files::git_command(repo, &["--no-optional-locks", "-c", "core.quotePath=false", "status", "--porcelain=v1", "--branch", "--untracked-files=normal"])
         .output()
         .ok()
         .filter(|o| o.status.success())?;

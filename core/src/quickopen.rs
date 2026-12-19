@@ -1,7 +1,6 @@
 //! The project's files, for Ctrl+P (picked with picker.rs) and the files tree.
 
 use std::path::Path;
-use std::process::Command;
 
 /// Directories never worth listing.
 pub const SKIP: &[&str] = &[".git", "target", "node_modules", "__pycache__", ".venv", ".cache", ".next", "dist"];
@@ -41,9 +40,7 @@ pub fn list_files(root: &Path) -> Vec<String> {
 }
 
 fn git_files(root: &Path) -> Option<Vec<String>> {
-    let output = Command::new("git")
-        .args(["-c", "core.quotePath=false", "ls-files", "--cached", "--others", "--exclude-standard"])
-        .current_dir(root)
+    let output = crate::files::git_command(root, &["-c", "core.quotePath=false", "ls-files", "--cached", "--others", "--exclude-standard"])
         .output()
         .ok()
         .filter(|o| o.status.success())?;

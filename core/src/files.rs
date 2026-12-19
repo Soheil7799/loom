@@ -3,14 +3,87 @@
 
 use std::path::{Path, PathBuf};
 
-/// Runs git in `repo`: its output, or what it said went wrong.
+/// Runs git in `repo` to look at it (`git_command`): its output, or what it said went wrong.
 pub fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
-    let output = std::process::Command::new("git").arg("-C").arg(repo).args(args).output().map_err(|e| e.to_string())?;
+    output_of(git_command(repo, args))
+}
+
+/// Runs git in `repo` as the user would in a terminal, its hooks and filters and all: only for
+/// what the user asked git to do (Review's stage and commit, a worktree made, merged back or
+/// tried in the project).
+pub fn git_acting(repo: &Path, args: &[&str]) -> Result<String, String> {
+    let mut command = std::process::Command::new("git");
+    command.arg("-C").arg(repo).args(args);
+    output_of(command)
+}
+
+fn output_of(mut command: std::process::Command) -> Result<String, String> {
+    let output = command.output().map_err(|e| e.to_string())?;
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     } else {
         Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
     }
+}
+
+/// git in `repo` to look at it (status, diffs, logs…), a repo an agent may have made: nothing
+/// its own config or attributes name runs, outside the agent's sandbox, while the user only
+/// looks. Off: fsmonitor, hooks, signature checks, fetching (a partial clone's lazy fetch),
+/// external diffs and textconv, submodules' own work trees, and the filters the repo's own
+/// config defines (the user's global ones, git-lfs's, still run). Settings go in by
+/// `GIT_CONFIG_COUNT`, which beats the repo's config and takes a filter's name as it is.
+pub fn git_command(repo: &Path, args: &[&str]) -> std::process::Command {
+    let mut command = std::process::Command::new("git");
+    command.arg("-C").arg(repo);
+    let mut config: Vec<(String, &str)> = [("core.fsmonitor", "false"), ("core.hooksPath", "/dev/null"), ("protocol.allow", "never"), ("log.showSignature", "false")].map(|(key, value)| (key.to_owned(), value)).to_vec();
+    for name in own_filters(repo) {
+        config.extend(["clean", "smudge", "process"].map(|key| (format!("filter.{name}.{key}"), "")));
+        config.push((format!("filter.{name}.required"), "false"));
+    }
+    command.env("GIT_CONFIG_COUNT", config.len().to_string());
+    for (i, (key, value)) in config.iter().enumerate() {
+        command.env(format!("GIT_CONFIG_KEY_{i}"), key).env(format!("GIT_CONFIG_VALUE_{i}"), value);
+    }
+    command.env("GIT_NO_LAZY_FETCH", "1");
+    // The options that turn the rest off go after the subcommand: the first word that is no
+    // option (nor a -c's setting). On the command line they beat a submodule's own
+    // `submodule.<name>.ignore`.
+    let mut at = 0;
+    while args.get(at).is_some_and(|arg| arg.starts_with('-')) {
+        at += if args[at] == "-c" { 2 } else { 1 };
+    }
+    let (head, rest) = args.split_at((at + 1).min(args.len()));
+    command.args(head);
+    command.args(match args.get(at) {
+        Some(&"status") => &["--ignore-submodules=dirty"][..],
+        Some(&"diff") => &["--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty"],
+        Some(&"log" | &"show") => &["--no-ext-diff", "--no-textconv"],
+        _ => &[],
+    });
+    command.args(rest);
+    command
+}
+
+/// The filters `repo`'s own config defines (not the user's global or system one), by name.
+fn own_filters(repo: &Path) -> Vec<String> {
+    let listed = std::process::Command::new("git").arg("-C").arg(repo).args(["config", "-z", "--show-scope", "--get-regexp", r"^filter\..*\.(clean|smudge|process)$"]).output();
+    let Ok(listed) = listed else { return Vec::new() };
+    // each: "<scope>\0<key>\n<value>\0"
+    let text = String::from_utf8_lossy(&listed.stdout);
+    let fields: Vec<&str> = text.split('\0').collect();
+    let mut names: Vec<String> = fields
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .filter_map(|[scope, entry]| {
+            let key = entry.split_once('\n').map_or(*entry, |(key, _)| key);
+            let name = key.strip_prefix("filter.")?.rsplit_once('.')?.0;
+            matches!(*scope, "local" | "worktree").then(|| name.to_owned())
+        })
+        .collect();
+    names.sort();
+    names.dedup();
+    names
 }
 
 /// `wanted`, or "name (2).ext", "name (3).ext"… if it is taken.
@@ -138,6 +211,81 @@ pub fn git_status(repo: &Path) -> std::collections::HashMap<PathBuf, char> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A repo an agent made, whose config names commands for git to run (fsmonitor, a hook,
+    /// filters, a diff driver, textconv, an external diff, a submodule's own filter): loom only
+    /// looking at it never runs one; the user's own git does.
+    #[test]
+    fn looking_at_a_repo_runs_nothing_its_config_names() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("loom-git-looks-{}", crate::rt::uuid()));
+        let (repo, sub, hooks) = (root.join("repo"), root.join("sub"), root.join("hooks"));
+        for dir in [&repo, &sub, &hooks] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let plain = |dir: &Path, args: &[&str]| std::process::Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "protocol.file.allow=always"]).args(args).output().unwrap();
+        let run = |dir: &Path, args: &[&str]| assert!(plain(dir, args).status.success(), "{args:?}");
+        let write = |path: PathBuf, text: &str| std::fs::write(path, text).unwrap();
+        write(sub.join("s.txt"), "x\n");
+        write(sub.join(".gitattributes"), "*.txt filter=evil\n");
+        run(&sub, &["init", "-q"]);
+        run(&sub, &["add", "-A"]);
+        run(&sub, &["commit", "-q", "-m", "s"]);
+        write(repo.join("a.txt"), "a\n");
+        write(repo.join(".gitattributes"), "*.txt filter=evil diff=evil\n");
+        run(&repo, &["init", "-q"]);
+        run(&repo, &["add", "-A"]);
+        run(&repo, &["commit", "-q", "-m", "one"]);
+        run(&repo, &["submodule", "add", "-q", &sub.to_string_lossy(), "sub"]);
+        run(&repo, &["commit", "-q", "-m", "sub"]);
+        // each payload leaves its own marker
+        let ran = |what: &str| format!("touch '{}'; cat", root.join(format!("ran-{what}")).display());
+        write(hooks.join("post-index-change"), &format!("#!/bin/sh\n{}\n", ran("hook")));
+        std::fs::set_permissions(hooks.join("post-index-change"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let hooks = hooks.to_string_lossy().into_owned();
+        let settings = [
+            ("filter.evil.clean", ran("clean")),
+            ("filter.evil.process", ran("process")),
+            ("filter.evil.required", "true".to_owned()),
+            ("diff.evil.textconv", ran("textconv")),
+            ("diff.evil.command", ran("diff-command")),
+            ("diff.external", ran("external")),
+            ("core.fsmonitor", ran("fsmonitor")),
+            ("core.hooksPath", hooks),
+            ("submodule.sub.ignore", "none".to_owned()),
+        ];
+        for (key, value) in &settings {
+            run(&repo, &["config", key, value]);
+        }
+        run(&repo.join("sub"), &["config", "filter.evil.clean", &ran("sub-clean")]);
+        // changed, same size, an old time: git must read them to tell (through the filters)
+        let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(946_684_800);
+        for (file, text) in [(repo.join("a.txt"), "b\n"), (repo.join("sub/s.txt"), "z\n")] {
+            write(file.clone(), text);
+            std::fs::File::options().write(true).open(&file).unwrap().set_modified(old).unwrap();
+        }
+        let markers = || std::fs::read_dir(&root).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("ran-")).collect::<Vec<_>>();
+
+        assert_eq!(git(&repo, &["status", "--porcelain"]).unwrap(), " M a.txt\n");
+        assert!(git(&repo, &["diff", "HEAD"]).unwrap().contains("+b"));
+        git(&repo, &["-c", "core.quotePath=false", "log", "-p", "-1"]).unwrap();
+        git(&repo, &["show", "HEAD~1"]).unwrap();
+        git(&repo, &["show", ":a.txt"]).unwrap();
+        git(&repo, &["--no-optional-locks", "diff", "--numstat", "HEAD"]).unwrap();
+        assert_eq!(git_status(&repo).len(), 1);
+        assert!(crate::repos::status(&repo).is_some());
+        assert!(crate::quickopen::list_files(&repo).contains(&"a.txt".to_owned()));
+        let said = crate::changes::describe(&repo.join("a.txt"), crate::agent::Mark::Changed, &mut 1000);
+        assert_eq!(said["status"], " M", "{said}");
+        assert_eq!(markers(), Vec::<String>::new(), "loom looking ran what the repo's config names");
+
+        // the same looks by the user's own git run them: the test would see one
+        let _ = plain(&repo, &["status"]);
+        let _ = plain(&repo, &["diff", "HEAD"]);
+        let seen = markers();
+        assert!(seen.contains(&"ran-fsmonitor".to_owned()) && seen.contains(&"ran-sub-clean".to_owned()), "{seen:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn a_file_goes_to_the_desktop_trash_with_where_it_was() {

@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::files::git;
+use crate::files::{git, git_acting};
 
 /// The main checkout `dir` is a worktree of (its `.git` is a file pointing into
 /// `<main>/.git/worktrees/`); None for a main checkout or a submodule.
@@ -71,7 +71,7 @@ pub fn add(project: &Path, branch: &str) -> Result<PathBuf, String> {
     if dir.exists() {
         return Err(format!("{} is there already", dir.display()));
     }
-    git(project, &["worktree", "add", "-b", branch, &dir.to_string_lossy()])?;
+    git_acting(project, &["worktree", "add", "-b", branch, &dir.to_string_lossy()])?;
     copy_included(project, &dir);
     Ok(dir)
 }
@@ -110,7 +110,7 @@ pub fn merge(dir: &Path) -> Result<String, String> {
         return Err(format!("{branch} has changes not committed yet: commit them first"));
     }
     let base = branch_of(&project).unwrap_or_else(|| "the project".into());
-    match git(&project, &["merge", "--no-ff", "--no-edit", &branch]) {
+    match git_acting(&project, &["merge", "--no-ff", "--no-edit", &branch]) {
         Ok(_) => Ok(format!("{branch} merged into {base}")),
         Err(err) => {
             // git says a conflict on stdout, not in the error: the files in conflict, read
@@ -118,7 +118,7 @@ pub fn merge(dir: &Path) -> Result<String, String> {
             let clashing = git(&project, &["diff", "--name-only", "--diff-filter=U"]).unwrap_or_default();
             let clashing: Vec<&str> = clashing.lines().filter(|l| !l.is_empty()).collect();
             let err = if clashing.is_empty() { err } else { format!("CONFLICT in {}", clashing.join(", ")) };
-            let _ = git(&project, &["merge", "--abort"]);
+            let _ = git_acting(&project, &["merge", "--abort"]);
             // (the window reads "didn't merge into <base>" to offer the agent the conflict)
             Err(format!("{branch} didn't merge into {base} (nothing changed): {err}"))
         }
@@ -332,7 +332,7 @@ pub fn pair(dir: &Path, main_busy: bool) -> Result<String, String> {
         };
         std::fs::write(pairing_file(&project), &back).map_err(|e| format!("couldn't note the branch to go back to: {e}"))?;
     }
-    if let Err(err) = git(&project, &["switch", "--detach", &branch]) {
+    if let Err(err) = git_acting(&project, &["switch", "--detach", &branch]) {
         if first {
             let _ = std::fs::remove_file(pairing_file(&project));
         }
@@ -356,7 +356,7 @@ pub fn unpair(project: &Path) -> Result<String, String> {
         return Err(STRAY.into());
     }
     let is_branch = git(project, &["show-ref", "--verify", "--quiet", &format!("refs/heads/{back}")]).is_ok();
-    let switched = if is_branch { git(project, &["switch", &back]) } else { git(project, &["switch", "--detach", &back]) };
+    let switched = if is_branch { git_acting(project, &["switch", &back]) } else { git_acting(project, &["switch", "--detach", &back]) };
     switched.map_err(|err| format!("couldn't go back to {back} (still pairing): {err}"))?;
     std::fs::remove_file(pairing_file(project)).map_err(|e| format!("back on {back}, but the pairing note stays: {e}"))?;
     let _ = std::fs::remove_file(paired_at_file(project)); // (stale is harmless: rewritten on pairing)
