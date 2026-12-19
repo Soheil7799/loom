@@ -27,7 +27,30 @@ pub fn matches(count: usize, texts: impl Fn(usize) -> Vec<String>, query: &str) 
     out
 }
 
+/// Which of `found` to show: the first in a message whose texts hold every word of `target`
+/// (lowercase); None when none does.
+pub fn landing(found: &[Selection], texts: impl Fn(usize) -> Vec<String>, target: &[String]) -> Option<usize> {
+    found.iter().position(|s| {
+        let said = texts(s.anchor.seg.0).join(" ").to_lowercase();
+        target.iter().all(|w| said.contains(w.as_str()))
+    })
+}
+
 impl Chat {
+    /// `query` found in the conversation, the match shown the first in a message holding
+    /// every word of `target` (a past conversation's search: it may still be loading, so it
+    /// lands there as it comes).
+    pub fn find_text(&mut self, query: &str, target: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_find(window, cx);
+        // (set first: the box's change then searches nothing again)
+        self.found_query = query.to_owned();
+        self.found_target = target.to_lowercase().split_whitespace().map(str::to_owned).collect();
+        if let Some(input) = &self.finding {
+            input.update(cx, |input, cx| input.set_text(query, cx));
+        }
+        self.search(false, cx);
+    }
+
     /// Whether the find box has the keyboard focus.
     pub(super) fn finding_focused(&self, window: &Window, cx: &App) -> bool {
         self.finding.as_ref().is_some_and(|f| f.read(cx).is_focused(window))
@@ -44,6 +67,7 @@ impl Chat {
                     // Only a new query searches again (the box notifies on caret moves too).
                     if query != chat.found_query {
                         chat.found_query = query;
+                        chat.found_target.clear();
                         chat.search(true, cx);
                     }
                 })
@@ -60,12 +84,19 @@ impl Chat {
     /// The matches of the query found again; `restart`: the one nearest the end shown (where
     /// the conversation is read from), else the current one kept where it can be.
     pub(super) fn search(&mut self, restart: bool, cx: &mut Context<Self>) {
-        let found = {
+        let (found, landing) = {
             let messages = self.messages.borrow();
-            find::matches(messages.len(), |m| render::segment_texts(&messages[m]), &self.found_query)
+            let texts = |m: usize| messages.get(m).map(render::segment_texts).unwrap_or_default();
+            let found = find::matches(messages.len(), texts, &self.found_query);
+            let landing = (!self.found_target.is_empty()).then(|| find::landing(&found, texts, &self.found_target)).flatten();
+            (found, landing)
         };
         self.found = found;
-        self.found_at = if restart { self.found.len().saturating_sub(1) } else { self.found_at.min(self.found.len().saturating_sub(1)) };
+        self.found_at = match landing {
+            Some(at) => at,
+            None if restart => self.found.len().saturating_sub(1),
+            None => self.found_at.min(self.found.len().saturating_sub(1)),
+        };
         self.show_found(cx);
     }
 
@@ -73,6 +104,7 @@ impl Chat {
         if self.found.is_empty() {
             return;
         }
+        self.found_target.clear();
         self.found_at = (self.found_at as isize + by).rem_euclid(self.found.len() as isize) as usize;
         self.show_found(cx);
     }
@@ -82,6 +114,9 @@ impl Chat {
         let found = self.found.get(self.found_at).copied();
         self.sel.borrow_mut().set_selection(found);
         if let Some(found) = found {
+            // (following the end would snap back there on the next layout; it follows again
+            // once the user scrolls down to it)
+            self.list.pause_following_tail();
             self.reveal(found.anchor.seg.0);
         }
         cx.notify();
@@ -91,6 +126,7 @@ impl Chat {
         self.finding = None;
         self.found.clear();
         self.found_query.clear();
+        self.found_target.clear();
         if let Some(composer) = &self.composer {
             let focus = composer.read(cx).focus_handle(cx);
             focus.focus(window, cx);
@@ -114,5 +150,18 @@ mod tests {
         assert_eq!(at, [(0, 0, 0), (1, 0, "سلام ".len()), (1, 0, "سلام loom، ".len())]);
         assert_eq!(found[0].head.byte, 4);
         assert!(matches(2, texts, "").is_empty());
+    }
+
+    #[test]
+    fn a_search_lands_on_the_first_message_holding_every_word() {
+        let texts = |m: usize| match m {
+            0 => vec!["The dentist called".to_owned()],
+            1 => vec!["Dentist on".to_owned(), "Friday at nine".to_owned()],
+            _ => vec!["dentist again".to_owned()],
+        };
+        let found = matches(3, texts, "dentist");
+        let words = ["dentist".to_owned(), "friday".to_owned()];
+        assert_eq!(landing(&found, texts, &words), Some(1), "the second match: the message saying both");
+        assert_eq!(landing(&found, texts, &["monday".to_owned()]), None);
     }
 }

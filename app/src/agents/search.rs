@@ -50,31 +50,45 @@ impl Agents {
         self.show_overlay(picker, window, cx);
     }
 
-    /// Words asked for, then the past conversations of the sidebar's projects with a message
-    /// holding them all (searched by loomd), the one picked resumed as the Board resumes one.
+    /// The past conversations of the sidebar's projects with a message holding every word
+    /// typed (searched by loomd as the user types, newest first), the one picked resumed as the
+    /// Board resumes one and opened at that message, the find bar holding the words.
     pub(super) fn search_past(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let picker = cx.new(|cx| Picker::ask("Search past conversations", "Words said in it (yours or Claude's), then Enter", window, cx));
-        cx.subscribe_in(&picker, window, |a, _, Picked(query): &Picked, window, cx| {
-            a.close_overlay(window, cx);
-            a.show_toast("Searching…".into(), cx);
-            let (done, answer) = async_channel::bounded::<Result<Value, String>>(1);
-            conn::command_result("loom window", "search_conversations", json!({ "query": query }), move |result| {
-                let _ = done.try_send(result.map_err(|e| e.to_string()));
-            });
-            cx.spawn_in(window, async move |this, cx| {
+        let picker = cx.new(|cx| {
+            let mut p = Picker::new("Search past conversations", Vec::<crate::picker::Item>::new(), window, cx).live();
+            p.set_placeholder("Words said in it (yours or Claude's)", cx);
+            p.set_foot("Enter opens it at that message", cx);
+            p
+        });
+        // What is listed (as `search_conversations` answered), and the search under way: a newer
+        // query drops it (its answer is then not shown).
+        let found: std::rc::Rc<std::cell::RefCell<Vec<Value>>> = std::rc::Rc::default();
+        let searching: std::rc::Rc<std::cell::RefCell<Option<gpui::Task<()>>>> = std::rc::Rc::default();
+        let listed = found.clone();
+        cx.subscribe_in(&picker, window, move |_, picker, crate::picker::Typed(typed): &crate::picker::Typed, window, cx| {
+            let query = typed.trim().to_owned();
+            if query.is_empty() {
+                searching.borrow_mut().take();
+                listed.borrow_mut().clear();
+                return picker.update(cx, |p, cx| p.set_items(Vec::new(), cx));
+            }
+            let (picker, listed) = (picker.downgrade(), listed.clone());
+            *searching.borrow_mut() = Some(cx.spawn_in(window, async move |this, cx| {
+                // Typing goes on: one search once it pauses.
+                cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
+                let (done, answer) = async_channel::bounded::<Result<Value, String>>(1);
+                conn::command_result("loom window", "search_conversations", json!({ "query": query }), move |result| {
+                    let _ = done.try_send(result.map_err(|e| e.to_string()));
+                });
                 let Ok(result) = answer.recv().await else { return };
-                this.update_in(cx, |a, window, cx| {
+                this.update_in(cx, |a, _, cx| {
                     let found = match result {
                         Ok(answer) => answer["found"].as_array().cloned().unwrap_or_default(),
                         Err(err) => return a.show_error(err, cx),
                     };
-                    if found.is_empty() {
-                        return a.show_toast("No past conversation says all of those words.".into(), cx);
-                    }
                     let projects = a.projects();
                     let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
-                    let resumes: Vec<Value> = found.iter().map(|f| json!({ "session": f["session"], "folder": f["folder"], "title": f["title"] })).collect();
-                    // Each one's title, project and time as its heading, the words found under it.
+                    // The words found, under the conversation's title, project and time.
                     let items = found
                         .iter()
                         .enumerate()
@@ -86,22 +100,44 @@ impl Agents {
                             crate::picker::Item::new(i.to_string(), text(&f["snippet"])).group(heading)
                         })
                         .collect();
-                    let picker = cx.new(|cx| Picker::new("Past conversations, newest first", items, window, cx));
-                    cx.subscribe_in(&picker, window, move |a, _, Picked(i): &Picked, window, cx| {
-                        a.close_overlay(window, cx);
-                        if let Some(params) = i.parse::<usize>().ok().and_then(|i| resumes.get(i)).cloned() {
-                            a.run_then_focus("resume", params, window, cx);
-                        }
-                    })
-                    .detach();
-                    a.show_overlay(picker, window, cx);
+                    *listed.borrow_mut() = found;
+                    picker.update(cx, |p, cx| p.set_items(items, cx)).ok();
                 })
                 .ok();
-            })
-            .detach();
+            }));
+        })
+        .detach();
+        cx.subscribe_in(&picker, window, move |a, picker, Picked(i): &Picked, window, cx| {
+            let query = picker.read(cx).typed(cx).trim().to_owned();
+            let Some(f) = i.parse::<usize>().ok().and_then(|i| found.borrow().get(i).cloned()) else { return };
+            a.close_overlay(window, cx);
+            a.resume_at(json!({ "session": f["session"], "folder": f["folder"], "title": f["title"] }), query, f["snippet"].as_str().unwrap_or_default().to_owned(), window, cx);
         })
         .detach();
         self.show_overlay(picker, window, cx);
+    }
+
+    /// A past conversation resumed (`params` as `resume` takes them) and shown at the message
+    /// `query`'s words were found in (`snippet`: a piece of it).
+    fn resume_at(&mut self, params: Value, query: String, snippet: String, window: &mut Window, cx: &mut Context<Self>) {
+        let (done, answer) = async_channel::bounded::<Option<u32>>(1);
+        conn::command_then("loom window", "resume", params, move |result| {
+            let _ = done.try_send(result.and_then(|r| r["agent"].as_str().and_then(|a| a.parse().ok())));
+        });
+        // The find bar holds the words as said there (else the first of them).
+        let lower = query.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
+        let find = if snippet.contains(&lower) { query.clone() } else { query.split_whitespace().next().unwrap_or_default().to_owned() };
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Some(agent)) = answer.recv().await {
+                this.update_in(cx, |a, window, cx| {
+                    a.focus(agent, window, cx);
+                    let chat = a.chat_of(agent, window, cx);
+                    chat.update(cx, |chat, cx| chat.find_text(&find, &query, window, cx));
+                })
+                .ok();
+            }
+        })
+        .detach();
     }
 
     /// `query` searched for where the focused agent works (else its project).
