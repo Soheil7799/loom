@@ -160,6 +160,8 @@ pub struct Picker {
     /// each when it is switched to.
     tabs: Vec<SharedString>,
     tab: usize,
+    /// A quiet line under the list: the keys it takes (the filter's placeholder stays short).
+    foot: Option<&'static str>,
 }
 
 impl EventEmitter<MoreOf> for Picker {}
@@ -343,12 +345,18 @@ impl Picker {
         .detach();
         let focus = input.read(cx).focus_handle(cx);
         focus.focus(window, cx);
-        Picker { title, items, below: Vec::new(), input, selected: 0, scroll: ScrollHandle::new(), asking, recent: None, armed: None, fallback: None, prefixes: &[], tabs: Vec::new(), tab: 0 }
+        Picker { title, items, below: Vec::new(), input, selected: 0, scroll: ScrollHandle::new(), asking, recent: None, armed: None, fallback: None, prefixes: &[], tabs: Vec::new(), tab: 0, foot: None }
     }
 
     /// What the empty filter says.
     pub fn set_placeholder(&mut self, text: &'static str, cx: &mut Context<Self>) {
         self.input.update(cx, |input, cx| input.set_placeholder(text, cx));
+    }
+
+    /// The keys it takes, said in a quiet line under the list.
+    pub fn set_foot(&mut self, text: &'static str, cx: &mut Context<Self>) {
+        self.foot = Some(text);
+        cx.notify();
     }
 
     /// What is typed in the box.
@@ -706,6 +714,7 @@ impl Render for Picker {
                 )
                 .child(libnevis::scrollbar::vertical("picked-bar", &self.scroll).color(theme.fg)),
             )
+            .children(self.foot.map(|foot| div().px(px(4.)).text_size(px(12.)).text_color(theme.quiet).child(foot)))
     }
 }
 
