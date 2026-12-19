@@ -345,7 +345,10 @@ pub(super) fn code_block(
                 .when(first, |d| d.pt(px(2.0)))
                 .when(last, |d| d.pb(px(8.0)))
                 .px(px(12.0))
-                .overflow_hidden()
+                // A long line scrolls sideways (the wheel's up and down stay the chat's).
+                .id(SharedString::from(format!("code-{}-{}", part.block, part.chunk)))
+                .overflow_x_scroll()
+                .restrict_scroll_to_axis()
                 .whitespace_nowrap()
                 // Code reads left to right, even a line that starts with a Persian comment.
                 .text_direction(gpui::TextDirection::Ltr)
