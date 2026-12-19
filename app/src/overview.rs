@@ -82,6 +82,9 @@ pub struct Overview {
     handles: RefCell<HashMap<SharedString, FocusHandle>>,
     /// Each widget's row last stepped to (where Tab enters it again).
     cursor: HashMap<&'static str, SharedString>,
+    /// Each agent's permission Needs you shows (its question's entry), and since when: its
+    /// Allow and Deny wait the pill's settle delay, never a click meant for the row before.
+    asks: HashMap<u32, (String, std::time::Instant)>,
     /// What had the keyboard as the deck was last drawn (that row is filled).
     focused: Option<FocusHandle>,
     /// The deck's width, as last drawn (its columns follow it).
@@ -241,7 +244,7 @@ impl Overview {
                 }
             }
         });
-        let mut o = Overview { agents, overview, schedules, usage, projects, moves, jobs, widgets, settings, arranging: false, days: None, done: None, shown_at: None, handles: RefCell::default(), cursor: HashMap::new(), focused: None, width: Rc::new(Cell::new(deck::WIDEST)), branches: Default::default(), loomd_older: false, shown: false, todos: HashMap::new(), edits: Value::Null, wake, asking: None, outside: None, outside_at: None, digest, _follow: follow, _edits: edits, _repos: repos, _tick: tick, _outside: outside };
+        let mut o = Overview { agents, overview, schedules, usage, projects, moves, jobs, widgets, settings, arranging: false, days: None, done: None, shown_at: None, handles: RefCell::default(), cursor: HashMap::new(), asks: HashMap::new(), focused: None, width: Rc::new(Cell::new(deck::WIDEST)), branches: Default::default(), loomd_older: false, shown: false, todos: HashMap::new(), edits: Value::Null, wake, asking: None, outside: None, outside_at: None, digest, _follow: follow, _edits: edits, _repos: repos, _tick: tick, _outside: outside };
         o.follow_todos();
         o
     }
@@ -378,6 +381,20 @@ impl Overview {
         self.branches.seen(&agents, projects, shown, cx);
         for f in self.todos.values() {
             f.update();
+        }
+        // A permission new in Needs you: drawn again once its buttons take clicks.
+        let asks: HashMap<u32, String> = self.overview.as_ref().map(|f| f.items().iter().filter_map(|c| Some((c["id"].as_str()?.parse().ok()?, crate::pill::permission(&c["questions"][0])?.0))).collect()).unwrap_or_default();
+        self.asks.retain(|id, (entry, _)| asks.get(id) == Some(entry));
+        let fresh = asks.iter().any(|(id, _)| !self.asks.contains_key(id));
+        for (id, entry) in asks {
+            self.asks.entry(id).or_insert_with(|| (entry, std::time::Instant::now()));
+        }
+        if fresh {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(crate::pill::SETTLE).await;
+                this.update(cx, |_, cx| cx.notify()).ok();
+            })
+            .detach();
         }
         // An agent closed: who is on what asked again now, not at the next poll.
         if self.follow_todos() && self.shown {

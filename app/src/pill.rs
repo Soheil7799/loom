@@ -38,15 +38,21 @@ pub fn first_ask(overview: &[Value], agents: &[Value]) -> Option<Ask> {
     let id = first["id"].as_str()?;
     let q = &first["questions"][0];
     let title = agents.iter().find(|a| a["id"].as_str() == Some(id)).and_then(|a| a["title"].as_str()).unwrap_or("An agent").to_owned();
+    let permission = permission(q);
+    Some(Ask { agent: id.parse().ok()?, title, question: q["title"].as_str().unwrap_or("asks you something").to_owned(), permission, more: waiting.len() - 1 })
+}
+
+/// Question `q` (an `overview` item's) as a permission answerable outside the chat: its entry
+/// and the options allowing and denying it once; None for a form or anything else.
+pub fn permission(q: &Value) -> Option<(String, String, String)> {
     let options = q["options"].as_array().map(Vec::as_slice).unwrap_or_default();
     // Once only: a standing allow (a plan's "and bypass permissions", "always") is the chat's,
     // where it is read in full, never a click on a bar over another app.
     let of = |kind: &str| options.iter().find(|o| o["kind"] == kind).and_then(|o| o["id"].as_str().map(str::to_owned));
-    let permission = match (q["form"] == true, q["entry"].as_str(), of("allow_once"), of("reject_once")) {
+    match (q["form"] == true, q["entry"].as_str(), of("allow_once"), of("reject_once")) {
         (false, Some(entry), Some(allow), Some(deny)) => Some((entry.to_owned(), allow, deny)),
         _ => None,
-    };
-    Some(Ask { agent: id.parse().ok()?, title, question: q["title"].as_str().unwrap_or("asks you something").to_owned(), permission, more: waiting.len() - 1 })
+    }
 }
 
 /// The pill's window, and what it shows.
@@ -58,8 +64,8 @@ struct Pill {
     changed: std::time::Instant,
 }
 
-/// How long after the pill changes its buttons wait.
-const SETTLE: std::time::Duration = std::time::Duration::from_millis(600);
+/// How long after the pill changes its buttons wait (Home's Allow and Deny too).
+pub(crate) const SETTLE: std::time::Duration = std::time::Duration::from_millis(600);
 
 impl Render for Pill {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

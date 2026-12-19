@@ -19,7 +19,8 @@ use loom_core::window::feed::SideAgent;
 use loom_ui::fonts;
 use loom_ui::scale;
 use loom_ui::theme::Theme;
-use serde_json::Value;
+use loom_core::window::conn;
+use serde_json::{Value, json};
 
 use super::{Open, Overview, overlap_pairs, status_color, todo_line};
 
@@ -131,7 +132,8 @@ fn capped(mut rows: Vec<AnyElement>, fit: usize, theme: &Theme) -> Vec<AnyElemen
 }
 
 /// A one-line row of a widget: its dot, what it is, more about it, a time or place at the
-/// right; with `agent`, it goes there (a stop of its widget's ↑/↓).
+/// right; with `agent`, it goes there (a stop of its widget's ↑/↓); with `ask`, the agent's
+/// permission, answered from it.
 struct Row {
     id: SharedString,
     dot: Hsla,
@@ -139,12 +141,33 @@ struct Row {
     sub: Option<String>,
     aside: Option<String>,
     agent: Option<u32>,
+    ask: Option<Ask>,
 }
 
 impl Row {
     fn new(id: SharedString, dot: Hsla, text: String, sub: Option<String>, aside: Option<String>, agent: Option<u32>) -> Row {
-        Row { id, dot, text, sub, aside, agent }
+        Row { id, dot, text, sub, aside, agent, ask: None }
     }
+}
+
+/// A permission answerable from Home: its question's entry, the options allowing and denying
+/// it once, and since when it is shown.
+#[derive(Clone)]
+struct Ask {
+    entry: String,
+    allow: String,
+    deny: String,
+    since: std::time::Instant,
+}
+
+/// Agent `agent`'s permission `ask` allowed or denied once; not while it is new (a click or
+/// key meant for what was there before): true when sent.
+fn answer(agent: u32, ask: &Ask, allow: bool) -> bool {
+    if ask.since.elapsed() < crate::pill::SETTLE {
+        return false;
+    }
+    conn::command("loom window", "answer", json!({ "agent": agent.to_string(), "entry": ask.entry, "option": if allow { &ask.allow } else { &ask.deny } }));
+    true
 }
 
 /// The row ↑/↓ (`by`) goes to from row `at` of `len`: it stays at either end.
@@ -298,9 +321,12 @@ impl Overview {
         }
         let stops: Vec<SharedString> = rows.iter().filter(|r| r.agent.is_some()).map(|r| r.id.clone()).collect();
         let entry = self.cursor.get(widget).filter(|c| stops.contains(c)).or(stops.first()).cloned();
+        let asks: Vec<(SharedString, u32, Ask)> = rows.iter().filter_map(|r| Some((r.id.clone(), r.agent?, r.ask.clone()?))).collect();
         let drawn: Vec<AnyElement> = rows.into_iter().map(|r| self.row(r, &entry, theme, cx)).collect();
-        let up = stops.clone();
+        let (up, yes, no) = (stops.clone(), (stops.clone(), asks.clone()), (stops.clone(), asks));
         let (step_up, step_down) = (cx.listener(move |o, _: &super::DeckUp, window, cx| o.step(widget, &up, -1, window, cx)), cx.listener(move |o, _: &super::DeckDown, window, cx| o.step(widget, &stops, 1, window, cx)));
+        let allow = cx.listener(move |o, _: &crate::chat::Allow, window, cx| o.answer_focused(widget, &yes.0, &yes.1, true, window, cx));
+        let deny = cx.listener(move |o, _: &crate::chat::Deny, window, cx| o.answer_focused(widget, &no.0, &no.1, false, window, cx));
         div()
             .key_context("DeckWidget")
             .flex_1()
@@ -309,6 +335,8 @@ impl Overview {
             .gap(px(2.))
             .on_action(step_up)
             .on_action(step_down)
+            .on_action(allow)
+            .on_action(deny)
             .children(drawn)
             .children(more.map(|more| div().pl(px(16.)).text_size(px(scale::TEXT_SM)).text_color(theme.quiet).child(format!("and {more} more"))))
             .into_any_element()
@@ -324,6 +352,19 @@ impl Overview {
         handle.focus(window, cx);
         self.cursor.insert(widget, stops[next].clone());
         cx.notify();
+    }
+
+    /// Alt+Y / Alt+N in a widget: the permission of the row with the keyboard answered, the
+    /// keyboard then on the row after it (its own goes).
+    fn answer_focused(&mut self, widget: &'static str, stops: &[SharedString], asks: &[(SharedString, u32, Ask)], allow: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = {
+            let handles = self.handles.borrow();
+            asks.iter().find(|(id, ..)| handles.get(id).is_some_and(|h| h.is_focused(window))).cloned()
+        };
+        let Some((id, agent, ask)) = focused else { return };
+        if answer(agent, &ask, allow) {
+            self.step(widget, stops, if stops.last() == Some(&id) { -1 } else { 1 }, window, cx);
+        }
     }
 
     /// A one-line row; with `agent`, a button going to it, filled while it has the keyboard;
@@ -349,7 +390,24 @@ impl Overview {
             .child(div().flex_shrink_0().max_w(gpui::relative(0.55)).truncate().font_weight(FontWeight::MEDIUM).child(r.text))
             .children(r.sub.map(|s| div().flex_1().min_w_0().truncate().text_color(quiet).child(s)))
             .child(div().flex_1())
-            .children(r.aside.map(|s| div().flex_shrink_0().text_size(px(scale::TEXT_SM)).font(fonts::digits(FontWeight::NORMAL)).text_color(quiet).child(s)));
+            .children(r.aside.map(|s| div().flex_shrink_0().text_size(px(scale::TEXT_SM)).font(fonts::digits(FontWeight::NORMAL)).text_color(quiet).child(s)))
+            .when_some(r.ask.zip(r.agent), |d, (ask, agent)| {
+                // Just shown: the buttons look off, and take nothing, until it settles.
+                let settling = ask.since.elapsed() < crate::pill::SETTLE;
+                let button = |what: &str, label: &'static str, keys: &'static str, allow: bool| {
+                    let ask = ask.clone();
+                    loom_ui::button::small(SharedString::from(format!("deck-{what}-{agent}")), label, theme, move |_, cx| {
+                        // (the row under it goes to the agent: not on this click)
+                        cx.stop_propagation();
+                        answer(agent, &ask, allow);
+                    })
+                    // (Alt+Y / Alt+N from the row: the widget stays one Tab stop)
+                    .tab_stop(false)
+                    .aria_keyshortcuts(keys)
+                    .when(settling, |b| b.opacity(0.5))
+                };
+                d.child(button("allow", "Allow", "Alt+Y", true)).child(button("deny", "Deny", "Alt+N", false))
+            });
         match (r.agent, handle) {
             (Some(agent), Some(handle)) => loom_ui::focus::ring(row, theme)
                 .track_focus(&handle)
@@ -446,8 +504,21 @@ impl Overview {
         if !synced(&self.agents) {
             return None;
         }
+        let cards: Vec<Value> = self.overview.as_ref().map(|f| f.items().clone()).unwrap_or_default();
         let mut rows: Vec<Row> = Vec::new();
         for a in agents {
+            // A permission: what it wants, answered here.
+            let first = cards.iter().find(|c| c["id"].as_str() == Some(a.id.to_string().as_str())).map(|c| c["questions"][0].clone()).unwrap_or_default();
+            if a.questions > 0
+                && a.status != Status::Failed
+                && let Some((entry, allow, deny)) = crate::pill::permission(&first)
+            {
+                let since = self.asks.get(&a.id).filter(|(e, _)| *e == entry).map_or_else(std::time::Instant::now, |(_, at)| *at);
+                let mut row = Row::new(SharedString::from(format!("deck-need-{}", a.id)), theme.wait, a.title.clone(), Some(format!("Wants to run: {}", first["title"].as_str().unwrap_or("a tool"))), None, Some(a.id));
+                row.ask = Some(Ask { entry, allow, deny, since });
+                rows.push(row);
+                continue;
+            }
             let (sub, color) = if a.status == Status::Failed || !a.failed.is_empty() && a.status != Status::Working {
                 (format!("failed: {}", super::one_paragraph(&a.failed)), theme.err)
             } else if a.questions > 0 {
@@ -902,6 +973,12 @@ mod tests {
     #[test]
     fn arrows_stop_at_a_widgets_ends() {
         assert_eq!((stopped_at(0, -1, 3), stopped_at(0, 1, 3), stopped_at(2, 1, 3), stopped_at(1, -1, 3)), (0, 1, 2, 0));
+    }
+
+    #[test]
+    fn a_permission_just_shown_takes_no_answer() {
+        let ask = Ask { entry: "e1".into(), allow: "a".into(), deny: "d".into(), since: std::time::Instant::now() };
+        assert!(!answer(1, &ask, true) && !answer(1, &ask, false), "within the settle delay: nothing sent");
     }
 
     #[test]
