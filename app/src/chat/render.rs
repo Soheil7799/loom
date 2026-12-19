@@ -332,7 +332,7 @@ pub(super) fn code_block(
                             .rounded(px(4.0))
                             .cursor_pointer()
                             .hover(|s| s.text_color(fg(1.0)).bg(fg(0.06)))
-                            .active(|s| s.bg(fg(0.12)))
+                            .active(|s| s.bg(theme.pressed()))
                             .when(copied(&code), |d| d.text_color(theme.ok))
                             // As wide as "Copied" either way (a hidden line holds it), so the
                             // language beside it doesn't move.
@@ -689,7 +689,7 @@ fn under_button(msg: usize, label: &'static str, spoken: &'static str, what: fn(
                 .group_hover("chat-row", |s| s.opacity(1.))
                 .hover(|s| s.text_color(fg(1.0)).bg(fg(0.06)))
                 .focus_visible(|s| s.text_color(fg(1.0)).opacity(1.))
-                .active(|s| s.bg(fg(0.12)))
+                .active(|s| s.bg(theme().pressed()))
                 // Just copied: it says so, in the done colour, still shown.
                 .when(done, |d| d.opacity(1.).text_color(theme().ok))
                 .on_click(move |_, window, cx| on_click(what(msg), window, cx))
@@ -699,25 +699,23 @@ fn under_button(msg: usize, label: &'static str, spoken: &'static str, what: fn(
 }
 
 /// A small button in a question card: `label`, running `act`'s `what` on a click (GPUI's: Enter or Space too).
-fn card_button(id: SharedString, label: String, selected: bool, act: &Do, what: impl Fn() -> Act + 'static) -> gpui::Stateful<gpui::Div> {
+/// `primary`, the card's main action (Send): filled, so it never reads as the focus ring.
+fn card_button(id: SharedString, label: String, primary: bool, act: &Do, what: impl Fn() -> Act + 'static) -> gpui::Stateful<gpui::Div> {
     let on_click = act.clone();
     let what = Rc::new(what);
-    div()
+    let theme = theme();
+    loom_ui::focus::ring(div(), &theme)
         .id(id)
         .role(A11yRole::Button)
         .aria_label(label.clone())
-        .aria_selected(selected)
         .tab_index(0)
         .max_w_full()
-        .px(px(10.0))
-        .py(px(3.0))
+        .px(px(9.0))
+        .py(px(2.0))
         .rounded(px(6.0))
-        .border_1()
-        .border_color(if selected { accent(1.0) } else { fg(0.45) })
-        .text_color(if selected { accent(1.0) } else { fg(1.0) })
+        .when(primary, |d| d.bg(theme.accent).text_color(theme.on_accent).hover(|s| s.bg(theme.accent.opacity(0.85))))
+        .when(!primary, |d| d.border_color(fg(0.3)).text_color(fg(1.0)).hover(|s| s.bg(theme.hover())))
         .cursor_pointer()
-        .hover(|s| s.bg(fg(0.06)))
-        .focus_visible(|s| s.border_color(theme().accent.opacity(0.7)))
         .on_click(move |_, window, cx| on_click(what(), window, cx))
         .child(label)
 }
@@ -851,7 +849,7 @@ fn findings_card(q: &Question, findings: &[model::Finding], cwd: Option<&std::pa
                     .aria_toggled(if f.fix { gpui::Toggled::True } else { gpui::Toggled::False })
                     .tab_index(0)
                     .cursor_pointer()
-                    .hover(|d| d.bg(fg(0.05)))
+                    .hover(|d| d.bg(theme().hover()))
                     .focus_visible(|d| d.border_color(accent(0.7)))
                     .on_click(move |_, window, cx| on_click(Act::Toggle(key.clone()), window, cx))
                     .into_any_element()
@@ -932,6 +930,13 @@ fn said_in(title: &str, heading: &str) -> bool {
     !heading.is_empty() && title.to_lowercase().contains(&heading)
 }
 
+/// Row `block` of message `msg`: a call still under way whose question card comes right after
+/// it and says its title (Claude's AskUserQuestion), so the card alone says it.
+pub fn asked_below(messages: &[Message], msg: usize, block: usize) -> bool {
+    let (Some(m), Some(q)) = (messages.get(msg), messages.get(msg + 1).and_then(|n| n.question.as_ref()).filter(|q| q.waiting)) else { return false };
+    m.role == Role::Tool && !m.folded && block + 1 == m.tools.len() && m.tools.get(block).is_some_and(|t| !matches!(t.status.as_str(), "done" | "failed" | "cancelled") && said_in(&q.title, &t.title))
+}
+
 /// One option of a form's question: its mark (a dot for one of them, a box for any of them),
 /// its name, what it means and how it would look; a click or Enter picks it.
 #[allow(clippy::too_many_arguments)]
@@ -949,7 +954,7 @@ fn option_row(id: SharedString, name: String, about: &str, preview: &str, on: bo
         .items_center()
         .justify_center()
         .when(on, |d| d.child(div().size(px(8.0)).bg(accent(1.0)).when(multi, |d| d.rounded(px(1.0))).when(!multi, |d| d.rounded_full())));
-    div()
+    loom_ui::focus::ring(div(), &theme())
         .id(id)
         .role(if multi { A11yRole::CheckBox } else { A11yRole::RadioButton })
         .aria_label(name.clone())
@@ -958,14 +963,12 @@ fn option_row(id: SharedString, name: String, about: &str, preview: &str, on: bo
         .tab_index(0)
         .flex()
         .gap(px(10.0))
-        .px(px(8.0))
-        .py(px(6.0))
+        .px(px(7.0))
+        .py(px(5.0))
         .rounded(px(6.0))
-        .border_1()
-        .border_color(gpui::transparent_black())
-        .when(on, |d| d.bg(accent(0.10)))
-        .hover(|d| d.bg(fg(0.05)))
-        .focus_visible(|d| d.border_color(accent(0.7)))
+        // Picked: the window's selected fill; the border is the focus ring's alone.
+        .when(on, |d| d.bg(theme().selected()))
+        .when(!on, |d| d.hover(|d| d.bg(theme().hover())))
         .cursor_pointer()
         .on_click(move |_, window, cx| on_click(what(), window, cx))
         .child(mark)
@@ -1108,5 +1111,21 @@ mod tests {
         assert!(super::said_in("Run the tests?", "run the tests?"));
         assert!(!super::said_in("Which cache?", "Cache · where results are kept"));
         assert!(!super::said_in("Which cache?", " "));
+    }
+
+    #[test]
+    fn a_call_its_waiting_card_says_is_drawn_once() {
+        use super::{Message, Question, Role, Tool, asked_below};
+        let call = |status: &str| Tool { id: "t".into(), title: "Which cache?".into(), status: status.into(), detail: Vec::new(), open: false, command: None, exit: None, ran_ms: None, started: None, path: None };
+        let ask = |waiting: bool| {
+            let question = Question { entry: "e".into(), title: "Which cache?".into(), detail: String::new(), options: Vec::new(), form: None, waiting, answer: String::new(), findings: None };
+            Message { question: Some(question), ..Message::new(Role::Question, Vec::new()) }
+        };
+        let tools = |status: &str| Message { tools: vec![call("done"), call(status)], ..Message::new(Role::Tool, Vec::new()) };
+        assert!(asked_below(&[tools("pending"), ask(true)], 0, 1), "its card waits below");
+        assert!(!asked_below(&[tools("pending"), ask(true)], 0, 0), "an earlier call of the group stays");
+        assert!(!asked_below(&[tools("pending"), ask(false)], 0, 1), "answered: the line is back");
+        assert!(!asked_below(&[tools("done"), ask(true)], 0, 1), "a finished call stays");
+        assert!(!asked_below(&[tools("pending")], 0, 1), "no card after it");
     }
 }

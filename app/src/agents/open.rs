@@ -6,7 +6,7 @@ impl Agents {
     /// The conversation shown, as markdown, saved where the system's dialog says.
     pub(super) fn export_conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(chat) = self.shown.clone() else {
-            return self.show_toast("Open an agent first: its conversation is exported".into(), cx);
+            return self.show_toast("Open an agent to export its conversation.".into(), cx);
         };
         let text = chat.read(cx).markdown();
         let folder = self.focused.and_then(|id| self.agents().iter().find(|&a| a.id == id).cloned()).map(|a| a.project).unwrap_or_else(loom_core::paths::home);
@@ -77,6 +77,7 @@ impl Agents {
             term.read(cx).focus_handle(cx).focus(window, cx);
         }
         self.terminal_shown = true;
+        self.terminal_keyed = window.last_input_was_keyboard();
         self.terminal_folder = Some(folder);
         cx.notify();
     }
@@ -84,7 +85,7 @@ impl Agents {
     /// Every change the focused agent made, in one view in place of the chat.
     pub(super) fn open_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(agent) = self.focused else {
-            return self.show_toast("Open an agent first: its changes are reviewed".into(), cx);
+            return self.show_toast("Open an agent to review its changes.".into(), cx);
         };
         let page = cx.new(|cx| crate::review::ReviewPage::new(agent, window, cx));
         cx.subscribe_in(&page, window, |a, _, _: &crate::review::Close, window, cx| {
@@ -200,7 +201,7 @@ impl Agents {
     /// running, then shown (at `url`, when given).
     pub(super) fn open_browser(&mut self, agent: Option<u32>, url: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(project) = agent.or(self.focused).and_then(|id| self.agents().iter().find(|a| a.id == id).map(|a| a.project.clone())) else {
-            return self.show_toast("Open an agent first: the browser is its project's".into(), cx);
+            return self.show_toast("Open an agent to use its project's browser.".into(), cx);
         };
         // (started: loom waits for it to listen; its port is the project's, always the same)
         let (done, answer) = async_channel::bounded::<bool>(1);

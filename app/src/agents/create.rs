@@ -317,7 +317,7 @@ impl Agents {
     /// A recipe run on the agent in view: its steps sent one per turn (loomd's `run_recipe`).
     pub(crate) fn choose_recipe(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(agent) = self.focused() else {
-            return self.show_toast("Open an agent first: a recipe runs on the agent in view".into(), cx);
+            return self.show_toast("Open an agent to run a recipe on it.".into(), cx);
         };
         let recipes = loom_core::recipes::list();
         let mut items: Vec<crate::picker::Item> = recipes

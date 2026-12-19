@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use gpui::{
     App, Context, DismissEvent, EventEmitter, FocusHandle, Focusable, KeyBinding, Role, SharedString,
-    WeakFocusHandle, Window, actions, anchored, deferred, div, hsla, point, prelude::*, px,
+    WeakFocusHandle, Window, actions, anchored, deferred, div, point, prelude::*, px,
 };
 
 use crate::button::Button;
@@ -34,6 +34,8 @@ pub struct Dialog {
     focus_handle: FocusHandle,
     /// What had the focus as it opened, given it back as it closes.
     restore: Option<WeakFocusHandle>,
+    /// Opened by a key: shown at once, no fade (as the menu).
+    keyed: bool,
 }
 
 impl EventEmitter<DismissEvent> for Dialog {}
@@ -46,7 +48,7 @@ impl Focusable for Dialog {
 
 impl Dialog {
     pub fn new(title: impl Into<SharedString>, text: impl Into<SharedString>, cx: &mut Context<Self>) -> Dialog {
-        Dialog { title: title.into(), text: text.into(), buttons: Vec::new(), body: None, focus_handle: cx.focus_handle(), restore: None }
+        Dialog { title: title.into(), text: text.into(), buttons: Vec::new(), body: None, focus_handle: cx.focus_handle(), restore: None, keyed: false }
     }
 
     /// Draws `body` instead of the title and text (which still name it for a screen reader):
@@ -69,6 +71,7 @@ impl Dialog {
     pub fn focus_first(&mut self, window: &mut Window, cx: &mut App) {
         if self.restore.is_none() {
             self.restore = window.focused(cx).map(|h| h.downgrade());
+            self.keyed = window.last_input_was_keyboard();
         }
         match self.buttons.first() {
             Some((_, handle, _)) => handle.focus(window, cx),
@@ -109,8 +112,8 @@ impl Render for Dialog {
         let viewport = window.viewport_size();
         // Over the whole window, above everything else, wherever its owner puts it.
         // Fading in, scrim and dialog as one surface (an occasional thing: ui-craft's modal);
-        // opacity only, nothing laid out again.
-        deferred(anchored().position(point(px(0.), px(0.))).child(crate::motion::fade_in(div()
+        // opacity only, nothing laid out again. Opened by a key, it is there at once.
+        let scrim = div()
             .id("dialog-scrim")
             .absolute()
             .top_0()
@@ -120,7 +123,7 @@ impl Render for Dialog {
             .flex()
             .items_center()
             .justify_center()
-            .bg(hsla(0., 0., 0., 0.4))
+            .bg(theme.scrim())
             .occlude()
             .child(
                 div()
@@ -159,7 +162,8 @@ impl Render for Dialog {
                         });
                         if i + 1 == self.buttons.len() { button.primary() } else { button }
                     }))),
-            ), "dialog-in", 180)))
+            );
+        deferred(anchored().position(point(px(0.), px(0.))).child(if self.keyed { scrim.into_any_element() } else { crate::motion::fade_in(scrim, "dialog-in", 180).into_any_element() }))
         .with_priority(10)
     }
 }

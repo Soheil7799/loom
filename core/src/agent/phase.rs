@@ -169,7 +169,7 @@ fn phase_of(f: Facts) -> Option<Phase> {
     }
     if let Some((count, since)) = f.background {
         let agents = if count == 1 { "1 subagent".to_owned() } else { format!("{count} subagents") };
-        let text = if working.is_some() { format!("Waiting for {agents}") } else { format!("Done · waiting for {agents} to report") };
+        let text = if working.is_some() { format!("Waiting for {agents}") } else { format!("Turn done · {agents} still working") };
         return Some(Phase { count, ..Phase::new(Kind::Background, text, since.or(working)) });
     }
     if let Some(since) = f.autonomous {
@@ -292,7 +292,7 @@ mod tests {
     #[test]
     fn outside_a_turn_only_what_was_left_going_counts() {
         let owed = phase_of(Facts { owed: true, background: Some((1, Some(50))), lull: Some((Lull::Writing, 90)), ..Facts::default() }).unwrap();
-        assert_eq!((owed.kind, owed.text.as_str(), owed.since), (Kind::Background, "Done · waiting for 1 subagent to report", Some(50)));
+        assert_eq!((owed.kind, owed.text.as_str(), owed.since), (Kind::Background, "Turn done · 1 subagent still working", Some(50)));
         assert_eq!(kind(Facts { owed: true, ..Facts::default() }), None, "done owed, nothing left going: idle");
         assert_eq!(kind(Facts { background: Some((1, None)), ..Facts::default() }), None, "not owed: the user's to see in the strip");
         let by_itself = phase_of(Facts { autonomous: Some(70), lull: Some((Lull::Api, 60)), ..Facts::default() }).unwrap();

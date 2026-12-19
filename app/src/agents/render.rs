@@ -83,12 +83,12 @@ impl Render for Agents {
             .justify_center()
             .rounded(px(8.))
             .cursor_pointer()
-            .hover(|d| d.bg(theme.fg.opacity(0.06)))
+            .hover(|d| d.bg(theme.hover()))
             .on_click(cx.listener(|a, _, window, cx| a.about(window, cx)))
             .child(gpui::img(mark(dark)).size(px(24.)).object_fit(gpui::ObjectFit::Contain))
-            // Agents at work: a gold dot breathing on its corner (GPU-faded, still with less
-            // motion); loomd's own trouble takes the corner instead.
-            .when(state == "done" && working, |d| d.child(div().absolute().right(px(3.)).bottom(px(3.)).child(loom_ui::motion::breathing(crate::icons::MARK_DOT, theme.wait, 9., cx.reduce_motion()))))
+            // Agents at work: a quiet dot breathing on its corner (GPU-faded, still with less
+            // motion; the gold is for what needs you); loomd's own trouble takes the corner instead.
+            .when(state == "done" && working, |d| d.child(div().absolute().right(px(3.)).bottom(px(3.)).child(loom_ui::motion::breathing(crate::icons::MARK_DOT, theme.quiet, 9., cx.reduce_motion()))))
             // (all well: no dot, the tooltip says so)
             .when(state != "done", |d| d.child(div().absolute().right(px(3.)).bottom(px(3.)).size(px(9.)).rounded_full().border_2().border_color(theme.sidebar).bg(sign)));
         let trouble = (!calm).then(|| {
@@ -386,10 +386,9 @@ impl Render for Agents {
                             // corner: nothing under it moves.
                             .children(terminal.map(|t| {
                                 let folder = self.terminal_folder.as_ref().and_then(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                                // Opened by a key, often: a fade only (a moving margin would lay the
-                                // terminal out again every frame).
-                                loom_ui::motion::fade_in(
-                                    div()
+                                // Opened by a key, often: no fade then; else a fade only (a moving
+                                // margin would lay the terminal out again every frame).
+                                let scratch = div()
                                         .absolute()
                                         .top(px(52.))
                                         .right(px(12.))
@@ -419,10 +418,8 @@ impl Render for Agents {
                                                 .child(div().flex_1())
                                                 .child(div().text_color(theme.quiet).child("Ctrl+` hides it")),
                                         )
-                                        .child(div().flex_1().min_h_0().child(t.cached(full()))),
-                                    "scratch-in",
-                                    120,
-                                )
+                                        .child(div().flex_1().min_h_0().child(t.cached(full())));
+                                if self.terminal_keyed { scratch.into_any_element() } else { loom_ui::motion::fade_in(scratch, "scratch-in", 120).into_any_element() }
                             })),
                     ).when(files_shown, |d| {
                         let card = |body: gpui::AnyElement| div().w(px(files_width)).h_full().flex_shrink_0().pl(px(2.)).child(div().size_full().rounded(px(12.)).bg(theme.window).shadow_md().overflow_hidden().child(body)).into_any_element();
@@ -440,7 +437,7 @@ impl Render for Agents {
             .when(!calm_mode, |d| d.child(self.right_strip(&theme, cx)))
             .children(self.overlay.clone().map(|view| {
                 // (no fade: the palette opens by key many times a day)
-                div().id("overlay").absolute().inset_0().flex().justify_center().pt(px(80.)).bg(gpui::hsla(0., 0., 0., 0.3)).occlude().child(view)
+                div().id("overlay").absolute().inset_0().flex().justify_center().pt(px(80.)).bg(theme.scrim()).occlude().child(view)
             }))
             .children(self.dialog.clone())
             .children(self.toast.clone())
@@ -457,7 +454,7 @@ pub(super) fn full() -> gpui::StyleRefinement {
 }
 
 /// What loom is, in a line.
-pub(super) const TAGLINE: &str = "Your Claude Code agents, side by side";
+pub(crate) const TAGLINE: &str = "Your Claude Code agents, side by side";
 
 /// loom's wordmark for a dark or light window (decoded once): a PNG at twice the size About
 /// draws it.
@@ -471,7 +468,7 @@ pub(super) fn wordmark(dark: bool) -> std::sync::Arc<gpui::Image> {
 /// loom's mark (the fox, its small cut: thicker lines for 16 to 32 px) for a dark or light
 /// window (decoded once): a PNG at twice the size it is drawn (GPUI rasterises an SVG image at
 /// its viewBox size, ~740 px here, then shrinks it unfiltered).
-pub(super) fn mark(dark: bool) -> std::sync::Arc<gpui::Image> {
+pub(crate) fn mark(dark: bool) -> std::sync::Arc<gpui::Image> {
     static DARK: std::sync::OnceLock<std::sync::Arc<gpui::Image>> = std::sync::OnceLock::new();
     static LIGHT: std::sync::OnceLock<std::sync::Arc<gpui::Image>> = std::sync::OnceLock::new();
     let (cell, bytes): (_, &'static [u8]) = if dark { (&DARK, include_bytes!("../../../data/logo/agile-l-small-dark.png")) } else { (&LIGHT, include_bytes!("../../../data/logo/agile-l-small-light.png")) };

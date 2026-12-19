@@ -223,8 +223,8 @@ impl Notes {
             .truncate()
             .cursor_pointer()
             .when(selected, |d| d.bg(theme.selected()))
-            .when(!selected, |d| d.hover(|d| d.bg(theme.fg.opacity(0.05))))
-            .active(|d| d.bg(theme.fg.opacity(0.1)))
+            .when(!selected, |d| d.hover(|d| d.bg(theme.hover())))
+            .active(|d| d.bg(theme.pressed()))
             .focus_visible(|d| d.bg(theme.fg.opacity(0.06)))
             .child(label)
     }
@@ -379,7 +379,7 @@ impl Render for Notes {
                 .child(div().flex_1().min_h_0().child(view.clone()))
                 .into_any_element(),
             (None, None, Some((_, chat))) => chat.clone().into_any_element(),
-            (None, None, None) => div().p(px(16.)).text_color(theme.quiet).child("Opening a Notes chat… (Notes must be on, with a vault: Settings → Add-ons)").into_any_element(),
+            (None, None, None) => div().p(px(16.)).text_color(theme.quiet).child("Opening a Notes chat… (Notes must be on, with a vault: Settings → Notes)").into_any_element(),
         };
         Self::keys(div().id("notes"), cx)
             .role(Role::Region)

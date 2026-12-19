@@ -27,7 +27,7 @@ const PREFIXES: &[Prefix] = &[
 ];
 
 /// The permission modes' names when an agent gives only ids.
-fn mode_name(id: &str) -> String {
+pub(crate) fn mode_name(id: &str) -> String {
     crate::settings::MODES.iter().find(|(v, ..)| *v == id).map_or_else(|| id.to_owned(), |(_, name, _)| (*name).to_owned())
 }
 

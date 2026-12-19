@@ -221,8 +221,8 @@ pub(super) fn strip_button(id: SharedString, icon: &'static str, label: String, 
         .rounded(px(8.))
         .cursor_pointer()
         .when(on, |d| d.bg(theme.fg.opacity(0.09)))
-        .when(!on, |d| d.hover(|d| d.bg(theme.fg.opacity(0.06))))
-        .active(|d| d.bg(theme.fg.opacity(0.12)))
+        .when(!on, |d| d.hover(|d| d.bg(theme.hover())))
+        .active(|d| d.bg(theme.pressed()))
         .map(|d| crate::tips::tip_focus_label(d, &crate::tips::handle(id, cx), label.clone(), Some(keys)))
         .child(crate::icons::icon(icon, if on { theme.fg } else { theme.quiet }, 18.))
         .when(on, |d| {

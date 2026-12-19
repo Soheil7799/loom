@@ -6,7 +6,7 @@ impl Agents {
     /// Ctrl+P: a file of the focused agent's project, found by name, shown in the files panel.
     pub(super) fn find_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(project) = self.focused.and_then(|id| self.agents().iter().find(|&a| a.id == id).cloned()).map(|a| a.project) else {
-            return self.show_toast("Focus an agent first: Ctrl+P finds in its project".into(), cx);
+            return self.show_toast("Open an agent to find a file in its project.".into(), cx);
         };
         let picker = cx.new(|cx| Picker::new("Find a file", Vec::<crate::picker::Item>::new(), window, cx));
         let root = project.clone();
@@ -107,7 +107,7 @@ impl Agents {
     /// `query` searched for where the focused agent works (else its project).
     pub fn search_code(&mut self, query: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(project) = self.focused.and_then(|id| self.agents().iter().find(|&a| a.id == id).cloned()).map(|a| a.project) else {
-            return self.show_toast("Focus an agent first: the search is in its project".into(), cx);
+            return self.show_toast("Open an agent to search its project.".into(), cx);
         };
         let focused = self.focused.map(|id| id.to_string());
         let cwd = self.feeds.agents.as_ref().and_then(|f| f.items().iter().find(|i| i["id"].as_str().map(str::to_owned) == focused).and_then(|i| i["cwd"].as_str().map(PathBuf::from)));

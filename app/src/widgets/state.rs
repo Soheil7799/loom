@@ -159,7 +159,7 @@ pub(super) fn build(l: &Lists) -> Model {
         let asks = m.asks.iter().flat_map(|(_, _, a)| a);
         let summary = total_eta(asks.clone().filter_map(|a| a["eta"].as_str())).unwrap_or_default();
         let ids: Vec<&str> = asks.filter_map(|a| a["id"].as_str()).collect();
-        m.shown.push(Shown { kind: Kind::YourMove, head: Head { title: "Your move", summary, count: format!("{open} open") }, print: print(&ids) });
+        m.shown.push(Shown { kind: Kind::YourMove, head: Head { title: "Needs you", summary, count: format!("{open} open") }, print: print(&ids) });
     }
     // Decisions: the project's.
     m.decisions = l.decisions.unwrap_or_default().iter().filter(|d| l.project.is_some() && d["project"].as_str() == l.project).cloned().collect();
@@ -230,7 +230,7 @@ pub(super) struct News {
     pub fresh: Vec<String>,
     /// A decision of the project in front was proposed: its box reopens.
     pub reopen_decisions: bool,
-    /// What a screen reader hears: "Your move: 1 new from Ada".
+    /// What a screen reader hears: "Needs you: 1 new from Ada".
     pub said: Option<String>,
 }
 
@@ -261,7 +261,7 @@ impl Watch {
         };
         let moves_by = by(l.moves, &new_moves, &|m| l.agents.iter().find(|a| m["agent"].as_str() == Some(a.id.to_string().as_str())).map(|a| a.title.clone()));
         let decisions_by = by(l.decisions, &new_proposed, &|d| l.project.filter(|p| d["project"].as_str() == Some(*p)).map(|_| d["agent"].as_str().unwrap_or("an agent").to_owned()));
-        let said: Vec<String> = [announcement("Your move", &moves_by), announcement("Decisions", &decisions_by)].into_iter().flatten().collect();
+        let said: Vec<String> = [announcement("Needs you", &moves_by), announcement("Decisions", &decisions_by)].into_iter().flatten().collect();
         News { fresh: [new_moves, new_proposed, new_made].concat(), reopen_decisions: !decisions_by.is_empty(), said: (!said.is_empty()).then(|| said.join("; ")) }
     }
 }
@@ -365,7 +365,7 @@ pub(super) fn done_label(todo: &Value) -> Option<String> {
     }
 }
 
-/// What a screen reader hears of new asks: "Your move: 1 new from Ada, 2 new from Bo".
+/// What a screen reader hears of new asks: "Needs you: 1 new from Ada, 2 new from Bo".
 pub(super) fn announcement(widget: &str, by: &[(String, usize)]) -> Option<String> {
     (!by.is_empty()).then(|| format!("{widget}: {}", by.iter().map(|(agent, n)| format!("{n} new from {agent}")).collect::<Vec<_>>().join(", ")))
 }
@@ -420,7 +420,7 @@ mod tests {
         let kinds: Vec<u8> = m.shown.iter().map(|s| s.kind.rank()).collect();
         assert_eq!(kinds, [0, 1, 2, 3, 4]);
         let heads: Vec<(&str, &str, &str)> = m.shown.iter().map(|s| (s.head.title, s.head.count.as_str(), s.head.summary.as_str())).collect();
-        assert_eq!(heads[0], ("Your move", "20 open", "~20 min"));
+        assert_eq!(heads[0], ("Needs you", "20 open", "~20 min"));
         assert_eq!(heads[1], ("Decisions", "1 to confirm", "d1"));
         assert_eq!(heads[2], ("Todo", "1/2", "now: building"));
         assert_eq!(heads[3], ("Made", "1 file", "a.md"));
@@ -490,7 +490,7 @@ mod tests {
         d.moves.push(ask("m20", 3));
         let news = watch.take(&d.lists(1));
         assert!(news.reopen_decisions);
-        assert_eq!(news.said.as_deref(), Some("Your move: 1 new from رضا; Decisions: 1 new from Bo"));
+        assert_eq!(news.said.as_deref(), Some("Needs you: 1 new from رضا; Decisions: 1 new from Bo"));
         // (as the panel does with it)
         let decisions = build(&d.lists(1)).shown.iter().find(|s| s.head.title == "Decisions").map(|s| s.kind).unwrap();
         assert!(folds.folded(decisions));
@@ -523,6 +523,6 @@ mod tests {
         let todo = json!({ "steps": [{ "status": "done" }, { "status": "done" }, { "status": "skipped" }, { "status": "doing" }] });
         assert_eq!(done_label(&todo).as_deref(), Some("✓ 2 done · 1 skipped"));
         assert_eq!(done_label(&json!({ "steps": [{ "status": "todo" }] })), None);
-        assert_eq!(announcement("Your move", &[]), None);
+        assert_eq!(announcement("Needs you", &[]), None);
     }
 }

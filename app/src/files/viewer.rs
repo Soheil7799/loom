@@ -205,7 +205,7 @@ impl Files {
                     .p(px(3.))
                     .rounded(px(6.))
                     .cursor_pointer()
-                    .hover(|d| d.bg(theme.fg.opacity(0.08)))
+                    .hover(|d| d.bg(theme.hover()))
                     .map(|d| crate::tips::tip_focus_label(d, &crate::tips::handle("close-file", cx), "Close the file", Some("Esc")))
                     .on_click(cx.listener(|f, _, window, cx| f.close_file(window, cx)))
                     .child(crate::icons::icon(crate::icons::CLOSE, theme.quiet, 14.)),

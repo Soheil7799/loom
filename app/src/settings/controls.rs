@@ -84,22 +84,25 @@ pub(super) fn switch_row(name: &'static str, label: &'static str, on: bool, them
         .py(px(4.))
         .rounded(px(8.))
         .cursor_pointer()
-        .hover(|d| d.bg(theme.fg.opacity(0.04)))
+        .hover(|d| d.bg(theme.hover()))
         .on_click(move |_, _, _| Settings::set(name, json!(!on)))
         .child(div().flex_1().child(label))
-        .child(
-            div()
-                .w(px(34.))
-                .h(px(18.))
-                .flex_shrink_0()
-                .rounded_full()
-                .p(px(2.))
-                .flex()
-                .when(on, |d| d.justify_end())
-                .bg(if on { theme.accent } else { theme.fg.opacity(0.16) })
-                .child(div().size(px(14.)).rounded_full().bg(if on { theme.on_accent } else { theme.quiet })),
-        );
+        .child(switch_knob(on, theme));
     focus::ring(row, theme)
+}
+
+/// A switch's track and knob, on or off (drawn only: its row or button takes the clicks).
+pub(super) fn switch_knob(on: bool, theme: &Theme) -> Div {
+    div()
+        .w(px(34.))
+        .h(px(18.))
+        .flex_shrink_0()
+        .rounded_full()
+        .p(px(2.))
+        .flex()
+        .when(on, |d| d.justify_end())
+        .bg(if on { theme.accent } else { theme.fg.opacity(0.16) })
+        .child(div().size(px(14.)).rounded_full().bg(if on { theme.on_accent } else { theme.quiet }))
 }
 
 /// A row of the column: what it sets (and a line on it) on the left, its control on the right.
