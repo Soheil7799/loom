@@ -51,6 +51,18 @@ pub fn inside(path: &str, projects: &[PathBuf]) -> Result<PathBuf, Error> {
     within.then_some(real).ok_or_else(|| Error::Forbidden("only files inside a project of the sidebar's".into()))
 }
 
+/// A repository `path` (absolute) the git commands may act on: inside a project of the
+/// sidebar's, or a worktree loom made of one (`<project>.worktrees/<branch>`, beside it, and git
+/// lists it: an agent's own, which Review commits in).
+fn repo_inside(path: &str, projects: &[PathBuf]) -> Result<PathBuf, Error> {
+    let refused = match inside(path, projects) {
+        Ok(repo) => return Ok(repo),
+        Err(refused) => refused,
+    };
+    let worktree = Path::new(path).canonicalize().ok().filter(|dir| crate::worktrees::made_from(dir).is_some_and(|main| inside(&main.to_string_lossy(), projects).is_ok() && crate::worktrees::git_lists(&main, dir)));
+    worktree.ok_or(refused)
+}
+
 fn string<'a>(params: &'a Value, key: &str) -> Result<&'a str, Error> {
     params[key].as_str().ok_or_else(|| Error::Invalid(format!("which {key}?")))
 }
@@ -275,7 +287,7 @@ pub fn serve() {
             Ok(Box::new(move || Ok(repos(&project))))
         }),
         ("git_diff", |p, ps| {
-            let repo = inside(string(p, "repo")?, ps)?;
+            let repo = repo_inside(string(p, "repo")?, ps)?;
             let (file, staged) = (string(p, "file")?.to_owned(), p["staged"].as_bool() == Some(true));
             Ok(Box::new(move || {
                 let mut args = vec!["-c", "core.quotePath=false", "diff"];
@@ -287,14 +299,14 @@ pub fn serve() {
             }))
         }),
         ("git_do", |p, ps| {
-            let repo = inside(string(p, "repo")?, ps)?;
+            let repo = repo_inside(string(p, "repo")?, ps)?;
             let what = string(p, "act")?.to_owned();
             let files: Vec<String> = p["files"].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(str::to_owned)).collect();
             let message = p["message"].as_str().unwrap_or("").to_owned();
             Ok(Box::new(move || act(&repo, &what, &files, &message)))
         }),
         ("git_show", |p, ps| {
-            let repo = inside(string(p, "repo")?, ps)?;
+            let repo = repo_inside(string(p, "repo")?, ps)?;
             // a commit's hash alone: never an option git would read
             let hash = string(p, "hash")?.to_owned();
             if !is_hash(&hash) {
@@ -303,7 +315,7 @@ pub fn serve() {
             Ok(Box::new(move || git(&repo, &["-c", "core.quotePath=false", "show", "--stat", "--patch", "--format=fuller", &hash, "--"]).map(|text| json!({ "text": text })).map_err(Error::Failed)))
         }),
         ("git_log", |p, ps| {
-            let repo = inside(string(p, "repo")?, ps)?;
+            let repo = repo_inside(string(p, "repo")?, ps)?;
             let limit = p["limit"].as_u64().unwrap_or(200).min(2000) as usize;
             let (graph, all) = (p["graph"].as_bool() == Some(true), p["all"].as_bool() == Some(true));
             let skip = p["skip"].as_u64().unwrap_or(0) as usize;
@@ -382,6 +394,35 @@ mod tests {
         assert!(lines[1]["hash"].is_null(), "a line of graph alone");
         assert_eq!(bytes(&file).unwrap()["data"], crate::api::wire::base64(b"two"));
         assert!(score("src/main.rs", "zz").is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn git_acts_in_a_project_and_in_a_worktree_loom_made_of_it_only() {
+        let root = std::env::temp_dir().join(format!("loom-wt-{}", crate::rt::uuid()));
+        let (project, other) = (root.join("p"), root.join("other"));
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let git = |dir: &Path, args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().unwrap().status.success(), "git {args:?}");
+        git(&project, &["init", "-q"]);
+        git(&project, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        let (worktree, stray) = (root.join("p.worktrees/fix"), root.join("elsewhere/fix"));
+        git(&project, &["worktree", "add", "-q", &worktree.to_string_lossy(), "-b", "fix"]);
+        git(&project, &["worktree", "add", "-q", &stray.to_string_lossy(), "-b", "stray"]);
+        let at = |p: &Path| p.to_string_lossy().into_owned();
+        let projects = vec![project.clone()];
+        assert!(repo_inside(&at(&project), &projects).is_ok());
+        assert_eq!(repo_inside(&at(&worktree), &projects).ok(), worktree.canonicalize().ok(), "loom's worktree of a project");
+        assert!(matches!(repo_inside(&at(&stray), &projects), Err(Error::Forbidden(_))), "a worktree loom didn't make");
+        assert!(matches!(repo_inside(&at(&worktree), &[other]), Err(Error::Forbidden(_))), "its project not in the sidebar");
+        // folders made to look like loom's worktrees: a .git file pointing into the project's
+        let gitdir = format!("gitdir: {}\n", project.join(".git/worktrees/fix").display());
+        for forged in [root.join("elsewhere/p.worktrees/fix"), root.join("p.worktrees/forged")] {
+            std::fs::create_dir_all(&forged).unwrap();
+            std::fs::write(forged.join(".git"), &gitdir).unwrap();
+            assert!(matches!(repo_inside(&at(&forged), &projects), Err(Error::Forbidden(_))), "forged: {}", forged.display());
+        }
+        assert!(crate::worktrees::made_from(&root.join("elsewhere/p.worktrees/fix")).is_none(), "not beside its project");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

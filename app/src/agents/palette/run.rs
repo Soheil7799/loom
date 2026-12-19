@@ -278,8 +278,21 @@ impl Agents {
                             review.update(cx, |r, cx| r.revert_here(window, cx));
                             return false;
                         }
+                        "stage" => review.update(cx, |r, cx| r.toggle_staged(cx)),
+                        "commit" => {
+                            self.close_overlay(window, cx);
+                            review.update(cx, |r, cx| r.begin_commit(window, cx));
+                            return false;
+                        }
                         _ => review.update(cx, |r, cx| r.close(cx)),
                     }
+                }
+            }
+            "browser" => {
+                if let Some(browser) = self.page.clone().and_then(|p| p.downcast::<crate::browser::BrowserView>().ok()) {
+                    self.close_overlay(window, cx);
+                    browser.update(cx, |b, cx| b.set_picking(true, window, cx));
+                    return false;
                 }
             }
             "field" => {

@@ -3757,6 +3757,7 @@ dependencies = [
  "tinyasr",
  "trash",
  "tungstenite",
+ "unicode-properties",
  "ureq",
  "uuid",
  "vt100",

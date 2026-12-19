@@ -82,6 +82,28 @@ pub const SECTIONS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "Review (its page)",
+        &[
+            ("J / K", "Next / previous change"),
+            ("C", "Comment on the line or change"),
+            ("Ctrl+Enter", "Send the comments to the agent"),
+            ("R", "Revert the change"),
+            ("V", "Mark the file viewed"),
+            ("T / S", "The latest turn's files / those changed since your last review"),
+            ("A", "Stage or unstage the file"),
+            ("Ctrl+Shift+Enter", "Commit what is staged, with a message"),
+        ],
+    ),
+    (
+        "Browser (its panel)",
+        &[
+            ("Ctrl+L", "The address"),
+            ("Alt+← / Alt+→", "Back / forward"),
+            ("F5 / Ctrl+R", "Reload"),
+            ("Ctrl+Shift+S", "Select an element for the agent (Esc cancels)"),
+        ],
+    ),
+    (
         "Tray and terminals",
         &[
             ("Ctrl+`", "Scratch terminal"),

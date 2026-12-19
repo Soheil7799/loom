@@ -17,11 +17,19 @@ pub fn main_of(dir: &Path) -> Option<PathBuf> {
     (worktrees.file_name()? == "worktrees" && worktrees.parent()?.file_name()? == ".git").then(|| worktrees.parent()?.parent().map(Path::to_path_buf)).flatten()
 }
 
-/// The project `dir` is a worktree of, if loom made it (it is in `<project>.worktrees/`).
+/// The project `dir` is a worktree of, if loom made it (it is in `<project>.worktrees/`, beside
+/// the project).
 pub fn made_from(dir: &Path) -> Option<PathBuf> {
     let main = main_of(dir)?;
-    let group = dir.parent()?.file_name()?.to_string_lossy().into_owned();
-    (group == format!("{}.worktrees", main.file_name()?.to_string_lossy())).then_some(main)
+    let group = main.parent()?.join(format!("{}.worktrees", main.file_name()?.to_string_lossy()));
+    (dir.parent()?.canonicalize().ok()? == group.canonicalize().ok()?).then_some(main)
+}
+
+/// Whether git lists `dir` (canonical) among `main`'s worktrees: not a folder made to look like
+/// one, its `.git` file written by hand.
+pub fn git_lists(main: &Path, dir: &Path) -> bool {
+    let Ok(out) = git(main, &["worktree", "list", "--porcelain"]) else { return false };
+    listed(&out).into_iter().any(|(path, ..)| path.canonicalize().is_ok_and(|path| path == dir))
 }
 
 /// Port bases a worktree may get: 20000 to 29990, ten ports each.

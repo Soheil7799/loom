@@ -3,8 +3,10 @@
 //! to the next and previous hunk, T narrows it to the latest turn's files. A line clicked (or
 //! C on a hunk) takes a comment; the comments go to the agent as one message, drafted in its
 //! box to send. V marks a file viewed (folded until its diff changes); a file whose diff
-//! changed since the last review closed is marked so, and S shows only those. Above them, the
-//! files other open agents of the repository edited lately (`overlaps`): what a merge may clash with.
+//! changed since the last review closed is marked so, and S shows only those. A stages (or
+//! unstages) the file, and Ctrl+Shift+Enter commits what is staged, with a message typed then
+//! (loomd's `git_do`). Above them, the files other open agents of the repository edited lately
+//! (`overlaps`): what a merge may clash with.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -18,7 +20,7 @@ use loom_ui::button::small;
 use loom_ui::theme::Theme;
 use serde_json::{Value, json};
 
-actions!(review, [NextHunk, PreviousHunk, CloseReview, RevertHunk, CommentHere, CancelComment, LatestTurn, SendComments, ViewedFile, SinceReview]);
+actions!(review, [NextHunk, PreviousHunk, CloseReview, RevertHunk, CommentHere, CancelComment, LatestTurn, SendComments, ViewedFile, SinceReview, StageFile, CommitStaged, CancelCommit]);
 
 pub fn bind_keys(cx: &mut App) {
     let c = Some("Review");
@@ -32,6 +34,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("v", ViewedFile, c),
         KeyBinding::new("s", SinceReview, c),
         KeyBinding::new("ctrl-enter", SendComments, c),
+        KeyBinding::new("a", StageFile, c),
+        KeyBinding::new("ctrl-shift-enter", CommitStaged, c),
+        KeyBinding::new("escape", CancelCommit, Some("ReviewCommit > Input")),
         // (the comment box is outside "Review": its letters are typed, not keys)
         KeyBinding::new("escape", CancelComment, Some("ReviewComment > Input")),
         KeyBinding::new("ctrl-enter", SendComments, Some("ReviewComment > Input")),
@@ -114,6 +119,49 @@ struct File {
     changed: bool,
     /// Why its text is left out, if it is (loomd caps new files' text per answer).
     note: Option<String>,
+    /// Its repository (none: outside one), and git's status of it there (`XY`, as `status
+    /// --porcelain` says it; empty: as committed).
+    repo: Option<String>,
+    status: String,
+}
+
+/// How much of a file git has staged, from its status (`XY`: the index, then the work tree).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Staged {
+    No,
+    Yes,
+    /// Staged, then changed again: the rest not staged.
+    Partly,
+}
+
+fn staged(status: &str) -> Staged {
+    let mut sides = status.chars();
+    match (sides.next().unwrap_or(' '), sides.next().unwrap_or(' ')) {
+        (' ' | '?' | '!', _) => Staged::No,
+        (_, ' ') => Staged::Yes,
+        _ => Staged::Partly,
+    }
+}
+
+/// File `f` staged whole, or unstaged if it is all staged (`git_do`'s request, its path in its
+/// repository); none outside a repository.
+fn stage_request(f: &File) -> Option<Value> {
+    let repo = f.repo.as_deref()?;
+    let file = std::path::Path::new(&f.path).strip_prefix(repo).ok()?.to_string_lossy().into_owned();
+    let act = if staged(&f.status) == Staged::Yes { "unstage" } else { "stage" };
+    Some(json!({ "repo": repo, "act": act, "files": [file] }))
+}
+
+/// What committing with `message` asks of `git_do`: a commit in each repository a file of
+/// `files` is staged in.
+fn commit_requests(files: &[File], message: &str) -> Vec<Value> {
+    let mut repos: Vec<&str> = Vec::new();
+    for repo in files.iter().filter(|f| staged(&f.status) != Staged::No).filter_map(|f| f.repo.as_deref()) {
+        if !repos.contains(&repo) {
+            repos.push(repo);
+        }
+    }
+    repos.iter().map(|repo| json!({ "repo": repo, "act": "commit", "message": message.trim() })).collect()
 }
 
 impl File {
@@ -184,6 +232,11 @@ pub struct ReviewPage {
     worktree: bool,
     /// Reads the overlaps again now and then: their minutes and new edits don't freeze.
     _overlaps_reread: gpui::Task<()>,
+    /// The commit message being written (Ctrl+Shift+Enter); git's answer when it refused;
+    /// whether the commit was asked and not yet answered (Enter again does nothing then).
+    committing: Option<Entity<crate::field::Input>>,
+    commit_error: Option<String>,
+    commit_sent: bool,
 }
 
 /// How often the overlaps are read again while Review is open.
@@ -247,7 +300,7 @@ impl ReviewPage {
     pub fn new(agent: u32, window: &mut Window, cx: &mut Context<Self>) -> ReviewPage {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
-        let mut page = ReviewPage { agent, files: Rc::default(), rows: Rc::default(), scroll: UniformListScrollHandle::new(), at: 0, focus_handle, confirming: None, turn: false, comments: Vec::new(), commenting: None, warned: false, since: false, overlaps: Rc::default(), worktree: false, _overlaps_reread: gpui::Task::ready(()) };
+        let mut page = ReviewPage { agent, files: Rc::default(), rows: Rc::default(), scroll: UniformListScrollHandle::new(), at: 0, focus_handle, confirming: None, turn: false, comments: Vec::new(), commenting: None, warned: false, since: false, overlaps: Rc::default(), worktree: false, _overlaps_reread: gpui::Task::ready(()), committing: None, commit_error: None, commit_sent: false };
         page.read(cx);
         // The theme changed: the diffs read and coloured again for the new one.
         cx.observe_global::<Theme>(|p: &mut ReviewPage, cx| p.read(cx)).detach();
@@ -308,7 +361,8 @@ impl ReviewPage {
                         let mut hunks = loom_proto::diff::parse_unified(diff);
                         loom_proto::diff::colour(&mut hunks, &crate::diffview::lang_of(&path), fg);
                         let note = f["note"].as_str().map(str::to_owned);
-                        File { path, name, hunks, hash: hash_of(diff), viewed: false, changed: false, note }
+                        let (repo, status) = ((!repo.is_empty()).then(|| repo.to_owned()), f["status"].as_str().unwrap_or_default().to_owned());
+                        File { path, name, hunks, hash: hash_of(diff), viewed: false, changed: false, note, repo, status }
                     })
                     .collect::<Vec<File>>()
             });
@@ -491,6 +545,107 @@ impl ReviewPage {
         }
     }
 
+    /// The current file (the one row `at` is in) staged, or unstaged if it is all staged: A.
+    pub fn toggle_staged(&mut self, cx: &mut Context<Self>) {
+        let Some(&(Row::File(fi) | Row::Head(fi, _) | Row::Line(fi, ..))) = self.rows.get(self.at) else { return };
+        self.stage_file(fi, cx);
+    }
+
+    fn stage_file(&mut self, fi: usize, cx: &mut Context<Self>) {
+        let Some(request) = self.files.get(fi).and_then(stage_request) else {
+            return conn::tell("Not in a git repository: there is nothing to stage.");
+        };
+        let (done, answer) = async_channel::bounded::<Result<(), String>>(1);
+        conn::command_result("loom window", "git_do", request, move |r| {
+            let _ = done.try_send(r.map(|_| ()).map_err(|e| e.to_string()));
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(result) = answer.recv().await {
+                if let Err(why) = result {
+                    conn::tell_error(&format!("Not staged: {why}"));
+                }
+                this.update(cx, |p, cx| p.read(cx)).ok();
+            }
+        })
+        .detach();
+    }
+
+    /// The commit message box opened (Ctrl+Shift+Enter, or Commit…), when something is staged.
+    /// Nothing is committed until the user commits it there.
+    pub fn begin_commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(input) = &self.committing {
+            return input.read(cx).focus_handle(cx).focus(window, cx);
+        }
+        if commit_requests(&self.files, "-").is_empty() {
+            return conn::tell("Nothing staged: A stages the file you are on.");
+        }
+        // a comment being written is kept, not dropped
+        self.keep_open(cx);
+        let input = crate::field::kept("Commit message", "Commit message: Enter commits, Shift+Enter a new line, Esc cancels", cx);
+        cx.subscribe_in(&input, window, |p, _, e: &crate::field::InputEvent, window, cx| {
+            if let crate::field::InputEvent::Submit(text) = e {
+                p.commit(text.clone(), window, cx);
+            }
+        })
+        .detach();
+        input.read(cx).focus_handle(cx).focus(window, cx);
+        (self.committing, self.commit_error) = (Some(input), None);
+        cx.notify();
+    }
+
+    fn cancel_commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        (self.committing, self.commit_error) = (None, None);
+        self.focus_handle.focus(window, cx);
+        cx.notify();
+    }
+
+    /// What is staged committed with `message` (in each repository with a file staged); the
+    /// box closes once git took it, and stays with git's answer if it refused.
+    fn commit(&mut self, message: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.commit_sent {
+            return;
+        }
+        if message.trim().is_empty() {
+            self.commit_error = Some("A commit needs a message.".into());
+            return cx.notify();
+        }
+        let requests = commit_requests(&self.files, &message);
+        let asked = requests.len();
+        let (done, answer) = async_channel::bounded::<Result<(), String>>(asked.max(1));
+        for request in requests {
+            let done = done.clone();
+            conn::command_result("loom window", "git_do", request, move |r| {
+                let _ = done.try_send(r.map(|_| ()).map_err(|e| e.to_string()));
+            });
+        }
+        (self.commit_sent, self.commit_error) = (true, None);
+        let subject = message.trim().lines().next().unwrap_or_default().to_owned();
+        cx.spawn_in(window, async move |this, cx| {
+            let mut refused = Vec::new();
+            for _ in 0..asked {
+                match answer.recv().await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(why)) => refused.push(why),
+                    Err(_) => break,
+                }
+            }
+            this.update_in(cx, |p, window, cx| {
+                p.commit_sent = false;
+                if refused.is_empty() {
+                    let more = if asked > 1 { format!(" in {asked} repositories") } else { String::new() };
+                    conn::tell(&format!("Committed \"{subject}\"{more}."));
+                    p.cancel_commit(window, cx);
+                } else {
+                    p.commit_error = Some(format!("Not committed: {}", refused.join("\n")));
+                }
+                p.read(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Hunk `hunk` of file `file` reverted (asked first), then everything read again.
     fn confirm_revert(&mut self, file: usize, hunk: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(f) = self.files.get(file) else { return };
@@ -548,7 +703,8 @@ impl Render for ReviewPage {
         let (files, rows) = (self.files.clone(), self.rows.clone());
         let (added, removed) = files.iter().map(|f| loom_proto::diff::counts(&f.hunks)).fold((0, 0), |(a, r), (x, y)| (a + x, r + y));
         let this = cx.entity().downgrade();
-        let (close, scope, send, since) = (this.clone(), this.clone(), this.clone(), this.clone());
+        let (close, scope, send, since, commit) = (this.clone(), this.clone(), this.clone(), this.clone(), this.clone());
+        let staged_files = files.iter().filter(|f| staged(&f.status) != Staged::No).count();
         let changed = files.iter().filter(|f| f.changed).count();
         let comments = self.comments.clone();
         let overlapping = overlapping(&self.overlaps, &files);
@@ -572,6 +728,8 @@ impl Render for ReviewPage {
             .on_action(cx.listener(|p, _: &SendComments, _, cx| p.send_comments(cx)))
             .on_action(cx.listener(|p, _: &ViewedFile, _, cx| p.toggle_viewed(cx)))
             .on_action(cx.listener(|p, _: &SinceReview, _, cx| p.toggle_since(cx)))
+            .on_action(cx.listener(|p, _: &StageFile, _, cx| p.toggle_staged(cx)))
+            .on_action(cx.listener(|p, _: &CommitStaged, window, cx| p.begin_commit(window, cx)))
             .flex_1()
             .min_h_0()
             .w_full()
@@ -604,6 +762,11 @@ impl Render for ReviewPage {
                         d.child(small("review-send", format!("Send {n} comment{}", if n == 1 { "" } else { "s" }), &theme, move |_, cx| {
                             send.update(cx, |p, cx| p.send_comments(cx)).ok();
                         }).aria_label("Send the comments to the agent (Ctrl+Enter)"))
+                    })
+                    .when(staged_files > 0, |d| {
+                        d.child(small("review-commit", "Commit…", &theme, move |window, cx| {
+                            commit.update(cx, |p, cx| p.begin_commit(window, cx)).ok();
+                        }).aria_label(format!("Commit the {staged_files} staged file{} (Ctrl+Shift+Enter)", if staged_files == 1 { "" } else { "s" })))
                     })
                     .child(small("review-close", "Close", &theme, move |_, cx| {
                         close.update(cx, |p, cx| p.close(cx)).ok();
@@ -663,14 +826,8 @@ impl Render for ReviewPage {
                                 let row = div().id(("review-row", i)).w_full().h(px(22.)).flex().items_center().overflow_hidden().border_l_2().border_color(if commented { theme.accent } else { gpui::transparent_black() });
                                 // (a hunk's head holds Revert: C comments on the hunk)
                                 let row = match rows[i] {
-                                    // a file's header: viewed, or not (as V)
-                                    Row::File(fi) => {
-                                        let this = this.clone();
-                                        row.cursor_pointer().on_click(move |_, _, cx| {
-                                            this.update(cx, |p, cx| p.toggle_viewed_file(fi, cx)).ok();
-                                        })
-                                    }
-                                    Row::Head(..) => row,
+                                    // (a file's header: its name folds it, as V; its Stage button stages it)
+                                    Row::File(_) | Row::Head(..) => row,
                                     Row::Line(..) => {
                                         let this = this.clone();
                                         row.cursor_pointer().on_click(move |_, window, cx| {
@@ -682,16 +839,32 @@ impl Render for ReviewPage {
                                 Row::File(fi) => {
                                     let f = &files[fi];
                                     let (a, r) = loom_proto::diff::counts(&f.hunks);
+                                    let (fold, stage) = (this.clone(), this.clone());
+                                    let state = staged(&f.status);
                                     div()
+                                        .id(("review-file", fi))
                                         .flex()
+                                        .items_center()
                                         .gap(px(8.))
                                         .font_weight(FontWeight::BOLD)
+                                        .cursor_pointer()
+                                        .on_click(move |_, _, cx| {
+                                            fold.update(cx, |p, cx| p.toggle_viewed_file(fi, cx)).ok();
+                                        })
                                         .child(f.name.clone())
                                         .child(div().text_color(theme.ok).child(format!("+{a}")))
                                         .child(div().text_color(theme.err).child(format!("−{r}")))
                                         .when(f.changed, |d| d.child(div().font_weight(FontWeight::NORMAL).text_color(theme.wait).child("changed since your last review")))
                                         .when(f.viewed, |d| d.child(div().font_weight(FontWeight::NORMAL).text_color(theme.quiet).child("viewed ✓ (V unfolds)")))
                                         .when_some(f.note.clone(), |d, note| d.child(div().font_weight(FontWeight::NORMAL).text_color(theme.quiet).truncate().child(note)))
+                                        .when(state != Staged::No, |d| d.child(div().font_weight(FontWeight::NORMAL).text_color(theme.ok).child(if state == Staged::Yes { "staged" } else { "partly staged" })))
+                                        // (nothing to stage in a file as committed)
+                                        .when(f.repo.is_some() && !f.status.is_empty(), |d| {
+                                            let label = if state == Staged::Yes { "Unstage" } else { "Stage" };
+                                            d.child(small(SharedString::from(format!("stage-{fi}")), label, &theme, move |_, cx| {
+                                                stage.update(cx, |p, cx| p.stage_file(fi, cx)).ok();
+                                            }).font_weight(FontWeight::NORMAL).text_size(px(11.)).aria_label(format!("{label} {} (A)", files[fi].name)))
+                                        })
                                         .into_any_element()
                                 }
                                 Row::Head(fi, hi) => {
@@ -735,7 +908,37 @@ impl Render for ReviewPage {
                     cancel.update(cx, |p, cx| p.cancel_comment(window, cx)).ok();
                 }))
         });
-        div().size_full().relative().flex().flex_col().child(page).children(commenting).children(self.confirming.clone())
+        let committing = self.committing.as_ref().map(|input| {
+            let (cancel, commit, typed) = (cx.entity().downgrade(), cx.entity().downgrade(), input.downgrade());
+            let what = format!("Commit what is staged ({staged_files} of these file{})", if staged_files == 1 { "" } else { "s" });
+            div()
+                .key_context("ReviewCommit")
+                .on_action(cx.listener(|p, _: &CancelCommit, window, cx| p.cancel_commit(window, cx)))
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .px(px(12.))
+                .py(px(8.))
+                .border_t_1()
+                .border_color(theme.line)
+                .child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap(px(8.))
+                        .child(div().pt(px(4.)).text_size(px(12.)).text_color(theme.quiet).flex_shrink_0().child(what))
+                        .child(div().flex_1().min_w_0().child(input.clone()))
+                        .child(small("review-commit-go", if self.commit_sent { "Committing…" } else { "Commit" }, &theme, move |window, cx| {
+                            let Some(text) = typed.upgrade().map(|i| i.read(cx).text().to_owned()) else { return };
+                            commit.update(cx, |p, cx| p.commit(text, window, cx)).ok();
+                        }))
+                        .child(small("review-commit-cancel", "Cancel", &theme, move |window, cx| {
+                            cancel.update(cx, |p, cx| p.cancel_commit(window, cx)).ok();
+                        })),
+                )
+                .when_some(self.commit_error.clone(), |d, why| d.child(div().id("review-commit-error").role(Role::Alert).aria_label(why.clone()).text_size(px(12.)).text_color(theme.err).child(why)))
+        });
+        div().size_full().relative().flex().flex_col().child(page).children(commenting).children(committing).children(self.confirming.clone())
     }
 }
 
@@ -757,7 +960,7 @@ mod tests {
 
     #[test]
     fn a_viewed_file_folds_and_since_shows_only_the_changed() {
-        let file = |name: &str, diff: &str, viewed, changed| File { path: format!("/p/{name}"), name: name.into(), hunks: loom_proto::diff::parse_unified(diff), hash: hash_of(diff), viewed, changed, note: None };
+        let file = |name: &str, diff: &str, viewed, changed| File { path: format!("/p/{name}"), name: name.into(), hunks: loom_proto::diff::parse_unified(diff), hash: hash_of(diff), viewed, changed, note: None, repo: None, status: String::new() };
         let diff = "@@ -1 +1,2 @@\n a\n+b\n";
         let files = [file("a.rs", diff, false, false), file("b.rs", diff, true, true), file("c.rs", diff, false, true)];
         {
@@ -782,7 +985,7 @@ mod tests {
 
     #[test]
     fn overlaps_name_the_shown_files_and_the_other_agent() {
-        let file = |path: &str| File { path: path.into(), name: path.trim_start_matches("/w/").into(), hunks: Vec::new(), hash: 0, viewed: false, changed: false, note: None };
+        let file = |path: &str| File { path: path.into(), name: path.trim_start_matches("/w/").into(), hunks: Vec::new(), hash: 0, viewed: false, changed: false, note: None, repo: None, status: String::new() };
         let files = [file("/w/a.rs"), file("/w/src/b.rs")];
         let said = json!([
             { "agent": "2", "title": "auth", "file": "src/b.rs", "path": "/w/src/b.rs", "minutes": 4 },
@@ -796,7 +999,7 @@ mod tests {
     #[test]
     fn a_clicked_overlap_shows_its_file_and_keeps_it_viewed() {
         let diff = "@@ -1 +1,2 @@\n a\n+b\n";
-        let file = |path: &str, viewed, changed| File { path: path.into(), name: path.into(), hunks: loom_proto::diff::parse_unified(diff), hash: hash_of(diff), viewed, changed, note: None };
+        let file = |path: &str, viewed, changed| File { path: path.into(), name: path.into(), hunks: loom_proto::diff::parse_unified(diff), hash: hash_of(diff), viewed, changed, note: None, repo: None, status: String::new() };
         // b.rs folded as viewed, and hidden by S (not changed since the last review)
         let mut files = [file("a.rs", false, true), file("b.rs", true, false)];
         SEEN.with_borrow_mut(|seen| seen.entry(77).or_default().viewed.insert("b.rs".into(), hash_of(diff)));
@@ -811,6 +1014,19 @@ mod tests {
         assert_eq!(reveal(&mut files, &mut since, "a.rs").map(|(rows, at)| rows[at]), Some(Row::File(0)));
         assert!(since);
         assert_eq!(reveal(&mut files, &mut since, "gone.rs"), None);
+    }
+
+    #[test]
+    fn a_file_is_staged_in_its_repository_and_each_repository_commits_once() {
+        let file = |path: &str, repo: Option<&str>, status: &str| File { path: path.into(), name: path.into(), hunks: Vec::new(), hash: 0, viewed: false, changed: false, note: None, repo: repo.map(str::to_owned), status: status.into() };
+        assert_eq!([" M", "??", "", "M ", "A ", "MM", "D "].map(staged), [Staged::No, Staged::No, Staged::No, Staged::Yes, Staged::Yes, Staged::Partly, Staged::Yes]);
+        assert_eq!(stage_request(&file("/w/src/a.rs", Some("/w"), " M")), Some(json!({ "repo": "/w", "act": "stage", "files": ["src/a.rs"] })), "its path in the repository");
+        assert_eq!(stage_request(&file("/w/a.rs", Some("/w"), "M ")).map(|r| r["act"].clone()), Some(json!("unstage")));
+        assert_eq!(stage_request(&file("/w/a.rs", Some("/w"), "MM")).map(|r| r["act"].clone()), Some(json!("stage")), "the rest staged too");
+        assert_eq!(stage_request(&file("/tmp/x", None, "")), None, "outside a repository");
+        let files = [file("/w/a", Some("/w"), "M "), file("/w/b", Some("/w"), "A "), file("/v/c", Some("/v"), "MM"), file("/u/d", Some("/u"), " M")];
+        assert_eq!(commit_requests(&files, "  Fix it\n"), [json!({ "repo": "/w", "act": "commit", "message": "Fix it" }), json!({ "repo": "/v", "act": "commit", "message": "Fix it" })]);
+        assert!(commit_requests(&files[3..], "x").is_empty(), "nothing staged: no commit");
     }
 
     #[test]

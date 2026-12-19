@@ -92,10 +92,13 @@ impl Agents {
             items.push(Item::new("sel:trash", format!("Move to the trash: {name}")).group(group).danger());
         }
         if self.page.as_ref().is_some_and(|p| p.clone().downcast::<crate::review::ReviewPage>().is_ok()) {
-            for (id, label, key) in [("next", "Next change", "J"), ("previous", "Previous change", "K"), ("comment", "Comment on this change", "C"), ("turn", "Every change or the latest turn's", "T"), ("send", "Send the comments to the agent", "Ctrl+Enter"), ("revert", "Revert this change", "R"), ("close", "Close the review", "Esc")] {
+            for (id, label, key) in [("next", "Next change", "J"), ("previous", "Previous change", "K"), ("comment", "Comment on this change", "C"), ("turn", "Every change or the latest turn's", "T"), ("send", "Send the comments to the agent", "Ctrl+Enter"), ("revert", "Revert this change", "R"), ("stage", "Stage or unstage this file", "A"), ("commit", "Commit what is staged…", "Ctrl+Shift+Enter"), ("close", "Close the review", "Esc")] {
                 let item = Item::new(format!("review:{id}"), label).group("Review").key(Some(key.into()));
                 items.push(if id == "revert" { item.danger() } else { item });
             }
+        }
+        if self.page.as_ref().is_some_and(|p| p.clone().downcast::<crate::browser::BrowserView>().is_ok()) {
+            items.push(Item::new("browser:pick", "Select an element for the agent").group("Browser").keywords("pick inspect page").key(Some("Ctrl+Shift+S".into())));
         }
         // Kept subscribed by the window (a feed made here would still be empty).
         if let Some(scribe) = self.feeds.scribe.as_ref() {

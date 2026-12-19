@@ -39,6 +39,7 @@ icons! {
     SHIELD = "shield",
     JOBS = "layers",
     GLOBE = "globe",
+    PICK = "square-dashed-mouse-pointer",
     BACK = "arrow-left",
     FORWARD = "arrow-right",
     RELOAD = "rotate-cw",
