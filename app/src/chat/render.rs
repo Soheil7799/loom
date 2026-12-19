@@ -747,13 +747,14 @@ fn question_row(q: &Question, act: &Do, forms: &Forms, boxes: &FormBoxes, cwd: O
         let keys = [(q.keyed(true), "Alt+Y"), (q.keyed(false), "Alt+N")];
         let row = div().flex().flex_wrap().gap(px(6.0)).children(q.options.iter().enumerate().map(|(i, (id, name, _))| {
             let (entry, option) = (q.entry.clone(), id.clone());
-            let label = match keys.iter().find(|(at, _)| *at == Some(i)) {
-                Some((_, key)) => format!("{name}  {key}"),
-                None => name.clone(),
-            };
+            let key = keys.iter().find(|(at, _)| *at == Some(i)).map(|(_, key)| *key);
+            let label = key.map_or_else(|| name.clone(), |key| format!("{name}  {key}"));
+            // The key shown on its button, and said as its shortcut rather than in its name.
             card_button(format!("option-{}-{i}", q.entry).into(), label, false, act, move || Act::Answer { entry: entry.clone(), option: option.clone() })
+                .aria_label(name.clone())
+                .when_some(key, |b, key| b.aria_keyshortcuts(key))
         }));
-        card = card.child(row).child(div().text_size(px(12.0)).text_color(quiet()).child("Alt+Y allows · Alt+N denies"));
+        card = card.child(row);
     } else if q.form.is_some() {
         let forms = forms.borrow();
         if let Some(model) = forms.get(&q.entry) {
