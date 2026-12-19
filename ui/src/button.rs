@@ -41,10 +41,11 @@ impl Button {
 impl RenderOnce for Button {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = Theme::of(cx);
-        let (bg, fg, hover) = if self.primary {
-            (theme.accent, theme.on_accent, theme.accent.opacity(0.85))
+        // (the focus ring in the text's colour on the accent fill, where an accent one vanishes)
+        let (bg, fg, hover, ring) = if self.primary {
+            (theme.accent, theme.on_accent, theme.accent.opacity(0.85), theme.on_accent)
         } else {
-            (theme.pane, theme.fg, theme.bubble)
+            (theme.pane, theme.fg, theme.bubble, theme.accent.opacity(0.7))
         };
         let (on_key, on_click) = (self.on_press.clone(), self.on_press);
         div()
@@ -64,7 +65,7 @@ impl RenderOnce for Button {
             .text_color(fg)
             .cursor_pointer()
             .hover(move |s| s.bg(hover)).active(|s| s.opacity(0.85))
-            .focus_visible(move |s| s.border_color(theme.accent.opacity(0.7)))
+            .focus_visible(move |s| s.border_color(ring))
             .child(self.label)
     }
 }
@@ -75,7 +76,8 @@ pub fn small(id: impl Into<ElementId>, label: impl Into<SharedString>, theme: &T
     let label = label.into();
     let press = Rc::new(press);
     let on_key = press.clone();
-    div()
+    // The window's one focus ring (2 px), over the outline it has at rest.
+    crate::focus::ring(div(), theme)
         .id(id)
         .role(Role::Button)
         .aria_label(label.clone())
@@ -84,14 +86,12 @@ pub fn small(id: impl Into<ElementId>, label: impl Into<SharedString>, theme: &T
         .on_action(move |_: &Press, window, cx| on_key(window, cx))
         .on_click(move |_, window, cx| press(window, cx))
         .flex_shrink_0()
-        .px(px(10.))
-        .py(px(3.))
+        .px(px(9.))
+        .py(px(2.))
         .rounded(px(6.))
-        .border_1()
         .border_color(theme.line)
         .cursor_pointer()
         // A step lighter than whatever it sits on (most often the pane colour itself).
-        .hover(|d| d.bg(theme.fg.opacity(0.06))).active(|d| d.bg(theme.fg.opacity(0.12)))
-        .focus_visible(|d| d.border_color(theme.accent.opacity(0.7)))
+        .hover(|d| d.bg(theme.hover())).active(|d| d.bg(theme.pressed()))
         .child(label)
 }

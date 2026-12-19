@@ -20,11 +20,17 @@ pub(super) fn side_row(id: &'static str, label: &'static str, keys: &'static str
         .rounded(px(6.))
         .cursor_pointer()
         .relative()
-        .when(on, |d| d.bg(theme.fg.opacity(0.09)).child(div().absolute().left(px(2.)).top(px(7.)).bottom(px(7.)).w(px(3.)).rounded_full().bg(theme.accent)))
-        .when(!on, |d| d.hover(|d| d.bg(theme.fg.opacity(0.05))))
-        .active(|d| d.bg(theme.fg.opacity(0.1)))
+        .when(on, |d| d.bg(theme.selected()).child(selected_bar(theme)))
+        .when(!on, |d| d.hover(|d| d.bg(theme.hover())))
+        .active(|d| d.bg(theme.pressed()))
         .child(div().flex_1().child(label))
         .child(div().text_size(px(12.)).text_color(theme.quiet).child(keys))
+}
+
+/// The selected sidebar row's mark: a 2 px accent bar on its left edge, with its fill
+/// (`Theme::selected`). One row at a time has it.
+pub(super) fn selected_bar(theme: &Theme) -> impl IntoElement {
+    div().absolute().left(px(2.)).top(px(7.)).bottom(px(7.)).w(px(2.)).rounded_full().bg(theme.accent)
 }
 
 /// A side's edge being dragged to resize it.
@@ -145,7 +151,7 @@ impl Agents {
                     .p(px(3.))
                     .rounded(px(8.))
                     .cursor_pointer()
-                    .hover(|d| d.bg(theme.fg.opacity(0.06)))
+                    .hover(|d| d.bg(theme.hover()))
                     .on_click(cx.listener(move |agents, _, window, cx| agents.focus(id, window, cx)))
                     .child(Self::project_icon(&a.project_name, icon, 28., Some(status_mark(a, theme, reduce)), theme))
             }))
@@ -353,8 +359,8 @@ impl Mark {
             Mark::Done => "done, a reply not seen yet",
             Mark::Resting => "resting",
             Mark::Starting => "starting",
-            Mark::Blocked => "blocked, asks a permission",
-            Mark::Asked => "asked, a question waits",
+            Mark::Blocked => "needs you, asks a permission",
+            Mark::Asked => "needs you, a question waits",
             Mark::Failed => "failed",
         }
     }
@@ -373,10 +379,12 @@ impl Mark {
         }
     }
 
-    /// The theme's colour for it (on top of its shape).
+    /// The theme's colour for it (on top of its shape). Colour means "look here": work going
+    /// on stays quiet, the gold is for what needs you.
     fn colour(self, theme: &Theme) -> Hsla {
         match self {
-            Mark::Working | Mark::Starting | Mark::Done => theme.accent,
+            Mark::Working | Mark::Starting => theme.quiet,
+            Mark::Done => theme.accent,
             Mark::Idle => theme.ok,
             Mark::Resting => theme.quiet,
             Mark::Blocked | Mark::Asked => theme.wait,

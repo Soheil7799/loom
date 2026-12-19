@@ -66,10 +66,12 @@ impl Agent {
             "status": "in_progress", "content": [{ "type": "terminal" }]
         }));
         self.view.open_tool(&id);
-        let mut shell = std::process::Command::new("bash");
+        // In this agent's scope and sandbox, as the jobs it runs: what it starts is placed
+        // as the agent's, never as the CLI's.
+        let program = crate::scope::wrap(&["bash".to_owned(), "-c".to_owned(), command.clone()], self.id);
+        let mut shell = std::process::Command::new(&program[0]);
         shell
-            .arg("-c")
-            .arg(&command)
+            .args(&program[1..])
             .current_dir(&self.cwd)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
@@ -199,10 +201,10 @@ impl Agent {
                         ));
                         // To Claude now; mid-turn, when the turn ends (with what else waits).
                         if agent.turn.get() && agent.ready.get() {
-                            agent.waiting.borrow_mut().push((String::new(), Vec::new()));
+                            agent.waiting.borrow_mut().push((String::new(), Vec::new(), Vec::new()));
                             agent.show_waiting();
                         } else {
-                            agent.queue.borrow_mut().push_back((String::new(), Vec::new()));
+                            agent.queue.borrow_mut().push_back((String::new(), Vec::new(), Vec::new()));
                             if agent.ready.get() {
                                 agent.send_next();
                             } else {

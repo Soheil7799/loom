@@ -16,8 +16,10 @@ impl Chat {
             self.toggled.insert(id.to_owned());
         }
         if id.starts_with("diagram-") {
-            // A diagram shown as its code, or back: its row changes height.
-            self.list.remeasure();
+            // A diagram shown as its code, or back: only its row changes height.
+            for row in self.index.borrow().diagram_rows(&self.messages.borrow(), id) {
+                self.list.remeasure_items(row..row + 1);
+            }
             return cx.notify();
         }
         // A finding's Fix / Skip, or a card sent: its card.
@@ -52,8 +54,8 @@ impl Chat {
             let Ok(bytes) = came.recv().await else { return };
             let format = gpui::ImageFormat::from_mime_type(image_mime(&bytes)).unwrap_or(gpui::ImageFormat::Png);
             this.update(cx, |chat, cx| {
+                // Its 96 px square was kept while it came: no row changes height.
                 chat.pictures.borrow_mut().insert(id, Some(std::sync::Arc::new(gpui::Image::from_bytes(format, bytes))));
-                chat.list.remeasure();
                 cx.notify();
             })
             .ok();

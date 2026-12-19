@@ -296,7 +296,7 @@ impl Agent {
                 agent.whole.set(true);
                 agent.emit(Event::Files);
                 // The view was cleared for the replay: what was typed meanwhile goes back.
-                for (text, images) in agent.queue.borrow().iter() {
+                for (text, images, _) in agent.queue.borrow().iter() {
                     agent.view.user(text);
                     agent.view.user_images(images);
                 }
@@ -353,7 +353,7 @@ impl Agent {
 
     /// The messages waiting for the turn's end (`unqueue` takes one back).
     pub fn queued(&self) -> Vec<String> {
-        self.waiting.borrow().iter().map(|(t, _)| t.clone()).collect()
+        self.waiting.borrow().iter().map(|(t, ..)| t.clone()).collect()
     }
 
     /// The user's choice of a session setting: kept as this agent's own (back at the settings'

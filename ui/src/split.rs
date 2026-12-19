@@ -13,6 +13,8 @@ use crate::theme::Theme;
 
 /// The narrowest a side may get, as a share of the width.
 const MIN_SHARE: f32 = 0.2;
+/// And in pixels: narrower, a side is cut at its edge rather than squeezed.
+const MIN_SIDE: f32 = 240.;
 
 pub struct Split {
     left: AnyView,
@@ -45,6 +47,7 @@ impl Render for Split {
             .size_full()
             .flex()
             .relative()
+            .overflow_hidden()
             .child(canvas(move |bounds, _, cx| { this.update(cx, |s, _| s.bounds = bounds).ok(); }, move |_, _, window, _| {
                 // Window-wide while dragging: a pointer outside the split still moves it, and
                 // a release anywhere ends it.
@@ -80,7 +83,8 @@ impl Render for Split {
                     }
                 });
             }).absolute().size_full())
-            .child(div().h_full().w(gpui::relative(self.share)).child(self.left.clone()))
+            // Each side kept to its own width: what overflows one never paints over the other.
+            .child(div().h_full().w(gpui::relative(self.share)).min_w(px(MIN_SIDE)).overflow_hidden().child(self.left.clone()))
             .child(
                 div()
                     .id("divider")
@@ -120,6 +124,6 @@ impl Render for Split {
                         cx.stop_propagation();
                     })),
             )
-            .child(div().h_full().flex_1().min_w_0().child(self.right.clone()))
+            .child(div().h_full().flex_1().min_w(px(MIN_SIDE)).overflow_hidden().child(self.right.clone()))
     }
 }

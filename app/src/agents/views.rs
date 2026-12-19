@@ -220,9 +220,9 @@ pub(super) fn strip_button(id: SharedString, icon: &'static str, label: String, 
         .justify_center()
         .rounded(px(8.))
         .cursor_pointer()
-        .when(on, |d| d.bg(theme.fg.opacity(0.09)))
-        .when(!on, |d| d.hover(|d| d.bg(theme.fg.opacity(0.06))))
-        .active(|d| d.bg(theme.fg.opacity(0.12)))
+        .when(on, |d| d.bg(theme.selected()))
+        .when(!on, |d| d.hover(|d| d.bg(theme.hover())))
+        .active(|d| d.bg(theme.pressed()))
         .map(|d| crate::tips::tip_focus_label(d, &crate::tips::handle(id, cx), label.clone(), Some(keys)))
         .child(crate::icons::icon(icon, if on { theme.fg } else { theme.quiet }, 18.))
         .when(on, |d| {
@@ -230,7 +230,7 @@ pub(super) fn strip_button(id: SharedString, icon: &'static str, label: String, 
             d.child(if bar_left { bar.left(px(-4.)) } else { bar.right(px(-4.)) })
         })
         .children(badge.map(|n| {
-            div().absolute().right(px(1.)).bottom(px(1.)).px(px(3.)).rounded(px(6.)).bg(theme.sidebar).text_size(px(10.)).text_color(theme.fg.opacity(0.85)).child(if n > 99 { "99+".to_owned() } else { n.to_string() })
+            div().absolute().right(px(1.)).bottom(px(1.)).px(px(3.)).rounded(px(6.)).bg(theme.sidebar).text_size(px(loom_ui::scale::TEXT_XS)).text_color(theme.fg.opacity(0.85)).child(if n > 99 { "99+".to_owned() } else { n.to_string() })
         }))
 }
 
@@ -289,7 +289,7 @@ impl Agents {
                                         .justify_center()
                                         .rounded_full()
                                         .bg(theme.wait)
-                                        .text_size(px(10.))
+                                        .text_size(px(loom_ui::scale::TEXT_XS))
                                         .font_weight(FontWeight::BOLD)
                                         .text_color(theme.window)
                                         .child(if asks > 99 { "99+".to_owned() } else { asks.to_string() }),

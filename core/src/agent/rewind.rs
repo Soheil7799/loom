@@ -67,7 +67,7 @@ impl Agent {
 
     /// A message sent into the running turn, taken back (back into the input) if Claude has not
     /// taken it yet.
-    pub(super) fn take_back(self: &Rc<Self>, message_id: String, (text, images, context): (String, Vec<Png>, Vec<String>)) {
+    pub(super) fn take_back(self: &Rc<Self>, message_id: String, (text, images, from, context): (String, Vec<Png>, Vec<Origin>, Vec<String>)) {
         let (Some(conn), Some(session)) = (self.conn.borrow().clone(), self.session_id()) else { return };
         let weak = Rc::downgrade(self);
         conn.request("_session/take_back", json!({ "sessionId": session, "messageId": message_id }), move |result| {
@@ -78,7 +78,7 @@ impl Agent {
                     let mut kept = context.clone();
                     kept.append(&mut agent.context.borrow_mut());
                     *agent.context.borrow_mut() = kept;
-                    agent.restore_unsent(vec![(text.clone(), images.clone())]);
+                    agent.restore_unsent(vec![(text.clone(), images.clone(), from.clone())]);
                 }
                 Ok(_) => agent.view.notice("Too late to take back: Claude has it already.", "dim"),
                 Err(err) => agent.view.notice(&format!("Could not take it back: {}", message(&err)), "error"),

@@ -172,7 +172,9 @@ impl Chat {
                 .ok();
             });
         });
-        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, scale: 1.0, sel: SharedSel::default(), drag: Rc::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, hint_shown: gpui::SharedString::default(), agent: None, forms: Rc::default(), diagrams: Rc::default(), pictures: Rc::default(), form_boxes: Rc::default(), form_of: Default::default(), plan: None, crew: None, usage: None, draft_seen: String::new(), inputs: None, agents: None, history_at: None, history_draft: String::new(), ticking: false, completion: None, completing: None, completed_at: (String::new(), 0), send_focus: cx.focus_handle().tab_stop(true), jump_focus: cx.focus_handle().tab_stop(true), mic_focus: cx.focus_handle().tab_stop(true), dictation: None, option_menu: None, images: Vec::new(), finding: None, found: Vec::new(), found_at: 0, found_query: String::new(), _follow: None, pace: None, stream_cache: Default::default(), visible: false, marked: false, _pacer: None, fresh: Rc::default(), _copied: None, pressed: Default::default(), opens_links: false, crew_hidden: false, said_aloud: RefCell::default() }
+        // The theme changed: the messages' code coloured for the new one.
+        cx.observe_global::<Theme>(|c: &mut Chat, cx| c.recolour(cx)).detach();
+        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, scale: 1.0, sel: SharedSel::default(), drag: Rc::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, hint_shown: gpui::SharedString::default(), agent: None, forms: Rc::default(), diagrams: Rc::default(), pictures: Rc::default(), form_boxes: Rc::default(), form_of: Default::default(), plan: None, crew: None, usage: None, draft_seen: String::new(), inputs: None, agents: None, history_at: None, history_draft: String::new(), ticking: false, completion: None, completing: None, completed_at: (String::new(), 0), send_focus: cx.focus_handle().tab_stop(true), jump_focus: cx.focus_handle().tab_stop(true), mic_focus: cx.focus_handle().tab_stop(true), dictation: None, option_menu: None, images: Vec::new(), finding: None, found: Vec::new(), found_at: 0, found_query: String::new(), _follow: None, pace: None, stream_cache: Default::default(), visible: false, marked: false, _pacer: None, _copied: None, pressed: Default::default(), opens_links: false, crew_hidden: false, said_aloud: RefCell::default(), coloured_for: rgb(&Theme::of(cx)) }
     }
 
     /// Applies what loomd sent: compared from the first message it changed.
@@ -248,6 +250,19 @@ impl Chat {
         self.feed = Some(feed);
     }
 
+    /// Every message made again from its source, its code coloured for the theme now (only
+    /// colours change, so the rows stay as they are).
+    fn recolour(&mut self, cx: &mut Context<Self>) {
+        // The code's colours follow the text colour only: the same one, nothing to make again.
+        let fg = rgb(&Theme::of(cx));
+        if fg == self.coloured_for {
+            return;
+        }
+        self.coloured_for = fg;
+        *self.messages.borrow_mut() = self.sources.iter().map(|s| s.message(fg, &self.toggled)).collect();
+        cx.notify();
+    }
+
     /// The conversation's items are now `items`, the same as before up to message `from`:
     /// messages from the first changed one on are made again, and only rows that changed are
     /// laid out again (a streaming reply: the rows from its first changed block).
@@ -267,8 +282,7 @@ impl Chat {
         }
         let tail = &tail[same - from..];
         let sources: Vec<Source> = tail.iter().map(|(_, s)| s.clone()).collect();
-        let fg = Theme::of(cx).fg.to_rgb();
-        let fg = [fg.r, fg.g, fg.b].map(|c| (c * 255.0).round() as u8);
+        let fg = rgb(&Theme::of(cx));
         let mut messages = self.messages.borrow_mut();
         let mut index = self.index.borrow_mut();
         let old_rows = index.len();
@@ -280,14 +294,7 @@ impl Chat {
             messages[same] = new;
             self.list.splice(rows, added);
         } else if same == old_count {
-            // Messages added at the end; the old last row loses its bottom padding. New ones
-            // (not the conversation loading) fade in.
-            if old_count > 0 {
-                let now = std::time::Instant::now();
-                let mut fresh = self.fresh.borrow_mut();
-                fresh.retain(|_, at| now.duration_since(*at).as_millis() < 1000);
-                fresh.extend((old_count..old_count + sources.len()).map(|m| (m, now)));
-            }
+            // Messages added at the end; the old last row loses its bottom padding.
             for source in &sources {
                 let message = source.message(fg, &self.toggled);
                 index.push(&message);
@@ -397,9 +404,10 @@ impl Chat {
 
     /// A streaming reply at the end shows only what has been revealed of it so far (deltas
     /// glide in rather than jump); the pacer reveals the rest frame by frame. A finished
-    /// reply shows whole.
+    /// reply shows whole, and so does every delta with less motion asked for.
     pub(super) fn pace_tail(&mut self, tail: &mut [(Range<usize>, Source)], cx: &mut Context<Self>) {
-        let Some((_, last)) = tail.last_mut().filter(|(_, s)| s.kind == "agent" && s.streaming && self.visible) else {
+        let reduce = cx.reduce_motion();
+        let Some((_, last)) = tail.last_mut().filter(|(_, s)| s.kind == "agent" && s.streaming && self.visible && !reduce) else {
             self.pace = None;
             return;
         };
@@ -455,4 +463,10 @@ pub(super) struct Pace {
     pub(super) id: String,
     pub(super) shown: usize,
     pub(super) came: usize,
+}
+
+/// The theme's text colour as RGB bytes (what the code's colours are made for).
+fn rgb(theme: &Theme) -> [u8; 3] {
+    let fg = theme.fg.to_rgb();
+    [fg.r, fg.g, fg.b].map(|c| (c * 255.0).round() as u8)
 }

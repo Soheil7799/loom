@@ -97,7 +97,7 @@ fn found(name: &str, here: bool) {
 }
 
 /// Fetches model `name` (and the VAD, if not here yet): checked, unzipped, then put in place
-/// (a fetch cut short leaves only a `.part`). `progress(done, of)` in bytes. Blocks: run it
+/// (a fetch cut short leaves nothing in its place). `progress(done, of)` in bytes. Blocks: run it
 /// off the main loop.
 pub fn download(name: &str, progress: impl Fn(u64, u64)) -> Result<(), String> {
     let &(_, size, sha) = MODELS.iter().find(|m| m.0 == name).ok_or_else(|| format!("no model named {name}"))?;
@@ -112,11 +112,13 @@ pub fn download(name: &str, progress: impl Fn(u64, u64)) -> Result<(), String> {
     Ok(())
 }
 
-/// `file` from the repository's models/, unzipped to `to` as it comes, its hash checked at
-/// the end: only a whole, unchanged file is put in place (anything else leaves nothing).
+/// `file` from the repository's models/, its hash checked, then unzipped to `to`: only a
+/// whole, unchanged file is put in place (anything else leaves nothing).
 fn fetch(file: &str, size: u64, sha: &str, to: &std::path::Path, progress: &dyn Fn(u64, u64)) -> Result<(), String> {
     let part = to.with_extension("part");
-    let result = fetch_into(file, size, sha, &part, progress).and_then(|()| std::fs::rename(&part, to).map_err(|e| e.to_string()));
+    let zipped = to.with_extension("part.gz");
+    let result = fetch_into(file, size, sha, &zipped, &part, progress).and_then(|()| std::fs::rename(&part, to).map_err(|e| e.to_string()));
+    let _ = std::fs::remove_file(&zipped);
     if let Err(why) = &result {
         let _ = std::fs::remove_file(&part);
         crate::log::debug!("asr", "{file}: {why}");
@@ -124,7 +126,7 @@ fn fetch(file: &str, size: u64, sha: &str, to: &std::path::Path, progress: &dyn 
     result
 }
 
-fn fetch_into(file: &str, size: u64, sha: &str, part: &std::path::Path, progress: &dyn Fn(u64, u64)) -> Result<(), String> {
+fn fetch_into(file: &str, size: u64, sha: &str, zipped: &std::path::Path, part: &std::path::Path, progress: &dyn Fn(u64, u64)) -> Result<(), String> {
     use std::time::Duration;
     let url = format!("https://huggingface.co/TelegramMessenger/TinyASR/resolve/{REVISION}/models/{file}");
     // (the body's limit: 30 minutes is ~20 KB/s; a stalled one fails, and Download shows again)
@@ -132,15 +134,17 @@ fn fetch_into(file: &str, size: u64, sha: &str, part: &std::path::Path, progress
     let mut response = client.get(&url).call().map_err(|e| format!("can't fetch {file}: {e}"))?;
     let body = response.body_mut().with_config().limit(size + 1).reader();
     let mut hashed = Hashed { inner: body, hash: Sha256::new(), got: 0, size, progress };
-    let mut out = std::fs::File::create(part).map_err(|e| e.to_string())?;
-    let mut unzip = flate2::read::GzDecoder::new(&mut hashed);
-    std::io::copy(&mut unzip, &mut out).map_err(|e| format!("{file} stopped coming or doesn't unzip: {e}"))?;
-    // (whatever follows the zipped data is hashed too)
-    std::io::copy(&mut hashed, &mut std::io::sink()).map_err(|e| format!("{file} stopped coming: {e}"))?;
+    let mut kept = std::fs::File::create(zipped).map_err(|e| e.to_string())?;
+    std::io::copy(&mut hashed, &mut kept).map_err(|e| format!("{file} stopped coming: {e}"))?;
     let got = data_encoding::HEXLOWER.encode(&hashed.hash.finalize());
     if hashed.got != size || got != sha {
         return Err(format!("{file} came changed or cut short (SHA-256 {got}): not kept"));
     }
+    // Unzipped only once checked: a swapped file never inflates on disk.
+    drop(kept);
+    let zipped = std::fs::File::open(zipped).map_err(|e| e.to_string())?;
+    let mut out = std::fs::File::create(part).map_err(|e| e.to_string())?;
+    std::io::copy(&mut flate2::read::GzDecoder::new(std::io::BufReader::new(zipped)), &mut out).map_err(|e| format!("{file} doesn't unzip: {e}"))?;
     // On disk before it is named as ready: a power cut must not leave a short model.
     out.sync_all().map_err(|e| e.to_string())
 }

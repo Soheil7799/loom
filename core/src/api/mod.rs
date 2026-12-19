@@ -158,7 +158,14 @@ fn may_read(who: &Principal, resource: &str) -> bool {
     }
     match who {
         Principal::Window | Principal::Cli => true,
-        Principal::Bridge(name) => !vault || crate::bridges::reads_notes(name),
+        // A list, not "all but": what the bridge protocol reads (docs/bridges.md) and no more.
+        Principal::Bridge(name) => {
+            let notes = crate::bridges::reads_notes(name);
+            match resource.strip_prefix("conversation/") {
+                Some(id) => notes || !crate::agent::commands::notes_chat(id),
+                None => resource == "agents" || (vault && notes),
+            }
+        }
         Principal::Agent(me) => resource == "agents" || resource.strip_prefix("conversation/") == Some(me.as_str()),
     }
 }

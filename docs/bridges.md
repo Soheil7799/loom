@@ -32,8 +32,8 @@ holds every bridge in `ALL` to that.
 
 While it runs, its state in Settings is what it last said (`state`, or the API's
 `bridge_state`); loom says `connecting` as it starts and `failed` with `why` when it stops
-unasked. The window reads each state as an item of the API's `bridges` (a `ticket` in a state
-goes to the window-only `pairing` resource instead). What a bridge may ask of loom is the
+unasked. The window reads each state as an item of the API's `bridges` (a `ticket` or a
+Telegram link `code` in a state goes to the window-only `pairing` resource instead). What a bridge may ask of loom is the
 protocol below, the same for every bridge: a new bridge implements the trait, is added to
 `ALL`, and adds its settings to loom's settings and its section to the Settings page (which
 still finds each bridge's item by its name). Starting, stopping, its state and the protocol

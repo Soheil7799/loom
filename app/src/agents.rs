@@ -43,7 +43,7 @@ mod menus;
 mod open;
 mod order;
 mod overlays;
-mod palette;
+pub(crate) mod palette;
 mod panes;
 mod render;
 mod search;
@@ -56,7 +56,8 @@ mod working;
 pub use keys::bind_keys;
 use chrome::{DraggedAgent, Mark, Resize, appearance_dark, open_count, overlap_badge, overlap_words, side_row, status_mark, unfocused_tab};
 use inbox::keep_snoozed;
-use render::{TAGLINE, full, wordmark};
+pub(crate) use render::{TAGLINE, mark};
+use render::{full, wordmark};
 
 actions!(
     agents,
@@ -305,6 +306,8 @@ pub struct Agents {
     /// and whether the focused project's shows.
     terminals: HashMap<PathBuf, Entity<crate::terminal::Terminal>>,
     terminal_shown: bool,
+    /// The scratch terminal was shown by a key: no fade in.
+    terminal_keyed: bool,
     /// The folder whose terminal shows (the focused project's, or one picked from its menu).
     terminal_folder: Option<PathBuf>,
     /// Each project's icon file (None: its logo still looked for), and whether a look again
@@ -359,6 +362,10 @@ pub struct Agents {
     page: Option<gpui::AnyView>,
     /// What floats over the window: the cheatsheet, a picker, the about dialog.
     overlay: Option<gpui::AnyView>,
+    /// What had the focus when the overlay opened, for it to go back there.
+    overlay_opener: Option<gpui::WeakFocusHandle>,
+    /// The overlay's own focus (its input), to tell whether its action moved the focus on.
+    overlay_focus: Option<gpui::WeakFocusHandle>,
     /// A notice at the bottom (a refusal from loomd).
     toast: Option<Entity<loom_ui::toast::Toast>>,
     /// The window has drawn a frame: its key bindings can be looked up (the hint bar's);
@@ -411,8 +418,16 @@ impl Agents {
         .detach();
         let tray = cx.new(Tray::new);
         tray.update(cx, |t, _| t.return_focus_to(focus_handle.clone()));
-        // The jobs' panel and their count are drawn here: redrawn as the tray changes.
-        cx.observe(&tray, |_, _, cx| cx.notify()).detach();
+        // The jobs' count is drawn here (their panel is its own view): redrawn as it changes,
+        // not each second a running job's time ticks.
+        let mut jobs_count = None;
+        cx.observe(&tray, move |_, tray, cx| {
+            let count = tray.read(cx).count();
+            if jobs_count.replace(count) != Some(count) {
+                cx.notify();
+            }
+        })
+        .detach();
         let todos = cx.new(|cx| crate::widgets::Todos::new(tray.clone(), cx));
         // Its panel is drawn here: redrawn as it changes, while the Widgets panel shows.
         cx.observe(&todos, |a, _, cx| {
@@ -429,6 +444,7 @@ impl Agents {
         let me = cx.entity();
         let sidebar = cx.new(|cx| crate::part::Part::new(&me, Agents::side_list, cx));
         let jobs_panel = cx.new(|cx| crate::part::Part::new(&tray, |t, _, cx| t.panel(cx).into_any_element(), cx));
+        tray.update(cx, |t, _| t.panel_view = Some(jobs_panel.entity_id()));
         let todo_panel = cx.new(|cx| crate::part::Part::new(&todos, |t, window, cx| t.panel(window, cx).into_any_element(), cx));
         let files = cx.new(Files::new);
         let file_reader = cx.new(|cx| crate::part::Part::new(&files, |f, window, cx| f.file_reader(&Theme::of(cx), window, cx).unwrap_or_else(|| div().into_any_element()), cx));
@@ -457,7 +473,7 @@ impl Agents {
                 let rel = project.as_deref().and_then(|p| path.strip_prefix(p).ok()).unwrap_or(path).display().to_string();
                 match a.shown.clone() {
                     Some(chat) => chat.update(cx, |c, cx| c.mention(&rel, window, cx)),
-                    None => a.show_toast("Open an agent first: the file goes into its message box".into(), cx),
+                    None => a.show_toast("Open an agent to mention the file in its message.".into(), cx),
                 }
             })
             .detach();
@@ -476,6 +492,7 @@ impl Agents {
         zoomed: false,
         terminals: HashMap::new(),
         terminal_shown: false,
+        terminal_keyed: false,
         terminal_folder: None,
         menu: None,
         peek: None,
@@ -498,10 +515,12 @@ impl Agents {
         _save_widths: None,
         open_next_new: None,
         sidebar_hidden: false,
-        loomd_sign: ("suspended", "loomd…".to_owned(), "Connecting to loomd…".to_owned()),
+        loomd_sign: ("suspended", "loomd…".to_owned(), "Starting loom's background service…".to_owned()),
         restarting: false,
         page: None,
         overlay: None,
+        overlay_opener: None,
+        overlay_focus: None,
         toast: None,
         drawn: false,
         _window_subs: [

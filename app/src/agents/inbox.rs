@@ -25,7 +25,8 @@ impl Agents {
         let (items, counts) = inbox_items(&raw, &self.snoozed, tab);
         let picker = cx.new(|cx| {
             let mut picker = Picker::new("What needs you", items, window, cx);
-            picker.set_placeholder("Type to filter, 1–9 to go, Ctrl+Enter marks it seen, Alt+S snoozes, Tab switches", cx);
+            picker.set_placeholder("Filter", cx);
+            picker.set_foot("1–9 goes · Ctrl+Enter marks it seen · Alt+S snoozes · Tab switches", cx);
             picker.set_tabs(inbox_tabs(counts), tab, cx);
             picker
         });

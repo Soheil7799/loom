@@ -58,9 +58,9 @@ pub const SECTIONS: &[(&str, &[(&str, &str)])] = &[
     (
         "Questions and permissions",
         &[
-            ("1…9 (input empty)", "Pick an option"),
-            ("Alt+1…9", "Pick an option while typing"),
-            ("Alt+Y", "Allow"),
+            ("1…9 (input empty)", "Pick a choice in Claude's question"),
+            ("Alt+1…9", "Pick a choice while typing"),
+            ("Alt+Y", "Allow once"),
             ("Alt+N", "Deny"),
             ("Alt+Enter", "Send the answers to Claude's question"),
             ("Ctrl+I", "Questions from every agent"),

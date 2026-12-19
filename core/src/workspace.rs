@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::agent::{Agent, Event, Status};
+use crate::agent::{Agent, Event, Origin, Status};
 use crate::jobs::Jobs;
 use crate::schedule::{self, Schedule};
 use crate::unattended::Bounds;
@@ -436,7 +436,8 @@ impl Workspace {
     /// Agents idle for longer than the settings say, and out of `in_view`, suspended (those
     /// with a long conversation compacted first, so resuming reads less).
     pub fn suspend_idle(&self, in_view: impl Fn(&Rc<Agent>) -> bool) {
-        let minutes = std::env::var("LOOM_IDLE_MINUTES").ok().and_then(|m| m.parse().ok()).unwrap_or(settings::get().idle_minutes);
+        // (LOOM_IDLE_MINUTES: a debug build's, for tests)
+        let minutes = std::env::var("LOOM_IDLE_MINUTES").ok().filter(|_| cfg!(debug_assertions)).and_then(|m| m.parse().ok()).unwrap_or(settings::get().idle_minutes);
         if minutes == 0 {
             return;
         }
@@ -593,7 +594,7 @@ impl Workspace {
                 let prompt = params["prompt"].as_str().map(str::trim).filter(|p| !p.is_empty()).ok_or("what should it say then?")?;
                 let when = params["when"].as_str().map(str::trim).filter(|w| !w.is_empty()).ok_or("when? 09:00, weekdays 9:30, every 2h, in 20m…")?;
                 // (a check command is the user's to set, never an agent's)
-                self.schedule(a, prompt.to_owned(), when.to_owned(), true, Bounds::default()).map(|()| json!({}))
+                self.schedule(a, prompt.to_owned(), when.to_owned(), true, Bounds::default(), Origin::Agent).map(|()| json!({}))
             }),
             // Its project's browser (browser.rs), started if it isn't running.
             "browser" => agent.as_ref().ok_or_else(gone).and_then(|agent| crate::browser::open(&agent.project, params["show"].as_bool() == Some(true))),
@@ -625,8 +626,9 @@ impl Workspace {
     // ---- scheduled prompts --------------------------------------------------------------
 
     /// A new schedule: `prompt` sent `when` to `agent`'s conversation (`same`) or a new one in
-    /// its folder, each run within `bounds`. Err: `when` makes no sense.
-    pub fn schedule(&self, agent: &Agent, prompt: String, when: String, same: bool, bounds: Bounds) -> Result<(), String> {
+    /// its folder, each run within `bounds`, sent as `origin`'s (a person's `!command` runs).
+    /// Err: `when` makes no sense.
+    pub fn schedule(&self, agent: &Agent, prompt: String, when: String, same: bool, bounds: Bounds, origin: Origin) -> Result<(), String> {
         let (next, _) = schedule::next_run(&when, &schedule::now())?;
         let id = self.schedules.borrow().iter().map(|s| s.id).max().unwrap_or(0) + 1;
         self.schedules.borrow_mut().push(Schedule {
@@ -641,6 +643,7 @@ impl Workspace {
             last_run: None,
             held: false,
             bounds,
+            origin,
         });
         if let Some(host) = self.host() {
             host.schedules_changed();
@@ -808,7 +811,9 @@ impl Workspace {
                 return Err(Error::Forbidden("a check command, but from loom's window".into()));
             }
             // Published by the host (`schedules_changed`).
-            ws.schedule(&agent, prompt.to_owned(), when.to_owned(), params["same"].as_bool().unwrap_or(true), bounds).map_err(Error::Invalid)?;
+            // A `!command` too, as the check: later and unattended, so the window's only.
+            let origin = if *who == Principal::Window { Origin::Person } else { Origin::Agent };
+            ws.schedule(&agent, prompt.to_owned(), when.to_owned(), params["same"].as_bool().unwrap_or(true), bounds, origin).map_err(Error::Invalid)?;
             Ok(json!({}))
         });
         // The files each agent edited lately: the agents' words about their work, so people's.
@@ -887,7 +892,7 @@ impl Workspace {
         if schedule.bounds.is_set() {
             agent.start_run(schedule.bounds.clone());
         }
-        agent.submit_with(schedule.prompt.clone(), Vec::new());
+        agent.submit_from(schedule.prompt.clone(), Vec::new(), schedule.origin);
         let now = schedule::now();
         if let Some(s) = self.schedules.borrow_mut().iter_mut().find(|s| s.id == id) {
             s.last_run = Some(now.timestamp().as_second());

@@ -159,7 +159,7 @@ pub(super) fn made_row(item: &Value, state: Option<(bool, bool, bool)>, me: &gpu
         .px(px(4.))
         .rounded(px(4.))
         .when(there, |d| {
-            d.cursor_pointer().hover(|d| d.bg(theme.fg.opacity(0.06))).on_click(move |_, _, cx| {
+            d.cursor_pointer().hover(|d| d.bg(theme.hover())).on_click(move |_, _, cx| {
                 if is_dir {
                     cx.open_with_system(&open);
                 } else {

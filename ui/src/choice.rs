@@ -105,7 +105,7 @@ impl RenderOnce for Segmented {
                     .text_size(px(13.))
                     .cursor_pointer()
                     .when(chosen, |d| d.bg(theme.selected()).font_weight(gpui::FontWeight::MEDIUM))
-                    .when(!chosen, |d| d.text_color(theme.quiet).hover(|d| d.bg(theme.fg.opacity(0.06)).text_color(theme.fg)))
+                    .when(!chosen, |d| d.text_color(theme.quiet).hover(|d| d.bg(theme.hover()).text_color(theme.fg)))
                     .on_click(move |_, window, cx| {
                         focus.focus(window, cx);
                         pick(i, window, cx);

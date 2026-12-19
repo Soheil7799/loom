@@ -38,6 +38,14 @@ pub struct Question {
     pub findings: Option<Vec<Finding>>,
 }
 
+impl Question {
+    /// The option Alt+Y (`allow`) or Alt+N answers: allowing once, or denying. Never a
+    /// lasting allow, and never by place, so a key means the same in every prompt.
+    pub fn keyed(&self, allow: bool) -> Option<usize> {
+        self.options.iter().position(|(_, _, kind)| if allow { kind == "allow_once" } else { kind.starts_with("reject") })
+    }
+}
+
 /// One finding of a review's card.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Finding {
@@ -126,6 +134,9 @@ const SMALL_DIFF: usize = 40;
 const DIFF_LINES: usize = 400;
 /// A call's printed output: its last lines shown.
 const OUTPUT_LINES: usize = 60;
+/// A line of a call's output or text drawn at most this long (chars): GPUI lays a line out
+/// whole, so one minified file or base64 blob would stall every frame that shows it.
+const LINE_CHARS: usize = 2_000;
 
 /// What a message is drawn from: an item changes its message only when one of these does.
 #[derive(Clone, Debug, PartialEq)]
@@ -493,6 +504,15 @@ fn tail_lines(text: &str, n: usize) -> &str {
     }
 }
 
+/// `text` with each line cut to LINE_CHARS characters plus "…".
+fn cap_lines(text: &str) -> String {
+    let cut = |line: &str| match line.char_indices().nth(LINE_CHARS) {
+        Some((at, _)) => format!("{}…", &line[..at]),
+        None => line.to_owned(),
+    };
+    text.split('\n').map(cut).collect::<Vec<_>>().join("\n")
+}
+
 /// A group's message from its source text (the calls as `sources_from` wrote them).
 fn group(id: &str, text: &str, toggled: &HashSet<String>, fg: [u8; 3]) -> Message {
     let calls: Vec<Value> = serde_json::from_str(text).unwrap_or_default();
@@ -519,12 +539,12 @@ fn group(id: &str, text: &str, toggled: &HashSet<String>, fg: [u8; 3]) -> Messag
                         loom_proto::diff::colour(&mut hunks, &lang, fg);
                         detail.push(Detail::Diff { path, hunks });
                     }
-                    Some("content") => detail.extend(content["content"]["text"].as_str().map(|t| Detail::Text(t.to_owned()))),
+                    Some("content") => detail.extend(content["content"]["text"].as_str().map(|t| Detail::Text(cap_lines(t)))),
                     _ => {}
                 }
             }
             if let Some(output) = c["output"].as_str().filter(|o| !o.trim().is_empty()) {
-                detail.push(Detail::Text(output.to_owned()));
+                detail.push(Detail::Text(cap_lines(output)));
             }
             let diff_lines: usize = detail.iter().map(|d| if let Detail::Diff { hunks, .. } = d { let (added, removed) = loom_proto::diff::counts(hunks); added + removed } else { 0 }).sum();
             let small_diff = diff_lines > 0 && diff_lines <= SMALL_DIFF;
@@ -738,6 +758,17 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn long_output_lines_are_cut_short_lines_kept() {
+        let long = "é".repeat(LINE_CHARS + 5);
+        let capped = cap_lines(&format!("ok\n{long}\n"));
+        let lines: Vec<&str> = capped.split('\n').collect();
+        assert_eq!(lines[0], "ok");
+        assert_eq!(lines[1].chars().count(), LINE_CHARS + 1);
+        assert!(lines[1].ends_with('…'));
+        assert_eq!(lines[2], "");
+    }
+
+    #[test]
     fn a_findings_call_is_its_own_card_with_important_ones_set_to_fix() {
         let findings = json!([
             { "severity": "nit", "file": "a.rs", "summary": "name" },
@@ -900,6 +931,11 @@ mod tests {
         assert!(q.waiting);
         assert_eq!(q.options[1], ("deny".into(), "Deny".into(), "reject_once".into()));
         assert_eq!(question_line(&q), "? Run cargo test?");
+        assert_eq!((q.keyed(true), q.keyed(false)), (Some(0), Some(1)));
+        // Leaving plan mode: lasting allows first, Alt+Y still allows once.
+        let kinds = ["allow_always", "allow_always", "allow_once", "reject_once"];
+        let plan = Question { options: kinds.iter().map(|k| (String::new(), String::new(), (*k).to_owned())).collect(), ..q };
+        assert_eq!((plan.keyed(true), plan.keyed(false)), (Some(2), Some(3)));
     }
 
     /// The incremental update (what changed, then the messages from there) gives what a whole

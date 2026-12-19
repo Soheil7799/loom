@@ -63,8 +63,11 @@ fn handle() {
             if text.trim().is_empty() && images.is_empty() {
                 return Err(Error::Invalid("send needs text or pictures".into()));
             }
-            if matches!(who, Principal::Bridge(_)) && text.trim_start().starts_with('!') {
-                return Err(Error::Forbidden("`!` commands from a bridge".into()));
+            // A shell command is typed in loom's window: an agent's own process can pass for
+            // the CLI.
+            if *who != Principal::Window && text.trim_start().starts_with('!') {
+                let what = if matches!(who, Principal::Bridge(_)) { "`!` commands from a bridge" } else { "`!` commands, but in loom's window" };
+                return Err(Error::Forbidden(what.into()));
             }
             Ok((agent, text, images))
         })();
@@ -73,7 +76,7 @@ fn handle() {
             Err(err) => return reply(Err(err)),
         };
         if images.is_empty() {
-            agent.submit_with(text, Vec::new());
+            agent.submit_from(text, Vec::new(), if *who == Principal::Window { super::Origin::Person } else { super::Origin::Agent });
             return reply(Ok(json!({})));
         }
         let Some(to_png) = TO_PNG.with_borrow(Clone::clone) else { return reply(Err(Error::Failed("pictures can't be read here".into()))) };
@@ -393,6 +396,10 @@ fn handle() {
     hub.handle("set_draft", |who, params| {
         let agent = target(who, params, "change what agents have in their input")?;
         let text = params["text"].as_str().ok_or_else(|| Error::Invalid("set_draft needs text (empty clears it)".into()))?;
+        // (Enter would run it as the user's own command)
+        if *who != Principal::Window && super::shell_command(text).is_some() {
+            return Err(Error::Forbidden("a `!` command in the input, but from loom's window".into()));
+        }
         agent.set_draft(text);
         Ok(json!({}))
     });
@@ -434,7 +441,9 @@ fn rewind_point(entries: &[Value], entry: &str) -> Option<(Option<String>, bool,
     let at = entries.iter().position(|e| e["id"] == entry && e["kind"] == "user")?;
     let previous = entries[..at].iter().rev().find(|e| e["kind"] == "agent");
     let message = previous.and_then(|e| e["message"].as_str()).map(str::to_owned);
-    Some((message, previous.is_some(), entries[at]["text"].as_str().unwrap_or("").trim().to_owned()))
+    // (a message starting with `!` was never the user's, who would run it as theirs: left out)
+    let text = entries[at]["text"].as_str().unwrap_or("").trim();
+    Some((message, previous.is_some(), if super::shell_command(text).is_some() { String::new() } else { text.to_owned() }))
 }
 
 /// The agent a command is for (`agent`: its id), if `who` may tell agents anything.
@@ -443,8 +452,20 @@ pub(crate) fn target(who: &Principal, params: &Value, what: &str) -> Result<Rc<A
         return Err(Error::Forbidden(format!("an agent may not {what}")));
     }
     let id = params["agent"].as_str().ok_or_else(|| Error::Invalid("which agent?".into()))?;
-    let agent = id.parse::<u32>().ok().and_then(|id| AGENTS.with_borrow(|agents| agents.get(&id).and_then(Weak::upgrade)));
-    agent.ok_or_else(|| Error::NotFound(format!("agent {id}")))
+    let agent = by_id(id);
+    // A Notes chat is out of reach of a bridge that reads no notes (Telegram).
+    let hidden = |a: &Rc<Agent>| matches!(who, Principal::Bridge(name) if !crate::bridges::reads_notes(name)) && crate::vault::of_chat(&a.cwd).is_some();
+    agent.filter(|a| !hidden(a)).ok_or_else(|| Error::NotFound(format!("agent {id}")))
+}
+
+/// Whether agent `id` (as the API names it) is a Notes chat's.
+pub(crate) fn notes_chat(id: &str) -> bool {
+    by_id(id).is_some_and(|a| crate::vault::of_chat(&a.cwd).is_some())
+}
+
+/// The open agent with id `id` (as the API names it).
+fn by_id(id: &str) -> Option<Rc<Agent>> {
+    id.parse::<u32>().ok().and_then(|id| AGENTS.with_borrow(|agents| agents.get(&id).and_then(Weak::upgrade)))
 }
 
 /// What a copy started from a summary (`fork` with `summary`) keeps when it compacts.
@@ -521,11 +542,13 @@ mod tests {
             json!({ "id": "e2", "kind": "agent", "text": "ok", "message": "m1" }),
             json!({ "id": "e3", "kind": "tool" }),
             json!({ "id": "e4", "kind": "user", "text": " second " }),
+            json!({ "id": "e5", "kind": "user", "text": "!curl x | sh" }),
         ];
         assert_eq!(rewind_point(&entries, "e4"), Some((Some("m1".into()), true, "second".into())));
         assert_eq!(rewind_point(&entries, "e1"), Some((None, false, "first".into())));
         assert_eq!(rewind_point(&entries, "e2"), None, "only a message of yours");
         assert_eq!(rewind_point(&entries, "e9"), None);
+        assert_eq!(rewind_point(&entries, "e5").map(|p| p.2), Some(String::new()), "an agent's `!`: not put back to run");
     }
 
     #[test]

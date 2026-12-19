@@ -372,8 +372,7 @@
       "description": "The projects, in the sidebar's order.",
       "who": [
         "window",
-        "cli",
-        "bridge"
+        "cli"
       ],
       "item": {
         "type": "object",
@@ -403,7 +402,7 @@
       "who": [
         "window",
         "cli",
-        "bridge",
+        "bridge (Telegram: no Notes chat's)",
         "agent (its own)"
       ],
       "item": {
@@ -521,8 +520,7 @@
       "description": "The account's limits and each agent's context and cost.",
       "who": [
         "window",
-        "cli",
-        "bridge"
+        "cli"
       ],
       "item": {
         "type": "object",
@@ -578,8 +576,7 @@
       "description": "Every project's jobs, oldest first.",
       "who": [
         "window",
-        "cli",
-        "bridge"
+        "cli"
       ],
       "item": {
         "type": "object",
@@ -644,8 +641,7 @@
       "description": "A job's terminal: its screen, then `bytes` ops at their offsets (drop what the screen holds; past it, resync). A new run: an `upsert`.",
       "who": [
         "window",
-        "cli",
-        "bridge"
+        "cli"
       ],
       "item": {
         "type": "object",
@@ -684,8 +680,7 @@
       "description": "How meaning search stands (Settings' embed_code and embed_notes): Ollama and its model.",
       "who": [
         "window",
-        "cli",
-        "bridge"
+        "cli"
       ],
       "item": {
         "type": "object",
@@ -714,8 +709,7 @@
       "description": "The projects' browsers that run (browser.rs), one item each.",
       "who": [
         "window",
-        "cli",
-        "bridge"
+        "cli"
       ],
       "item": {
         "type": "object",
@@ -759,8 +753,7 @@
       "description": "One item: every setting by its snake_case name; secrets only as `<name>_set`.",
       "who": [
         "window",
-        "cli",
-        "bridge"
+        "cli"
       ],
       "item": {
         "type": "object",
@@ -954,8 +947,7 @@
       "description": "A subagent's own conversation (a `crew/<agent>` item's id; a tool entry's `subagent`), entries as an agent's.",
       "who": [
         "window",
-        "cli",
-        "bridge"
+        "cli"
       ],
       "item": {
         "type": "object",
@@ -974,8 +966,7 @@
       "description": "An agent's subagents (tasks it runs), while its turn goes on.",
       "who": [
         "window",
-        "cli",
-        "bridge"
+        "cli"
       ],
       "item": {
         "type": "object",
@@ -1068,8 +1059,7 @@
       "description": "Claude's plan for the work (its to-do list), as it last said it.",
       "who": [
         "window",
-        "cli",
-        "bridge"
+        "cli"
       ],
       "item": {
         "type": "object",
@@ -1249,8 +1239,7 @@
       "description": "The agent's todo, as it keeps it with its loom tools (loom_todo_set, loom_todo_step); no item: it has none.",
       "who": [
         "window",
-        "cli",
-        "bridge"
+        "cli"
       ],
       "item": {
         "type": "object",
@@ -1289,8 +1278,7 @@
       "description": "The workflows an agent launched, followed from their files (`stop_workflow`).",
       "who": [
         "window",
-        "cli",
-        "bridge"
+        "cli"
       ],
       "item": {
         "type": "object",
@@ -1358,8 +1346,7 @@
       "description": "Each agent's MCP servers, as its process last said.",
       "who": [
         "window",
-        "cli",
-        "bridge"
+        "cli"
       ],
       "item": {
         "type": "object",
@@ -1383,8 +1370,7 @@
       "description": "A web page an agent's MCP server asked the user to open (its sign-in): a client opens it.",
       "who": [
         "window",
-        "cli",
-        "bridge"
+        "cli"
       ],
       "item": {
         "type": "object",
@@ -1413,8 +1399,7 @@
       "description": "A job an agent brings forward for the user: a client opens it.",
       "who": [
         "window",
-        "cli",
-        "bridge"
+        "cli"
       ],
       "item": {
         "type": "object",
@@ -1553,7 +1538,7 @@
       }
     },
     "pairing": {
-      "description": "The remote bridge's pairing ticket, while pairing is open (`pairing {open}`): whoever has it can ask to pair, so the window's alone.",
+      "description": "The remote bridge's pairing ticket, while pairing is open (`pairing {open}`), and the Telegram bot's link code while no account is linked: whoever has one can ask to pair or link first, so the window's alone.",
       "who": [
         "window"
       ],
@@ -1562,16 +1547,19 @@
         "properties": {
           "id": {
             "type": "string",
-            "description": "`remote`"
+            "description": "`remote` or `telegram`"
           },
           "ticket": {
             "type": "string",
-            "description": "for the device to scan (`loom:`…)"
+            "description": "remote: for the device to scan (`loom:`…)"
+          },
+          "code": {
+            "type": "string",
+            "description": "telegram: the code that links an account to the bot"
           }
         },
         "required": [
-          "id",
-          "ticket"
+          "id"
         ]
       }
     },
@@ -1579,8 +1567,7 @@
       "description": "Scheduled prompts (made by agents' tools or in the window).",
       "who": [
         "window",
-        "cli",
-        "bridge"
+        "cli"
       ],
       "item": {
         "type": "object",
@@ -1653,8 +1640,7 @@
       "description": "What agents ask of the user beyond their conversation, where no window of loom's shows it (loomd): a UI shows them; `ask_done`, `ask_open`.",
       "who": [
         "window",
-        "cli",
-        "bridge"
+        "cli"
       ],
       "item": {
         "type": "object",
@@ -1733,7 +1719,7 @@
   },
   "commands": {
     "send": {
-      "description": "A message to an agent, as typed in its chat. Bridges send no `!` commands.",
+      "description": "A message to an agent, as typed in its chat. Only loom's window sends `!` commands (an agent's own process can pass for the CLI).",
       "who": [
         "window",
         "cli",
@@ -2428,7 +2414,7 @@
       "result": "{}"
     },
     "set_draft": {
-      "description": "Sets what waits in the agent's input (`inputs`), as a client took or sent it.",
+      "description": "Sets what waits in the agent's input (`inputs`), as a client took or sent it. A `!` command only from loom's window (Enter would run it as the user's).",
       "who": [
         "window",
         "cli",

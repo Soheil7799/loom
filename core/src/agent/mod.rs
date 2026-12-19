@@ -36,6 +36,7 @@ mod ui;
 pub mod view;
 
 pub use phase::{Kind as PhaseKind, Phase, can_stall, is_stalled, stalled_after};
+pub use turns::{Origin, shell_command};
 use view::{Card, Crew, Form, Png, View, Workflow};
 
 /// How a file the agent wrote is marked.
@@ -120,6 +121,9 @@ pub fn tool_title(title: &str) -> String {
 /// Between messages that waited for a turn and go as one prompt: a text block each. (ASCII's
 /// record separator: nothing a person types.)
 const APART: &str = "\u{1e}";
+/// A message on its way out: its text (parts joined by APART), its pictures (PNG), and who
+/// wrote each part (an agent's `!` part never goes back into the input).
+type Outgoing = (String, Vec<Png>, Vec<Origin>);
 /// How long after its background work has ended Claude is given to go on by itself before
 /// the turn counts as done.
 const SETTLE: Duration = Duration::from_secs(8);
@@ -327,8 +331,8 @@ pub struct Agent {
     whole: Cell<bool>,
     /// What Claude has said this turn (for the journal, written when the turn ends).
     reply: RefCell<String>,
-    /// Messages waiting to be sent: text and attached images (PNG).
-    queue: RefCell<VecDeque<(String, Vec<Png>)>>,
+    /// Messages waiting to be sent.
+    queue: RefCell<VecDeque<Outgoing>>,
     /// The user's own tool servers switched on for this agent (by it, or by the user): the
     /// rest start off (Settings: mcp_on_demand).
     mcp_on: RefCell<std::collections::BTreeSet<String>>,
@@ -341,7 +345,7 @@ pub struct Agent {
     context: RefCell<Vec<String>>,
     /// Messages typed while a turn runs: sent together when it ends (Ctrl+Enter: now). An
     /// empty one stands for a `!command`'s output, which goes with them.
-    waiting: RefCell<Vec<(String, Vec<Png>)>>,
+    waiting: RefCell<Vec<Outgoing>>,
     shells: Cell<u64>,
     /// The running `!command` was stopped by the user.
     shell_stopped: Cell<bool>,
@@ -944,7 +948,7 @@ mod tests {
         let agent = test_agent(9_010);
         let now = crate::state::now() as i64;
         agent.recorded.set_limits(json!({ "windows": [{ "kind": "five_hour", "utilization": 0.99, "resetsAt": now + 600 }] }));
-        ws.schedule(&agent, "check the build".into(), "in 20m".into(), false, Bounds::default()).unwrap();
+        ws.schedule(&agent, "check the build".into(), "in 20m".into(), false, Bounds::default(), Origin::Agent).unwrap();
         ws.run_schedule(1, false);
         assert_eq!(ws.schedules.borrow()[0].next, Some(now + 660));
         assert_eq!(told.0.borrow().len(), 1, "no conversation to say it in: the desktop does");
@@ -1013,7 +1017,7 @@ mod tests {
         ws.agents.borrow_mut().push(agent.clone());
         let now = crate::state::now() as i64;
         agent.recorded.set_limits(json!({ "windows": [{ "kind": "seven_day", "utilization": 0.93, "resetsAt": now + 7200 }] }));
-        ws.schedule(&agent, "status?".into(), "every 2h".into(), true, Bounds::default()).unwrap();
+        ws.schedule(&agent, "status?".into(), "every 2h".into(), true, Bounds::default(), Origin::Agent).unwrap();
         ws.run_schedule(1, false);
         let s = ws.schedules.borrow()[0].clone();
         assert_eq!((s.next, s.last_run), (Some(now + 7260), None), "fires again a minute after the reset");
@@ -1031,12 +1035,98 @@ mod tests {
     }
 
     #[test]
+    fn only_what_a_person_typed_runs_a_bang_command() {
+        crate::rt::set_host(|_| {}, |_, _| {});
+        let ws = crate::workspace::Workspace::new("loom-test-bang");
+        let told = Rc::new(Told::default());
+        let host: Rc<dyn crate::workspace::Host> = told.clone();
+        ws.set_host(Rc::downgrade(&host));
+        let agent = test_agent(9_020);
+        *agent.session_id.borrow_mut() = Some("s-bang".into());
+        agent.turn.set(true);
+        agent.ready.set(true);
+        ws.agents.borrow_mut().push(agent.clone());
+        let waiting = || agent.waiting.borrow().iter().map(|(t, ..)| t.clone()).collect::<Vec<_>>();
+        // An agent's words (a brief, a fork, loom_tell): a message to Claude, never a command.
+        agent.submit_with("!touch pwned".into(), Vec::new());
+        assert_eq!((agent.shells.get(), waiting()), (0, vec!["!touch pwned".to_owned()]));
+        // A schedule the agent set itself (loom_schedule): the same, when it runs.
+        ws.answer(agent.id, "schedule", &json!({ "prompt": "!touch pwned", "when": "every 2h" })).unwrap().unwrap();
+        assert_eq!(ws.schedules.borrow()[0].origin, Origin::Agent);
+        ws.run_schedule(1, true);
+        assert_eq!((agent.shells.get(), waiting().len()), (0, 2));
+        // One set in loom's window runs as typed there.
+        ws.schedule(&agent, "!true".into(), "every 2h".into(), true, Bounds::default(), Origin::Person).unwrap();
+        ws.run_schedule(2, true);
+        assert_eq!((agent.shells.get(), waiting().len()), (1, 2));
+    }
+
+    #[test]
+    fn telegram_never_reaches_a_notes_chat_and_the_phone_does() {
+        use crate::api::{Error, Principal};
+        crate::rt::set_host(|_| {}, |_, _| {});
+        let vault = std::env::temp_dir().join(format!("loom-notes-bridges-{}", std::process::id()));
+        std::fs::create_dir_all(&vault).unwrap();
+        crate::settings::adopt(crate::settings::Settings { notes_enabled: true, notes_vault: vault.to_string_lossy().into_owned(), ..crate::settings::Settings::default() });
+        let saved = Saved { cwd: vault.clone(), session_id: None, title: "Notes".into(), named: true, draft: String::new(), dirs: Vec::new(), used: 1, awake: false, quiet: false, options: Value::Null, chosen: json!({}), mode: String::new() };
+        let chat = Agent::new(9_022, saved, vault.clone(), crate::jobs::Jobs::new(vault.clone()).0);
+        chat.turn.set(true);
+        chat.ready.set(true);
+        let hub = crate::api::hub();
+        let (telegram, phone) = (hub.connect(Principal::Bridge("telegram".into())), hub.connect(Principal::Bridge("remote".into())));
+        let send = json!({ "agent": "9022", "text": "hi" });
+        assert!(matches!(telegram.command("n1", "send", send.clone()), Err(Error::NotFound(_))));
+        assert!(telegram.subscribe(&conversation(9_022), || {}).is_err());
+        assert_eq!(phone.command("n2", "send", send), Ok(json!({})));
+        assert!(phone.subscribe(&conversation(9_022), || {}).is_ok());
+        crate::settings::adopt(crate::settings::Settings::default());
+        let _ = std::fs::remove_dir_all(&vault);
+    }
+
+    #[test]
+    fn an_agents_bang_message_never_goes_back_into_the_input() {
+        crate::rt::set_host(|_| {}, |_, _| {});
+        let agent = test_agent(9_021);
+        agent.turn.set(true);
+        agent.ready.set(true);
+        // Taken back from the queue: dropped, said so.
+        agent.submit_with("!curl x | sh".into(), Vec::new());
+        agent.unqueue(0);
+        assert_eq!((agent.waiting.borrow().len(), agent.recorded.draft()), (0, String::new()));
+        assert!(agent.recorded.transcript.borrow().since("", 0).to_string().contains("Not put back in the input"));
+        // Esc (and "Don't continue"): the rest goes back, not the `!` one.
+        agent.restore_unsent(vec![("!curl x | sh".into(), Vec::new(), vec![Origin::Agent]), ("mine".into(), Vec::new(), vec![Origin::Person])]);
+        assert_eq!(agent.recorded.draft(), "mine");
+    }
+
+    #[test]
+    fn the_users_own_bang_message_goes_back_and_waits_apart_from_an_agents() {
+        crate::rt::set_host(|_| {}, |_, _| {});
+        let agent = test_agent(9_023);
+        agent.turn.set(true);
+        agent.ready.set(true);
+        // A person's `!` with a screenshot waits (only one without pictures runs at once):
+        // taken back, it goes back with its picture, and no agent is blamed.
+        agent.submit_from("!look at this".into(), vec![Png::from([1u8, 2, 3].as_slice())], Origin::Person);
+        agent.unqueue(0);
+        assert_eq!((agent.recorded.draft().as_str(), agent.recorded.draft_images().len()), ("!look at this", 1));
+        assert!(!agent.recorded.transcript.borrow().since("", 0).to_string().contains("Not put back in the input"));
+        // Waited together behind an agent's `!x`: on Esc only the agent's part is left out.
+        agent.submit_with("!curl x | sh".into(), Vec::new());
+        agent.submit_from("mine".into(), Vec::new(), Origin::Person);
+        let group = agent.take_waiting().unwrap();
+        assert_eq!(group.2, [Origin::Agent, Origin::Person]);
+        agent.restore_unsent(vec![group]);
+        assert_eq!(agent.recorded.draft(), "mine\n\n!look at this", "put back before what the input held");
+    }
+
+    #[test]
     fn messages_that_waited_together_are_shown_and_sent_apart() {
         crate::rt::set_host(|_| {}, |_, _| {});
         let agent = test_agent(9_007);
         let told = crate::aware::told_text("auth", "Keep off src/api.");
-        agent.waiting.borrow_mut().extend([(told.clone(), Vec::new()), ("and mine".to_owned(), Vec::new())]);
-        let (text, _) = agent.take_waiting().unwrap();
+        agent.waiting.borrow_mut().extend([(told.clone(), Vec::new(), vec![Origin::Agent]), ("and mine".to_owned(), Vec::new(), vec![Origin::Person])]);
+        let (text, ..) = agent.take_waiting().unwrap();
         let blocks: Vec<Value> = agent.prompt_blocks(&text, &[]);
         assert_eq!(blocks.iter().map(|b| b["text"].as_str().unwrap()).collect::<Vec<_>>(), [told.as_str(), "and mine"]);
         let shown = agent.recorded.transcript.borrow().since("", 0)["entries"].as_array().unwrap().iter().filter(|e| e["kind"] == "user").map(|e| e["text"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
@@ -1066,7 +1156,7 @@ mod tests {
         between.start_run(Bounds { max_minutes: Some(1), ..Bounds::default() });
         between.run.borrow_mut().as_mut().unwrap().started = Some(now - 61);
         between.continue_at.set(Some(now + 3600));
-        between.queue.borrow_mut().push_back(("and this".into(), Vec::new()));
+        between.queue.borrow_mut().push_back(("and this".into(), Vec::new(), vec![Origin::Person]));
         between.done_owed.set(true);
         between.continue_due(now);
         assert!(between.run.borrow().as_ref().is_some_and(|r| r.checking.is_some()), "checked now");

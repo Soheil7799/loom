@@ -87,13 +87,14 @@ type Tree = (std::rc::Rc<Vec<TreeRow>>, std::rc::Rc<std::collections::HashSet<Pa
 
 /// The commit graph as read: its commits, and the remotes' names.
 type Graph = (Vec<loom_core::lanes::GraphCommit>, Vec<String>);
-/// What a coloured diff was made from: the file's path and its diff's length.
-type DiffKey = (String, usize);
+/// What a coloured diff was made from: the file's path, its diff's length, and the theme's
+/// text colour (its code colours follow the theme).
+type DiffKey = (String, usize, [u8; 3]);
 /// A commit's row clicked: its hash opened.
 type OpenCommit = std::rc::Rc<dyn Fn(String, &mut gpui::App)>;
 
 /// The panel's width at first, and after a double click on its edge.
-pub const PANEL_WIDTH: f32 = 468.;
+pub const PANEL_WIDTH: f32 = 360.;
 
 pub struct Files {
     /// Its width (dragged on its left edge; the window keeps it).
@@ -173,6 +174,8 @@ pub struct Files {
 impl Files {
     pub fn new(cx: &mut Context<Self>) -> Files {
         PANEL.with(|p| *p.borrow_mut() = Some(cx.weak_entity()));
+        // The theme changed: the file read coloured for the new one.
+        cx.observe_global::<Theme>(|f: &mut Files, cx| f.recolour(cx)).detach();
         Files { width: PANEL_WIDTH, menu: None, tree_focus: cx.focus_handle(), pane_focus: cx.focus_handle(), scope_focus: cx.focus_handle(), tree_sel: None, status: Default::default(), naming: None, agent: None, project: None, open: std::collections::HashMap::new(), tree_cache: Default::default(), tab: Tab::Changes, repo_scope: false, focus: cx.focus_handle(), graph: None, diff_hunks: None, commit: None, changes: std::rc::Rc::default(), repo_changes: std::rc::Rc::default(), repo_more: 0, _status: None, _changes: None, diff_of: None, shown: None, rendered: None, file_list: gpui::ListState::new(0, gpui::ListAlignment::Top, px(400.)), go_to: None, reading: None, confirming: None, tree_scroll: gpui::UniformListScrollHandle::new(), listing: Default::default(), listed: 0, revealing: None, watch: None, read_sel: Default::default() }
     }
 
@@ -267,15 +270,15 @@ impl Files {
 }
 
 impl Render for Files {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx);
         let fg = theme.fg.to_rgb();
         let fg = [fg.r, fg.g, fg.b].map(|c| (c * 255.0).round() as u8);
         let (body, label) = match self.tab {
-            Tab::Files => (self.files_tab(&theme, fg, cx), "Files"),
+            // (Widgets: the window draws its todo panel instead of this view)
+            Tab::Files | Tab::Widgets => (self.files_tab(&theme, fg, cx), "Files"),
             Tab::Changes => (self.changes_tab(self.repo_scope, &theme, fg, cx), "Changes"),
             Tab::Graph => (self.graph_tab(&theme, cx), "Graph"),
-            Tab::Widgets => (div().p(px(16.)).text_color(theme.quiet).child("Widgets will live here.").into_any_element(), "Widgets"),
         };
         div()
             .id("files")
@@ -285,8 +288,8 @@ impl Render for Files {
             .track_focus(&self.focus)
             // Esc in the panel closes the file read beside the chat (else it goes on).
             .on_action(cx.listener(|f, _: &CloseFile, window, cx| if f.shown.is_some() { f.close_file(window, cx) } else { cx.propagate() }))
-            // Never past half the window (a width saved on a bigger screen).
-            .w(px(self.width.min((f32::from(window.viewport_size().width) * 0.5).max(300.))))
+            // As wide as the box the window gives it (which keeps the chat its room).
+            .w_full()
             .h_full()
             .flex_shrink_0()
             .pl(px(2.))

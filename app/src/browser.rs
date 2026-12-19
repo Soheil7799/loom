@@ -162,7 +162,7 @@ impl BrowserView {
                         .pl(px(12.))
                         .pr(px(4.))
                         .py(px(4.))
-                        .rounded(px(999.))
+                        .rounded_full()
                         .bg(theme.pane)
                         .border_1()
                         .border_color(theme.accent)
@@ -369,8 +369,8 @@ impl BrowserView {
                 .justify_center()
                 .rounded(px(6.))
                 .cursor_pointer()
-                .hover(|d| d.bg(theme.fg.opacity(0.08)))
-                .active(|d| d.bg(theme.fg.opacity(0.14)))
+                .hover(|d| d.bg(theme.hover()))
+                .active(|d| d.bg(theme.pressed()))
                 .on_click(move |_, window, cx| {
                     if on {
                         this.update(cx, |b, cx| run(b, window, cx)).ok();

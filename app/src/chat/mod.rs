@@ -48,7 +48,7 @@ use select::{Selection, SharedSel};
 use chrome::{Mark, rail};
 use feed::Pace;
 use mentions::Completion;
-use nav::{needs_attention, scrolled_up, selection_listeners};
+use nav::{failed, needs_attention, scrolled_up, selection_listeners};
 
 actions!(
     chat,
@@ -250,17 +250,17 @@ pub struct Chat {
     /// The focused pane of split view: a line across its top says so.
     marked: bool,
     _pacer: Option<Task<()>>,
-    /// Messages that came while the chat was shown (index, when): they fade in, once.
-    fresh: Rc<RefCell<std::collections::HashMap<usize, std::time::Instant>>>,
     /// The Copied label's timer (a newer copy replaces it, so it can't clear that one early).
     _copied: Option<Task<()>>,
     /// When each notice button was last pressed here (a second click within 2 s is dropped).
     pressed: std::collections::HashMap<String, std::time::Instant>,
-    /// The crew strip folded away (the status line's ▸ show opens it again).
+    /// The crew strip folded away (the status line's Show opens it again).
     crew_hidden: bool,
     /// What the status line's live region says: changed only when the line is worth saying
     /// (`Line::announce`).
     said_aloud: RefCell<gpui::SharedString>,
+    /// The text colour its messages' code was last coloured for (RGB).
+    coloured_for: [u8; 3],
     /// Its owner opens files, folders and pages for its links (`OpenFile`, `RevealFile`,
     /// `OpenInBrowser`, `ConfirmOpen`): a link's menu offers those only then.
     pub opens_links: bool,
@@ -377,7 +377,6 @@ impl Render for Chat {
         let form_boxes = self.form_boxes.clone();
         let toggled = self.toggled.clone();
         let editable = self.agent.is_some();
-        let fresh = self.fresh.clone();
         let chat_id = cx.entity_id();
         // The rail down the left: from the user's first message to the end.
         let first_turn = self.messages.borrow().iter().position(|m| m.role == model::Role::User);
@@ -410,13 +409,15 @@ impl Render for Chat {
             let mine = index.rows_of(*msg);
             let mut segs = Segs { msg: *msg, next: 0, shared: shared.clone() };
             let messages = messages.borrow();
+            // A call whose waiting card follows, saying its title: drawn once, in the card.
+            if render::asked_below(&messages, *msg, part.block) {
+                return div().id(ix).into_any_element();
+            }
             let last = ix + 1 == index.len();
             let message_end = ix + 1 == mine.end;
             let (role, level, label) = render::row_a11y(&messages[*msg], part, ix == mine.start);
             let on_menu = act.clone();
             let msg_ix = *msg;
-            // Came a moment ago: it fades in (only then; a scroll back later draws it plain).
-            let new = fresh.borrow().get(&msg_ix).is_some_and(|at| at.elapsed().as_millis() < 400);
             let below = if last {
                 CHAT_PADDING[2]
             } else if message_end {
@@ -426,13 +427,14 @@ impl Render for Chat {
             };
             let rail = first_turn.filter(|&f| msg_ix >= f).map(|f| {
                 let m = &messages[msg_ix];
-                let mark = if ix != mine.start {
-                    None
-                } else if m.role == model::Role::User {
+                let first = ix == mine.start;
+                // A failed call's mark on its own row (a folded group's on its one row).
+                let failed_here = if m.folded { first && m.tools.iter().any(failed) } else { m.tools.get(part.block).is_some_and(failed) };
+                let mark = if first && m.role == model::Role::User {
                     Some(Mark::Turn)
-                } else if m.question.is_some() {
+                } else if first && m.question.is_some() {
                     Some(Mark::Wait)
-                } else if needs_attention(m) {
+                } else if failed_here {
                     Some(Mark::Failed)
                 } else {
                     None
@@ -463,9 +465,9 @@ impl Render for Chat {
                         // One of the user's messages, of an agent (not a read-only one): edit from there.
                         .when(message_end && messages[*msg].role == model::Role::User && editable, |d| d.child(render::rewind_button(*msg, &act))),
                 );
-            // Only the user's own new message fades in (a reply's rows arrive streaming: fading
-            // whole row trees costs every frame and says nothing).
-            if new && messages[*msg].role == model::Role::User { loom_ui::motion::fade_in(row, ("msg-in", ix), 200).into_any_element() } else { row.into_any_element() }
+            // Never faded in: the user's own message comes by a key (Enter), and a reply's rows
+            // arrive streaming.
+            row.into_any_element()
         })
         .flex_1();
         div()
@@ -565,16 +567,18 @@ impl Render for Chat {
                     .py(px(6.))
                     .border_b_1()
                     .border_color(theme.line)
-                    .child(div().flex_1().child(input))
-                    .child(div().id("find-count").role(A11yRole::Status).aria_label(count.clone()).text_size(px(12.)).text_color(theme.quiet).child(count))
+                    // The box gives way, never the count.
+                    .child(div().flex_1().min_w_0().child(input))
+                    .child(div().id("find-count").role(A11yRole::Status).aria_label(count.clone()).flex_shrink_0().text_size(px(12.)).text_color(theme.quiet).child(count))
             }))
             .child({
                 // A new conversation: what the composer takes, and the keys around it, where
                 // the messages will be.
                 let empty = self.sources.is_empty() && self.agent.is_some();
                 let hint = |keys: &'static str, what: &'static str| div().flex().gap(px(10.)).child(div().w(px(150.)).flex().justify_end().font(fonts::font(fonts::MONO, gpui::FontWeight::NORMAL)).text_color(theme.fg.opacity(0.8)).child(keys)).child(div().text_color(theme.quiet).child(what));
+                // A plain fade: it is placed absolutely, so a rise would move nothing.
                 let jump = scrolled_up(&self.list).then(|| {
-                    loom_ui::motion::enter(
+                    loom_ui::motion::fade_in(
                         loom_ui::focus::ring(div(), &theme)
                             .id("jump-latest")
                             .role(A11yRole::Button)
@@ -600,13 +604,12 @@ impl Render for Chat {
                             .child(crate::icons::icon(crate::icons::CHEVRON_DOWN, theme.fg, 16.)),
                         "jump-in",
                         160,
-                        6.,
                     )
                 });
                 let place = self.mine(&self.agents).map(|me| (me["project"].as_str().unwrap_or_default().to_owned(), me["place"].as_str().unwrap_or_default().to_owned())).filter(|(p, _)| !p.is_empty());
                 div().relative().flex_1().min_h_0().flex().flex_col().child(rows).child(libnevis::scrollbar::vertical("chat-bar", &self.list).color(theme.fg)).children(jump).when(empty, |d| {
                     d.child(
-                        div().absolute().inset_0().flex().items_center().justify_center().child(
+                        div().absolute().inset_0().overflow_hidden().flex().items_center().justify_center().child(
                             loom_ui::motion::enter(
                                 div()
                                     .id("empty-chat")
@@ -624,7 +627,7 @@ impl Render for Chat {
                                             .flex_col()
                                             .items_center()
                                             .gap(px(2.))
-                                            .child(div().text_size(px(18.)).font_weight(gpui::FontWeight::MEDIUM).text_color(theme.fg).child(project))
+                                            .child(div().text_size(px(loom_ui::scale::TEXT_XL)).font_weight(gpui::FontWeight::MEDIUM).text_color(theme.fg).child(project))
                                             .children((!place.is_empty()).then(|| div().text_color(theme.quiet).child(place)))
                                     }))
                                     .child(hint("@ file", "mention a file"))

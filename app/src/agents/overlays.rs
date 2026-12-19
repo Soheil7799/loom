@@ -36,6 +36,12 @@ impl Agents {
             return;
         }
         cx.subscribe_in(&view, window, |a, _, _: &gpui::DismissEvent, window, cx| a.close_overlay(window, cx)).detach();
+        // One overlay replacing another keeps the first one's opener.
+        if self.overlay.is_none() {
+            self.overlay_opener = window.focused(cx).map(|f| f.downgrade());
+        }
+        // (each overlay focuses itself as it is made)
+        self.overlay_focus = window.focused(cx).map(|f| f.downgrade());
         self.overlay = Some(view.into());
         cx.notify();
     }
@@ -61,7 +67,19 @@ impl Agents {
 
     pub(super) fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.overlay = None;
-        // The chat only when drawn: focus on one hidden behind a page takes the window's keys.
+        let own = self.overlay_focus.take().and_then(|f| f.upgrade());
+        // Its action put the focus somewhere (a new chat, the terminal): it stays there. The
+        // opener can't tell (the last frame still draws it, behind what now shows).
+        if window.focused(cx).is_some() && !own.is_some_and(|own| own.contains_focused(window, cx)) {
+            self.overlay_opener = None;
+            return cx.notify();
+        }
+        // Back to what opened it, while it is still drawn.
+        if let Some(opener) = self.overlay_opener.take().and_then(|f| f.upgrade()).filter(|f| f.is_rendered(window)) {
+            opener.focus(window, cx);
+            return cx.notify();
+        }
+        // Else the chat only when drawn: focus on one hidden behind a page takes the window's keys.
         match &self.shown {
             Some(chat) if self.page.is_none() && self.view == View::Workshop => chat.update(cx, |chat, cx| chat.focus(window, cx)),
             _ => match self.notes.clone().filter(|_| self.view == View::Notes && self.page.is_none()) {

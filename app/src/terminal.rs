@@ -68,7 +68,41 @@ fn colour(c: ghostty_vt::style::RgbColor) -> Hsla {
     rgb(u32::from(c.r) << 16 | u32::from(c.g) << 8 | u32::from(c.b)).into()
 }
 
+/// The 16 ANSI colours on a light theme: each at least 4.5:1 on a light pane (Ghostty's own
+/// are for a dark one: its yellow and white vanish on linen). From GitHub's light terminal.
+const LIGHT_ANSI: [[u8; 3]; 16] = [
+    [0x24, 0x29, 0x2f], [0xb4, 0x23, 0x18], [0x1a, 0x7f, 0x37], [0x7d, 0x4e, 0x00], [0x05, 0x50, 0xae], [0x82, 0x50, 0xdf], [0x0a, 0x6b, 0x7c], [0x57, 0x60, 0x6a],
+    [0x42, 0x4a, 0x53], [0xa4, 0x0e, 0x26], [0x11, 0x63, 0x29], [0x6e, 0x4b, 0x00], [0x03, 0x49, 0xb4], [0x66, 0x39, 0xba], [0x08, 0x5c, 0x6a], [0x1f, 0x23, 0x28],
+];
+
+/// A colour of GPUI's as libghostty's.
+fn ghostty_rgb(c: Hsla) -> ghostty_vt::style::RgbColor {
+    let c = c.to_rgb();
+    let byte = |v: f32| (v * 255.0).round() as u8;
+    ghostty_vt::style::RgbColor { r: byte(c.r), g: byte(c.g), b: byte(c.b) }
+}
+
 impl Screen {
+    /// The theme's text and background as the terminal's own (what a program's "default"
+    /// colour is), and on a light theme ANSI colours that read on it; only when they changed.
+    fn set_colours(&mut self, fg: Hsla, bg: Hsla) {
+        let (fg, bg) = (ghostty_rgb(fg), ghostty_rgb(bg));
+        if self.vt.default_fg_color().ok().flatten() == Some(fg) && self.vt.default_bg_color().ok().flatten() == Some(bg) {
+            return;
+        }
+        let light = loom_proto::palette::contrast([bg.r, bg.g, bg.b], [0; 3]) > loom_proto::palette::contrast([bg.r, bg.g, bg.b], [255; 3]);
+        let palette = light.then(|| {
+            let mut p = ghostty_vt::style::Palette::default();
+            for (i, [r, g, b]) in LIGHT_ANSI.into_iter().enumerate() {
+                p.0[i] = ghostty_vt::style::RgbColor { r, g, b };
+            }
+            p
+        });
+        let _ = self.vt.set_default_fg_color(Some(fg)).and_then(|vt| vt.set_default_bg_color(Some(bg))).and_then(|vt| vt.set_default_color_palette(palette));
+        // Asked (CSI ? 996 n), a program learns which: some pick their colours by it.
+        self.vt.set_color_scheme(Some(if light { ghostty_vt::terminal::ColorScheme::Light } else { ghostty_vt::terminal::ColorScheme::Dark }));
+    }
+
     fn new(cols: u16, rows: u16) -> Result<Screen, String> {
         let e = |e: ghostty_vt::Error| e.to_string();
         Ok(Screen {
@@ -684,6 +718,7 @@ impl Element for Grid {
         let (lines, cursor, selection) = self.term.update(cx, |t, _| {
             t.fit(cols, rows, (cell_w, cell_h));
             t.origin = bounds.origin;
+            t.screen.set_colours(theme.fg, theme.pane);
             let (lines, cursor, _) = t.screen.snapshot(theme.fg);
             (lines, cursor, t.screen.selected_spans())
         });
@@ -769,6 +804,28 @@ mod tests {
         assert_eq!(spans(((3, 2), (4, 6)), 80, 5, 10), vec![(0, 0, 79), (1, 0, 4)]);
         // All of it scrolled off.
         assert!(spans(((0, 0), (4, 1)), 80, 5, 10).is_empty());
+    }
+
+    #[test]
+    fn light_ansi_colours_read_on_every_light_pane() {
+        for (id, _, _, day) in loom_proto::palette::THEMES {
+            let pane = ghostty_rgb(gpui::rgb(u32::from_str_radix(&day[2][1..], 16).unwrap()).into());
+            for (i, c) in LIGHT_ANSI.iter().enumerate() {
+                assert!(loom_proto::palette::contrast(*c, [pane.r, pane.g, pane.b]) >= 4.5, "{id}: colour {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_theme_is_the_terminals_default() {
+        let mut screen = Screen::new(20, 3).unwrap();
+        let (ink, paper) = (gpui::rgb(0x1c2129).into(), gpui::rgb(0xfbfaf7).into());
+        screen.set_colours(ink, paper);
+        assert_eq!(screen.vt.default_bg_color().unwrap(), Some(ghostty_rgb(paper)));
+        assert_eq!(screen.vt.default_color_palette().unwrap().0[3], ghostty_vt::style::RgbColor { r: 0x7d, g: 0x4e, b: 0x00 });
+        // A dark theme: Ghostty's own palette back.
+        screen.set_colours(paper, ink);
+        assert_eq!(screen.vt.default_color_palette().unwrap().0[3], ghostty_vt::style::Palette::default().0[3]);
     }
 
     #[test]

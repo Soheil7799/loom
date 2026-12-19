@@ -55,7 +55,7 @@ impl Agent {
         self.turn.set(false);
         let mut unsent: Vec<_> = self.queue.borrow_mut().drain(..).collect();
         // A command output placeholder is no message: its output stays for the next one.
-        unsent.extend(self.waiting.borrow_mut().drain(..).filter(|(t, i)| !t.is_empty() || !i.is_empty()));
+        unsent.extend(self.waiting.borrow_mut().drain(..).filter(|(t, i, _)| !t.is_empty() || !i.is_empty()));
         self.show_waiting();
         self.restore_unsent(unsent);
         self.drop_questions("The agent stopped");
@@ -275,7 +275,7 @@ impl Agent {
         self.turn.set(false);
         let mut unsent: Vec<_> = self.queue.borrow_mut().drain(..).collect();
         // A command output placeholder is no message: its output stays for the next one.
-        unsent.extend(self.waiting.borrow_mut().drain(..).filter(|(t, i)| !t.is_empty() || !i.is_empty()));
+        unsent.extend(self.waiting.borrow_mut().drain(..).filter(|(t, i, _)| !t.is_empty() || !i.is_empty()));
         self.show_waiting();
         self.restore_unsent(unsent);
         self.drop_questions("Stopped");

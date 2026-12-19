@@ -22,6 +22,8 @@ pub struct Peek {
     /// The overview's cards: each agent's last reply as it comes.
     overview: Option<Feed>,
     input: Entity<Input>,
+    /// Opened by a key (Alt+P): shown at once, no fade (as the menu).
+    keyed: bool,
     _follow: Task<()>,
 }
 
@@ -59,7 +61,7 @@ impl Peek {
         })
         .detach();
         input.read(cx).focus_handle(cx).focus(window, cx);
-        Peek { agent, title, overview, input, _follow: follow }
+        Peek { agent, title, overview, input, keyed: window.last_input_was_keyboard(), _follow: follow }
     }
 }
 
@@ -68,8 +70,7 @@ impl Render for Peek {
         let theme = Theme::of(cx);
         let id = self.agent.to_string();
         let reply = self.overview.as_ref().and_then(|f| f.items().iter().find(|i| i["id"].as_str() == Some(id.as_str())).and_then(|i| i["reply"].as_str().map(str::to_owned))).unwrap_or_default();
-        loom_ui::motion::fade_in(
-            div()
+        let peek = div()
                 .id("peek")
                 .role(Role::Dialog)
                 .aria_label(format!("A peek at {}", self.title))
@@ -88,9 +89,7 @@ impl Render for Peek {
                 .shadow_lg()
                 .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(self.title.clone()))
                 .child(if reply.is_empty() { div().text_size(px(13.)).text_color(theme.quiet).child("No reply yet.") } else { div().text_size(px(13.)).child(reply) })
-                .child(self.input.clone()),
-            "peek-in",
-            120,
-        )
+                .child(self.input.clone());
+        if self.keyed { peek.into_any_element() } else { loom_ui::motion::fade_in(peek, "peek-in", 120).into_any_element() }
     }
 }

@@ -124,7 +124,7 @@ fn graph_list(commits: &[loom_core::lanes::GraphCommit], remotes: &[String], the
             .aria_label(format!("{} {}, {}, {}", c.hash, c.subject, c.author, c.age))
             .tab_index(0)
             .cursor_pointer()
-            .hover(|d| d.bg(theme.fg.opacity(0.06)))
+            .hover(|d| d.bg(theme.hover()))
             .focus_visible(|d| d.bg(theme.accent.opacity(0.14)))
             .on_click(move |_, _, cx| open(hash.clone(), cx))
             .h(px(ROW))
