@@ -10,7 +10,9 @@
 //! (`loom_widget`). A row about an agent goes
 //! to it on a click.
 
+use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, TAU};
+use std::time::Instant;
 
 use gpui::{AnyElement, Context, FocusHandle, FontWeight, Hsla, Role, SharedString, Window, div, prelude::*, px};
 use loom_core::agent::Status;
@@ -150,24 +152,64 @@ impl Row {
     }
 }
 
-/// A permission answerable from Home: its question's entry, the options allowing and denying
-/// it once, and since when it is shown.
+/// A permission answerable from Home: its question's entry, and since when it is shown.
 #[derive(Clone)]
 struct Ask {
     entry: String,
-    allow: String,
-    deny: String,
-    since: std::time::Instant,
+    since: Instant,
 }
 
-/// Agent `agent`'s permission `ask` allowed or denied once; not while it is new (a click or
-/// key meant for what was there before): true when sent.
-fn answer(agent: u32, ask: &Ask, allow: bool) -> bool {
-    if ask.since.elapsed() < crate::pill::SETTLE {
-        return false;
+/// What keeps Home's Allow and Deny (and Alt+Y / Alt+N) from answering a permission nobody
+/// read: each waits the pill's settle delay from when it came, from the last answer (the
+/// keyboard then on the next row, a second click on the place) and from the rows last moving
+/// under the pointer; a key that answered one answers nothing more until let go (a held key
+/// repeats); one answered here takes no second answer.
+#[derive(Default)]
+pub(super) struct Settle {
+    from: Option<Instant>,
+    held: bool,
+    /// Answered here, until loomd says it is gone: each agent's entry, and whether allowed.
+    answered: HashMap<u32, (String, bool)>,
+}
+
+impl Settle {
+    /// Whether agent `agent`'s permission `entry`, shown `since`, takes an answer at `now`
+    /// (`by_key`: from Alt+Y / Alt+N).
+    fn ready(&self, agent: u32, entry: &str, since: Instant, by_key: bool, now: Instant) -> bool {
+        !(by_key && self.held) && self.answered(agent, entry).is_none() && !self.settling(since, now)
     }
-    conn::command("loom window", "answer", json!({ "agent": agent.to_string(), "entry": ask.entry, "option": if allow { &ask.allow } else { &ask.deny } }));
-    true
+
+    /// Whether a permission shown `since` still settles at `now` (its buttons look off).
+    fn settling(&self, since: Instant, now: Instant) -> bool {
+        now.saturating_duration_since(self.from.map_or(since, |from| from.max(since))) < crate::pill::SETTLE
+    }
+
+    /// Whether agent `agent`'s permission `entry` was answered here: allowed or not.
+    fn answered(&self, agent: u32, entry: &str) -> Option<bool> {
+        self.answered.get(&agent).filter(|(e, _)| e == entry).map(|(_, allowed)| *allowed)
+    }
+
+    /// One answered at `now`: every other waits the settle delay again.
+    fn answer(&mut self, agent: u32, entry: String, allow: bool, by_key: bool, now: Instant) {
+        self.answered.insert(agent, (entry, allow));
+        self.held = by_key;
+        self.from = Some(now);
+    }
+
+    /// The rows moved at `now`: every permission waits the settle delay again.
+    fn moved(&mut self, now: Instant) {
+        self.from = Some(now);
+    }
+
+    /// A key let go.
+    pub(super) fn released(&mut self) {
+        self.held = false;
+    }
+
+    /// The permissions still waiting (`asks`, each agent's entry): the others' answers forgotten.
+    pub(super) fn gone(&mut self, asks: &HashMap<u32, String>) {
+        self.answered.retain(|agent, (entry, _)| asks.get(agent) == Some(entry));
+    }
 }
 
 /// The row ↑/↓ (`by`) goes to from row `at` of `len`: it stays at either end.
@@ -321,7 +363,7 @@ impl Overview {
         }
         let stops: Vec<SharedString> = rows.iter().filter(|r| r.agent.is_some()).map(|r| r.id.clone()).collect();
         let entry = self.cursor.get(widget).filter(|c| stops.contains(c)).or(stops.first()).cloned();
-        let asks: Vec<(SharedString, u32, Ask)> = rows.iter().filter_map(|r| Some((r.id.clone(), r.agent?, r.ask.clone()?))).collect();
+        let asks: Vec<(SharedString, u32)> = rows.iter().filter(|r| r.ask.is_some()).filter_map(|r| Some((r.id.clone(), r.agent?))).collect();
         let drawn: Vec<AnyElement> = rows.into_iter().map(|r| self.row(r, &entry, theme, cx)).collect();
         let (up, yes, no) = (stops.clone(), (stops.clone(), asks.clone()), (stops.clone(), asks));
         let (step_up, step_down) = (cx.listener(move |o, _: &super::DeckUp, window, cx| o.step(widget, &up, -1, window, cx)), cx.listener(move |o, _: &super::DeckDown, window, cx| o.step(widget, &stops, 1, window, cx)));
@@ -356,15 +398,44 @@ impl Overview {
 
     /// Alt+Y / Alt+N in a widget: the permission of the row with the keyboard answered, the
     /// keyboard then on the row after it (its own goes).
-    fn answer_focused(&mut self, widget: &'static str, stops: &[SharedString], asks: &[(SharedString, u32, Ask)], allow: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn answer_focused(&mut self, widget: &'static str, stops: &[SharedString], asks: &[(SharedString, u32)], allow: bool, window: &mut Window, cx: &mut Context<Self>) {
         let focused = {
             let handles = self.handles.borrow();
-            asks.iter().find(|(id, ..)| handles.get(id).is_some_and(|h| h.is_focused(window))).cloned()
+            asks.iter().find(|(id, _)| handles.get(id).is_some_and(|h| h.is_focused(window))).cloned()
         };
-        let Some((id, agent, ask)) = focused else { return };
-        if answer(agent, &ask, allow) {
+        let Some((id, agent)) = focused else { return };
+        if self.answer(agent, allow, true, cx) {
             self.step(widget, stops, if stops.last() == Some(&id) { -1 } else { 1 }, window, cx);
         }
+    }
+
+    /// Agent `agent`'s permission allowed or denied once, as loomd last said it (never a copy
+    /// from an earlier frame), unless it isn't settled (`Settle`); `by_key`: from Alt+Y / Alt+N.
+    /// True when sent.
+    fn answer(&mut self, agent: u32, allow: bool, by_key: bool, cx: &mut Context<Self>) -> bool {
+        let id = agent.to_string();
+        let question = self.overview.as_ref().and_then(|f| f.items().iter().find(|c| c["id"].as_str() == Some(id.as_str())).map(|c| c["questions"][0].clone()));
+        let Some((entry, yes, no)) = question.as_ref().and_then(crate::pill::permission) else { return false };
+        // (not taken in yet: not shown long enough either)
+        let Some(since) = self.asks.get(&agent).filter(|(e, _)| *e == entry).map(|(_, at)| *at) else { return false };
+        let now = Instant::now();
+        if !self.settle.borrow().ready(agent, &entry, since, by_key, now) {
+            return false;
+        }
+        conn::command("loom window", "answer", json!({ "agent": id, "entry": entry, "option": if allow { yes } else { no } }));
+        self.settle.borrow_mut().answer(agent, entry, allow, by_key, now);
+        self.notify_settled(cx);
+        cx.notify();
+        true
+    }
+
+    /// Drawn again once the settle delay from now has passed (the buttons take clicks again).
+    fn notify_settled(&self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(crate::pill::SETTLE).await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
     }
 
     /// A one-line row; with `agent`, a button going to it, filled while it has the keyboard;
@@ -396,14 +467,23 @@ impl Overview {
             .children(r.sub.map(|s| div().flex_1().min_w_0().truncate().text_color(quiet).child(s)))
             .children(r.aside.map(|s| div().flex_shrink_0().text_size(px(scale::TEXT_SM)).font(fonts::digits(FontWeight::NORMAL)).text_color(quiet).child(s)))
             .when_some(r.ask.zip(r.agent), |d, (ask, agent)| {
-                // Just shown: the buttons look off, and take nothing, until it settles.
-                let settling = ask.since.elapsed() < crate::pill::SETTLE;
+                let settle = self.settle.borrow();
+                // Answered here: said in the buttons' place (a second click there goes nowhere)
+                // until loomd takes the row away.
+                if let Some(allowed) = settle.answered(agent, &ask.entry) {
+                    let said = if allowed { "Allowed" } else { "Denied" };
+                    return d.child(div().id(SharedString::from(format!("deck-answered-{agent}"))).flex_shrink_0().text_size(px(scale::TEXT_SM)).text_color(quiet).on_click(|_, _, cx| cx.stop_propagation()).child(said));
+                }
+                // Just shown, just answered or just moved: the buttons look off, and take
+                // nothing, until it settles.
+                let settling = settle.settling(ask.since, Instant::now());
+                let this = cx.entity().downgrade();
                 let button = |what: &str, label: &'static str, keys: &'static str, allow: bool| {
-                    let ask = ask.clone();
+                    let this = this.clone();
                     loom_ui::button::small(SharedString::from(format!("deck-{what}-{agent}")), label, theme, move |_, cx| {
                         // (the row under it goes to the agent: not on this click)
                         cx.stop_propagation();
-                        answer(agent, &ask, allow);
+                        this.update(cx, |o, cx| o.answer(agent, allow, false, cx)).ok();
                     })
                     // (Alt+Y / Alt+N from the row: the widget stays one Tab stop)
                     .tab_stop(false)
@@ -518,11 +598,11 @@ impl Overview {
             let first = cards.iter().find(|c| c["id"].as_str() == Some(a.id.to_string().as_str())).map(|c| c["questions"][0].clone()).unwrap_or_default();
             if a.questions > 0
                 && a.status != Status::Failed
-                && let Some((entry, allow, deny)) = crate::pill::permission(&first)
+                && let Some((entry, ..)) = crate::pill::permission(&first)
             {
-                let since = self.asks.get(&a.id).filter(|(e, _)| *e == entry).map_or_else(std::time::Instant::now, |(_, at)| *at);
+                let since = self.asks.get(&a.id).filter(|(e, _)| *e == entry).map_or_else(Instant::now, |(_, at)| *at);
                 let mut row = Row::new(SharedString::from(format!("deck-need-{}", a.id)), theme.wait, a.title.clone(), Some(format!("Wants to run: {}", first["title"].as_str().unwrap_or("a tool"))), None, Some(a.id));
-                row.ask = Some(Ask { entry, allow, deny, since });
+                row.ask = Some(Ask { entry, since });
                 rows.push(row);
                 continue;
             }
@@ -546,6 +626,14 @@ impl Overview {
         }
         for ((a, b), said, files) in overlap_pairs(agents) {
             rows.push(Row::new(SharedString::from(format!("deck-overlap-{a}-{b}")), theme.wait, format!("{said} both edited"), Some(files), None, Some(a)));
+        }
+        // Rows moved (one came, went or changed places): what is now under the pointer, or has
+        // the keyboard, waits the settle delay before it takes an answer.
+        let order: Vec<SharedString> = rows.iter().map(|r| r.id.clone()).collect();
+        if *self.needs_order.borrow() != order {
+            self.needs_order.replace(order);
+            self.settle.borrow_mut().moved(Instant::now());
+            self.notify_settled(cx);
         }
         let n = rows.len();
         if n == 0 {
@@ -984,8 +1072,37 @@ mod tests {
 
     #[test]
     fn a_permission_just_shown_takes_no_answer() {
-        let ask = Ask { entry: "e1".into(), allow: "a".into(), deny: "d".into(), since: std::time::Instant::now() };
-        assert!(!answer(1, &ask, true) && !answer(1, &ask, false), "within the settle delay: nothing sent");
+        let now = Instant::now();
+        assert!(!Settle::default().ready(1, "e1", now, false, now + crate::pill::SETTLE / 2), "within the settle delay: nothing sent");
+        assert!(Settle::default().ready(1, "e1", now, false, now + crate::pill::SETTLE));
+    }
+
+    #[test]
+    fn a_second_press_never_answers_the_next_permission_unread() {
+        // Two permissions, both shown long ago: A is answered by Alt+Y, the keyboard moves to B.
+        let t0 = Instant::now();
+        let shown = t0;
+        let at = |ms: u64| t0 + crate::pill::SETTLE * 3 + std::time::Duration::from_millis(ms);
+        let mut settle = Settle::default();
+        assert!(settle.ready(1, "a", shown, true, at(0)));
+        settle.answer(1, "a".into(), true, true, at(0));
+        // Pressed again fast (or a double click): B waits the settle delay again, A takes no second answer.
+        assert!(!settle.ready(2, "b", shown, true, at(80)), "double press: B is not answered");
+        assert!(!settle.ready(2, "b", shown, false, at(80)), "double click: B is not answered");
+        assert!(!settle.ready(1, "a", shown, false, at(2000)), "A answered once only");
+        assert_eq!(settle.answered(1, "a"), Some(true));
+        // Held: the key's repeats answer nothing, however long it is held.
+        assert!(!settle.ready(2, "b", shown, true, at(5000)), "held key: B is not answered");
+        assert!(settle.ready(2, "b", shown, false, at(5000)), "a click on B, read and settled, is");
+        // Let go and pressed again, once B has settled: B is answered.
+        settle.released();
+        assert!(settle.ready(2, "b", shown, true, at(5000)));
+        // Rows moving under the pointer: the settle delay again.
+        settle.moved(at(6000));
+        assert!(!settle.ready(2, "b", shown, false, at(6100)) && settle.ready(2, "b", shown, false, at(7000)));
+        // A gone from loomd: its answer forgotten.
+        settle.gone(&HashMap::from([(2, "b".to_owned())]));
+        assert_eq!(settle.answered(1, "a"), None);
     }
 
     #[test]

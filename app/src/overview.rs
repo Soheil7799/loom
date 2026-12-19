@@ -85,6 +85,11 @@ pub struct Overview {
     /// Each agent's permission Needs you shows (its question's entry), and since when: its
     /// Allow and Deny wait the pill's settle delay, never a click meant for the row before.
     asks: HashMap<u32, (String, std::time::Instant)>,
+    /// What else keeps those buttons (and Alt+Y / Alt+N) waiting: an answer, the rows moving,
+    /// a key still held from an answer; and the permissions answered here.
+    settle: RefCell<deck::Settle>,
+    /// Needs you's rows as last drawn (a change moves rows under the pointer).
+    needs_order: RefCell<Vec<SharedString>>,
     /// What had the keyboard as the deck was last drawn (that row is filled).
     focused: Option<FocusHandle>,
     /// The deck's width, as last drawn (its columns follow it).
@@ -244,7 +249,7 @@ impl Overview {
                 }
             }
         });
-        let mut o = Overview { agents, overview, schedules, usage, projects, moves, jobs, widgets, settings, arranging: false, days: None, done: None, shown_at: None, handles: RefCell::default(), cursor: HashMap::new(), asks: HashMap::new(), focused: None, width: Rc::new(Cell::new(deck::WIDEST)), branches: Default::default(), loomd_older: false, shown: false, todos: HashMap::new(), edits: Value::Null, wake, asking: None, outside: None, outside_at: None, digest, _follow: follow, _edits: edits, _repos: repos, _tick: tick, _outside: outside };
+        let mut o = Overview { agents, overview, schedules, usage, projects, moves, jobs, widgets, settings, arranging: false, days: None, done: None, shown_at: None, handles: RefCell::default(), cursor: HashMap::new(), asks: HashMap::new(), settle: RefCell::default(), needs_order: RefCell::default(), focused: None, width: Rc::new(Cell::new(deck::WIDEST)), branches: Default::default(), loomd_older: false, shown: false, todos: HashMap::new(), edits: Value::Null, wake, asking: None, outside: None, outside_at: None, digest, _follow: follow, _edits: edits, _repos: repos, _tick: tick, _outside: outside };
         o.follow_todos();
         o
     }
@@ -386,6 +391,7 @@ impl Overview {
         let asks: HashMap<u32, String> = self.overview.as_ref().map(|f| f.items().iter().filter_map(|c| Some((c["id"].as_str()?.parse().ok()?, crate::pill::permission(&c["questions"][0])?.0))).collect()).unwrap_or_default();
         self.asks.retain(|id, (entry, _)| asks.get(id) == Some(entry));
         let fresh = asks.iter().any(|(id, _)| !self.asks.contains_key(id));
+        self.settle.borrow_mut().gone(&asks);
         for (id, entry) in asks {
             self.asks.entry(id).or_insert_with(|| (entry, std::time::Instant::now()));
         }
@@ -850,6 +856,8 @@ impl Render for Overview {
             .id("overview")
             .role(Role::Region)
             .aria_label("Home")
+            // (a key let go: Alt+Y answers again, once settled; a held one's repeats don't)
+            .on_key_up(cx.listener(|o, _: &gpui::KeyUpEvent, _, _| o.settle.borrow_mut().released()))
             .size_full()
             .overflow_y_scroll()
             .p(px(24.))
