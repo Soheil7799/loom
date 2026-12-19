@@ -4,7 +4,8 @@
 //! when they hold more than three. The user orders and hides them (Settings, or Arrange… under
 //! the deck); in loom's order: the clock with the agents' states, the plan's limits as rings, what needs you, the
 //! agents, today's prompts, the jobs, what got done today, the last 7 days' tokens, the repos
-//! and who is on what; then the user's own (commands in Settings) and the agents' own cards
+//! and who is on what, Claude Code's own sessions outside loom (read only, while its CLI can list
+//! them); then the user's own (commands in Settings) and the agents' own cards
 //! (`loom_widget`). A row about an agent goes
 //! to it on a click.
 
@@ -512,6 +513,36 @@ impl Overview {
             .collect()
     }
 
+    /// Claude Code's own sessions, outside loom (its background ones, those in a terminal), read
+    /// only: each one's state, name and folder. None when its CLI can't list them.
+    fn outside(&self, cols: u16, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let all = self.outside.as_ref()?;
+        // (one loom resumed is loom's)
+        let ours: Vec<String> = self.overview.as_ref().map(|f| f.items().iter().filter_map(|c| c["session"].as_str().map(str::to_owned)).collect()).unwrap_or_default();
+        let now = loom_core::state::now() as i64;
+        let rows: Vec<AnyElement> = all
+            .iter()
+            .filter(|s| !ours.iter().any(|o| s["session"].as_str() == Some(o.as_str())))
+            .map(|s| {
+                let state = s["state"].as_str().unwrap_or_default();
+                let color = match state {
+                    "working" | "running" => theme.accent,
+                    "blocked" | "waiting" => theme.wait,
+                    "failed" | "error" => theme.err,
+                    _ => theme.quiet,
+                };
+                let folder = s["cwd"].as_str().unwrap_or_default().rsplit('/').next().unwrap_or_default().to_owned();
+                let name = s["name"].as_str().filter(|n| !n.is_empty()).unwrap_or("Unnamed session").to_owned();
+                let sub = [Some(state.to_owned()), (!folder.is_empty()).then_some(folder)].into_iter().flatten().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ");
+                let started = s["started"].as_i64().map(|at| loom_core::paths::ago(now.saturating_sub(at).max(0) as u64));
+                self.deck_row(SharedString::from(format!("deck-outside-{}", s["id"].as_str().unwrap_or_default())), color, name, Some(sub).filter(|s| !s.is_empty()), started, None, theme, cx)
+            })
+            .collect();
+        let n = rows.len();
+        let body = if rows.is_empty() { vec![calm("No Claude Code sessions outside loom", theme)] } else { capped(rows, FIT[0], theme) };
+        Some(card("outside", "Outside loom", crate::icons::TAIL, (2, 1), cols, (n > 0).then(|| count(n, theme.quiet)), theme).child(div().flex_1().flex().flex_col().gap(px(2.)).children(body)).into_any_element())
+    }
+
     /// The user's own cards (commands in Settings, run by loomd): a big value and a few lines,
     /// a failure in the error colour. Wide when it has lines.
     fn yours(&self, cols: u16, theme: &Theme) -> Vec<AnyElement> {
@@ -553,6 +584,7 @@ impl Overview {
                 "tokens" => deck.push(self.tokens_widget(cols, theme)),
                 "repos" => deck.push(self.repos(cols, theme)),
                 "who" => deck.push(self.who(cols, theme)),
+                "outside" => deck.extend(self.outside(cols, theme, cx)),
                 "yours" => deck.extend(self.yours(cols, theme)),
                 "cards" => deck.extend(self.agent_cards(agents, cols, theme, cx)),
                 _ => {}

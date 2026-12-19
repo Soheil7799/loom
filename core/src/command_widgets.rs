@@ -103,20 +103,26 @@ fn card(widget: &CommandWidget, said: Option<Result<String, String>>) -> Value {
     json!({ "id": id(widget), "agent": "", "yours": true, "title": widget.title, "value": value, "lines": lines, "progress": null, "failed": failed, "at": crate::api::time(jiff::Timestamp::now().as_second()) })
 }
 
-/// `command` run with `sh -c` in the home folder: what it printed (stdout and stderr, the first
-/// `MAX_OUTPUT` bytes), or why it failed (its exit code and its last words, or the time limit).
-/// Blocking: off the core's thread.
+/// `command` run with `sh -c` (`bounded`).
 fn run(command: &str) -> Result<String, String> {
+    let mut sh = std::process::Command::new("sh");
+    sh.arg("-c").arg(command);
+    bounded(sh, MAX_OUTPUT)
+}
+
+/// `command` run in the home folder, with no input: what it printed (stdout and stderr, the
+/// first `max` bytes), or why it failed (its exit code and its last words, or the time limit,
+/// `TIMEOUT`). Blocking: off the core's thread.
+pub fn bounded(mut command: std::process::Command, max: u64) -> Result<String, String> {
     use std::io::Read;
     use std::os::unix::process::{CommandExt, ExitStatusExt};
     let (mut out, writer) = std::io::pipe().map_err(|e| format!("no pipe: {e}"))?;
     let errors = writer.try_clone().map_err(|e| format!("no pipe: {e}"))?;
-    let mut child = {
-        // (dropped once started: the pipe ends when the command's side closes)
-        let mut sh = std::process::Command::new("sh");
-        sh.arg("-c").arg(command).current_dir(crate::paths::home()).stdin(std::process::Stdio::null()).stdout(writer).stderr(errors).process_group(0);
-        sh.spawn().map_err(|e| format!("sh didn't start: {e}"))?
-    };
+    command.current_dir(crate::paths::home()).stdin(std::process::Stdio::null()).stdout(writer).stderr(errors).process_group(0);
+    let spawned = command.spawn();
+    // (its copies of the pipe's writing end closed: the pipe ends when the command's do)
+    drop(command);
+    let mut child = spawned.map_err(|e| format!("it didn't start: {e}"))?;
     // Its whole process group stopped at the time limit, whatever it started.
     let (done, ended) = std::sync::mpsc::channel::<()>();
     let group = child.id() as i32;
@@ -127,7 +133,7 @@ fn run(command: &str) -> Result<String, String> {
         }
     });
     let mut bytes = Vec::new();
-    let read = (&mut out).take(MAX_OUTPUT).read_to_end(&mut bytes);
+    let read = (&mut out).take(max).read_to_end(&mut bytes);
     // More than that: it is told so (SIGPIPE) rather than read on.
     drop(out);
     let status = child.wait();
@@ -136,7 +142,7 @@ fn run(command: &str) -> Result<String, String> {
     let status = status.map_err(|e| format!("couldn't wait for it: {e}"))?;
     read.map_err(|e| format!("couldn't read it: {e}"))?;
     // (cut short: however it ended on the closed pipe, what it said is kept)
-    let cut = bytes.len() as u64 >= MAX_OUTPUT;
+    let cut = bytes.len() as u64 >= max;
     match (status.code(), status.signal()) {
         (_, Some(libc::SIGKILL)) => Err(format!("Stopped after {} s", TIMEOUT.as_secs())),
         (Some(0), _) => Ok(text),

@@ -64,6 +64,30 @@ pub fn search(sessions: &[String], query: &str, limit: usize, superseded: &dyn F
     claude::search(sessions, query, limit, superseded)
 }
 
+/// Claude Code's own sessions, its background ones and those in a terminal (`claude agents
+/// --json`; loom's agents are not among them), read only: each `{id, name, state, kind, cwd,
+/// session, started}` (`started` in Unix seconds). None when this Claude Code has no such
+/// command, or it fails. Blocking: off the UI's thread.
+pub fn outside_sessions() -> Option<Vec<serde_json::Value>> {
+    let mut command = std::process::Command::new(claude::program());
+    command.args(["agents", "--json"]);
+    outside(&crate::command_widgets::bounded(command, 1024 * 1024).ok()?)
+}
+
+/// `claude agents --json`'s answer read (None: not a list of sessions).
+fn outside(said: &str) -> Option<Vec<serde_json::Value>> {
+    let all: Vec<serde_json::Value> = serde_json::from_str(said.trim()).ok()?;
+    Some(
+        all.iter()
+            .filter_map(|s| {
+                let id = s["id"].as_str()?;
+                let text = |key: &str| s[key].as_str().unwrap_or_default();
+                Some(serde_json::json!({ "id": id, "name": text("name"), "state": text("state"), "kind": text("kind"), "cwd": text("cwd"), "session": text("sessionId"), "started": s["startedAt"].as_i64().map(|ms| ms / 1000) }))
+            })
+            .collect(),
+    )
+}
+
 /// What runs an agent, as a command line (for an error that names it).
 pub fn program() -> String {
     claude::program().to_string_lossy().into_owned()
@@ -120,3 +144,17 @@ impl Drop for Conn {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn claude_code_own_sessions_are_read_and_anything_else_is_none() {
+        // As Claude Code 2.1.353 answers `claude agents --json`.
+        let said = r#"[{"id":"ce25e98a","cwd":"/tmp/p","kind":"background","startedAt":1784911843759,"sessionId":"ce25e98a-b476","name":"Fix search","state":"blocked"},{"cwd":"/no/id"}]"#;
+        let found = super::outside(said).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0]["name"].as_str(), found[0]["state"].as_str(), found[0]["session"].as_str(), found[0]["started"].as_i64()), (Some("Fix search"), Some("blocked"), Some("ce25e98a-b476"), Some(1_784_911_843)));
+        assert_eq!(super::outside("[]"), Some(Vec::new()));
+        assert_eq!(super::outside("error: unknown option '--json'"), None, "an older Claude Code");
+    }
+}

@@ -170,6 +170,7 @@ pub const DECK: &[(&str, &str)] = &[
     ("tokens", "Tokens, last 7 days"),
     ("repos", "Repos"),
     ("who", "Who's on what"),
+    ("outside", "Outside loom"),
     ("yours", "Your widgets"),
     ("cards", "Agents' cards"),
 ];
