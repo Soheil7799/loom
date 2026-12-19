@@ -38,8 +38,13 @@ pub fn first_ask(overview: &[Value], agents: &[Value]) -> Option<Ask> {
     let id = first["id"].as_str()?;
     let q = &first["questions"][0];
     let title = agents.iter().find(|a| a["id"].as_str() == Some(id)).and_then(|a| a["title"].as_str()).unwrap_or("An agent").to_owned();
-    let permission = permission(q);
-    Some(Ask { agent: id.parse().ok()?, title, question: q["title"].as_str().unwrap_or("asks you something").to_owned(), permission, more: waiting.len() - 1 })
+    // A permission it can't show whole: no Allow here, opened to be read.
+    let (question, permission) = match permission(q) {
+        Some((entry, allow, deny)) if readable(q, &allow, PILL_READABLE) => (q["title"].as_str().unwrap_or_default().to_owned(), Some((entry, allow, deny))),
+        Some((_, allow, _)) => (read_it_there(q, &allow), None),
+        None => (q["title"].as_str().unwrap_or("asks you something").to_owned(), None),
+    };
+    Some(Ask { agent: id.parse().ok()?, title, question, permission, more: waiting.len() - 1 })
 }
 
 /// Question `q` (an `overview` item's) as a permission answerable outside the chat: its entry
@@ -53,6 +58,29 @@ pub fn permission(q: &Value) -> Option<(String, String, String)> {
         (false, Some(entry), Some(allow), Some(deny)) => Some((entry.to_owned(), allow, deny)),
         _ => None,
     }
+}
+
+/// The longest tool line the pill's Allow stands beside: what fits beside its buttons, whole.
+const PILL_READABLE: usize = 30;
+
+/// Whether all that permission question `q` (`allow`: its allow-once option) asks can be read
+/// where it is shown with Allow (Home's row, the pill), at most `longest` characters, so Allow
+/// allows only what was read: a tool's plain permission (a plan to approve, a page to open,
+/// say what in their conversation only), its line whole (not a heredoc's first line, not cut).
+pub(crate) fn readable(q: &Value, allow: &str, longest: usize) -> bool {
+    let title = q["title"].as_str().unwrap_or_default();
+    // (the allow-once id of core's provider::claude::tools: renamed there, Allow is only no
+    // longer offered outside the chat)
+    allow == "allow-once" && !title.contains(['\n', '…']) && title.chars().count() <= longest
+}
+
+/// What a permission says instead where Allow isn't offered for it (`readable` false).
+pub(crate) fn read_it_there(q: &Value, allow: &str) -> String {
+    if allow == "allow-once" {
+        return "Wants to run a long command: open it to read it".to_owned();
+    }
+    let title = q["title"].as_str().unwrap_or("It asks something").split_whitespace().collect::<Vec<_>>().join(" ");
+    format!("{title}: open it to read it")
 }
 
 /// The pill's window, and what it shows.
@@ -72,10 +100,7 @@ impl Render for Pill {
         let theme = Theme::of(cx);
         let ask = self.ask.clone();
         let main = self.main;
-        let mut text = format!("{} · {}", ask.title, ask.question);
-        if ask.more > 0 {
-            text.push_str(&format!(" (+{} waiting)", ask.more));
-        }
+        let more = if ask.more > 0 { format!(" (+{} waiting)", ask.more) } else { String::new() };
         let changed = self.changed;
         let open = move |_: &mut Window, cx: &mut App| {
             main.update(cx, |agents, window, cx| {
@@ -104,7 +129,8 @@ impl Render for Pill {
             .text_size(px(13.))
             .text_color(theme.fg)
             .child(div().size(px(8.)).flex_shrink_0().rounded_full().bg(theme.wait))
-            .child(div().flex_1().min_w_0().truncate().child(SharedString::from(text)));
+            // (who asks gives way: a permission with Allow is shown whole, `PILL_READABLE`)
+            .child(div().flex_1().min_w_0().flex().child(div().min_w_0().truncate().child(SharedString::from(format!("{} · ", ask.title)))).child(div().when(ask.permission.is_some(), |d| d.flex_shrink_0()).min_w_0().truncate().child(SharedString::from(format!("{}{more}", ask.question)))));
         // Just changed: its buttons look off until they take clicks, then it draws again.
         let settling = self.changed.elapsed() < SETTLE;
         if settling {
@@ -238,16 +264,40 @@ mod tests {
         let agents = json!([{ "id": "3", "title": "fix auth" }, { "id": "4", "title": "docs" }]);
         let overview = json!([
             { "id": "2", "questions": [] },
-            { "id": "3", "questions": [{ "entry": "e9", "title": "Run cargo test", "form": false, "options": [{ "id": "o1", "kind": "allow_once" }, { "id": "o2", "kind": "reject_once" }] }] },
+            { "id": "3", "questions": [{ "entry": "e9", "title": "Run cargo test", "form": false, "options": [{ "id": "allow-once", "kind": "allow_once" }, { "id": "o2", "kind": "reject_once" }] }] },
             { "id": "4", "questions": [{ "entry": "e2", "title": "Which one?", "form": true, "options": [] }] },
         ]);
         let ask = first_ask(overview.as_array().unwrap(), agents.as_array().unwrap()).unwrap();
         assert_eq!((ask.agent, ask.title.as_str(), ask.question.as_str(), ask.more), (3, "fix auth", "Run cargo test", 1));
-        assert_eq!(ask.permission, Some(("e9".into(), "o1".into(), "o2".into())));
+        assert_eq!(ask.permission, Some(("e9".into(), "allow-once".into(), "o2".into())));
         let plan = json!([{ "id": "3", "questions": [{ "entry": "e5", "title": "Ready to code?", "form": false, "options": [{ "id": "bypass", "kind": "allow_always" }, { "id": "edits", "kind": "allow_always" }, { "id": "keep", "kind": "reject_once" }] }] }]);
         assert_eq!(first_ask(plan.as_array().unwrap(), agents.as_array().unwrap()).unwrap().permission, None, "a plan's standing allows are answered in the chat");
         let form = json!([{ "id": "4", "questions": [{ "entry": "e2", "title": "Which one?", "form": true, "options": [{ "id": "a", "kind": "allow_once" }, { "id": "b", "kind": "reject_once" }] }] }]);
         assert_eq!(first_ask(form.as_array().unwrap(), agents.as_array().unwrap()).unwrap().permission, None, "a form is answered in the chat");
         assert_eq!(first_ask(&[], agents.as_array().unwrap()), None);
+    }
+
+    #[test]
+    fn allow_stands_only_beside_what_can_be_read_whole() {
+        let q = |title: &str| json!({ "title": title });
+        assert!(readable(&q("deploy prod"), "allow-once", 80));
+        assert!(!readable(&q("cat > notes.txt <<EOF\nline one\nEOF"), "allow-once", 80), "a heredoc");
+        assert!(!readable(&q("cat > notes.txt <<EOF …"), "allow-once", 80), "a line cut");
+        assert!(!readable(&q(&"x".repeat(81)), "allow-once", 80), "too long for the row");
+        assert!(!readable(&q("Approve Plan"), "exit-plan-default", 80), "a plan, read in its conversation");
+        assert!(!readable(&q("Sign in"), "open", 80), "a page to open");
+    }
+
+    #[test]
+    fn the_pill_offers_allow_only_beside_a_line_it_shows_whole() {
+        let agents = json!([{ "id": "3", "title": "fix auth" }]);
+        let asking = |title: &str, allow: &str| json!([{ "id": "3", "questions": [{ "entry": "e1", "title": title, "form": false, "options": [{ "id": allow, "kind": "allow_once" }, { "id": "no", "kind": "reject_once" }] }] }]);
+        let ask = |o: Value| first_ask(o.as_array().unwrap(), agents.as_array().unwrap()).unwrap();
+        assert!(ask(asking("cargo test", "allow-once")).permission.is_some());
+        let heredoc = ask(asking("cat > a <<EOF\nx\nEOF", "allow-once"));
+        assert_eq!((heredoc.permission, heredoc.question.as_str()), (None, "Wants to run a long command: open it to read it"));
+        assert_eq!(ask(asking(&"x".repeat(PILL_READABLE + 1), "allow-once")).permission, None, "longer than the pill shows");
+        let plan = ask(asking("Approve Plan", "exit-plan-default"));
+        assert_eq!((plan.permission, plan.question.as_str()), (None, "Approve Plan: open it to read it"));
     }
 }

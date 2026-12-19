@@ -223,17 +223,6 @@ const HOLD: std::time::Duration = std::time::Duration::from_millis(1500);
 /// lines at most.
 const READABLE: usize = 80;
 
-/// Whether all that permission question `q` (`allow`: its allow-once option) asks can be read
-/// on its Home row, so Allow there allows only what was read: a tool's plain permission (a
-/// plan to approve, a page to open, say what in their conversation only), its line whole (not
-/// a heredoc's first line, not cut) and short.
-fn readable(q: &Value, allow: &str) -> bool {
-    let title = q["title"].as_str().unwrap_or_default();
-    // (the allow-once id of core's provider::claude::tools: renamed there, Home only stops
-    // offering Allow)
-    allow == "allow-once" && !title.contains(['\n', '…']) && title.chars().count() <= READABLE
-}
-
 /// The row ↑/↓ (`by`) goes to from row `at` of `len`: it stays at either end.
 fn stopped_at(at: usize, by: isize, len: usize) -> usize {
     (at as isize + by).clamp(0, len as isize - 1) as usize
@@ -496,7 +485,7 @@ impl Overview {
     fn answer(&mut self, agent: u32, allow: bool, by_key: bool, cx: &mut Context<Self>) -> bool {
         let id = agent.to_string();
         let question = self.overview.as_ref().and_then(|f| f.items().iter().find(|c| c["id"].as_str() == Some(id.as_str())).map(|c| c["questions"][0].clone()));
-        let Some((entry, yes, no)) = question.as_ref().and_then(|q| crate::pill::permission(q).filter(|(_, yes, _)| readable(q, yes))) else { return false };
+        let Some((entry, yes, no)) = question.as_ref().and_then(|q| crate::pill::permission(q).filter(|(_, yes, _)| crate::pill::readable(q, yes, READABLE))) else { return false };
         // (not taken in yet: not shown long enough either)
         let Some(since) = self.asks.get(&agent).filter(|(e, _)| *e == entry).map(|(_, at)| *at) else { return false };
         let now = Instant::now();
@@ -711,10 +700,9 @@ impl Overview {
                 && let Some((entry, allow, _)) = crate::pill::permission(&first)
             {
                 let title = first["title"].as_str().unwrap_or("a tool");
-                if !readable(&first, &allow) {
+                if !crate::pill::readable(&first, &allow, READABLE) {
                     // (more than the row can show: read in its conversation, answered there)
-                    let sub = if allow == "allow-once" { "Wants to run a long command: open it to read it".to_owned() } else { format!("{}: open it to read it", super::one_paragraph(title)) };
-                    rows.push(Row::new(SharedString::from(format!("deck-need-{}", a.id)), theme.wait, a.title.clone(), Some(sub), None, Some(a.id)));
+                    rows.push(Row::new(SharedString::from(format!("deck-need-{}", a.id)), theme.wait, a.title.clone(), Some(crate::pill::read_it_there(&first, &allow)), None, Some(a.id)));
                     continue;
                 }
                 let since = self.asks.get(&a.id).filter(|(e, _)| *e == entry).map_or_else(Instant::now, |(_, at)| *at);
@@ -1252,17 +1240,6 @@ mod tests {
         // A gone from loomd: its answer forgotten.
         settle.gone(&HashMap::from([(2, "b".to_owned())]));
         assert_eq!(settle.answered(1, "a"), None);
-    }
-
-    #[test]
-    fn allow_stands_only_beside_what_can_be_read_whole() {
-        let q = |title: &str| json!({ "title": title });
-        assert!(readable(&q("deploy prod"), "allow-once"));
-        assert!(!readable(&q("cat > notes.txt <<EOF\nline one\nEOF"), "allow-once"), "a heredoc");
-        assert!(!readable(&q("cat > notes.txt <<EOF …"), "allow-once"), "a line cut");
-        assert!(!readable(&q(&"x".repeat(READABLE + 1)), "allow-once"), "too long for the row");
-        assert!(!readable(&q("Approve Plan"), "exit-plan-default"), "a plan, read in its conversation");
-        assert!(!readable(&q("Sign in"), "open"), "a page to open");
     }
 
     #[test]
