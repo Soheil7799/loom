@@ -185,9 +185,7 @@ impl RowIndex {
         self.first[msg]..self.first.get(msg + 1).copied().unwrap_or(self.rows.len())
     }
 
-    /// The row drawing chunk `chunk` of block `block` of message `msg` (the reverse map;
-    /// only the tests use it so far).
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// The row drawing chunk `chunk` of block `block` of message `msg` (the reverse map).
     pub fn row_of(&self, msg: usize, block: usize, chunk: usize) -> Option<usize> {
         self.rows_of(msg)
             .find(|&r| self.rows[r].1.block == block && self.rows[r].1.chunk == chunk)
