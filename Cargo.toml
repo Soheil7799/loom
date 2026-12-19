@@ -9,7 +9,8 @@ opt-level = 3
 opt-level = 3
 lto = "thin"
 codegen-units = 1
-strip = true
+# (symbols kept, debug info not: a crash's backtrace names its functions)
+strip = "debuginfo"
 
 [workspace]
 members = ["core", "proto", "link", "remote", "daemon", "ui", "app"]
