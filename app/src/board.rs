@@ -244,7 +244,7 @@ impl Board {
 }
 
 impl Render for Board {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx);
         let lanes = self.lanes.clone();
         let adding = self.adding.clone();
@@ -301,8 +301,11 @@ impl Render for Board {
                             let card_title = card["title"].as_str().unwrap_or_default().to_owned();
                             let body = card["body"].as_str().unwrap_or_default().lines().next().unwrap_or_default().to_owned();
                             let done = card["done"].as_bool().unwrap_or(false);
+                            // Its Try button shows on hover, or while the card (or the button) has the keyboard.
+                            let focused = card_focus.get(&id).is_some_and(|f| f.contains_focused(window, cx));
                             div()
                                 .id(SharedString::from(format!("card-{id}")))
+                                .group("board-card")
                                 .role(Role::ListItem)
                                 .aria_label(format!("{card_title}{}", if done { ", done" } else { "" }))
                                 .aria_description("Alt+← or Alt+→ moves it to another lane (or drag it)")
@@ -357,6 +360,7 @@ impl Render for Board {
                                         }
                                     })
                                     .text_size(px(12.))
+                                    .when(!focused, |b| b.opacity(0.).group_hover("board-card", |s| s.opacity(1.)))
                                     .into_any_element(),
                                 })
                         }))
