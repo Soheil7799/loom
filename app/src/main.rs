@@ -128,32 +128,34 @@ fn may_quit(window: &mut gpui::Window, cx: &mut App) -> bool {
     if ASKING.load(Relaxed) {
         return false;
     }
-    let agents = window.root::<agents::Agents>().flatten();
+    let Some(agents) = window.root::<agents::Agents>().flatten() else { return true };
     // Unsaved changes always ask; work only when quitting stops it and Settings ask first.
-    let unsaved = agents.as_ref().is_some_and(|a| a.read(cx).unsaved(cx));
-    let busy = if stops_loomd() && loom_core::settings::get().confirm_quit { agents.map(|a| a.read(cx).busy(cx)).unwrap_or_default() } else { Vec::new() };
+    let unsaved = agents.read(cx).unsaved(cx);
+    let busy = if stops_loomd() && loom_core::settings::get().confirm_quit { agents.read(cx).busy(cx) } else { Vec::new() };
     if !unsaved && busy.is_empty() {
         return true;
     }
     let mut what = Vec::new();
     if !busy.is_empty() {
-        what.push(format!("Working now: {}. Quitting stops them; their conversations are kept and go on next time.", busy.join(", ")));
+        what.push(format!("Working now: {}. Quitting stops that work; conversations are kept and go on next time.", busy.join(", ")));
     }
     if unsaved {
         what.push("The file open to edit has unsaved changes, lost if you quit.".to_owned());
     }
-    let detail = what.join(" ");
     ASKING.store(true, Relaxed);
-    let answer = window.prompt(gpui::PromptLevel::Warning, "Quit loom?", Some(&detail), &["Cancel", "Quit"], cx);
-    cx.spawn(async move |cx| {
-        let quit = answer.await == Ok(1);
-        ASKING.store(false, Relaxed);
-        if quit {
-            ASKED.store(true, Relaxed);
-            cx.update(|cx| cx.quit());
-        }
-    })
-    .detach();
+    // loom's own dialog, not GPUI's fallback prompt (Linux has no native one).
+    let dialog = cx.new(|cx| {
+        loom_ui::dialog::Dialog::new("Quit loom?", what.join(" "), cx).button("Cancel", |_, _| {}, cx).button(
+            "Quit",
+            |_, cx| {
+                ASKED.store(true, Relaxed);
+                cx.quit();
+            },
+            cx,
+        )
+    });
+    cx.subscribe(&dialog, |_, _: &gpui::DismissEvent, _| ASKING.store(false, Relaxed)).detach();
+    agents.update(cx, |a, cx| a.show_dialog(dialog, window, cx));
     false
 }
 

@@ -47,7 +47,7 @@ impl Agents {
     }
 
     /// A dialog over the window: it draws its own scrim and gives the focus back itself.
-    pub(super) fn show_dialog(&mut self, dialog: Entity<loom_ui::dialog::Dialog>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn show_dialog(&mut self, dialog: Entity<loom_ui::dialog::Dialog>, window: &mut Window, cx: &mut Context<Self>) {
         cx.subscribe_in(&dialog, window, |a, _, _: &gpui::DismissEvent, window, cx| {
             a.dialog = None;
             // It gave the focus back where it was; with nowhere to give it, the chat takes it.
