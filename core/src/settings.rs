@@ -140,6 +140,61 @@ pub struct Settings {
     pub embed_notes: bool,
     pub embed_model: String,
     pub embed_url: String,
+    /// Home's widgets (`DECK`'s keys) in the user's order (empty: loom's), and those hidden.
+    pub deck_order: Vec<String>,
+    pub deck_hidden: Vec<String>,
+}
+
+/// Home's widgets, in loom's order: (key, name).
+pub const DECK: &[(&str, &str)] = &[
+    ("clock", "Clock"),
+    ("limits", "Plan limits"),
+    ("needs", "Needs you"),
+    ("agents", "Agents"),
+    ("today", "Today"),
+    ("jobs", "Jobs"),
+    ("done", "Done today"),
+    ("tokens", "Tokens, last 7 days"),
+    ("repos", "Repos"),
+    ("who", "Who's on what"),
+    ("cards", "Agents' cards"),
+];
+
+/// Home's widgets in the order `order` gives (unknown keys dropped), each with whether it is
+/// `hidden`. A widget `order` doesn't name (new since it was saved) comes after the one before
+/// it in loom's order.
+pub fn deck(order: &[String], hidden: &[String]) -> Vec<(&'static str, bool)> {
+    let mut keys: Vec<&'static str> = Vec::new();
+    for key in order {
+        if let Some((known, _)) = DECK.iter().find(|(k, _)| *k == key.as_str())
+            && !keys.contains(known)
+        {
+            keys.push(*known);
+        }
+    }
+    for (i, (key, _)) in DECK.iter().enumerate() {
+        if !keys.contains(key) {
+            let at = i.checked_sub(1).and_then(|before| keys.iter().position(|k| *k == DECK[before].0)).map_or(0, |p| p + 1);
+            keys.insert(at, *key);
+        }
+    }
+    keys.into_iter().map(|k| (k, hidden.iter().any(|h| h == k))).collect()
+}
+
+/// `deck` with widget `key` moved `by` places (−1 earlier, 1 later) or its `hidden` flipped:
+/// the new (order, hidden), as saved.
+pub fn deck_change(order: &[String], hidden: &[String], key: &str, by: isize, flip: bool) -> (Vec<String>, Vec<String>) {
+    let mut deck = deck(order, hidden);
+    if let Some(at) = deck.iter().position(|(k, _)| *k == key) {
+        if flip {
+            deck[at].1 = !deck[at].1;
+        }
+        let to = at as isize + by;
+        if (0..deck.len() as isize).contains(&to) {
+            deck.swap(at, to as usize);
+        }
+    }
+    (deck.iter().map(|(k, _)| (*k).to_owned()).collect(), deck.iter().filter(|(_, h)| *h).map(|(k, _)| (*k).to_owned()).collect())
 }
 
 impl Default for Settings {
@@ -209,6 +264,8 @@ impl Default for Settings {
             embed_notes: false,
             embed_model: "embeddinggemma-2:270m-q8_0-text".to_owned(),
             embed_url: "http://127.0.0.1:11434".to_owned(),
+            deck_order: Vec::new(),
+            deck_hidden: Vec::new(),
         }
     }
 }
@@ -306,6 +363,9 @@ const WINDOW_ONLY: &[&str] = &[
     "embedModel",
     "embedCode",
     "embedNotes",
+    // Home's widgets: never Needs you hidden by an agent
+    "deckOrder",
+    "deckHidden",
 ];
 
 /// Questions answered for the user while away (said when it ends: loomd).
@@ -536,6 +596,7 @@ fn parse(text: &str) -> Settings {
     let Ok(v) = serde_json::from_str::<Value>(text) else { return d };
     let string = |key: &str, default: &str| v[key].as_str().unwrap_or(default).to_owned();
     let flag = |key: &str, default: bool| v[key].as_bool().unwrap_or(default);
+    let strings = |key: &str| v[key].as_array().map(|a| a.iter().filter_map(|p| p.as_str().map(str::to_owned)).collect()).unwrap_or_default();
     Settings {
         idle_minutes: v["idleMinutes"].as_u64().unwrap_or(d.idle_minutes),
         mcp_on_demand: v["mcpOnDemand"].as_bool().unwrap_or(d.mcp_on_demand),
@@ -606,6 +667,8 @@ fn parse(text: &str) -> Settings {
         embed_notes: flag("embedNotes", d.embed_notes),
         embed_model: string("embedModel", &d.embed_model),
         embed_url: string("embedUrl", &d.embed_url),
+        deck_order: strings("deckOrder"),
+        deck_hidden: strings("deckHidden"),
     }
 }
 
@@ -675,6 +738,8 @@ fn render(s: &Settings) -> String {
         "embedNotes": s.embed_notes,
         "embedModel": s.embed_model,
         "embedUrl": s.embed_url,
+        "deckOrder": s.deck_order,
+        "deckHidden": s.deck_hidden,
     }))
     .unwrap_or_default()
 }
@@ -768,6 +833,25 @@ mod tests {
         let seven = next_clock(7).unwrap();
         assert!(seven > now && seven <= now + 24 * 3600 + 3600 && clock(seven) == "07:00");
         CURRENT.with(|c| *c.borrow_mut() = None);
+    }
+
+    #[test]
+    fn the_deck_keeps_the_users_order_and_fits_new_widgets_in_after_their_neighbour() {
+        let keys = |d: Vec<(&'static str, bool)>| d.into_iter().map(|(k, _)| k).collect::<Vec<_>>();
+        assert_eq!(keys(deck(&[], &[])), DECK.iter().map(|(k, _)| *k).collect::<Vec<_>>(), "none saved: loom's order");
+        let order: Vec<String> = ["who", "clock", "weather", "who"].map(str::to_owned).to_vec();
+        let d = deck(&order, &["clock".to_owned()]);
+        let at = |key: &str| keys(d.clone()).iter().position(|k| *k == key);
+        assert_eq!((at("who"), at("weather")), (Some(0), None), "unknown and twice-named dropped");
+        assert_eq!(at("limits"), at("clock").map(|c| c + 1), "one not saved comes after the one before it in loom's order");
+        assert_eq!(d.len(), DECK.len());
+        assert_eq!(d.iter().filter(|(_, h)| *h).map(|(k, _)| *k).collect::<Vec<_>>(), ["clock"]);
+        let (order, hidden) = deck_change(&[], &[], "limits", -1, false);
+        assert_eq!(&order[..2], ["limits", "clock"]);
+        assert!(hidden.is_empty());
+        let (order2, hidden) = deck_change(&order, &hidden, "limits", -1, true);
+        assert_eq!((&order2[..2], hidden), (&order[..2], vec!["limits".to_owned()]), "first stays first; hidden flips");
+        assert!(WINDOW_ONLY.contains(&"deckHidden"), "an agent never hides Needs you");
     }
 
     #[test]

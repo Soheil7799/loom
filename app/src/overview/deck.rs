@@ -1,8 +1,8 @@
 //! Home as a deck, a tablet's home screen: widgets of fixed places and sizes on a grid (four
 //! columns, two when the main view is narrow), each a glance at one thing. A widget with
 //! nothing to show says so calmly in its place; Needs you and Agents grow to two rows only
-//! when they hold more than three. In
-//! order: the clock with the agents' states, the plan's limits as rings, what needs you, the
+//! when they hold more than three. The user orders and hides them (Settings, or Arrange… under
+//! the deck); in loom's order: the clock with the agents' states, the plan's limits as rings, what needs you, the
 //! agents, today's prompts, the jobs, what got done today, the last 7 days' tokens, the repos
 //! and who is on what; then the agents' own cards (`loom_widget`). A row about an agent goes
 //! to it on a click.
@@ -511,22 +511,104 @@ impl Overview {
             .collect()
     }
 
-    /// The deck, `cols` columns.
+    /// The deck, `cols` columns, in the user's order (Settings, or Arrange… below it), the
+    /// widgets they hid left out.
     pub(super) fn deck(&self, agents: &[SideAgent], cols: u16, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let moves: Vec<Value> = self.moves.as_ref().map(|f| f.items().iter().rev().filter(|m| m["done"] != true).cloned().collect()).unwrap_or_default();
-        let mut deck = vec![self.clock(agents, moves.len(), cols, theme)];
-        deck.extend(self.limits(cols, theme));
-        deck.push(self.needs(agents, &moves, cols, theme, cx));
-        deck.push(self.agents_widget(agents, cols, theme, cx));
-        deck.push(self.today(cols, theme, cx));
-        deck.push(self.jobs_widget(agents, cols, theme, cx));
-        deck.push(self.done_today(cols, theme));
-        deck.push(self.tokens_widget(cols, theme));
-        deck.push(self.repos(cols, theme));
-        deck.push(self.who(cols, theme));
-        deck.extend(self.agent_cards(agents, cols, theme, cx));
+        let (order, hidden) = self.deck_settings();
+        let mut deck = Vec::new();
+        for (key, hidden) in loom_core::settings::deck(&order, &hidden) {
+            if hidden {
+                continue;
+            }
+            match key {
+                "clock" => deck.push(self.clock(agents, moves.len(), cols, theme)),
+                "limits" => deck.extend(self.limits(cols, theme)),
+                "needs" => deck.push(self.needs(agents, &moves, cols, theme, cx)),
+                "agents" => deck.push(self.agents_widget(agents, cols, theme, cx)),
+                "today" => deck.push(self.today(cols, theme, cx)),
+                "jobs" => deck.push(self.jobs_widget(agents, cols, theme, cx)),
+                "done" => deck.push(self.done_today(cols, theme)),
+                "tokens" => deck.push(self.tokens_widget(cols, theme)),
+                "repos" => deck.push(self.repos(cols, theme)),
+                "who" => deck.push(self.who(cols, theme)),
+                "cards" => deck.extend(self.agent_cards(agents, cols, theme, cx)),
+                _ => {}
+            }
+        }
         deck
     }
+
+    /// The deck's order and the widgets hidden, as loomd's settings say.
+    fn deck_settings(&self) -> (Vec<String>, Vec<String>) {
+        let item = self.settings.as_ref().and_then(|f| f.items().first().cloned()).unwrap_or_default();
+        let strings = |key: &str| item[key].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>();
+        (strings("deck_order"), strings("deck_hidden"))
+    }
+
+    /// Under the deck: Arrange…, or, open, each widget with Earlier, Later and Hide (or Show).
+    pub(super) fn arrange(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let this = cx.entity().downgrade();
+        let toggle = move |_: &mut gpui::Window, cx: &mut gpui::App| {
+            this.update(cx, |o, cx| {
+                o.arranging = !o.arranging;
+                cx.notify();
+            })
+            .ok();
+        };
+        if !self.arranging {
+            return div().flex().justify_center().child(loom_ui::button::small("deck-arrange", "Arrange…", theme, toggle).aria_label("Arrange Home: move or hide its widgets")).into_any_element();
+        }
+        let (order, hidden) = self.deck_settings();
+        div()
+            .id("deck-arranging")
+            .role(Role::Group)
+            .aria_label("Arrange Home")
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .p(px(14.))
+            .rounded(px(16.))
+            .bg(theme.bubble)
+            .child(div().flex().items_center().gap(px(8.)).child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child("Arrange Home")).child(loom_ui::button::small("deck-arrange-done", "Done", theme, toggle)))
+            .child(arrange_rows(&order, &hidden, theme))
+            .into_any_element()
+    }
+}
+
+/// Each of Home's widgets in order, a row with its name and Earlier, Later and Hide (or Show),
+/// saved at once (Home's Arrange… and Settings show the same list).
+pub(crate) fn arrange_rows(order: &[String], hidden: &[String], theme: &Theme) -> AnyElement {
+    let deck = loom_core::settings::deck(order, hidden);
+    let last = deck.len().saturating_sub(1);
+    let rows = deck
+        .iter()
+        .enumerate()
+        .map(|(i, (key, off))| {
+            let name = loom_core::settings::DECK.iter().find(|(k, _)| k == key).map_or(*key, |(_, n)| *n);
+            let change = |by: isize, flip: bool| {
+                let (order, hidden, key) = (order.to_vec(), hidden.to_vec(), *key);
+                move |_: &mut gpui::Window, _: &mut gpui::App| {
+                    let (order, hidden) = loom_core::settings::deck_change(&order, &hidden, key, by, flip);
+                    loom_core::window::conn::command("loom window", "set_settings", serde_json::json!({ "changes": { "deck_order": order, "deck_hidden": hidden } }));
+                }
+            };
+            let button = |what: &str, label: String, by: isize, flip: bool| loom_ui::button::small(SharedString::from(format!("deck-{what}-{key}")), label, theme, change(by, flip));
+            div()
+                .id(SharedString::from(format!("deck-row-{key}")))
+                .role(Role::ListItem)
+                .aria_label(format!("{name}{}", if *off { ", hidden" } else { "" }))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .px(px(10.))
+                .py(px(4.))
+                .child(div().flex_1().min_w_0().truncate().text_color(if *off { theme.quiet } else { theme.fg }).child(if *off { format!("{name} (hidden)") } else { name.to_owned() }))
+                .when(i > 0, |d| d.child(button("earlier", "Earlier".into(), -1, false).aria_label(format!("Move {name} earlier"))))
+                .when(i < last, |d| d.child(button("later", "Later".into(), 1, false).aria_label(format!("Move {name} later"))))
+                .child(button("hide", if *off { "Show" } else { "Hide" }.into(), 0, true).aria_label(format!("{} {name}", if *off { "Show" } else { "Hide" })))
+        });
+    div().id("deck-arrange-list").role(Role::List).aria_label("Home's widgets").flex().flex_col().children(rows).into_any_element()
 }
 
 /// How long, shortly: 45s, 12m, 3h 5m.

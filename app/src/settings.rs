@@ -353,6 +353,7 @@ impl Settings {
             ("Appearance", "text_scale", "Conversation text size"),
             ("Appearance", "terminal_font", "Terminal font"),
             ("General", "editor", "Program that opens files"),
+            ("General", "deck_order", "Home's widgets: their order, and those hidden"),
             ("Agents", "default_mode", "Permission mode for agents with none of their own"),
             ("Agents", "compact_tokens", "Remind me to compact at"),
             ("Agents", "idle_minutes", "Suspend idle agents after"),
@@ -443,6 +444,9 @@ impl Render for Settings {
             "General" => {
                 let editor = div().flex().flex_col().gap(px(4.)).px(px(10.)).py(px(6.)).child("Program that opens files").child(div().text_size(px(12.)).text_color(theme.quiet).child("Ctrl+Shift+O opens the file in it: its command, as you'd type it. Empty: the system's default app. Enter saves it.")).child(self.field("editor"));
                 body = switches_and(body, GENERAL, &mut vec![("Editor and terminal", editor.into_any_element())]);
+                // Home's widgets, as Arrange… under Home's deck shows them.
+                let strings = |key: &str| values[key].as_array().into_iter().flatten().filter_map(|k| k.as_str().map(str::to_owned)).collect::<Vec<_>>();
+                body = body.section("Home").child(self.mark("deck_order", crate::overview::arrange_rows(&strings("deck_order"), &strings("deck_hidden"), &theme)));
             }
             "Appearance" => {
                 let dark = crate::themes::is_dark(values["theme_mode"].as_str().unwrap_or(""), cx);

@@ -6,6 +6,8 @@
 
 mod deck;
 
+pub(crate) use deck::arrange_rows;
+
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -52,6 +54,10 @@ pub struct Overview {
     jobs: Option<Feed>,
     /// The agents' own cards (`loom_widget`).
     widgets: Option<Feed>,
+    /// loomd's settings (the deck's order and the widgets hidden).
+    settings: Option<Feed>,
+    /// Arrange… open under the deck: each widget moved or hidden there.
+    arranging: bool,
     /// The last days' usage (`usage_history`'s days, today first).
     days: Vec<Value>,
     /// What got done since midnight (`digest`'s projects).
@@ -136,7 +142,7 @@ impl Overview {
             })
         };
         let (agents, overview, schedules, usage, projects, moves) = (feed("agents"), feed("overview"), feed("schedules"), feed("usage"), feed("projects"), feed("your_move"));
-        let (jobs, widgets) = (feed("jobs"), feed("widgets"));
+        let (jobs, widgets, settings) = (feed("jobs"), feed("widgets"), feed("settings"));
         let follow = cx.spawn(async move |this, cx| {
             while woken.recv().await.is_ok() {
                 if this.update(cx, |o, cx| o.update(cx)).is_err() {
@@ -199,7 +205,7 @@ impl Overview {
                 }
             }
         });
-        let mut o = Overview { agents, overview, schedules, usage, projects, moves, jobs, widgets, days: Vec::new(), done: Value::Null, width: Rc::new(Cell::new(deck::WIDEST)), branches: Default::default(), loomd_older: false, shown: false, todos: HashMap::new(), edits: Value::Null, wake, asking: None, digest, _follow: follow, _edits: edits, _repos: repos, _tick: tick };
+        let mut o = Overview { agents, overview, schedules, usage, projects, moves, jobs, widgets, settings, arranging: false, days: Vec::new(), done: Value::Null, width: Rc::new(Cell::new(deck::WIDEST)), branches: Default::default(), loomd_older: false, shown: false, todos: HashMap::new(), edits: Value::Null, wake, asking: None, digest, _follow: follow, _edits: edits, _repos: repos, _tick: tick };
         o.follow_todos();
         o
     }
@@ -291,7 +297,7 @@ impl Overview {
 
     /// What came, taken in.
     fn update(&mut self, cx: &mut Context<Self>) {
-        for f in [&self.agents, &self.overview, &self.schedules, &self.usage, &self.projects, &self.moves, &self.jobs, &self.widgets].into_iter().flatten() {
+        for f in [&self.agents, &self.overview, &self.schedules, &self.usage, &self.projects, &self.moves, &self.jobs, &self.widgets, &self.settings].into_iter().flatten() {
             f.update();
         }
         // An agent's files changed (its place moved: loomd read its repo again), or the
@@ -772,7 +778,8 @@ impl Render for Overview {
                     .children(asking)
                     .children(left_off)
                     .children(digest)
-                    .when_some(deck, |d, deck| d.child(div().relative().w_full().grid().grid_cols(cols).gap(px(14.)).child(measure).children(deck))),
+                    .when_some(deck, |d, deck| d.child(div().relative().w_full().grid().grid_cols(cols).gap(px(14.)).child(measure).children(deck)))
+                    .when(!first_run, |d| d.child(self.arrange(&theme, cx))),
             )
             .when(first_run, |d| d.child(welcome(&theme)))
     }
