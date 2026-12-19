@@ -73,8 +73,9 @@ pub struct Index {
     root: PathBuf,
     /// The project's concept cards (`<project>/.loom/map`), searched with the code.
     map: Option<PathBuf>,
-    /// Folders left out (Settings' not_indexed), set before each refresh.
-    skip: Vec<PathBuf>,
+    /// Folders left out (Settings' not_indexed), set before each refresh: a full path, or
+    /// a bare name (`research`) for every folder so named in any project.
+    skip: Vec<String>,
     files: HashMap<String, File>,
     /// Every word met, by its number (kept once, however many pieces have it).
     vocab: HashMap<String, u32>,
@@ -125,7 +126,7 @@ impl Index {
             .filter(|f| !f.split('/').any(|part| NOT_YOURS.contains(&part)))
             .map(|f| (f.clone(), self.root.join(&f)))
             // nor the folders Settings leaves out
-            .filter(|(_, path)| !self.skip.iter().any(|s| path.starts_with(s)))
+            .filter(|(f, path)| !self.skip.iter().any(|s| if s.contains('/') { path.starts_with(s) } else { f.split('/').rev().skip(1).any(|folder| folder == s) }))
             .collect();
         if let Some(map) = &self.map {
             for entry in std::fs::read_dir(map).into_iter().flatten().flatten() {
@@ -588,7 +589,7 @@ pub struct Answer {
 
 /// `query` searched under `root` (with `project`'s concept cards), by meaning when `model`
 /// is given and ready. Blocking (reads files, asks the model): off the core's thread.
-/// `skip`: the folders Settings leaves out (full paths).
+/// `skip`: the folders Settings leaves out (full paths, or names matched in every project).
 pub fn find(root: &Path, project: &Path, query: &str, limit: usize, model: Option<crate::embed::Model>, skip: &[String]) -> Answer {
     let index = {
         let mut all = SHARED.lock().unwrap_or_else(|e| e.into_inner());
@@ -598,7 +599,7 @@ pub fn find(root: &Path, project: &Path, query: &str, limit: usize, model: Optio
         entry.0.clone()
     };
     let mut index = index.lock().unwrap_or_else(|e| e.into_inner());
-    index.skip = skip.iter().map(PathBuf::from).collect();
+    index.skip = skip.iter().map(|s| s.trim().trim_end_matches('/').to_owned()).filter(|s| !s.is_empty()).collect();
     index.refresh();
     let (found, note) = match model {
         None => (index.search(query, limit), None),
@@ -702,9 +703,14 @@ mod tests {
         assert_eq!(top(&index, "board cards lanes"), Some(("README.md".into(), 3)));
         assert_eq!(index.search("rename", 1)[0].head, "pub fn rename(&self, title: &str) {");
         // a folder Settings leaves out is out of the answers, and back once it isn't
-        index.skip = vec![root.join("core")];
+        index.skip = vec![root.join("core").to_string_lossy().into_owned()];
         index.refresh();
         assert!(index.search("where are finished subagent rows removed", 3).iter().all(|f| !f.path.starts_with("core/")));
+        // a bare name leaves out that folder at any depth, not a file so named
+        index.skip = vec!["agent".into(), "web.ts".into()];
+        index.refresh();
+        assert!(index.search("where are finished subagent rows removed", 3).iter().all(|f| !f.path.starts_with("core/agent/")));
+        assert_eq!(top(&index, "archive done"), Some(("web.ts".into(), 1)));
         index.skip.clear();
         index.refresh();
         assert_eq!(top(&index, "where are finished subagent rows removed"), Some(("core/agent/mod.rs".into(), 6)));
