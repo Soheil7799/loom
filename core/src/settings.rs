@@ -128,6 +128,9 @@ pub struct Settings {
     pub brake_weekly: u64,
     /// Agents of one project may send each other short messages (loom_tell).
     pub agent_messages: bool,
+    /// Claude Code's usage metrics, error reports and feedback survey off for the Claude Code
+    /// loom runs (provider::TELEMETRY_OFF); off by default, as Claude Code has it.
+    pub claude_telemetry_off: bool,
     /// Meaning search (embed.rs) for loom_find and for the note search, off by default; the
     /// model and where Ollama answers.
     pub embed_code: bool,
@@ -197,6 +200,7 @@ impl Default for Settings {
             brake_five_hour: 80,
             brake_weekly: 90,
             agent_messages: true,
+            claude_telemetry_off: false,
             embed_code: false,
             embed_notes: false,
             embed_model: "embeddinggemma-2:270m-q8_0-text".to_owned(),
@@ -289,6 +293,8 @@ const WINDOW_ONLY: &[&str] = &[
     "calm",
     // agents messaging each other: never turned back on by one
     "agentMessages",
+    // what Claude Code sends home
+    "claudeTelemetryOff",
     // meaning search: where code and notes are sent to be read, and which
     "embedUrl",
     "embedModel",
@@ -583,6 +589,7 @@ fn parse(text: &str) -> Settings {
         brake_five_hour: v["brakeFiveHour"].as_u64().filter(|p| *p <= 100).unwrap_or(d.brake_five_hour),
         brake_weekly: v["brakeWeekly"].as_u64().filter(|p| *p <= 100).unwrap_or(d.brake_weekly),
         agent_messages: flag("agentMessages", d.agent_messages),
+        claude_telemetry_off: flag("claudeTelemetryOff", d.claude_telemetry_off),
         embed_code: flag("embedCode", d.embed_code),
         embed_notes: flag("embedNotes", d.embed_notes),
         embed_model: string("embedModel", &d.embed_model),
@@ -650,6 +657,7 @@ fn render(s: &Settings) -> String {
         "brakeFiveHour": s.brake_five_hour,
         "brakeWeekly": s.brake_weekly,
         "agentMessages": s.agent_messages,
+        "claudeTelemetryOff": s.claude_telemetry_off,
         "embedCode": s.embed_code,
         "embedNotes": s.embed_notes,
         "embedModel": s.embed_model,

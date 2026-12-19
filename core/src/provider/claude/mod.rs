@@ -599,7 +599,10 @@ impl Link {
         *self.params.borrow_mut() = params.clone();
         let me = self.me.clone();
         // File checkpoints (to undo Claude's edits back to a message), as the Agent SDK has them.
-        let env = [("CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING", "true"), ("CLAUDE_CODE_ENTRYPOINT", "sdk-ts")];
+        let mut env = vec![("CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING", "true"), ("CLAUDE_CODE_ENTRYPOINT", "sdk-ts")];
+        if crate::settings::get().claude_telemetry_off {
+            env.extend_from_slice(TELEMETRY_OFF);
+        }
         let process = match Process::spawn(&program, &self.cwd, &env, "claude", self.agent, move |line| {
             if let Some(link) = me.upgrade().filter(|l| l.generation.get() == generation) {
                 match line {
@@ -1627,6 +1630,12 @@ fn sender_marks(message: &mut Value, content: Vec<Value>, from: Option<&str>) ->
     }
     content
 }
+
+/// What turns Claude Code's reports home off (Settings → Advanced, for agents and Scribe):
+/// usage metrics (Claude Code's feature flags go off with them), error reports and the
+/// feedback survey. Not CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: that also stops plugin
+/// downloads, file uploads and the built-in gh.
+pub(crate) const TELEMETRY_OFF: &[(&str, &str)] = &[("DISABLE_TELEMETRY", "1"), ("DISABLE_ERROR_REPORTING", "1"), ("CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY", "1")];
 
 /// `settings` (an object, else none) with Claude Code's own inbox for other sessions' messages
 /// refused: loom_tell, with its rules and the audit log, is the one way between agents, and a

@@ -553,6 +553,7 @@ fn ask(system: &str, input: &str, schema: &Value, model: &str) -> Result<Value, 
         .args(["--output-format", "json", "--json-schema", &schema.to_string(), "--system-prompt", system])
         .current_dir(&dir)
         .env_remove("CLAUDECODE")
+        .envs(if crate::settings::get().claude_telemetry_off { crate::provider::TELEMETRY_OFF } else { &[] }.iter().copied())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
