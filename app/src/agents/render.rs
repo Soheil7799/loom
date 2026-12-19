@@ -42,15 +42,10 @@ impl Render for Agents {
             cx.defer(move |cx| todos.update(cx, |t, _| t.set_shown(widgets_shown)));
         }
         let room = f32::from(window.viewport_size().width);
-        // A panel never past half the window (a width saved on a bigger screen). It gives way
-        // first: the chat keeps 560 px beside it and the sidebar (the panel 300 at least).
-        let sidebar_room = if self.zoomed || self.sidebar_hidden || calm_mode { 0. } else { self.sidebar_width + 6. };
-        let files_width = if self.view == View::Notes { self.notes_width } else { self.files.read(cx).width }.min((room * 0.5).min(room - 96. - 560. - sidebar_room).max(300.));
-        // The sidebar gives up width before it goes (the chat keeps 400 px): it hides only when
-        // even its narrowest doesn't fit.
-        let sidebar_width = self.sidebar_width.min(room - 400. - 96. - if files_shown { files_width } else { 0. });
-        let fits_sidebar = sidebar_width >= 220.;
-        let sidebar_drawn = fits_sidebar && !self.zoomed && !self.sidebar_hidden && !calm_mode;
+        let panel_want = if self.view == View::Notes { self.notes_width } else { self.files.read(cx).width };
+        let sidebar_want = (!self.zoomed && !self.sidebar_hidden && !calm_mode).then_some(self.sidebar_width);
+        let (files_width, sidebar) = widths(room, panel_want, files_shown, sidebar_want);
+        let (sidebar_drawn, sidebar_width) = (sidebar.is_some(), sidebar.unwrap_or_default());
         // The middle's width (the window less the strips, the sidebar, the panel and gaps).
         let centre_room = room - if calm_mode { 48. } else { 96. } - if sidebar_drawn { sidebar_width + 6. } else { 0. } - if files_shown { files_width + 6. } else { 0. } - 8.;
         let dark = theme.window.l < 0.5;
@@ -448,6 +443,24 @@ impl Render for Agents {
     }
 }
 
+/// The right panel's width and the sidebar's (None: hidden) in a window `room` px wide, from
+/// the widths they were given (`sidebar_want` None: hidden by the user).
+/// A panel never goes past half the window (a width saved on a bigger screen) and gives way
+/// first: the chat keeps 560 px beside it and the sidebar (the panel 300 at least). The
+/// sidebar then gives up width (the chat keeps 400 px) and hides only when even its narrowest
+/// (220) doesn't fit; the panel then takes the room it left.
+fn widths(room: f32, panel_want: f32, panel_shown: bool, sidebar_want: Option<f32>) -> (f32, Option<f32>) {
+    let panel = |beside: f32| panel_want.min((room * 0.5).min(room - 96. - 560. - beside).max(300.));
+    if let Some(want) = sidebar_want {
+        let with_sidebar = panel(want + 6.);
+        let sidebar = want.min(room - 400. - 96. - if panel_shown { with_sidebar } else { 0. });
+        if sidebar >= 220. {
+            return (with_sidebar, Some(sidebar));
+        }
+    }
+    (panel(0.), None)
+}
+
 /// A cached view's box: the whole of the room it is given.
 pub(super) fn full() -> gpui::StyleRefinement {
     gpui::StyleRefinement::default().size_full()
@@ -473,4 +486,22 @@ pub(crate) fn mark(dark: bool) -> std::sync::Arc<gpui::Image> {
     static LIGHT: std::sync::OnceLock<std::sync::Arc<gpui::Image>> = std::sync::OnceLock::new();
     let (cell, bytes): (_, &'static [u8]) = if dark { (&DARK, include_bytes!("../../../data/logo/agile-l-small-dark.png")) } else { (&LIGHT, include_bytes!("../../../data/logo/agile-l-small-light.png")) };
     cell.get_or_init(|| std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes.to_vec()))).clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::widths;
+
+    #[test]
+    fn the_panel_takes_the_room_of_a_sidebar_that_hides() {
+        // 1000 px: the sidebar doesn't fit beside the panel, so the panel gets its room.
+        assert_eq!(widths(1000., 400., true, Some(260.)), (344., None));
+        // Panel closed: the sidebar fits.
+        assert_eq!(widths(1000., 400., false, Some(260.)).1, Some(260.));
+        assert_eq!(widths(1366., 400., true, Some(260.)), (400., Some(260.)));
+        assert_eq!(widths(1366., 600., true, Some(260.)), (444., Some(260.)));
+        assert_eq!(widths(1920., 400., true, Some(260.)), (400., Some(260.)));
+        // Hidden by the user: the panel as if alone.
+        assert_eq!(widths(1000., 400., true, None), (344., None));
+    }
 }
