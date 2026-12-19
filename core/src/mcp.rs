@@ -516,7 +516,7 @@ fn note_tool(socket: &str, tool: &str, args: &Value) -> Result<String, String> {
             let texts = index.texts();
             let keys: Vec<(u64, String)> = texts.into_iter().map(|(_, h, t)| (h, t)).collect();
             // (the whole vault: these hashes are what compaction keeps of it)
-            match crate::embed::scores_in(&NOTES_MEANING, model, &vault, &keys, query) {
+            match crate::embed::scores_in(&NOTES_MEANING, model, &vault, &keys, query, crate::embed::Said::NotesQuery) {
                 Ok(scores) => index.search_by_meaning(query, &scores, args["folder"].as_str(), limit),
                 Err(why) => {
                     meaning_note = format!("\n\n({why})");
