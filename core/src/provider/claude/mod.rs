@@ -1604,9 +1604,6 @@ pub fn clean_flag_files() {
     }
 }
 
-/// `--settings`' value: the settings as JSON, or, when they carry an env block (its values
-/// can be secrets: trust.rs gives a project's names loomd's own values), the path of a file
-/// only its owner reads, so they never show in the process list.
 /// Marks `message` (a user message going to Claude Code) as `from` wrote it; its `content`
 /// as it is then sent. A person's words are its user's (`origin: human`: without it Claude
 /// Code takes none as the user's at its strictest checks). An agent's are no person's
@@ -1648,6 +1645,9 @@ fn with_inbox_refused(settings: &Value) -> Value {
     settings
 }
 
+/// `--settings`' value: the settings as JSON, or, when they carry an env block (its values
+/// can be secrets: trust.rs gives a project's names loomd's own values), the path of a file
+/// only its owner reads, so they never show in the process list.
 fn flag_settings(agent: Option<u32>, settings: &Value) -> std::io::Result<String> {
     let (Some(agent), true) = (agent, settings.get("env").is_some()) else { return Ok(settings.to_string()) };
     use std::io::Write;
