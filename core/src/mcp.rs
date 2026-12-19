@@ -340,6 +340,16 @@ fn tools(notes: Option<&std::path::Path>) -> Value {
             }, "required": ["item"] }
         },
         {
+            "name": "loom_widget",
+            "description": "Your own card on the user's Home, among loom's widgets: something worth a glance while you work (a build's progress, a count, a status), kept with your conversation. Set again by its title to update it; with only the title, it is taken down. At most 4 cards each.",
+            "inputSchema": { "type": "object", "properties": {
+                "title": { "type": "string", "description": "The card's name: CI" },
+                "value": { "type": "string", "description": "A big short value: 38/40" },
+                "lines": { "type": "array", "items": { "type": "string" }, "description": "Up to 6 short lines under it" },
+                "progress": { "type": "number", "description": "A bar, from 0 to 1" }
+            }, "required": ["title"] }
+        },
+        {
             "name": "loom_decision",
             "description": "A lasting decision you and the user settled (an approach, a tool, a rule), proposed for keeping: the user confirms it with one click beside your chat or on the project's page, and then loom's Scribe keeps it with the project's notes. Only what the user agreed to, not your own choices along the way.",
             "inputSchema": { "type": "object", "properties": {
@@ -670,6 +680,7 @@ fn call_tool(socket: &str, params: &Value, cancelled: &AtomicBool) -> Value {
         tool @ ("loom_your_move" | "loom_your_move_done") => call(socket, &tool["loom_".len()..], args.clone()).map(|v| format!("Kept: {} open for the user.", v["open"])),
         "loom_decision" => call(socket, "decision", args.clone()).map(|_| "Proposed: the user confirms it beside your chat or on the project's page.".to_owned()),
         "loom_made" => call(socket, "made", args.clone()).map(|v| format!("Listed: {} files made.", v["made"])),
+        "loom_widget" => call(socket, "widget", args.clone()).map(|v| format!("On the user's Home: {} cards of yours.", v["widgets"])),
         tool @ ("loom_todo_set" | "loom_todo_step") => call(socket, &tool["loom_".len()..], args.clone()).map(|v| {
             let (done, all) = crate::todo::progress(&v);
             format!("Todo kept: {done} of {all} steps done.")

@@ -1,6 +1,7 @@
 //! What an agent keeps beside its todo for the user: what only the user can do (`your_move`,
 //! from `loom_your_move`; ticked off on Home or beside the chat: kept `done` until the agent is
-//! told, with its next message) and the files it made for them (`made`, from `loom_open` and `loom_made`). Each
+//! told, with its next message), the files it made for them (`made`, from `loom_open` and `loom_made`)
+//! and its own cards on Home (`widgets`, from `loom_widget`). Each
 //! agent's lists are kept per conversation beside its todo (`<session>.moves.json`,
 //! `<session>.made.json` in the todos folder), so a resumed conversation has them back, and
 //! published in one resource each for every agent (Home gathers them), each item with its
@@ -25,6 +26,7 @@ pub struct Kind {
 
 pub const YOUR_MOVE: Kind = Kind { resource: "your_move", file: "moves", max: 20 };
 pub const MADE: Kind = Kind { resource: "made", file: "made", max: 30 };
+pub const WIDGETS: Kind = Kind { resource: "widgets", file: "widgets", max: 4 };
 
 thread_local! {
     /// Each agent's conversation, as last shown (`show`): where its lists are saved.
@@ -47,6 +49,7 @@ pub fn serve() {
     let hub = crate::api::hub();
     hub.store(YOUR_MOVE.resource);
     hub.store(MADE.resource);
+    hub.store(WIDGETS.resource);
     hub.handle("your_move_done", |who, params| {
         if !matches!(who, Principal::Window | Principal::Cli) {
             return Err(Error::Forbidden("ticking off what an agent asked, but for people".into()));
@@ -122,7 +125,7 @@ pub fn show(id: u32, session: Option<&str>) {
         Some(session) => s.insert(id, session.to_owned()),
         None => s.remove(&id),
     });
-    for kind in [&YOUR_MOVE, &MADE] {
+    for kind in [&YOUR_MOVE, &MADE, &WIDGETS] {
         let loaded = session.and_then(|s| file(kind, s)).and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| serde_json::from_str::<Vec<Value>>(&t).ok());
         if loaded.is_none() && session.is_some() && UNSAVED.with_borrow_mut(|u| u.remove(&(id, kind.file))) {
             let kept = of(kind, id);
@@ -141,7 +144,7 @@ pub fn show(id: u32, session: Option<&str>) {
 
 /// Agent `id` is closed: its items out of the lists (its conversation keeps them).
 pub fn closed(id: u32) {
-    for kind in [&YOUR_MOVE, &MADE] {
+    for kind in [&YOUR_MOVE, &MADE, &WIDGETS] {
         publish(kind, id, &[]);
     }
     SESSIONS.with_borrow_mut(|s| s.remove(&id));
@@ -226,6 +229,29 @@ pub fn made(id: u32, paths: &[PathBuf]) -> Result<Value, String> {
     Ok(json!({ "made": of(&MADE, id).len() }))
 }
 
+/// The most lines a widget shows.
+const WIDGET_LINES: usize = 6;
+
+/// `loom_widget`: agent `id`'s card on Home, by its title, set to a big `value`, a few `lines`
+/// and a `progress` from 0 to 1 (each optional); with none of them, the card is taken down.
+pub fn widget(id: u32, params: &Value) -> Result<Value, String> {
+    let title = params["title"].as_str().map(crate::todo::clip).filter(|t| !t.is_empty()).ok_or("title: the card's name")?;
+    let value = params["value"].as_str().map(crate::todo::clip).filter(|v| !v.is_empty());
+    let lines: Vec<String> = params["lines"].as_array().into_iter().flatten().filter_map(Value::as_str).map(crate::todo::clip).filter(|l| !l.is_empty()).take(WIDGET_LINES).collect();
+    let progress = match params["progress"].as_f64() {
+        Some(p) if (0.0..=1.0).contains(&p) => Some(p),
+        Some(_) => return Err("progress: from 0 to 1".into()),
+        None => None,
+    };
+    let mut items = of(&WIDGETS, id);
+    items.retain(|w| w["title"] != title.as_str());
+    if value.is_some() || !lines.is_empty() || progress.is_some() {
+        items.push(json!({ "id": crate::rt::uuid(), "title": title, "value": value, "lines": lines, "progress": progress, "at": now() }));
+    }
+    put(&WIDGETS, id, items)?;
+    Ok(json!({ "widgets": of(&WIDGETS, id).len() }))
+}
+
 /// `loom_made`'s paths, as agent at `cwd` means them (`~`, or relative to its folder): each
 /// must be a file or folder there.
 pub fn existing(cwd: &Path, params: &Value) -> Result<Vec<PathBuf>, String> {
@@ -307,5 +333,23 @@ mod tests {
         assert!(existing(Path::new("/"), &json!({ "paths": ["etc"] })).is_ok());
         assert!(existing(Path::new("/"), &json!({ "paths": ["no-such-file-here"] })).is_err());
         closed(id);
+    }
+
+    #[test]
+    fn a_widget_is_set_by_its_title_and_taken_down_empty() {
+        crate::rt::set_host(|_| {}, |_, _| {});
+        let id = 999_104;
+        widget(id, &json!({ "title": "CI", "value": "12/40", "progress": 0.3 })).unwrap();
+        widget(id, &json!({ "title": "CI", "value": "13/40", "lines": ["lint ok", ""] })).unwrap();
+        widget(id, &json!({ "title": "Deploy", "lines": ["staging up"] })).unwrap();
+        let cards = of(&WIDGETS, id);
+        assert_eq!(cards.len(), 2, "one card per title");
+        assert_eq!((cards[0]["value"].clone(), cards[0]["lines"].clone(), cards[0]["progress"].clone()), (json!("13/40"), json!(["lint ok"]), Value::Null));
+        assert!(widget(id, &json!({ "title": "CI", "progress": 2 })).is_err());
+        assert!(widget(id, &json!({ "value": "1" })).is_err(), "a card needs its title");
+        widget(id, &json!({ "title": "CI" })).unwrap();
+        assert_eq!(of(&WIDGETS, id)[0]["title"], "Deploy");
+        closed(id);
+        assert!(of(&WIDGETS, id).is_empty());
     }
 }
