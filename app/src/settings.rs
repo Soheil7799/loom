@@ -164,6 +164,9 @@ pub struct Settings {
     new_names: Vec<(Kind, Entity<Input>)>,
     /// A folder name to leave out of code search in every project (Enter adds it).
     skip_name: Entity<Input>,
+    /// A widget of the user's own being added: its title, its command and how often (Enter in
+    /// any adds it).
+    new_widget: [Entity<Input>; 3],
     /// Each control's place in the Tab order, by its setting's name (`CONTROLS`).
     controls: Vec<(&'static str, FocusHandle)>,
     /// A dropdown's open menu, and whose.
@@ -278,6 +281,19 @@ impl Settings {
             }
         })
         .detach();
+        let new_widget = [
+            crate::field::kept("Your widget: its title", "Disk", cx),
+            crate::field::kept("Your widget: its command", "df -h / | tail -1  (its first line is the value)", cx),
+            crate::field::kept("Your widget: every so many minutes", "15", cx),
+        ];
+        for input in &new_widget {
+            cx.subscribe(input, |s, _, e: &InputEvent, cx| {
+                if let InputEvent::Submit(_) = e {
+                    s.add_widget(cx);
+                }
+            })
+            .detach();
+        }
         let fonts = cx.background_spawn(async { std::process::Command::new("fc-list").args([":", "family", "spacing"]).output().map(|o| mono_families(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default() });
         cx.spawn(async move |this, cx| {
             let fonts = fonts.await;
@@ -289,7 +305,7 @@ impl Settings {
         })
         .detach();
         let controls = CONTROLS.iter().map(|name| (*name, cx.focus_handle().tab_stop(true))).collect();
-        Settings { rules_open: false, user_themes: crate::themes::user_themes(), feed, bridges, pairing, claude: None, confirming: None, new_names, skip_name, telegram_user, telegram_user_saved: String::new(), fields, stt_test: None, stt_fetch: None, controls, menu: None, menu_of: "", fonts: Vec::new(), page: 0, cursor: 0, page_scroll: gpui::ScrollHandle::new(), marks: Rc::default(), reveal: None, tabs: PAGES.iter().map(|_| cx.focus_handle().tab_stop(true)).collect(), focus_handle, _follow: follow }
+        Settings { rules_open: false, user_themes: crate::themes::user_themes(), feed, bridges, pairing, claude: None, confirming: None, new_names, skip_name, new_widget, telegram_user, telegram_user_saved: String::new(), fields, stt_test: None, stt_fetch: None, controls, menu: None, menu_of: "", fonts: Vec::new(), page: 0, cursor: 0, page_scroll: gpui::ScrollHandle::new(), marks: Rc::default(), reveal: None, tabs: PAGES.iter().map(|_| cx.focus_handle().tab_stop(true)).collect(), focus_handle, _follow: follow }
     }
 
     fn update(&mut self, cx: &mut Context<Self>) {
@@ -354,6 +370,7 @@ impl Settings {
             ("Appearance", "terminal_font", "Terminal font"),
             ("General", "editor", "Program that opens files"),
             ("General", "deck_order", "Home's widgets: their order, and those hidden"),
+            ("General", "command_widgets", "Your widgets on Home: commands"),
             ("Agents", "default_mode", "Permission mode for agents with none of their own"),
             ("Agents", "compact_tokens", "Remind me to compact at"),
             ("Agents", "idle_minutes", "Suspend idle agents after"),
@@ -447,6 +464,7 @@ impl Render for Settings {
                 // Home's widgets, as Arrange… under Home's deck shows them.
                 let strings = |key: &str| values[key].as_array().into_iter().flatten().filter_map(|k| k.as_str().map(str::to_owned)).collect::<Vec<_>>();
                 body = body.section("Home").child(self.mark("deck_order", crate::overview::arrange_rows(&strings("deck_order"), &strings("deck_hidden"), &theme)));
+                body = self.your_widgets(body, &values, &theme, cx);
             }
             "Appearance" => {
                 let dark = crate::themes::is_dark(values["theme_mode"].as_str().unwrap_or(""), cx);
@@ -734,6 +752,75 @@ impl Render for Settings {
 
 
 impl Settings {
+    /// Your widgets: each command with how often it runs and its Remove, then the boxes that
+    /// add one.
+    fn your_widgets(&self, body: Sheet, values: &Value, theme: &Theme, cx: &mut Context<Self>) -> Sheet {
+        let all: Vec<Value> = values["command_widgets"].as_array().cloned().unwrap_or_default();
+        let mut body = body
+            .section("Your widgets")
+            .child(self.mark("command_widgets", div().px(px(10.)).py(px(6.)).text_size(px(12.)).text_color(theme.quiet).child("Cards on Home from your own commands: loom runs each with sh in your home folder, at most every so many minutes, and stops it after 20 seconds. Its first line is the card's value, the next ones its lines.")));
+        for (i, w) in all.iter().enumerate() {
+            let title = w["title"].as_str().unwrap_or_default().to_owned();
+            let kept: Vec<Value> = all.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, w)| w.clone()).collect();
+            body = body.child(
+                div()
+                    .id(("command-widget", i))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .px(px(10.))
+                    .py(px(6.))
+                    .child(div().flex_shrink_0().max_w(px(160.)).truncate().child(title.clone()))
+                    .child(div().flex_1().min_w_0().truncate().font_family(loom_ui::fonts::MONO).text_size(px(13.)).text_color(theme.quiet).child(w["command"].as_str().unwrap_or_default().to_owned()))
+                    .child(div().flex_shrink_0().text_size(px(12.)).text_color(theme.quiet).child(format!("every {}", minutes(w["every_minutes"].as_u64().unwrap_or(15)))))
+                    .child(small(("command-widget-remove", i), "Remove", theme, move |_, _| Settings::set("command_widgets", json!(kept))).aria_label(format!("Remove your widget {title}"))),
+            );
+        }
+        let [title, command, every] = &self.new_widget;
+        let this = cx.entity().downgrade();
+        body.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .px(px(10.))
+                .py(px(6.))
+                .child(title.clone())
+                .child(command.clone())
+                .child(div().flex().gap(px(6.)).items_center().child(div().flex_1().child(every.clone())).child(small("command-widget-add", "Add", theme, move |_, cx| {
+                    this.update(cx, |s, cx| s.add_widget(cx)).ok();
+                }).aria_label("Add this widget to Home"))),
+        )
+    }
+
+    /// The widget typed in the boxes, added (a title and a command needed; a title once).
+    fn add_widget(&mut self, cx: &mut Context<Self>) {
+        let [title, command, every] = self.new_widget.clone();
+        let (name, run, minutes) = (title.read(cx).text().trim().to_owned(), command.read(cx).text().trim().to_owned(), every.read(cx).text().trim().to_owned());
+        if name.is_empty() || run.is_empty() {
+            conn::tell("A widget needs a title and a command.");
+            return;
+        }
+        let every_minutes = match minutes.parse::<u64>() {
+            _ if minutes.is_empty() => 15,
+            Ok(n) if n > 0 => n,
+            _ => {
+                conn::tell("How often is a number of minutes, such as 15 (or leave it empty).");
+                return;
+            }
+        };
+        let mut all: Vec<Value> = self.values()["command_widgets"].as_array().cloned().unwrap_or_default();
+        if all.iter().any(|w| w["title"].as_str() == Some(name.as_str())) {
+            conn::tell(&format!("You have a widget called {name} already."));
+            return;
+        }
+        all.push(json!({ "title": name, "command": run, "every_minutes": every_minutes }));
+        Settings::set("command_widgets", json!(all));
+        for input in [title, command, every] {
+            input.update(cx, |t, cx| t.set_text("", cx));
+        }
+    }
+
     /// Closes the settings, a text field's unsaved value saved first (closing doesn't blur it).
     fn close(&mut self, cx: &mut Context<Self>) {
         self.save_fields(cx);

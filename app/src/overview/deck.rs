@@ -4,7 +4,8 @@
 //! when they hold more than three. The user orders and hides them (Settings, or Arrange… under
 //! the deck); in loom's order: the clock with the agents' states, the plan's limits as rings, what needs you, the
 //! agents, today's prompts, the jobs, what got done today, the last 7 days' tokens, the repos
-//! and who is on what; then the agents' own cards (`loom_widget`). A row about an agent goes
+//! and who is on what; then the user's own (commands in Settings) and the agents' own cards
+//! (`loom_widget`). A row about an agent goes
 //! to it on a click.
 
 use std::f32::consts::{FRAC_PI_2, TAU};
@@ -511,6 +512,26 @@ impl Overview {
             .collect()
     }
 
+    /// The user's own cards (commands in Settings, run by loomd): a big value and a few lines,
+    /// a failure in the error colour. Wide when it has lines.
+    fn yours(&self, cols: u16, theme: &Theme) -> Vec<AnyElement> {
+        let cards: Vec<Value> = self.widgets.as_ref().map(|f| f.items().iter().filter(|w| w["yours"] == true).cloned().collect()).unwrap_or_default();
+        cards
+            .iter()
+            .map(|w| {
+                let title = w["title"].as_str().unwrap_or_default();
+                let lines: Vec<String> = w["lines"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+                let failed = w["failed"] == true;
+                let label = [Some(title.to_owned()), w["value"].as_str().map(str::to_owned)].into_iter().flatten().chain(lines.iter().cloned()).collect::<Vec<_>>().join(", ");
+                card(&format!("yours-{title}"), title, crate::icons::WIDGETS, (if lines.is_empty() { 1 } else { 2 }, 1), cols, None, theme)
+                    .aria_label(label)
+                    .when_some(w["value"].as_str(), |d, v| d.child(div().text_size(px(28.)).line_height(px(32.)).font_weight(FontWeight::LIGHT).truncate().when(failed, |d| d.text_color(theme.err)).child(v.to_owned())))
+                    .children(lines.into_iter().take(if w["value"].is_string() { 2 } else { 4 }).map(|l| div().truncate().text_size(px(12.)).text_color(theme.quiet).child(l)))
+                    .into_any_element()
+            })
+            .collect()
+    }
+
     /// The deck, `cols` columns, in the user's order (Settings, or Arrange… below it), the
     /// widgets they hid left out.
     pub(super) fn deck(&self, agents: &[SideAgent], cols: u16, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -532,6 +553,7 @@ impl Overview {
                 "tokens" => deck.push(self.tokens_widget(cols, theme)),
                 "repos" => deck.push(self.repos(cols, theme)),
                 "who" => deck.push(self.who(cols, theme)),
+                "yours" => deck.extend(self.yours(cols, theme)),
                 "cards" => deck.extend(self.agent_cards(agents, cols, theme, cx)),
                 _ => {}
             }

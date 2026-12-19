@@ -353,6 +353,7 @@ async fn run() -> u8 {
     }
     loom_core::asks::serve();
     loom_core::lists::serve();
+    loom_core::command_widgets::serve();
     loom_core::library::serve();
     loom_core::project_files::serve();
     loom_core::board::serve();

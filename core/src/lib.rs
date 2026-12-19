@@ -17,6 +17,7 @@ pub mod capture;
 pub mod changes;
 pub mod claude_md;
 pub mod code_search;
+pub mod command_widgets;
 pub mod compacted;
 pub mod file_icons;
 pub mod files;

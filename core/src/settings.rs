@@ -143,7 +143,20 @@ pub struct Settings {
     /// Home's widgets (`DECK`'s keys) in the user's order (empty: loom's), and those hidden.
     pub deck_order: Vec<String>,
     pub deck_hidden: Vec<String>,
+    /// The user's own widgets on Home: commands loomd runs (command_widgets.rs).
+    pub command_widgets: Vec<CommandWidget>,
 }
+
+/// A widget of the user's own on Home: `command`'s output, run at most every `every_minutes`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CommandWidget {
+    pub title: String,
+    pub command: String,
+    pub every_minutes: u64,
+}
+
+/// The most widgets of the user's own.
+const COMMAND_WIDGETS: usize = 8;
 
 /// Home's widgets, in loom's order: (key, name).
 pub const DECK: &[(&str, &str)] = &[
@@ -157,6 +170,7 @@ pub const DECK: &[(&str, &str)] = &[
     ("tokens", "Tokens, last 7 days"),
     ("repos", "Repos"),
     ("who", "Who's on what"),
+    ("yours", "Your widgets"),
     ("cards", "Agents' cards"),
 ];
 
@@ -266,6 +280,7 @@ impl Default for Settings {
             embed_url: "http://127.0.0.1:11434".to_owned(),
             deck_order: Vec::new(),
             deck_hidden: Vec::new(),
+            command_widgets: Vec::new(),
         }
     }
 }
@@ -366,6 +381,8 @@ const WINDOW_ONLY: &[&str] = &[
     // Home's widgets: never Needs you hidden by an agent
     "deckOrder",
     "deckHidden",
+    // commands loomd runs: never one an agent adds
+    "commandWidgets",
 ];
 
 /// Questions answered for the user while away (said when it ends: loomd).
@@ -669,6 +686,16 @@ fn parse(text: &str) -> Settings {
         embed_url: string("embedUrl", &d.embed_url),
         deck_order: strings("deckOrder"),
         deck_hidden: strings("deckHidden"),
+        command_widgets: v["commandWidgets"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|w| {
+                let (title, command) = (w["title"].as_str()?.trim(), w["command"].as_str()?.trim());
+                (!title.is_empty() && !command.is_empty()).then(|| CommandWidget { title: title.to_owned(), command: command.to_owned(), every_minutes: w["every_minutes"].as_u64().unwrap_or(15).max(1) })
+            })
+            .take(COMMAND_WIDGETS)
+            .collect(),
     }
 }
 
@@ -740,6 +767,7 @@ fn render(s: &Settings) -> String {
         "embedUrl": s.embed_url,
         "deckOrder": s.deck_order,
         "deckHidden": s.deck_hidden,
+        "commandWidgets": s.command_widgets.iter().map(|w| json!({ "title": w.title, "command": w.command, "every_minutes": w.every_minutes })).collect::<Vec<_>>(),
     }))
     .unwrap_or_default()
 }
@@ -852,6 +880,16 @@ mod tests {
         let (order2, hidden) = deck_change(&order, &hidden, "limits", -1, true);
         assert_eq!((&order2[..2], hidden), (&order[..2], vec!["limits".to_owned()]), "first stays first; hidden flips");
         assert!(WINDOW_ONLY.contains(&"deckHidden"), "an agent never hides Needs you");
+    }
+
+    #[test]
+    fn the_users_widgets_need_a_title_and_a_command_and_run_at_most_each_minute() {
+        let s = parse(r#"{ "commandWidgets": [{ "title": " Disk ", "command": "df -h", "every_minutes": 0 }, { "title": "No command" }, { "title": "CI", "command": "gh run list", "every_minutes": 10 }, { "title": "", "command": "x" }, 3] }"#);
+        assert_eq!(s.command_widgets, vec![CommandWidget { title: "Disk".into(), command: "df -h".into(), every_minutes: 1 }, CommandWidget { title: "CI".into(), command: "gh run list".into(), every_minutes: 10 }]);
+        assert_eq!(parse(&render(&s)).command_widgets, s.command_widgets);
+        assert!(WINDOW_ONLY.contains(&"commandWidgets"), "an agent never adds a command");
+        let cli = Settings { command_widgets: s.command_widgets.clone(), ..Settings::default() };
+        assert!(changes(&Settings::default(), &cli).get("command_widgets").is_some());
     }
 
     #[test]
