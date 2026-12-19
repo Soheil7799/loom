@@ -384,6 +384,7 @@ pub const RESOURCES: &[Resource] = &[
             ("project", "string", true, "its project's name"),
             ("project_id", "string", true, "its project's id (folder)"),
             ("cwd", "string", true, "the folder it works in (its project's, or a worktree of it)"),
+            ("parent", "string", false, "the open agent that started it (loom_new_agent), null when none is"),
             ("status", "string", true, "idle, working, asking, suspended, …"),
             ("unseen", "boolean", true, "something new the user hasn't seen"),
             ("busy", "boolean", true, "a turn under way"),

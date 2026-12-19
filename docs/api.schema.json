@@ -270,6 +270,10 @@
             "type": "string",
             "description": "the folder it works in (its project's, or a worktree of it)"
           },
+          "parent": {
+            "type": "string",
+            "description": "the open agent that started it (loom_new_agent), null when none is"
+          },
           "status": {
             "type": "string",
             "description": "idle, working, asking, suspended, …"

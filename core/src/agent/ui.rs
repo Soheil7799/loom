@@ -132,6 +132,7 @@ impl Agent {
             chosen: self.chosen.borrow().clone(),
             // Its own choice only: a mode that came from Settings follows them again next time.
             mode: self.chosen.borrow()["mode"].as_str().unwrap_or_default().to_owned(),
+            parent: self.parent.clone(),
         }
     }
 

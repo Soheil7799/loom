@@ -7,7 +7,49 @@ fn overlap_said(a: &SideAgent, agents: &[SideAgent]) -> String {
     overlap_words(a, agents).map(|w| format!(", edits overlap: {w}")).unwrap_or_default()
 }
 
+/// Rows (id, the agent that started it) in the order to draw them: each under the one that
+/// started it when that one is listed too (its helpers' helpers as well, one level in), the
+/// rest as given. Each with whether it nests.
+pub(super) fn nested(rows: &[(u32, Option<u32>)]) -> Vec<(u32, bool)> {
+    fn add(id: u32, nests: bool, rows: &[(u32, Option<u32>)], out: &mut Vec<(u32, bool)>) {
+        // (a loop of parents would come back to one already drawn)
+        if out.iter().any(|(o, _)| *o == id) {
+            return;
+        }
+        out.push((id, nests));
+        for &(child, parent) in rows {
+            if parent == Some(id) {
+                add(child, true, rows, out);
+            }
+        }
+    }
+    let listed = |id: u32| rows.iter().any(|(r, _)| *r == id);
+    let mut out = Vec::with_capacity(rows.len());
+    for &(id, parent) in rows {
+        if parent.is_none_or(|p| p == id || !listed(p)) {
+            add(id, false, rows, &mut out);
+        }
+    }
+    // Only a loop of parents is left: drawn at the top level.
+    for &(id, _) in rows {
+        add(id, false, rows, &mut out);
+    }
+    out
+}
+
+/// The row's label's words of the agent that started it, when it nests under that one.
+fn started_by(a: &SideAgent, nests: bool, agents: &[SideAgent]) -> String {
+    let parent = a.parent.filter(|_| nests).and_then(|p| agents.iter().find(|o| o.id == p));
+    parent.map(|p| format!(", started by {}", p.title)).unwrap_or_default()
+}
+
 impl Agents {
+    /// Open's agents as drawn: helpers under the agent that started them.
+    pub(super) fn open_rows<'a>(&self, agents: &'a [SideAgent]) -> Vec<(&'a SideAgent, bool)> {
+        let listed: Vec<(u32, Option<u32>)> = self.running.iter().filter_map(|id| agents.iter().find(|a| a.id == *id)).map(|a| (a.id, a.parent)).collect();
+        nested(&listed).into_iter().filter_map(|(id, nests)| agents.iter().find(|a| a.id == id).map(|a| (a, nests))).collect()
+    }
+
     /// The focus handle of sidebar row `key`: a tab stop only if it is where Tab enters the
     /// list (the row last stepped to, else the first).
     pub(super) fn side_handle(&self, key: impl Into<SharedString>, cx: &mut App) -> FocusHandle {
@@ -129,7 +171,8 @@ impl Agents {
 
     /// An agent of the Running list: its project's icon (its state on it), its title and
     /// project, what it does, and its number (Ctrl+n).
-    pub(super) fn running_row(&self, a: &SideAgent, number: Option<usize>, focused: bool, icon: Option<PathBuf>, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn running_row(&self, a: &SideAgent, number: Option<usize>, nests: bool, focused: bool, icon: Option<PathBuf>, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let id = a.id;
         let doing = Self::doing(a);
         let agents = self.agents();
@@ -144,7 +187,7 @@ impl Agents {
         loom_ui::focus::ring(div(), theme)
             .id(("running", a.id as usize))
             .role(Role::ListItem)
-            .aria_label(format!("{}, {}, {state}{}{}{}", a.title, a.project_name, if a.awake { ", kept awake" } else { "" }, overlap_said(a, &agents), number.map(|n| format!(", Ctrl+{n}")).unwrap_or_default()))
+            .aria_label(format!("{}, {}, {state}{}{}{}{}", a.title, a.project_name, started_by(a, nests, &agents), if a.awake { ", kept awake" } else { "" }, overlap_said(a, &agents), number.map(|n| format!(", Ctrl+{n}")).unwrap_or_default()))
             .aria_selected(focused)
             .track_focus(&self.side_handle(format!("side-run-{id}"), cx))
             .flex()
@@ -152,6 +195,8 @@ impl Agents {
             .relative()
             .gap(px(10.))
             .mx(px(8.))
+            // A helper, under the agent that started it.
+            .when(nests, |d| d.ml(px(20.)))
             .px(px(6.))
             .py(px(4.))
             .rounded(px(8.))
@@ -285,16 +330,21 @@ impl Agents {
                         .flex()
                         .flex_col()
                         .gap(px(2.))
-                        .children(mine.iter().enumerate().map(|(at, a)| self.row(a, at, many, focused == Some(a.id), theme, cx))),
+                        .children(nested(&mine.iter().map(|a| (a.id, a.parent)).collect::<Vec<_>>()).into_iter().enumerate().filter_map(|(at, (id, nests))| {
+                            let a = mine.iter().find(|a| a.id == id)?;
+                            Some(self.row(a, at, nests, many, focused == Some(a.id), theme, cx))
+                        })),
                 )
             })
     }
 
-    /// Agent `a`'s row, `at` its place among its project's agents.
-    pub(super) fn row(&self, a: &SideAgent, at: usize, show_used: bool, focused: bool, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// Agent `a`'s row, `at` its place among its project's agents as drawn; `nests`: under the
+    /// agent that started it.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn row(&self, a: &SideAgent, at: usize, nests: bool, show_used: bool, focused: bool, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let id = a.id;
         let agents = self.agents();
-        let label: SharedString = format!("{}, {}, {}{}{}{}", a.title, a.project_name, Mark::of(a).name(), if a.unseen && Mark::of(a) != Mark::Done { ", new" } else { "" }, if a.awake { ", kept awake" } else { "" }, overlap_said(a, &agents)).into();
+        let label: SharedString = format!("{}, {}, {}{}{}{}{}", a.title, a.project_name, Mark::of(a).name(), started_by(a, nests, &agents), if a.unseen && Mark::of(a) != Mark::Done { ", new" } else { "" }, if a.awake { ", kept awake" } else { "" }, overlap_said(a, &agents)).into();
         let renaming = self.renaming.as_ref().filter(|(r, _)| *r == id).map(|(_, input)| input.clone());
         let resting = a.status == Status::Suspended;
         // Quiet: only the status mark takes the wait colour; on the focused row's tint the
@@ -326,6 +376,7 @@ impl Agents {
             .relative()
             .gap(px(10.))
             .pl(px(10.))
+            .when(nests, |row| row.ml(px(12.)))
             .pr(px(8.))
             .py(px(4.))
             .rounded(px(6.))
@@ -446,7 +497,8 @@ impl Agents {
             icons.insert(p.clone(), icon);
         }
         // Open: the working set (resting ones too, dimmed), numbered for Ctrl+1…9 (never moved).
-        let running: Vec<&SideAgent> = self.running.iter().filter_map(|id| agents.iter().find(|a| a.id == *id)).collect();
+        let open_rows = self.open_rows(&agents);
+        let running: Vec<&SideAgent> = open_rows.iter().map(|(a, _)| *a).collect();
         // The rows ↑/↓ go through, in the order they are drawn (one tab stop among them).
         let mut order: Vec<SharedString> = vec!["side-overview".into(), "side-running".into()];
         if !self.running_folded {
@@ -457,7 +509,8 @@ impl Agents {
             for p in all_projects.iter() {
                 order.push(format!("side-project-{}", p.path.display()).into());
                 if !p.collapsed {
-                    order.extend(agents.iter().filter(|a| a.project == p.path).map(|a| SharedString::from(format!("side-agent-{}", a.id))));
+                    let mine: Vec<(u32, Option<u32>)> = agents.iter().filter(|a| a.project == p.path).map(|a| (a.id, a.parent)).collect();
+                    order.extend(nested(&mine).into_iter().map(|(id, _)| SharedString::from(format!("side-agent-{id}"))));
                 }
             }
         }
@@ -485,9 +538,9 @@ impl Agents {
         // Open is always there (the working set); its count says how many work or wait.
         list = list.child(self.section_head("running", "Open", open_count(&running), self.running_folded, &theme, cx));
         if !self.running_folded {
-            for (i, a) in running.iter().enumerate() {
+            for (i, (a, nests)) in open_rows.iter().enumerate() {
                 let icon = icons.get(&a.project).cloned().flatten();
-                list = list.child(self.running_row(a, (i < 9).then_some(i + 1), focused == Some(a.id), icon, &theme, cx));
+                list = list.child(self.running_row(a, (i < 9).then_some(i + 1), *nests, focused == Some(a.id), icon, &theme, cx));
             }
         }
         let in_open = !self.running_folded && running.iter().any(|a| Some(a.id) == focused);
