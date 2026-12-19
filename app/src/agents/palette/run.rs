@@ -38,6 +38,11 @@ impl Agents {
                 self.worktree_setup(rest.to_owned(), window, cx);
                 return false;
             }
+            "wt-list" => {
+                self.close_overlay(window, cx);
+                self.worktree_list(PathBuf::from(rest), window, cx);
+                return false;
+            }
             "wt" => {
                 self.close_overlay(window, cx);
                 self.new_worktree_agent(PathBuf::from(rest), window, cx);

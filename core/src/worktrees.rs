@@ -174,6 +174,65 @@ pub fn remove(dir: &Path) -> Result<String, String> {
     })
 }
 
+/// One of a project's worktrees, as its list of worktrees shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Worktree {
+    pub dir: PathBuf,
+    /// The branch checked out there (None: detached).
+    pub branch: Option<String>,
+    /// What it has checked out is in the default branch already: removing it loses nothing.
+    pub merged: bool,
+    /// Changes not committed, files git doesn't know of, or git couldn't tell (kept, to be safe).
+    pub dirty: bool,
+}
+
+impl Worktree {
+    /// Offered for removal: merged, clean, and no open agent works in it (`in_use`).
+    pub fn stale(&self, in_use: bool) -> bool {
+        self.merged && !self.dirty && !in_use
+    }
+}
+
+/// `git worktree list --porcelain`'s worktrees but the first (the main checkout): each folder
+/// with its branch and commit.
+fn listed(porcelain: &str) -> Vec<(PathBuf, Option<String>, String)> {
+    porcelain
+        .split("\n\n")
+        .skip(1)
+        .filter_map(|block| {
+            let field = |key: &str| block.lines().find_map(|l| l.strip_prefix(key)).map(str::to_owned);
+            let dir = PathBuf::from(field("worktree ")?);
+            let branch = field("branch ").map(|b| b.strip_prefix("refs/heads/").unwrap_or(&b).to_owned());
+            Some((dir, branch, field("HEAD ").unwrap_or_default()))
+        })
+        .collect()
+}
+
+/// The branch work is merged into: the one the remote's HEAD names (when it is here too),
+/// else what the project's checkout is on (what loom merges into), else what pairing left.
+fn default_branch(project: &Path) -> Option<String> {
+    let remote = git(project, &["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"]).ok();
+    let remote = remote.as_deref().map(str::trim).and_then(|r| r.split_once('/')).map(|(_, b)| b.to_owned());
+    remote.filter(|b| git(project, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{b}")]).is_ok()).or_else(|| branch_of(project)).or_else(|| paired_from(project))
+}
+
+/// `project`'s worktrees (not its main checkout), each said merged into its default branch
+/// and clean or not. Runs git once per worktree, twice: off the UI's thread.
+pub fn list(project: &Path) -> Result<Vec<Worktree>, String> {
+    let base = default_branch(project).ok_or("the project's default branch can't be told")?;
+    let out = git(project, &["worktree", "list", "--porcelain"])?;
+    Ok(listed(&out)
+        .into_iter()
+        .map(|(dir, branch, head)| {
+            // (exit 1 is "no"; an error is "no" too: kept. The default branch itself is never
+            // stale: removing its worktree would delete it as merged.)
+            let merged = !head.is_empty() && branch.as_deref() != Some(base.as_str()) && git(project, &["merge-base", "--is-ancestor", &head, &base]).is_ok();
+            let dirty = !git(&dir, &["status", "--porcelain"]).is_ok_and(|s| s.trim().is_empty());
+            Worktree { dir, branch, merged, dirty }
+        })
+        .collect())
+}
+
 /// The file in `project`'s git folder naming what its checkout had before pairing (a branch,
 /// or a commit if it was detached): a plain file, so the window reads it without running git.
 fn pairing_file(project: &Path) -> PathBuf {
@@ -382,6 +441,28 @@ mod tests {
         let said = merge(&other).unwrap_err();
         assert!(said.starts_with("clash didn't merge into main (nothing changed): CONFLICT in "), "a conflict says so: {said}");
         assert!(git(&project, &["status", "--porcelain"]).unwrap().trim().is_empty());
+        let _ = std::fs::remove_dir_all(project.parent().unwrap());
+    }
+
+    #[test]
+    fn stale_worktrees_are_merged_clean_and_unused() {
+        let project = repo("stale");
+        let done = add(&project, "done").unwrap();
+        let wip = add(&project, "wip").unwrap();
+        git(&wip, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "wip"]).unwrap();
+        let messy = add(&project, "messy").unwrap();
+        std::fs::write(messy.join("new.txt"), "x\n").unwrap();
+        let all = list(&project).unwrap();
+        let of = |dir: &Path| all.iter().find(|w| w.dir == dir).cloned().unwrap();
+        assert_eq!(all.len(), 3, "the main checkout isn't listed: {all:?}");
+        assert_eq!(of(&done), Worktree { dir: done.clone(), branch: Some("done".into()), merged: true, dirty: false });
+        assert!(of(&done).stale(false));
+        assert!(!of(&done).stale(true), "an open agent works there");
+        assert!(!of(&wip).merged && !of(&wip).stale(false), "unmerged work is kept");
+        assert!(of(&messy).merged && of(&messy).dirty && !of(&messy).stale(false), "a file git doesn't know of is kept");
+        // A detached one, and the porcelain's other lines.
+        let text = "worktree /p\nHEAD aaa\nbranch refs/heads/main\n\nworktree /p.worktrees/x\nHEAD bbb\ndetached\n\nworktree /p.worktrees/y z\nHEAD ccc\nbranch refs/heads/fix/y\nlocked\n\n";
+        assert_eq!(listed(text), vec![("/p.worktrees/x".into(), None, "bbb".into()), ("/p.worktrees/y z".into(), Some("fix/y".into()), "ccc".into())]);
         let _ = std::fs::remove_dir_all(project.parent().unwrap());
     }
 
