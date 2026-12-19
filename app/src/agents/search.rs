@@ -124,9 +124,7 @@ impl Agents {
         conn::command_then("loom window", "resume", params, move |result| {
             let _ = done.try_send(result.and_then(|r| r["agent"].as_str().and_then(|a| a.parse().ok())));
         });
-        // The find bar holds the words as said there (else the first of them).
-        let lower = query.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
-        let find = if snippet.contains(&lower) { query.clone() } else { query.split_whitespace().next().unwrap_or_default().to_owned() };
+        let find = find_words(&query, &snippet);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Some(agent)) = answer.recv().await {
                 this.update_in(cx, |a, window, cx| {
@@ -184,5 +182,22 @@ impl Agents {
             .ok();
         })
         .detach();
+    }
+}
+
+/// What the find bar holds for `query` found in `snippet`: the words as said there, in any
+/// case (else the first of them).
+fn find_words(query: &str, snippet: &str) -> String {
+    let lower = query.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
+    if snippet.to_lowercase().contains(&lower) { query.to_owned() } else { query.split_whitespace().next().unwrap_or_default().to_owned() }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_find_bar_holds_the_words_in_any_case() {
+        assert_eq!(super::find_words("Merge  Conflict", "after the merge conflict we"), "Merge  Conflict");
+        assert_eq!(super::find_words("merge conflict", "a Merge Conflict here"), "merge conflict");
+        assert_eq!(super::find_words("merge conflict", "a merge, then a conflict"), "merge");
     }
 }
