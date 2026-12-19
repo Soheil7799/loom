@@ -403,6 +403,7 @@ impl Files {
         let this = cx.entity().downgrade();
         let dialog = cx.new(|cx| {
             loom_ui::dialog::Dialog::new(format!("Move {name} to the trash?"), "It can be restored from the trash in your file manager.", cx)
+                .destructive()
                 .button("Keep it", |_, _| {}, cx)
                 .button("Move to the trash", move |_, cx| {
                     let trash = loom_core::paths::data_dir().join("Trash");

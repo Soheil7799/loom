@@ -653,6 +653,7 @@ impl ReviewPage {
         let this = cx.entity().downgrade();
         let dialog = cx.new(|cx| {
             loom_ui::dialog::Dialog::new(format!("Revert this change to {name}?"), "Its lines go back to the last commit. This can't be undone.", cx)
+                .destructive()
                 .button("Keep it", |_, _| {}, cx)
                 .button("Revert it", move |_, cx| {
                     let this = this.clone();
