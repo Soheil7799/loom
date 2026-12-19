@@ -1,6 +1,6 @@
 //! Usage history (from the palette): what the agents' turns used, as loomd keeps it
-//! (`usage_history`): each day's tokens and cost, and for the range chosen (today, 7 or 14
-//! days) each project and model's. The cost shows when Claude Code gave one, the tokens always.
+//! (`usage_history`): each day's tokens and cost, and for the range chosen (today, 7, 14, 30
+//! or 90 days) each project and model's. The cost shows when Claude Code gave one, the tokens always.
 //! Esc closes it.
 
 use gpui::{App, Context, DismissEvent, EventEmitter, FocusHandle, FontWeight, KeyBinding, Role, SharedString, Window, actions, div, prelude::*, px};
@@ -15,7 +15,7 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 /// The ranges to choose from: their names and how many days each covers.
-const RANGES: [(&str, usize); 3] = [("Today", 1), ("7 days", 7), ("14 days", 14)];
+const RANGES: [(&str, usize); 5] = [("Today", 1), ("7 days", 7), ("14 days", 14), ("30 days", 30), ("90 days", 90)];
 
 /// A token count, short: 950, 1.2k, 34k, 1.5M.
 pub fn tokens(n: u64) -> String {
@@ -148,7 +148,9 @@ impl Render for UsageHistory {
         let this = cx.entity().downgrade();
         let shown: Vec<Value> = self.days.iter().flatten().take(RANGES[self.range].1).cloned().collect();
         let used = shown.iter().any(|d| rows(d).next().is_some());
-        let per_day = shown.iter().enumerate().map(|(i, d)| (if i == 0 { "Today".to_owned() } else { d["day"].as_str().unwrap_or_default().to_owned() }, Sum::of(rows(d)))).collect();
+        // Past two weeks, only the days something was used (90 rows of dashes say nothing).
+        let long = shown.len() > 14;
+        let per_day = shown.iter().enumerate().filter(|(i, d)| !long || *i == 0 || rows(d).next().is_some()).map(|(i, d)| (if i == 0 { "Today".to_owned() } else { d["day"].as_str().unwrap_or_default().to_owned() }, Sum::of(rows(d)))).collect();
         let total = Sum::of(shown.iter().flat_map(rows)).cells();
         let close = this.clone();
         div()

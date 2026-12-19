@@ -2953,7 +2953,7 @@
       "result": "the `embeddings` item"
     },
     "usage_history": {
-      "description": "What the agents' turns used, by day (the last 14, today first, a day with none too), project and model: tokens by kind, and the cost Claude Code gave (null: none). Kept on this computer only.",
+      "description": "What the agents' turns used, by day (the last 90, today first, a day with none too), project and model: tokens by kind, and the cost Claude Code gave (null: none). Kept on this computer only.",
       "who": [
         "window",
         "cli"
