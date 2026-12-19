@@ -1,6 +1,6 @@
 [package]
 name = "loom"
-version = "0.8.3-rc.9"
+version = "0.8.3-rc.10"
 edition = "2024"
 description = "A light, keyboard-first home for coding agents (GPUI + Claude Code)"
 license = "GPL-3.0-or-later"
