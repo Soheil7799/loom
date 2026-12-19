@@ -11,8 +11,8 @@ mod news;
 mod side;
 
 /// See `provider::search`.
-pub fn search(sessions: &[String], query: &str, limit: usize) -> Vec<(String, String)> {
-    transcripts::search(sessions, query, limit)
+pub fn search(sessions: &[String], query: &str, limit: usize, superseded: &dyn Fn() -> bool) -> Option<Vec<(String, String)>> {
+    transcripts::search(sessions, query, limit, superseded)
 }
 
 /// See `provider::list_of`.

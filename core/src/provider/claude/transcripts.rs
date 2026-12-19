@@ -512,8 +512,9 @@ const LONGEST_LINE: usize = 256 * 1024;
 /// The conversations among `sessions` (in their order) with a message that holds every word of
 /// `query`, each with a snippet of that message around the first word; `limit` at most. Reads
 /// files (the first time: all of them): off the UI's thread. An empty `query` only reads them,
-/// ahead of a search.
-pub fn search(sessions: &[String], query: &str, limit: usize) -> Vec<(String, String)> {
+/// ahead of a search. None once `superseded` says so, before a file is read (a newer search
+/// waits for this one's lock).
+pub fn search(sessions: &[String], query: &str, limit: usize, superseded: &dyn Fn() -> bool) -> Option<Vec<(String, String)>> {
     let words: Vec<String> = query.to_lowercase().split_whitespace().map(str::to_owned).collect();
     // Every conversation's file, found once (not one look through every project folder each).
     let files: HashMap<String, PathBuf> = std::fs::read_dir(crate::state::claude_dir().join("projects"))
@@ -538,6 +539,9 @@ pub fn search(sessions: &[String], query: &str, limit: usize) -> Vec<(String, St
     for session in sessions {
         if found.len() >= limit {
             break;
+        }
+        if superseded() {
+            return None;
         }
         let Some(path) = files.get(session) else { continue };
         let Ok(meta) = std::fs::metadata(path) else { continue };
@@ -569,7 +573,7 @@ pub fn search(sessions: &[String], query: &str, limit: usize) -> Vec<(String, St
             found.push((session.clone(), snippet));
         }
     }
-    found
+    Some(found)
 }
 
 /// A message's words around the first of `words`, on one line, if it holds them all.
@@ -646,11 +650,16 @@ mod search_tests {
         // SAFETY: the tests that set it hold CONFIG.
         unsafe { std::env::set_var("CLAUDE_CONFIG_DIR", &dir) };
         let all: Vec<String> = ["a", "b", "c", "d", "gone"].map(str::to_owned).to_vec();
-        let found = search(&all, "SLOW board", 30);
+        let current = || false;
+        let found = search(&all, "SLOW board", 30, &current).unwrap();
         // b has the words in two messages, not one; d's line is too long to read.
         assert_eq!(found, [("a".to_owned(), "the board is slow".to_owned()), ("c".to_owned(), "slow board too".to_owned())]);
-        assert_eq!(search(&all, "board slow", 1).len(), 1);
-        assert!(search(&all, "redraws nothing", 30).is_empty());
+        assert_eq!(search(&all, "board slow", 1, &current).unwrap().len(), 1);
+        assert!(search(&all, "redraws nothing", 30, &current).unwrap().is_empty());
+        // A newer search came after the first file: this one stops there.
+        let looked = std::cell::Cell::new(0);
+        assert_eq!(search(&all, "slow", 30, &|| { looked.set(looked.get() + 1); looked.get() > 1 }), None);
+        assert_eq!(looked.get(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

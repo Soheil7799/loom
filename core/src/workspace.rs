@@ -751,6 +751,9 @@ impl Workspace {
             let Some(query) = params["query"].as_str().filter(|q| !q.trim().is_empty()).map(str::to_owned) else {
                 return reply(Err(Error::Invalid("search_conversations needs words to find".into())));
             };
+            // Searched as the user types: each search stops once a newer one is asked.
+            static SEARCHES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let asked = SEARCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
             let folders = match params["folder"].as_str() {
                 Some(folder) => vec![state::expand(Path::new(folder))],
                 None => crate::project_files::projects(),
@@ -763,8 +766,12 @@ impl Workspace {
                 crate::rt::spawn_local(async move {
                     let sessions: Vec<String> = mine.iter().map(|p| p.session_id.clone()).collect();
                     // Newest first (as listed), 30 at most: enough to pick from, and the search stops there.
-                    let Ok(found) = crate::rt::spawn_blocking(move || crate::provider::search(&sessions, &query, 30)).await else {
+                    let superseded = move || SEARCHES.load(std::sync::atomic::Ordering::Relaxed) != asked;
+                    let Ok(found) = crate::rt::spawn_blocking(move || crate::provider::search(&sessions, &query, 30, &superseded)).await else {
                         return reply(Err(Error::Failed("the search stopped unexpectedly".into())));
+                    };
+                    let Some(found) = found else {
+                        return reply(Err(Error::Failed("a newer search took its place".into())));
                     };
                     let found: Vec<Value> = found
                         .iter()

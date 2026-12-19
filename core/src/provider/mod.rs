@@ -47,9 +47,9 @@ pub fn list_of(sessions: &[String]) -> Vec<Value> {
 
 /// The conversations of `sessions` (in their order, `limit` at most) with a message that
 /// holds every word of `query`, each with a snippet of it. Reads Claude Code's files: off the
-/// UI's thread.
-pub fn search(sessions: &[String], query: &str, limit: usize) -> Vec<(String, String)> {
-    claude::search(sessions, query, limit)
+/// UI's thread. None once `superseded` says so (checked before each file: a newer search came).
+pub fn search(sessions: &[String], query: &str, limit: usize, superseded: &dyn Fn() -> bool) -> Option<Vec<(String, String)>> {
+    claude::search(sessions, query, limit, superseded)
 }
 
 /// What runs an agent, as a command line (for an error that names it).
