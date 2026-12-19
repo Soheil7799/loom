@@ -3,17 +3,27 @@
 //! whole file or one hunk of its diff (`revert`).
 
 use std::path::Path;
-use std::process::Command;
 
 use serde_json::{Value, json};
 
 use crate::agent::Mark;
 
-/// git in `repo`, as `repos::status` runs it (no optional locks, names as they are).
+/// git in `repo`, as `repos::status` runs it (no optional locks, names as they are, nothing
+/// the repo's config names run: `files::git_command`).
 pub(crate) fn git(repo: &Path, args: &[&str], input: Option<&str>) -> Result<String, String> {
-    use std::io::Write;
-    let mut command = Command::new("git");
+    run(crate::files::git_command(repo, &[&["--no-optional-locks", "-c", "core.quotePath=false"], args].concat()), input)
+}
+
+/// As `git`, but the user's own git, its filters and all: for what the user asked (going back
+/// on a change, which writes the file as the repo keeps it).
+fn git_acting(repo: &Path, args: &[&str], input: Option<&str>) -> Result<String, String> {
+    let mut command = std::process::Command::new("git");
     command.args(["--no-optional-locks", "-c", "core.quotePath=false", "-C"]).arg(repo).args(args);
+    run(command, input)
+}
+
+fn run(mut command: std::process::Command, input: Option<&str>) -> Result<String, String> {
+    use std::io::Write;
     command.stdin(if input.is_some() { std::process::Stdio::piped() } else { std::process::Stdio::null() });
     command.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     let mut child = command.spawn().map_err(|e| format!("git: {e}"))?;
@@ -230,7 +240,7 @@ pub fn revert(path: &Path, hunk: Option<(usize, &str)>) -> Result<(), String> {
         return Err("git doesn't know it yet (a new file): delete it instead".into());
     }
     match hunk {
-        None => git(&repo, &["restore", "--staged", "--worktree", "--source=HEAD", "--", &file], None).map(drop),
+        None => git_acting(&repo, &["restore", "--staged", "--worktree", "--source=HEAD", "--", &file], None).map(drop),
         Some((n, shown)) => {
             // HEAD to the work tree, as `describe` showed it: undone in the work tree only
             let diff = git(&repo, &["diff", "HEAD", "--", &file], None)?;
@@ -241,10 +251,10 @@ pub fn revert(path: &Path, hunk: Option<(usize, &str)>) -> Result<(), String> {
             if lines(now) != lines(shown) {
                 return Err("the file changed since it was shown: refresh, then undo again".into());
             }
-            git(&repo, &["apply", "-R", "-"], Some(&patch))?;
+            git_acting(&repo, &["apply", "-R", "-"], Some(&patch))?;
             // staged too: out of the index as well, or the next commit would still have it
             // (not staged: the index never had it, and this does nothing)
-            let _ = git(&repo, &["apply", "-R", "--cached", "-"], Some(&patch));
+            let _ = git_acting(&repo, &["apply", "-R", "--cached", "-"], Some(&patch));
             Ok(())
         }
     }
@@ -253,6 +263,7 @@ pub fn revert(path: &Path, hunk: Option<(usize, &str)>) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     #[test]
     fn a_repository_diff_cuts_into_files_with_their_line_numbers() {
