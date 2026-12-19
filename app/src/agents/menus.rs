@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// Why an agent's item can't run while it works (the menu's detail line under it).
+const WORKING: &str = "It is working: stop it first (Esc)";
+
 impl Agents {
     /// `menu` shown at `at` until it is dismissed (then the window has the keys again).
     pub(super) fn open_menu(&mut self, menu: Entity<loom_ui::menu::Menu>, at: loom_ui::popover::Place, window: &mut Window, cx: &mut Context<Self>) {
@@ -93,11 +96,11 @@ impl Agents {
             let menu = if in_worktree {
                 let menu = menu.section()
                     .item("Merge its branch back", with(|a, id, w, cx| a.worktree_git(id, "worktree_merge", w, cx)))
-                    .enabled(!paired)
+                    .enabled_because(!paired, "Stop pairing first")
                     .item("Pair: check out its branch here…", with(|a, id, w, cx| a.pair(id, w, cx)));
                 let menu = if paired { menu.item("Stop pairing", with(|a, id, _, cx| a.unpair(id, cx))) } else { menu };
                 menu.item("Remove its worktree (closes it)", with(|a, id, w, cx| a.worktree_git(id, "worktree_remove", w, cx)))
-                    .enabled(!busy && !paired)
+                    .enabled_because(!busy && !paired, if paired { "Stop pairing first" } else { WORKING })
                     .danger()
             } else {
                 menu
@@ -106,15 +109,15 @@ impl Agents {
                 .item("Review with a fresh read-only agent", with(|a, id, w, cx| a.review_agent(id, w, cx)))
                 .section()
                 .item("Suspend (free its memory)", say("suspend", json!({})))
-                .enabled(item["status"] != "suspended" && !busy)
+                .enabled_because(item["status"] != "suspended" && !busy, if busy { WORKING } else { "It is suspended already" })
                 // shortcut: no "stop the turn first?" question; Restart waits until it is idle.
                 .item("Restart", say("restart", json!({})))
-                .enabled(!busy)
+                .enabled_because(!busy, WORKING)
                 .item("Rest (out of Open)", with(|a, id, w, cx| a.rest_agent(id, w, cx)))
                 .hint("Ctrl+W")
-                .enabled(in_open && super::working::refusal(&item, true).is_none())
+                .enabled_because(in_open && super::working::refusal(&item, true).is_none(), super::working::refusal(&item, true).unwrap_or("It is not in Open"))
                 .item("Remove", with(|a, id, w, cx| a.close_agent(id, w, cx)))
-                .enabled(!busy)
+                .enabled_because(!busy, WORKING)
                 .hint("Ctrl+Shift+W")
                 .danger()
         });

@@ -620,6 +620,11 @@ impl Render for Picker {
                 rows.push(div().px(px(10.)).pt(px(8.)).pb(px(2.)).text_size(px(12.)).text_color(theme.quiet).child(item.group.clone()).into_any_element());
             }
             last_group = Some(item.group.clone());
+            let lit = i == self.selected;
+            // On the lit row, matches by weight in the text's colour, and secondary text in
+            // `on_selected_quiet`: accent and quiet fall under 4.5:1 on its tint in light themes.
+            let mark = if lit { HighlightStyle { color: None, ..mark } } else { mark };
+            let aside = if lit { theme.on_selected_quiet() } else { theme.quiet };
             let highlights = marks_to_ranges(&item.label, &marks).into_iter().map(|r| (r, mark)).collect::<Vec<_>>();
             let is_armed = armed.as_deref() == Some(item.id.as_str());
             let id = item.id.clone();
@@ -643,7 +648,8 @@ impl Render for Picker {
                     .rounded(px(6.))
                     .cursor_pointer()
                     .when(item.danger, |d| d.text_color(theme.err))
-                    .when(i == self.selected, |d| d.bg(theme.bubble))
+                    // The window's one selected fill (a destroying item: its err tint, as menus).
+                    .when(lit, |d| d.bg(if item.danger { theme.err_tint() } else { theme.selected() }))
                     .on_hover(cx.listener(move |p, hovered: &bool, _, cx| {
                         if *hovered && p.selected != i {
                             p.selected = i;
@@ -657,12 +663,12 @@ impl Render for Picker {
                         let _ = &id;
                     }))
                     .child(div().flex_1().min_w_0().truncate().child(if is_armed { StyledText::new(label) } else { StyledText::new(item.label.clone()).with_highlights(highlights) }))
-                    .when(searching && !item.group.is_empty(), |d| d.child(div().flex_shrink_0().text_size(px(12.)).text_color(theme.quiet).child(item.group.clone())))
+                    .when(searching && !item.group.is_empty(), |d| d.child(div().flex_shrink_0().text_size(px(12.)).text_color(aside).child(item.group.clone())))
                     .children(item.checked.map(|on| {
-                        div().flex_shrink_0().text_size(px(12.)).text_color(if on { theme.accent } else { theme.quiet }).child(if on { "On" } else { "Off" })
+                        div().flex_shrink_0().text_size(px(12.)).text_color(if lit { aside } else if on { theme.accent } else { theme.quiet }).when(on, |d| d.font_weight(FontWeight::MEDIUM)).child(if on { "On" } else { "Off" })
                     }))
-                    .children(item.key.clone().map(|k| div().flex_shrink_0().text_size(px(12.)).text_color(theme.quiet).child(k)))
-                    .when(item.more && i == self.selected, |d| d.child(div().flex_shrink_0().text_size(px(12.)).text_color(theme.quiet).child("Ctrl+K more")))
+                    .children(item.key.clone().map(|k| div().flex_shrink_0().text_size(px(12.)).text_color(aside).child(k)))
+                    .when(item.more && lit, |d| d.child(div().flex_shrink_0().text_size(px(12.)).text_color(aside).child("Ctrl+K more")))
                     .into_any_element(),
             );
         }
