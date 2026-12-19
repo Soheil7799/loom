@@ -194,7 +194,7 @@ impl Default for Settings {
             agent_messages: true,
             embed_code: false,
             embed_notes: false,
-            embed_model: "embeddinggemma".to_owned(),
+            embed_model: "embeddinggemma-2:270m-q8_0-text".to_owned(),
             embed_url: "http://127.0.0.1:11434".to_owned(),
         }
     }

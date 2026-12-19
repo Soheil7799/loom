@@ -596,7 +596,7 @@ pub fn find(root: &Path, project: &Path, query: &str, limit: usize, model: Optio
     index.refresh();
     let (found, note) = match model {
         None => (index.search(query, limit), None),
-        Some(model) => match crate::embed::scores_in(&MEANING, model, root, &index.texts(), query) {
+        Some(model) => match crate::embed::scores_in(&MEANING, model, root, &index.texts(), query, crate::embed::Said::CodeQuery) {
             Ok(scores) => (index.search_by_meaning(query, &scores, limit), None),
             Err(why) => (index.search(query, limit), Some(why)),
         },
@@ -616,6 +616,57 @@ pub fn find(root: &Path, project: &Path, query: &str, limit: usize, model: Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Meaning search compared across models on loom's own code: questions worded without
+    /// the answer's file name, each with the file(s) that answer it. Needs Ollama with each
+    /// model pulled; vectors go to `XDG_CACHE_HOME`. Run with
+    /// `LOOM_BENCH_MODELS=a,b cargo test -p loom-core bench_meaning -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn bench_meaning() {
+        const ASKED: &[(&str, &[&str])] = &[
+            ("stop the embedding server when nobody has searched for a while", &["core/src/embed.rs"]),
+            ("hide tokens and passwords before saving the record of what happened", &["core/src/audit.rs"]),
+            ("check the downloaded speech model's checksum before unpacking it", &["core/src/asr.rs"]),
+            ("connect a phone by scanning a code shown on screen", &["link/src", "remote/src", "core/src/bridges/remote.rs"]),
+            ("only the one allowed user may talk to the chat bot", &["core/src/bridges/telegram.rs"]),
+            ("colours used in light and dark mode", &["ui/src/theme.rs"]),
+            ("draw flowcharts written in a text language", &["app/src/chat/diagram.rs"]),
+            ("drag the bar between two panes to resize them", &["ui/src/split.rs"]),
+            ("send a message to an agent at a later time", &["core/src/schedule.rs"]),
+            ("overlay listing every keyboard shortcut", &["app/src/cheatsheet.rs"]),
+            ("go back to an earlier point in a conversation", &["core/src/agent/rewind.rs"]),
+            ("pick an icon for a file from its extension", &["core/src/file_icons.rs"]),
+            ("daily spending and token counts per project", &["core/src/usage_history.rs"]),
+            ("turn the user's voice into text while they talk", &["app/src/chat/dictate.rs", "core/src/asr.rs", "core/src/stt.rs"]),
+            ("make a separate checkout of the repository on its own branch", &["core/src/worktrees.rs"]),
+        ];
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
+        let url = std::env::var("LOOM_BENCH_URL").unwrap_or_else(|_| "http://127.0.0.1:11434".into());
+        for name in std::env::var("LOOM_BENCH_MODELS").expect("LOOM_BENCH_MODELS").split(',') {
+            let model = crate::embed::Model { url: url.clone(), name: name.to_owned() };
+            // The first searches start the indexing; asked again until it is done.
+            let started = std::time::Instant::now();
+            while let Some(note) = find(&root, &root, "loom", 10, Some(model.clone())).note {
+                assert!(note.contains("indexing"), "{name}: {note}");
+                assert!(started.elapsed() < std::time::Duration::from_secs(3600), "{name}: still {note}");
+                std::thread::sleep(std::time::Duration::from_secs(5));
+            }
+            let indexed = started.elapsed();
+            let (mut top1, mut top5, mut rr) = (0, 0, 0.0);
+            let asked_at = std::time::Instant::now();
+            for (question, answers) in ASKED {
+                let found = find(&root, &root, question, 10, Some(model.clone())).found;
+                let rank = found.iter().position(|f| answers.iter().any(|a| f.path.contains(a)));
+                top1 += usize::from(rank == Some(0));
+                top5 += usize::from(rank.is_some_and(|r| r < 5));
+                rr += rank.map_or(0.0, |r| 1.0 / (r + 1) as f64);
+                println!("{name}\t{}\t{question}\t{}", rank.map_or("-".into(), |r| (r + 1).to_string()), found.first().map_or("", |f| f.path.as_str()));
+            }
+            let n = ASKED.len();
+            println!("{name}: top-1 {top1}/{n}, top-5 {top5}/{n}, MRR {:.2}; indexed in {indexed:.0?}, {:.0?} a question", rr / n as f64, asked_at.elapsed() / n as u32);
+        }
+    }
 
     #[test]
     fn identifiers_are_found_by_their_parts_and_plain_words() {

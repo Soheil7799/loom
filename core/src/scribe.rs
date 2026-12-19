@@ -459,7 +459,7 @@ fn candidates(vault: &Path, index: &crate::notes::Index, topic: &Topic, about: &
     let by_meaning = crate::embed::notes_model().and_then(|model| {
         let keys: Vec<(u64, String)> = index.texts().into_iter().map(|(_, h, t)| (h, t)).collect();
         // (the whole vault: these hashes are what compaction keeps of it)
-        let scores = crate::embed::scores_in(&MEANING, model, vault, &keys, about).ok()?;
+        let scores = crate::embed::scores_in(&MEANING, model, vault, &keys, about, crate::embed::Said::NotesQuery).ok()?;
         Some(index.search_by_meaning(about, &scores, Some(&topic.folder), CANDIDATES))
     });
     let found = by_meaning.unwrap_or_else(|| index.search(about, Some(&topic.folder), CANDIDATES));

@@ -209,6 +209,14 @@ fn stop_when_idle() {
     });
 }
 
+/// What a text is to the model: a piece searched, or a question about code or about notes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Said {
+    Piece,
+    CodeQuery,
+    NotesQuery,
+}
+
 /// Where the model is and which: what loomd's settings say (`embed_info` for an agent's tools).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Model {
@@ -223,12 +231,22 @@ impl Model {
 
     /// `text` as the model wants it said: each model was trained with its own wording for a
     /// question and for what is searched.
-    fn worded(&self, text: &str, query: bool) -> String {
+    fn worded(&self, text: &str, said: Said) -> String {
         if self.name.starts_with("embeddinggemma") {
-            if query { format!("task: code retrieval | query: {text}") } else { format!("title: none | text: {text}") }
+            match said {
+                Said::CodeQuery => format!("task: code retrieval | query: {text}"),
+                Said::NotesQuery => format!("task: search result | query: {text}"),
+                // A piece's first line is its file's path or its note's title. (Only version 2:
+                // the first one's vectors kept were made with none.)
+                Said::Piece if self.name.starts_with("embeddinggemma-2") => match text.split_once('\n') {
+                    Some((title, rest)) => format!("title: {title} | text: {rest}"),
+                    None => format!("title: none | text: {text}"),
+                },
+                Said::Piece => format!("title: none | text: {text}"),
+            }
         } else if self.name.starts_with("nomic-embed") {
-            format!("{}{text}", if query { "search_query: " } else { "search_document: " })
-        } else if self.name.starts_with("qwen3-embedding") && query {
+            format!("{}{text}", if said == Said::Piece { "search_document: " } else { "search_query: " })
+        } else if self.name.starts_with("qwen3-embedding") && said != Said::Piece {
             format!("Instruct: Given a question, find the code or note that answers it\nQuery: {text}")
         } else {
             text.to_owned()
@@ -243,19 +261,19 @@ impl Model {
         IN_LOOMD.load(Ordering::SeqCst).then(Busy::new)
     }
 
-    /// Unit vectors for `texts` (questions when `query`), in their order.
-    pub fn embed(&self, texts: &[String], query: bool) -> Result<Vec<Vec<f32>>, String> {
+    /// Unit vectors for `texts` (all `said` the same way), in their order.
+    pub fn embed(&self, texts: &[String], said: Said) -> Result<Vec<Vec<f32>>, String> {
         // Ollama running (started again after an idle stop), kept up until this is done.
         let _busy = self.wake();
-        self.embed_awake(texts, query)
+        self.embed_awake(texts, said)
     }
 
     /// [`embed`](Self::embed) with Ollama already woken.
-    fn embed_awake(&self, texts: &[String], query: bool) -> Result<Vec<Vec<f32>>, String> {
+    fn embed_awake(&self, texts: &[String], said: Said) -> Result<Vec<Vec<f32>>, String> {
         let client = client(300);
         let mut out = Vec::with_capacity(texts.len());
         for chunk in texts.chunks(BATCH) {
-            let input: Vec<String> = chunk.iter().map(|t| self.worded(t, query)).collect();
+            let input: Vec<String> = chunk.iter().map(|t| self.worded(t, said)).collect();
             // The model leaves memory a minute after its last use (Ollama keeps it 5 by default:
             // ~600 MB held between searches that come minutes apart).
             let answer = call(&client, &format!("{}/api/embed", self.url), Some(json!({ "model": self.name, "input": input, "truncate": true, "keep_alive": "1m" })))?;
@@ -623,7 +641,7 @@ impl Meaning {
     /// Each piece's likeness to `query` (cosine, -1 to 1), in the pieces' order; Err says why
     /// not yet (indexing, so many done) or not at all. Starts the indexing when pieces lack
     /// a vector. `set` names where the pieces are from (a project's folder, a vault).
-    pub fn scores(&self, set: &Path, pieces: &[(u64, String)], query: &str) -> Result<Vec<f32>, String> {
+    pub fn scores(&self, set: &Path, pieces: &[(u64, String)], query: &str, asked: Said) -> Result<Vec<f32>, String> {
         self.mark_live(set, pieces);
         let missing: Vec<(u64, String)> = {
             let mut vectors = self.vectors.lock().unwrap_or_else(|e| e.into_inner());
@@ -668,7 +686,7 @@ impl Meaning {
                         // (a cold start's wait isn't the model's work)
                         let _busy = model.wake();
                         let started = std::time::Instant::now();
-                        let made = model.embed_awake(&texts, false);
+                        let made = model.embed_awake(&texts, Said::Piece);
                         let took = started.elapsed();
                         let made = made.and_then(|vs| vectors.lock().unwrap_or_else(|e| e.into_inner()).add(chunk.iter().map(|(h, _)| *h).zip(vs).collect()));
                         if let Err(why) = made {
@@ -693,7 +711,7 @@ impl Meaning {
             return Err(format!("meaning search is indexing: {total} pieces left to embed (once); words alone until then"));
         }
         self.compact_now_and_then();
-        let q = self.model.embed(&[query.to_owned()], true)?.remove(0);
+        let q = self.model.embed(&[query.to_owned()], asked)?.remove(0);
         let vectors = self.vectors.lock().unwrap_or_else(|e| e.into_inner());
         Ok(pieces.iter().map(|(h, _)| vectors.get(*h).map_or(-1.0, |v| v.iter().zip(&q).map(|(a, b)| a * b).sum())).collect())
     }
@@ -701,12 +719,12 @@ impl Meaning {
 
 /// Scores by meaning for `set`'s `pieces`, from the search `held` (made anew for another
 /// model): Err says why words alone answer this time.
-pub fn scores_in(held: &Mutex<Option<Meaning>>, model: Model, set: &Path, pieces: &[(u64, String)], query: &str) -> Result<Vec<f32>, String> {
+pub fn scores_in(held: &Mutex<Option<Meaning>>, model: Model, set: &Path, pieces: &[(u64, String)], query: &str, asked: Said) -> Result<Vec<f32>, String> {
     let mut held = held.lock().unwrap_or_else(|e| e.into_inner());
     if held.as_ref().is_none_or(|m| *m.model() != model) {
         *held = Some(Meaning::new(model));
     }
-    held.as_ref().ok_or("no meaning search")?.scores(set, pieces, query)
+    held.as_ref().ok_or("no meaning search")?.scores(set, pieces, query, asked)
 }
 
 /// The model for the notes when meaning search for them is on and ready (loomd's last check),
@@ -751,7 +769,7 @@ pub fn ensure(model: &Model) -> Result<&'static str, String> {
     if !has {
         return Ok("pull");
     }
-    model.embed(&["loom".to_owned()], true).map(|_| "ready")
+    model.embed(&["loom".to_owned()], Said::CodeQuery).map(|_| "ready")
 }
 
 /// The model downloaded (minutes: hundreds of MB).
@@ -1097,10 +1115,14 @@ mod tests {
     #[test]
     fn each_model_is_asked_in_its_own_words_and_loom_starts_ollama_only_here() {
         let m = |name: &str| Model { url: String::new(), name: name.into() };
-        assert_eq!(m("embeddinggemma").worded("x", true), "task: code retrieval | query: x");
-        assert_eq!(m("embeddinggemma:latest").worded("x", false), "title: none | text: x");
-        assert_eq!(m("nomic-embed-text").worded("x", true), "search_query: x");
-        assert_eq!(m("other").worded("x", true), "x");
+        assert_eq!(m("embeddinggemma").worded("x", Said::CodeQuery), "task: code retrieval | query: x");
+        assert_eq!(m("embeddinggemma").worded("x", Said::NotesQuery), "task: search result | query: x");
+        assert_eq!(m("embeddinggemma:latest").worded("a.rs\nx", Said::Piece), "title: none | text: a.rs\nx");
+        assert_eq!(m("embeddinggemma-2:270m-q8_0-text").worded("src/a.rs\nfn x() {}\n", Said::Piece), "title: src/a.rs | text: fn x() {}\n");
+        assert_eq!(m("embeddinggemma-2").worded("x", Said::Piece), "title: none | text: x");
+        assert_eq!(m("nomic-embed-text").worded("x", Said::NotesQuery), "search_query: x");
+        assert_eq!(m("nomic-embed-text").worded("x", Said::Piece), "search_document: x");
+        assert_eq!(m("other").worded("x", Said::CodeQuery), "x");
         assert!(local("http://127.0.0.1:11434") && local("http://localhost:11434/") && !local("http://192.168.1.5:11434"));
         assert!(local("http://[::1]:11434") && !local("http://localhost@example.com:11434/") && !local("http://[fe80::1]:11434") && !local("http://localhost.example.com/"));
         assert_ne!(hash("a"), hash("b"));
