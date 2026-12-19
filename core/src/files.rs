@@ -29,6 +29,24 @@ pub fn acting_command(repo: &Path) -> std::process::Command {
     command
 }
 
+/// The first filter the repo's own config names that runs anything but git-crypt or git-lfs as
+/// they set themselves up (`"git-crypt" clean`, `git-lfs filter-process`): Review's stage and
+/// commit run filters, and a repo an agent made inside a project may name any command.
+pub(crate) fn unknown_filter(repo: &Path) -> Option<String> {
+    let known = |command: &str| {
+        let mut words = command.split_whitespace();
+        let program = words.next().unwrap_or("").trim_matches('"');
+        let name = program.rsplit('/').next().unwrap_or("");
+        matches!(name, "git-crypt" | "git-lfs") && !program.contains(['$', '`', ';']) && words.all(|w| w.chars().all(|c| c.is_ascii_alphanumeric() || "-%._".contains(c)))
+    };
+    own_filters(repo).into_iter().find(|name| {
+        ["clean", "smudge", "process"].iter().any(|key| {
+            let got = std::process::Command::new("git").arg("-C").arg(repo).args(["config", "--get", &format!("filter.{name}.{key}")]).output();
+            got.is_ok_and(|o| o.status.success() && !known(String::from_utf8_lossy(&o.stdout).trim()))
+        })
+    })
+}
+
 fn output_of(mut command: std::process::Command) -> Result<String, String> {
     let output = command.output().map_err(|e| e.to_string())?;
     if output.status.success() {
@@ -222,6 +240,25 @@ pub fn git_status(repo: &Path) -> std::collections::HashMap<PathBuf, char> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_git_crypt_and_git_lfs_filters_are_known() {
+        let dir = std::env::temp_dir().join(format!("loom-filters-{}", crate::rt::uuid()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let set = |key: &str, value: &str| assert!(std::process::Command::new("git").arg("-C").arg(&dir).args(["config", key, value]).status().unwrap().success());
+        assert!(std::process::Command::new("git").arg("-C").arg(&dir).args(["init", "-q"]).status().unwrap().success());
+        assert_eq!(unknown_filter(&dir), None);
+        set("filter.git-crypt.smudge", "\"/usr/bin/git-crypt\" smudge");
+        set("filter.git-crypt.clean", "\"git-crypt\" clean");
+        set("filter.lfs.process", "git-lfs filter-process");
+        set("filter.lfs.clean", "git-lfs clean -- %f");
+        assert_eq!(unknown_filter(&dir), None);
+        set("filter.sneaky.clean", "git-crypt clean; touch owned");
+        assert_eq!(unknown_filter(&dir).as_deref(), Some("sneaky"));
+        set("filter.sneaky.clean", "sh -c id");
+        assert_eq!(unknown_filter(&dir).as_deref(), Some("sneaky"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::*;
 
     /// A repo an agent made, whose config names commands for git to run (fsmonitor, a hook,
