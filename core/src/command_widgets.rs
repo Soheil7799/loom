@@ -3,7 +3,8 @@
 //! its output cut short. The first line is the card's big value, the next few its lines; a
 //! command that fails says so on its card. Published in `widgets` with no agent (`agent`
 //! empty, `yours` true). Only the settings define them, and only loom's window changes that
-//! setting (settings.rs, WINDOW_ONLY): an agent can't add a command.
+//! setting (settings.rs, WINDOW_ONLY): an agent can't add a command through the API. It can
+//! write the file loomd reads at start, so they run in the strict sandbox when it is on.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -103,10 +104,12 @@ fn card(widget: &CommandWidget, said: Option<Result<String, String>>) -> Value {
     json!({ "id": id(widget), "agent": "", "yours": true, "title": widget.title, "value": value, "lines": lines, "progress": null, "failed": failed, "at": crate::api::time(jiff::Timestamp::now().as_second()) })
 }
 
-/// `command` run with `sh -c` (`bounded`).
+/// `command` run with `sh -c` (`bounded`), in the strict sandbox when it is on, as agents'
+/// jobs are: the settings file that holds it is one an agent can write.
 fn run(command: &str) -> Result<String, String> {
-    let mut sh = std::process::Command::new("sh");
-    sh.arg("-c").arg(command);
+    let program = crate::sandbox::wrap(&["sh".to_owned(), "-c".to_owned(), command.to_owned()]);
+    let mut sh = std::process::Command::new(&program[0]);
+    sh.args(&program[1..]);
     bounded(sh, MAX_OUTPUT)
 }
 
