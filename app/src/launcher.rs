@@ -159,7 +159,7 @@ impl Launcher {
             Step::Menu => match id.split_once(':').unwrap_or((&id, "")) {
                 ("capture", _) => {
                     // The draft moves into the box: closing again keeps it again (on_release).
-                    let draft = cx.try_global::<Draft>().is_some().then(|| cx.remove_global::<Draft>().0).unwrap_or_default();
+                    let draft = if cx.try_global::<Draft>().is_some() { cx.remove_global::<Draft>().0 } else { Default::default() };
                     let ask = cx.new(|cx| {
                         let mut p = Picker::ask("Capture a note", "The thought, then Enter", window, cx);
                         p.set_typed(&draft, cx);

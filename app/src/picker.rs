@@ -420,6 +420,7 @@ impl Picker {
     }
 
     /// Back to the first list, from however many pages over it.
+    #[allow(clippy::wrong_self_convention)] // ("to" as in going back, not a conversion)
     pub fn to_first(&mut self, cx: &mut Context<Self>) {
         while self.pop(cx) {}
     }
@@ -789,6 +790,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::single_range_in_vec_init)] // (a list of one range is what is meant)
     fn marks_join_into_ranges() {
         assert_eq!(marks_to_ranges("New agent", &[0, 1, 4]), [0..2, 4..5]);
         assert_eq!(marks_to_ranges("سلام", &[0, 2]), [0..4]);
