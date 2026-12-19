@@ -360,6 +360,22 @@ Who: window, cli.
 | `path` | string | the file (or folder), absolute |
 | `at` | string | when it was made or shown |
 
+### `widgets`
+
+Agents' own cards on Home (`loom_widget`), every agent's, at most 4 each, kept with their conversations: people's alone.
+
+Who: window, cli.
+
+| Field | Type | |
+|---|---|---|
+| `id` | string |  |
+| `agent` | string | whose (its id) |
+| `title` | string | the card's name, one per title |
+| `value` | string? | a big short value |
+| `lines` | array | a few short lines (up to 6) |
+| `progress` | number? | a bar, from 0 to 1 |
+| `at` | string | when it was last set |
+
 ### `todo/<agent>`
 
 The agent's todo, as it keeps it with its loom tools (loom_todo_set, loom_todo_step); no item: it has none.

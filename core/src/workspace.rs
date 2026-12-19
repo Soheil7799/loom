@@ -569,6 +569,7 @@ impl Workspace {
             "your_move" => agent.as_ref().ok_or_else(gone).and_then(|_| crate::lists::add_moves(id, params)),
             "your_move_done" => agent.as_ref().ok_or_else(gone).and_then(|_| crate::lists::move_done(id, params)),
             "made" => agent.as_ref().ok_or_else(gone).and_then(|a| crate::lists::made(id, &crate::lists::existing(&a.cwd, params)?)),
+            "widget" => agent.as_ref().ok_or_else(gone).and_then(|_| crate::lists::widget(id, params)),
             // A lasting decision, proposed for the user to confirm (decisions.rs).
             "decision" => agent.as_ref().ok_or_else(gone).and_then(|a| crate::decisions::propose(&a.project, &self.project_label(&a.project), &a.title(), a.session_id().as_deref(), &a.cwd, params)),
             // Another agent (the user allowed it: loom's hook asks every time), new or a copy of

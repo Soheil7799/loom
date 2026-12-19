@@ -1,26 +1,23 @@
-//! Home: what only it shows, calm and in this order, nothing to arrange. While you were away
-//! (what happened during a long absence, until dismissed: digest.rs), Today (each agent's
-//! todo, how far it is, and the prompts scheduled for today; those for later after them), the
-//! plan's usage, who is on what (the files each agent of a shared project edited lately), and
-//! each project's repos with something to say (branch, changes, commits not pushed: git read
-//! by loomd, again when an agent's files change and every minute). Above it all, a notice
-//! when loomd isn't the loom installed, with a restart that asks first.
-//! What waits for the user, runs or finished is the sidebar's and the needs-you pill's, not
-//! repeated here. A section with nothing in it is left out; with nothing anywhere, one line
-//! says so. A click on an agent goes to it. It is the workshop's empty state too.
+//! Home: a deck of widgets in the main view (deck.rs), like a tablet's home screen. Above it,
+//! while there is one: a notice when loomd isn't the loom installed (with a restart that asks
+//! first), the Schedule… form, Where you left off and While you were away (until dismissed:
+//! digest.rs). Repos' git is read by loomd, again when an agent's files change and every
+//! minute. It is the workshop's empty state too; with no project yet, the welcome instead.
 
+mod deck;
+
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::Duration;
 
 use crate::field::{Input, InputEvent};
 use gpui::Focusable as _;
-use gpui::{Context, Entity, EventEmitter, FontWeight, Hsla, Role, SharedString, Task, Window, accesskit, div, prelude::*, px};
+use gpui::{Context, Entity, EventEmitter, FontWeight, Hsla, Role, Task, Window, accesskit, div, prelude::*, px};
 use loom_core::agent::Status;
-use loom_core::schedule::Schedule;
 use loom_core::window::conn;
 use loom_core::window::feed::{Feed, SideAgent};
 use loom_ui::button::small;
-use loom_ui::fonts;
 use loom_ui::theme::Theme;
 use serde_json::{Value, json};
 
@@ -40,6 +37,10 @@ const EDITS_EVERY: Duration = Duration::from_secs(30);
 /// How often the projects' git (and loomd's build) are read again, beside an agent's change.
 const REPOS_EVERY: Duration = Duration::from_secs(60);
 
+/// How often the deck is drawn again while in view (its clock, the jobs' times); what got done
+/// today is asked every 4th time, the week's tokens every 20th (`usage_history` reads its file).
+const TICK: Duration = Duration::from_secs(30);
+
 pub struct Overview {
     agents: Option<Feed>,
     overview: Option<Feed>,
@@ -48,6 +49,15 @@ pub struct Overview {
     /// What agents need the user to do (`your_move`), every agent's.
     moves: Option<Feed>,
     projects: Option<Feed>,
+    jobs: Option<Feed>,
+    /// The agents' own cards (`loom_widget`).
+    widgets: Option<Feed>,
+    /// The last days' usage (`usage_history`'s days, today first).
+    days: Vec<Value>,
+    /// What got done since midnight (`digest`'s projects).
+    done: Value,
+    /// The deck's width, as last drawn (its columns follow it).
+    width: Rc<Cell<f32>>,
     pub(crate) branches: crate::branches::Branches,
     /// loomd runs an older build than the one installed (its `loomd_build`).
     loomd_older: bool,
@@ -65,6 +75,7 @@ pub struct Overview {
     _follow: Task<()>,
     _edits: Task<()>,
     _repos: Task<()>,
+    _tick: Task<()>,
 }
 
 /// A schedule being made: for which agent (its id and title), the prompt and when, and
@@ -103,12 +114,6 @@ fn todo_line(todo: &Value) -> Option<String> {
     }
 }
 
-/// The plan's limits from the `usage` feed's account item: (which, percent used).
-fn plan_used(account: &Value) -> Vec<(String, f64)> {
-    let windows = account["windows"].as_array().map(Vec::as_slice).unwrap_or_default();
-    windows.iter().map(|w| (w["kind"].as_str().unwrap_or("limit").replace('_', " "), w["utilization"].as_f64().map_or(0.0, loom_core::unattended::percent))).collect()
-}
-
 /// An agent's status as a colour (its dot).
 fn status_color(status: Status, theme: &Theme) -> Hsla {
     match status {
@@ -131,6 +136,7 @@ impl Overview {
             })
         };
         let (agents, overview, schedules, usage, projects, moves) = (feed("agents"), feed("overview"), feed("schedules"), feed("usage"), feed("projects"), feed("your_move"));
+        let (jobs, widgets) = (feed("jobs"), feed("widgets"));
         let follow = cx.spawn(async move |this, cx| {
             while woken.recv().await.is_ok() {
                 if this.update(cx, |o, cx| o.update(cx)).is_err() {
@@ -177,7 +183,23 @@ impl Overview {
                 }
             }
         });
-        let mut o = Overview { agents, overview, schedules, usage, projects, moves, branches: Default::default(), loomd_older: false, shown: false, todos: HashMap::new(), edits: Value::Null, wake, asking: None, digest, _follow: follow, _edits: edits, _repos: repos };
+        let tick = cx.spawn(async move |this, cx| {
+            let mut n: u32 = 0;
+            loop {
+                cx.background_executor().timer(TICK).await;
+                n = n.wrapping_add(1);
+                let alive = this.update(cx, |o, cx| {
+                    if o.shown {
+                        o.ask_day(n.is_multiple_of(4), n.is_multiple_of(20), cx);
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        });
+        let mut o = Overview { agents, overview, schedules, usage, projects, moves, jobs, widgets, days: Vec::new(), done: Value::Null, width: Rc::new(Cell::new(deck::WIDEST)), branches: Default::default(), loomd_older: false, shown: false, todos: HashMap::new(), edits: Value::Null, wake, asking: None, digest, _follow: follow, _edits: edits, _repos: repos, _tick: tick };
         o.follow_todos();
         o
     }
@@ -192,6 +214,35 @@ impl Overview {
             self.branches.ask_all(cx);
             self.check_loomd(cx);
             self.ask_edits(cx);
+            self.ask_day(true, true, cx);
+        }
+    }
+
+    /// What got done since midnight (`done`) and the last days' tokens (`week`) asked again.
+    fn ask_day(&self, done: bool, week: bool, cx: &mut Context<Self>) {
+        let ask = |command: &'static str, params: Value, cx: &mut Context<Self>, keep: fn(&mut Overview, Value)| {
+            let (sent, answer) = async_channel::bounded::<Value>(1);
+            // (an older loomd without it: the widget stays calm)
+            conn::command_result("loom window", command, params, move |result| {
+                let _ = sent.try_send(result.unwrap_or(Value::Null));
+            });
+            cx.spawn(async move |this, cx| {
+                if let Ok(said) = answer.recv().await {
+                    this.update(cx, |o, cx| {
+                        keep(o, said);
+                        cx.notify();
+                    })
+                    .ok();
+                }
+            })
+            .detach();
+        };
+        if done {
+            let midnight = loom_core::schedule::now().start_of_day().map_or(0, |d| d.timestamp().as_second());
+            ask("digest", json!({ "since": loom_core::api::time(midnight) }), cx, |o, said| o.done = said["projects"].clone());
+        }
+        if week {
+            ask("usage_history", json!({}), cx, |o, said| o.days = said["days"].as_array().cloned().unwrap_or_default());
         }
     }
 
@@ -240,7 +291,7 @@ impl Overview {
 
     /// What came, taken in.
     fn update(&mut self, cx: &mut Context<Self>) {
-        for f in [&self.agents, &self.overview, &self.schedules, &self.usage, &self.projects, &self.moves].into_iter().flatten() {
+        for f in [&self.agents, &self.overview, &self.schedules, &self.usage, &self.projects, &self.moves, &self.jobs, &self.widgets].into_iter().flatten() {
             f.update();
         }
         // An agent's files changed (its place moved: loomd read its repo again), or the
@@ -459,53 +510,6 @@ impl Overview {
             .when_some(detail.filter(|d| !d.is_empty()), |d, text| d.child(div().pl(px(16.)).text_size(px(13.)).text_color(detail_color).child(text)))
     }
 
-    /// A scheduled prompt: its start, its agent and when, and its buttons.
-    fn schedule_row(&self, i: usize, s: &Value, theme: &Theme) -> impl IntoElement + use<> {
-        let id = s["id"].as_str().unwrap_or_default().to_owned();
-        let folder = s["folder"].as_str().unwrap_or_default();
-        let target = if s["session"].is_string() { s["title"].as_str().unwrap_or_default().to_owned() } else { format!("a new conversation in {}", folder.rsplit('/').next().unwrap_or(folder)) };
-        let when = format!("{target} · {}", Schedule::from_item(s).map(|s| s.describe()).unwrap_or_default());
-        let act = |what: &'static str| {
-            let id = id.clone();
-            move |_: &mut Window, _: &mut gpui::App| conn::command("loom window", "schedule_act", json!({ "id": id, "act": what }))
-        };
-        div()
-            .id(("schedule", i))
-            .role(Role::ListItem)
-            .flex()
-            .flex_col()
-            .gap(px(4.))
-            .child(div().truncate().child(one_paragraph(s["prompt"].as_str().unwrap_or_default())))
-            .child(div().text_size(px(12.)).text_color(theme.quiet).child(when))
-            .child(
-                div()
-                    .flex()
-                    .gap(px(6.))
-                    .child(small(("run-now", i), "Run now", theme, act("run_now")))
-                    .when(s["next"].is_string() || s["paused"] == true, |d| d.child(small(("pause", i), if s["paused"] == true { "Resume" } else { "Pause" }, theme, act("pause"))))
-                    .child(small(("remove-schedule", i), "Remove", theme, act("remove"))),
-            )
-    }
-
-    /// The plan's usage, small: each limit's share used (the warning colour from 80 %).
-    fn usage_meter(&self, theme: &Theme) -> Option<impl IntoElement + use<>> {
-        let account = self.usage.as_ref()?.items().iter().find(|i| i["id"] == "account").cloned()?;
-        let limits = plan_used(&account);
-        if limits.is_empty() {
-            return None;
-        }
-        Some(div().id("home-usage").role(Role::Status).aria_label("The plan's usage").flex().flex_wrap().gap(px(16.)).text_size(px(12.)).text_color(theme.quiet).children(limits.into_iter().map(|(which, used)| {
-            let color = if used >= 100.0 { theme.err } else if used >= 80.0 { theme.wait } else { theme.quiet };
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .child(which)
-                .child(div().w(px(64.)).h(px(4.)).rounded_full().bg(theme.fg.opacity(0.08)).child(div().h_full().rounded_full().bg(color).w(px(64. * used.clamp(0.0, 100.0) as f32 / 100.))))
-                .child(div().text_color(if used >= 80.0 { color } else { theme.quiet }).child(format!("{used:.0} %")))
-        })))
-    }
-
     /// While you were away: per project, its commits and what each agent did, an agent going
     /// to it on a click; Dismiss folds it away.
     fn away_digest(&self, agents: &[SideAgent], theme: &Theme, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
@@ -657,60 +661,6 @@ impl Overview {
         )
     }
 
-    /// Who is on what: first a warning for each two agents that both edited files lately,
-    /// then per shared project, each agent's files edited lately.
-    fn who_is_on_what(&self, agents: &[SideAgent], theme: &Theme) -> Vec<gpui::AnyElement> {
-        let warnings = overlap_pairs(agents).into_iter().map(|((a, b), said, files)| {
-            div()
-                .id(SharedString::from(format!("who-overlap-{a}-{b}")))
-                .role(Role::ListItem)
-                .aria_label(format!("Warning: {said} both edited {files}"))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .min_w_0()
-                .px(px(10.))
-                .py(px(6.))
-                .rounded(px(6.))
-                .bg(theme.wait.opacity(0.12))
-                .text_size(px(13.))
-                .child(crate::icons::icon(crate::icons::CHANGES, theme.wait, 14.))
-                .child(div().flex_shrink_0().max_w(px(260.)).truncate().child(format!("{said} both edited")))
-                .child(div().flex_1().min_w_0().truncate().font(fonts::font(fonts::MONO, FontWeight::NORMAL)).text_size(px(12.)).child(files))
-                .into_any_element()
-        });
-        let projects = self.edits["projects"].as_array().map(Vec::as_slice).unwrap_or_default();
-        warnings.chain(projects
-            .iter()
-            .filter_map(|p| {
-                let edits = p["edits"].as_array().filter(|e| !e.is_empty())?;
-                let id = p["project_id"].as_str().unwrap_or_default();
-                let name = agents.iter().find(|a| a.project.to_string_lossy() == id).map_or_else(|| id.rsplit('/').next().unwrap_or(id).to_owned(), |a| a.project_name.clone());
-                Some(
-                    div()
-                        .id(SharedString::from(format!("who-{id}")))
-                        .role(Role::Group)
-                        .aria_label(format!("Who is on what in {name}"))
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .text_size(px(13.))
-                        .child(div().text_color(theme.quiet).child(name))
-                        .children(edits.iter().map(|e| {
-                            let ago = loom_core::paths::ago(e["minutes"].as_u64().unwrap_or(0) * 60);
-                            div()
-                                .flex()
-                                .gap(px(8.))
-                                .min_w_0()
-                                .child(div().flex_shrink_0().max_w(px(180.)).truncate().child(e["title"].as_str().unwrap_or_default().to_owned()))
-                                .child(div().flex_1().min_w_0().truncate().font(fonts::font(fonts::MONO, FontWeight::NORMAL)).text_size(px(12.)).text_color(theme.quiet).child(e["file"].as_str().unwrap_or_default().to_owned()))
-                                .child(div().flex_shrink_0().text_color(theme.quiet).child(ago))
-                        }))
-                        .into_any_element(),
-                )
-            }))
-            .collect()
-    }
 }
 
 /// Each two agents that both edited files lately (their `overlaps`), once: ("auth and docs",
@@ -732,7 +682,6 @@ fn overlap_pairs(agents: &[SideAgent]) -> Vec<((u32, u32), String, String)> {
     pairs.into_iter().map(|((a, b), files)| ((a, b), format!("{} and {}", title(a), title(b)), loom_core::aware::named_few(&files, ", "))).collect()
 }
 
-/// A section of the home: its name over its rows; None when it has none.
 /// First run, no project yet: who loom is and the three ways in, the first one the way to
 /// start (GNOME's placeholder page; Zed's welcome).
 fn welcome(theme: &Theme) -> gpui::AnyElement {
@@ -773,15 +722,6 @@ fn welcome(theme: &Theme) -> gpui::AnyElement {
         .into_any_element()
 }
 
-fn block(id: &'static str, name: &'static str, rows: Vec<gpui::AnyElement>, theme: &Theme) -> Option<gpui::AnyElement> {
-    if rows.is_empty() {
-        return None;
-    }
-    // Quieter than the agents' names under it, and apart from the section above.
-    let heading = div().id(gpui::SharedString::from(format!("{id}-heading"))).role(Role::Heading).aria_label(name).aria_level(2).pt(px(8.)).text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.quiet).child(name);
-    Some(div().id(id).role(Role::List).aria_label(name).flex().flex_col().gap(px(10.)).child(heading).children(rows).into_any_element())
-}
-
 impl Render for Overview {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx);
@@ -790,72 +730,50 @@ impl Render for Overview {
             let cards = cards.as_deref().map(Vec::as_slice).unwrap_or_default();
             self.agents.as_ref().map(|f| f.items().iter().filter_map(SideAgent::from).map(|a| a.with_overlaps(cards)).collect()).unwrap_or_default()
         };
-        // Today: every agent's todo (what waits, runs or finished is the sidebar's and the
-        // needs-you pill's: not repeated here).
-        let mut rows: HashMap<&'static str, Vec<gpui::AnyElement>> = HashMap::new();
-        for agent in &agents {
-            if let Some(todo) = self.todo_of(agent.id) {
-                rows.entry("today").or_default().push(self.agent_line(agent, todo_line(&todo), theme.quiet, &theme, cx).into_any_element());
-            }
-        }
-        // Today's scheduled prompts with the agents' todos; the later ones after them.
-        let now = loom_core::schedule::now();
-        let schedules: Vec<Value> = self.schedules.as_ref().map(|f| f.items().clone()).unwrap_or_default();
-        let (today, later): (Vec<(usize, &Value)>, Vec<(usize, &Value)>) = schedules.iter().enumerate().partition(|(_, s)| Schedule::from_item(s).is_some_and(|s| loom_core::schedule::due_today(&s, &now)));
-        for (i, s) in today {
-            rows.entry("today").or_default().push(self.schedule_row(i, s, &theme).into_any_element());
-        }
-        if !later.is_empty() {
-            rows.entry("today").or_default().push(div().text_size(px(12.)).text_color(theme.quiet).child("Scheduled for later").into_any_element());
-            for (i, s) in later {
-                rows.entry("today").or_default().push(self.schedule_row(i, s, &theme).into_any_element());
-            }
-        }
-        // Your move: what every agent needs of the user, newest first, each going to its agent.
-        let me = cx.entity().downgrade();
-        let open: crate::widgets::OpenAgent = std::rc::Rc::new(move |id, _, cx| {
-            me.update(cx, |_, cx| cx.emit(Open(id))).ok();
-        });
-        let moves: Vec<Value> = self.moves.as_ref().map(|f| f.items().clone()).unwrap_or_default();
-        let moves: Vec<gpui::AnyElement> = moves
-            .iter()
-            .rev()
-            .filter(|m| m["done"] != true)
-            .filter_map(|m| {
-                let agent = agents.iter().find(|a| m["agent"].as_str() == Some(a.id.to_string().as_str()))?;
-                Some(crate::widgets::move_row(m, Some((agent.id, agent.title.clone())), &theme, open.clone()))
-            })
-            .collect();
-        let who = self.who_is_on_what(&agents, &theme);
-        let branches = self.branches.rows(&theme);
         let notice = self.loomd_notice(&theme, cx);
-        let mut take = |key: &str| rows.remove(key).unwrap_or_default();
-        let sections: Vec<gpui::AnyElement> = [
-            block("home-your-move", "Needs you", moves, &theme),
-            block("home-today", "Today", take("today"), &theme),
-            block("home-who", "Who's on what", who, &theme),
-            block("home-branches", "Branches", branches, &theme),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
+        let asking = self.asking_form(&theme, cx);
         let digest = self.away_digest(&agents, &theme, cx);
         let left_off = self.left_off(&agents, &theme, cx);
-        let quiet = (sections.is_empty() && digest.is_none() && left_off.is_none()).then(|| div().text_color(theme.quiet).child("Nothing planned for today. What waits for you is in the sidebar."));
-        let asking = self.asking_form(&theme, cx);
-        let usage = self.usage_meter(&theme);
         // No project yet (as loomd says, not before it has): the welcome, centred, in place
-        // of the quiet line.
+        // of the deck.
         let first_run = self.projects.as_ref().is_some_and(|f| f.synced() && f.items().is_empty());
+        let cols = deck::columns(self.width.get());
+        let deck = (!first_run).then(|| self.deck(&agents, cols, &theme, cx));
+        // The deck's width, measured as it is laid out: other columns, drawn again.
+        let (width, this) = (self.width.clone(), cx.entity().downgrade());
+        let measure = gpui::canvas(
+            move |bounds, _, cx| {
+                let was = deck::columns(width.replace(bounds.size.width / px(1.)));
+                if was != deck::columns(width.get()) {
+                    this.update(cx, |_, cx| cx.notify()).ok();
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0();
         div()
             .id("overview")
             .role(Role::Region)
-            .aria_label("Home: today, usage, who is on what and branches")
+            .aria_label("Home")
             .size_full()
             .overflow_y_scroll()
             .p(px(24.))
             .when(first_run, |d| d.flex().flex_col().items_center().justify_center())
-            .child(div().max_w(px(720.)).mx_auto().flex().flex_col().gap(px(24.)).children(notice).children(asking).children(left_off).children(digest).when(!first_run, |d| d.children(quiet)).children(sections).children(usage))
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(deck::WIDEST))
+                    .mx_auto()
+                    .flex()
+                    .flex_col()
+                    .gap(px(16.))
+                    .children(notice)
+                    .children(asking)
+                    .children(left_off)
+                    .children(digest)
+                    .when_some(deck, |d, deck| d.child(div().relative().w_full().grid().grid_cols(cols).gap(px(14.)).child(measure).children(deck))),
+            )
             .when(first_run, |d| d.child(welcome(&theme)))
     }
 }
@@ -883,12 +801,5 @@ mod tests {
         let later = [agent(1, "auth", &[]), agent(2, "docs", &[(1, "a"), (1, "b"), (1, "c"), (1, "d"), (1, "e")])];
         assert_eq!(overlap_pairs(&later), vec![((1, 2), "auth and docs".to_owned(), "a, b, c, d and 1 more".to_owned())]);
     }
-
-    #[test]
-    fn plan_limits_read_as_percent_either_way() {
-        let account = json!({ "windows": [{ "kind": "five_hour", "utilization": 0.42 }, { "kind": "seven_day", "utilization": 87.0 }] });
-        let read: Vec<(String, i64)> = plan_used(&account).into_iter().map(|(which, used)| (which, used.round() as i64)).collect();
-        assert_eq!(read, vec![("five hour".to_owned(), 42), ("seven day".to_owned(), 87)]);
-        assert!(plan_used(&json!({})).is_empty());
-    }
 }
+

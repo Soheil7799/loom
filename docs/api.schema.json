@@ -1249,6 +1249,53 @@
         ]
       }
     },
+    "widgets": {
+      "description": "Agents' own cards on Home (`loom_widget`), every agent's, at most 4 each, kept with their conversations: people's alone.",
+      "who": [
+        "window",
+        "cli"
+      ],
+      "item": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": ""
+          },
+          "agent": {
+            "type": "string",
+            "description": "whose (its id)"
+          },
+          "title": {
+            "type": "string",
+            "description": "the card's name, one per title"
+          },
+          "value": {
+            "type": "string",
+            "description": "a big short value"
+          },
+          "lines": {
+            "type": "array",
+            "description": "a few short lines (up to 6)"
+          },
+          "progress": {
+            "type": "number",
+            "description": "a bar, from 0 to 1"
+          },
+          "at": {
+            "type": "string",
+            "description": "when it was last set"
+          }
+        },
+        "required": [
+          "id",
+          "agent",
+          "title",
+          "lines",
+          "at"
+        ]
+      }
+    },
     "todo/<agent>": {
       "description": "The agent's todo, as it keeps it with its loom tools (loom_todo_set, loom_todo_step); no item: it has none.",
       "who": [

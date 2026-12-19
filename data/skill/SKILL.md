@@ -193,6 +193,14 @@ Files you show with `loom_open` are listed under Made beside your chat. Others y
 for the user to read or use (a report, a script, an export) go there with
 `loom_made(paths)`.
 
+## Your card on Home
+
+Something the user would glance at while you work (a long build's progress, tests passing,
+a count) can go on loom's Home as your own card: `loom_widget(title, value?, lines?,
+progress?)`, a big short `value` ("38/40"), up to 6 short `lines`, a `progress` bar from 0
+to 1. Set it again by its title to update it, and take it down with only the title when it
+no longer matters. At most 4 each; never a secret.
+
 ## Review findings
 
 When a review is done (a code review, code-critic, an audit), report what it found with
