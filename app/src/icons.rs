@@ -54,6 +54,12 @@ icons! {
     CHEVRON_RIGHT = "chevron-right",
     UP = "arrow-up",
     CUP = "coffee",
+    // Home's widgets
+    BELL = "bell",
+    CLOCK = "clock",
+    CIRCLE_CHECK = "circle-check",
+    CHART = "chart-column",
+    GAUGE = "gauge",
     // loom's own marks (breathing while something works: motion::breathing)
     MARK_RING = "mark-ring",
     MARK_DOT = "mark-dot",

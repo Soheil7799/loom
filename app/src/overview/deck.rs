@@ -465,12 +465,12 @@ impl Overview {
     /// The plan's limits as rings, one widget each (two kept in place before any is known).
     fn limits(&self, cols: u16, theme: &Theme) -> Vec<Drawn> {
         if !synced(&self.usage) {
-            return ["five_hour", "seven_day"].iter().enumerate().map(|(i, kind)| Drawn::Card(self.loading(&format!("limit-{i}"), &limit_name(kind), crate::icons::CUP, (1, 1), cols, theme))).collect();
+            return ["five_hour", "seven_day"].iter().enumerate().map(|(i, kind)| Drawn::Card(self.loading(&format!("limit-{i}"), &limit_name(kind), crate::icons::GAUGE, (1, 1), cols, theme))).collect();
         }
         let account = self.usage.as_ref().and_then(|f| f.items().iter().find(|i| i["id"] == "account").cloned());
         let windows: Vec<Value> = account.as_ref().and_then(|a| a["windows"].as_array().cloned()).unwrap_or_default();
         if windows.is_empty() {
-            return vec![Drawn::Quiet(crate::icons::CUP, "Plan limits after the first reply".to_owned())];
+            return vec![Drawn::Quiet(crate::icons::GAUGE, "Plan limits after the first reply".to_owned())];
         }
         let shown: Vec<(String, Option<f64>, Option<String>)> = windows.iter().take(2).map(|w| (limit_name(w["kind"].as_str().unwrap_or("limit")), w["utilization"].as_f64().map(loom_core::unattended::percent), when(&w["resets_at"]))).collect();
         shown
@@ -484,7 +484,7 @@ impl Overview {
                 };
                 let said = used.map_or("—".to_owned(), |u| format!("{u:.0}%"));
                 let under = resets.map(|at| format!("Resets {at}")).unwrap_or_default();
-                card(&format!("limit-{i}"), &name, crate::icons::CUP, (1, 1), cols, None, theme)
+                card(&format!("limit-{i}"), &name, crate::icons::GAUGE, (1, 1), cols, None, theme)
                     .aria_label(format!("{name}: {said} used. {under}"))
                     .child(
                         div()
@@ -552,7 +552,7 @@ impl Overview {
             return None;
         }
         let h = if n > FIT[0] { 2 } else { 1 };
-        Some(card("needs", "Needs you", crate::icons::MARK_ASK, (cols, h as u16), cols, Some(count(n, theme.wait)), theme).child(self.rows("needs", rows, FIT[h - 1], theme, cx)).into_any_element())
+        Some(card("needs", "Needs you", crate::icons::BELL, (cols, h as u16), cols, Some(count(n, theme.wait)), theme).child(self.rows("needs", rows, FIT[h - 1], theme, cx)).into_any_element())
     }
 
     /// Every agent: its state, what it does now or how far its todo is, going to it.
@@ -584,7 +584,7 @@ impl Overview {
     /// Today's scheduled prompts, time first; how many come later.
     fn today(&self, cols: u16, theme: &Theme, cx: &mut Context<Self>) -> Drawn {
         if !synced(&self.schedules) {
-            return Drawn::Card(self.loading("today", "Today", crate::icons::HISTORY, (2, 1), cols, theme));
+            return Drawn::Card(self.loading("today", "Today", crate::icons::CLOCK, (2, 1), cols, theme));
         }
         let now = loom_core::schedule::now();
         let schedules: Vec<Value> = self.schedules.as_ref().map(|f| f.items().clone()).unwrap_or_default();
@@ -599,11 +599,11 @@ impl Overview {
             })
             .collect();
         if rows.is_empty() {
-            return Drawn::Quiet(crate::icons::HISTORY, if later.is_empty() { "No prompts scheduled".to_owned() } else { format!("Nothing scheduled for today, {} later", later.len()) });
+            return Drawn::Quiet(crate::icons::CLOCK, if later.is_empty() { "No prompts scheduled".to_owned() } else { format!("Nothing scheduled for today, {} later", later.len()) });
         }
         let rows = self.rows("today", rows, if later.is_empty() { FIT[0] } else { FIT[0] - 1 }, theme, cx);
         let later = (!later.is_empty()).then(|| div().text_size(px(scale::TEXT_SM)).text_color(theme.quiet).child(format!("{} more scheduled later", later.len())));
-        Drawn::Card(card("today", "Today", crate::icons::HISTORY, (2, 1), cols, None, theme).child(rows).children(later).into_any_element())
+        Drawn::Card(card("today", "Today", crate::icons::CLOCK, (2, 1), cols, None, theme).child(rows).children(later).into_any_element())
     }
 
     /// The jobs: those running with how long, then the last finished ones.
@@ -637,9 +637,9 @@ impl Overview {
 
     /// What got done since midnight (`digest`): turns, files, commits and todo steps, big.
     fn done_today(&self, cols: u16, theme: &Theme) -> Drawn {
-        let Some(done) = &self.done else { return Drawn::Card(self.loading("done", "Done today", crate::icons::MARK_CHECK, (2, 1), cols, theme)) };
+        let Some(done) = &self.done else { return Drawn::Card(self.loading("done", "Done today", crate::icons::CIRCLE_CHECK, (2, 1), cols, theme)) };
         let Some((turns, files, commits, steps)) = day_done(done.as_array().map(Vec::as_slice).unwrap_or_default()) else {
-            return Drawn::Quiet(crate::icons::MARK_CHECK, "Nothing done yet today".to_owned());
+            return Drawn::Quiet(crate::icons::CIRCLE_CHECK, "Nothing done yet today".to_owned());
         };
         let stats = [(turns, "turn", "turns"), (files, "file changed", "files changed"), (commits, "commit", "commits"), (steps.len(), "step done", "steps done")];
         let stat = |(n, one, many): (usize, &str, &str)| div().flex().flex_col().child(div().text_size(px(scale::TEXT_BIG)).font(fonts::digits(FontWeight::LIGHT)).child(n.to_string())).child(div().text_size(px(scale::TEXT_SM)).text_color(theme.quiet).child(word(n, one, many).to_owned()));
@@ -650,17 +650,17 @@ impl Overview {
             .justify_between()
             .child(div().flex().gap(px(22.)).children(stats.into_iter().map(stat)))
             .when_some(steps.last(), |d, last| d.child(div().truncate().text_size(px(scale::TEXT_SM)).text_color(theme.quiet).child(format!("Last done: {last}"))));
-        Drawn::Card(card("done", "Done today", crate::icons::MARK_CHECK, (2, 1), cols, None, theme).child(body).into_any_element())
+        Drawn::Card(card("done", "Done today", crate::icons::CIRCLE_CHECK, (2, 1), cols, None, theme).child(body).into_any_element())
     }
 
     /// The last 7 days' tokens as bars, today's at the right.
     fn tokens_widget(&self, cols: u16, theme: &Theme) -> Drawn {
-        let Some(days) = &self.days else { return Drawn::Card(self.loading("tokens", "Tokens, last 7 days", crate::icons::SLIDERS, (2, 1), cols, theme)) };
+        let Some(days) = &self.days else { return Drawn::Card(self.loading("tokens", "Tokens, last 7 days", crate::icons::CHART, (2, 1), cols, theme)) };
         let week: Vec<(String, u64)> = days.iter().take(7).rev().map(|d| (d["day"].as_str().unwrap_or_default().to_owned(), day_tokens(d))).collect();
         let most = week.iter().map(|(_, n)| *n).max().unwrap_or(0);
         let today = week.last().map_or(0, |(_, n)| *n);
         if most == 0 {
-            return Drawn::Quiet(crate::icons::SLIDERS, "No tokens used this week".to_owned());
+            return Drawn::Quiet(crate::icons::CHART, "No tokens used this week".to_owned());
         }
         let last = week.len().saturating_sub(1);
         let body = div()
@@ -682,7 +682,7 @@ impl Overview {
                         .child(div().text_size(px(scale::TEXT_XS)).text_color(theme.quiet).child(weekday))
                 }));
         Drawn::Card(
-            card("tokens", "Tokens, last 7 days", crate::icons::SLIDERS, (2, 1), cols, Some(div().text_size(px(scale::TEXT_SM)).font(fonts::digits(FontWeight::NORMAL)).text_color(theme.quiet).child(format!("today {}", tokens(today))).into_any_element()), theme)
+            card("tokens", "Tokens, last 7 days", crate::icons::CHART, (2, 1), cols, Some(div().text_size(px(scale::TEXT_SM)).font(fonts::digits(FontWeight::NORMAL)).text_color(theme.quiet).child(format!("today {}", tokens(today))).into_any_element()), theme)
                 .child(body)
                 .into_any_element(),
         )
