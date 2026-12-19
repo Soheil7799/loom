@@ -334,7 +334,13 @@ pub(super) fn code_block(
                             .hover(|s| s.text_color(fg(1.0)).bg(fg(0.06)))
                             .active(|s| s.bg(fg(0.12)))
                             .when(copied(&code), |d| d.text_color(theme.ok))
+                            // As wide as "Copied" either way (a hidden line holds it), so the
+                            // language beside it doesn't move.
+                            .flex()
+                            .flex_col()
+                            .items_center()
                             .child(if copied(&code) { "Copied" } else { "Copy" })
+                            .child(div().h_0().overflow_hidden().child("Copied"))
                             .on_click(move |_, window, cx| on_click(Act::CopyText(code.clone()), window, cx)),
                     ),
             )
