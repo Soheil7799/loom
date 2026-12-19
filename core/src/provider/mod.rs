@@ -13,6 +13,18 @@ pub(crate) use claude::uses_browser;
 pub(crate) use claude::TELEMETRY_OFF;
 mod process;
 
+/// `--settings`' value as loom starts an agent's claude with its session's `settings` (with
+/// no env block: the JSON itself). The contract test starts the real claude so.
+pub fn claude_settings(settings: &Value) -> std::io::Result<String> {
+    claude::settings_arg(None, settings)
+}
+
+/// A user message going to Claude Code marked as `from` wrote it (`agent::wire`'s), its
+/// `content` as then sent. The contract test sends one so.
+pub fn mark_sender(message: &mut Value, content: Vec<Value>, from: Option<&str>) -> Vec<Value> {
+    claude::sender_marks(message, content, from)
+}
+
 use std::path::Path;
 use std::rc::Rc;
 

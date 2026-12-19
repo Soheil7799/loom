@@ -3,7 +3,8 @@
 //! Code's documentation, and loom's other tests run a fake claude, so a change in the real one
 //! shows only here.
 //!
-//! It runs one short turn on Haiku with the user's own login, so it is opt-in:
+//! It runs two short turns and a side question on Haiku with the user's own login, so it is
+//! opt-in:
 //! `LOOM_REAL_CLAUDE=1 cargo test -p loom-core --test claude_contract -- --ignored --nocapture`
 
 use serde_json::{Value, json};
@@ -25,11 +26,14 @@ struct Claude {
 }
 
 impl Claude {
-    /// Started as loom starts it (provider/claude/mod.rs, `start`), in `cwd`.
+    /// Started as loom starts it (provider/claude/mod.rs, `start`), in `cwd`, with an agent's
+    /// session settings (agent/session.rs) as loom passes them.
     fn start(cwd: &std::path::Path, session: &str) -> Self {
+        let settings = loom_core::provider::claude_settings(&json!({ "idleCompaction": false })).expect("settings");
+        assert!(settings.contains(r#""crossSessionInbound":"refuse""#), "{settings}");
         let mut child = Command::new(loom_core::provider::program())
             .args(["--output-format", "stream-json", "--verbose", "--input-format", "stream-json", "--permission-prompt-tool", "stdio", "--include-partial-messages"])
-            .args(["--session-id", session, "--model", "haiku", "--permission-mode", "default"])
+            .args(["--session-id", session, "--model", "haiku", "--permission-mode", "default", "--settings", &settings])
             .current_dir(cwd)
             .env_remove("CLAUDECODE")
             .env("CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING", "true")
@@ -102,6 +106,16 @@ impl Claude {
         }
     }
 
+    /// A user message as loom writes it (`write_user`), marked as `from` wrote it; its id.
+    fn say(&mut self, session: &str, text: &str, from: Option<&str>) -> String {
+        let id = uuid::Uuid::new_v4().to_string();
+        let mut message = json!({ "type": "user", "uuid": id, "parent_tool_use_id": null, "session_id": session });
+        let content = loom_core::provider::mark_sender(&mut message, vec![json!({ "type": "text", "text": text })], from);
+        message["message"] = json!({ "role": "user", "content": content });
+        self.write(&message);
+        id
+    }
+
     /// Reads up to the turn's `result`.
     fn result(&mut self) -> Value {
         let deadline = Instant::now() + WAIT;
@@ -118,6 +132,36 @@ impl Claude {
     }
 }
 
+impl Drop for Claude {
+    /// Never left running, a failed assertion's unwinding too.
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// The test's folder and what Claude Code kept of its conversation, removed however the test
+/// ends (a failed assertion's unwinding too).
+struct Cleanup {
+    dir: std::path::PathBuf,
+    session: String,
+}
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+        forget(&self.session);
+    }
+}
+
+/// Claude Code's file of the conversation (as it is now), its lines parsed.
+fn transcript(session: &str) -> Vec<Value> {
+    let config = std::env::var_os("CLAUDE_CONFIG_DIR").map(std::path::PathBuf::from).unwrap_or_else(|| loom_core::paths::home().join(".claude"));
+    let file = std::fs::read_dir(config.join("projects")).into_iter().flatten().flatten().map(|p| p.path().join(format!("{session}.jsonl"))).find(|f| f.is_file());
+    let text = file.and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
+    text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
+}
+
 #[test]
 #[ignore = "runs the real claude on the user's plan: LOOM_REAL_CLAUDE=1"]
 fn control_requests_get_the_answers_loom_reads() {
@@ -128,6 +172,8 @@ fn control_requests_get_the_answers_loom_reads() {
     let dir = std::env::temp_dir().join(format!("loom-contract-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     let session = uuid::Uuid::new_v4().to_string();
+    // (made before claude: dropped after it, once it is stopped)
+    let _cleanup = Cleanup { dir: dir.clone(), session: session.clone() };
     let mut claude = Claude::start(&dir, &session);
 
     // initialize: hooks by callback id (loom's PreToolUse and UserPromptSubmit ones), and what
@@ -160,9 +206,8 @@ fn control_requests_get_the_answers_loom_reads() {
     let mcp = claude.control(json!({ "subtype": "mcp_status" })).expect("mcp_status");
     assert!(mcp["mcpServers"].is_array(), "mcp_status: mcpServers");
 
-    // One turn, its message under loom's own id (what rewind_files goes by).
-    let message = uuid::Uuid::new_v4().to_string();
-    claude.write(&json!({ "type": "user", "uuid": message, "message": { "role": "user", "content": [{ "type": "text", "text": "Reply with the single word ok." }] }, "parent_tool_use_id": null, "session_id": session }));
+    // One turn, its message under loom's own id (what rewind_files goes by), a person's.
+    let message = claude.say(&session, "Reply with the single word ok.", Some("person"));
     let title = claude.control(json!({ "subtype": "generate_session_title", "description": "Reply with the single word ok.", "persist": true })).expect("generate_session_title");
     assert!(title["title"].is_string(), "generate_session_title: title");
     let result = claude.result();
@@ -184,12 +229,30 @@ fn control_requests_get_the_answers_loom_reads() {
     let _ = claude.control(json!({ "subtype": "background_tasks" }));
     let _ = claude.control(json!({ "subtype": "stop_task", "task_id": "none" }));
     let _ = claude.control(json!({ "subtype": "mcp_reconnect", "serverName": "none" }));
-    let _ = claude.control(json!({ "subtype": "interrupt" }));
 
-    drop(claude.stdin);
-    let _ = claude.child.wait();
-    let _ = std::fs::remove_dir_all(&dir);
-    forget(&session);
+    // An agent's message (loom_tell, a recipe's step) holding a /command: only text, so
+    // Claude answers it and the command does not run (/cost would print the session's cost
+    // with no turn of Claude's).
+    claude.seen.clear();
+    let told = claude.say(&session, "/cost", Some("agent"));
+    let result = claude.result();
+    let turn = std::mem::take(&mut claude.seen);
+    eprintln!("an agent's /cost: {result}");
+    assert_eq!(result["subtype"], "success", "the agent's turn: {result}");
+    assert!(turn.iter().any(|m| m["type"] == "assistant"), "Claude answered the agent's /cost as words: {turn:?}");
+    let ran = |m: &Value| m.to_string().contains("local-command-stdout");
+    assert!(!turn.iter().any(ran) && !ran(&result), "the agent's /cost did not run as a command: {result}");
+    let line = transcript(&session).into_iter().find(|l| l["uuid"] == told.as_str()).expect("the agent's message is in the conversation's file");
+    eprintln!("its line in the conversation's file: {line}");
+    // (Claude Code 2.1.353 keeps it as meta, marked as no user's, slash commands skipped)
+    let text = line["message"]["content"][0]["text"].as_str().unwrap_or_default();
+    assert!(line["isMeta"] == true && text.starts_with("[MESSAGE FROM NON-USER SOURCE") && text.ends_with("/cost"), "kept as no person's: {line}");
+    assert_eq!(line["queueSkipSlashCommands"], true, "kept as no command: {line}");
+
+    // A side question: answered beside the conversation (side.rs reads `response`).
+    let side = claude.control(json!({ "subtype": "side_question", "question": "Which word did you reply with first?", "history": [] })).expect("side_question");
+    assert!(side["response"].is_string(), "side_question: response: {side}");
+    let _ = claude.control(json!({ "subtype": "interrupt" }));
 }
 
 /// What Claude Code kept of the test's conversation, gone: only paths named by its fresh id.

@@ -587,7 +587,7 @@ impl Link {
             program.push(prompt.to_owned());
         }
         program.push("--settings".to_owned());
-        match flag_settings(self.agent, &with_inbox_refused(&options["settings"])) {
+        match settings_arg(self.agent, &options["settings"]) {
             Ok(settings) => program.push(settings),
             // (never without the overrides it carries: trust.rs's guard among them)
             Err(err) => return reply(Err(error(&format!("could not start claude: its settings file wasn't written ({err})")))),
@@ -1611,7 +1611,7 @@ pub fn clean_flag_files() {
 /// `/command` in them is only text (`client_composed`); Claude Code joins their text blocks
 /// with one newline, so loom joins them as it shows them apart. Among a person's words, an
 /// agent's still run no `/command` (`text_not_typed`, which keeps the turn's context).
-fn sender_marks(message: &mut Value, content: Vec<Value>, from: Option<&str>) -> Vec<Value> {
+pub(crate) fn sender_marks(message: &mut Value, content: Vec<Value>, from: Option<&str>) -> Vec<Value> {
     match from {
         Some("person") => message["origin"] = json!({ "kind": "human" }),
         Some("agent") => {
@@ -1643,6 +1643,11 @@ fn with_inbox_refused(settings: &Value) -> Value {
     let mut settings = if settings.is_object() { settings.clone() } else { json!({}) };
     settings["crossSessionInbound"] = "refuse".into();
     settings
+}
+
+/// `--settings`' value for agent `agent`'s session settings `settings`, as `start` gives it.
+pub(crate) fn settings_arg(agent: Option<u32>, settings: &Value) -> std::io::Result<String> {
+    flag_settings(agent, &with_inbox_refused(settings))
 }
 
 /// `--settings`' value: the settings as JSON, or, when they carry an env block (its values
