@@ -16,7 +16,7 @@ use crate::api::{Error, Principal};
 static FILE: OnceLock<PathBuf> = OnceLock::new();
 
 /// How many days `usage_history` goes back, today included.
-pub const DAYS: i64 = 14;
+pub const DAYS: i64 = 90;
 
 /// A line's token counts, by name.
 const KINDS: [&str; 4] = ["input", "output", "cache_read", "cache_write"];
@@ -117,7 +117,7 @@ mod tests {
     }
 
     #[test]
-    fn totals_go_by_day_project_and_model_for_fourteen_days() {
+    fn totals_go_by_day_project_and_model_for_ninety_days() {
         let tz = TimeZone::UTC;
         let today: jiff::civil::Date = "2026-11-30".parse().unwrap();
         let at = |day: &str| format!("{day}T12:00:00Z").parse::<jiff::Timestamp>().unwrap().as_second();
@@ -128,19 +128,23 @@ mod tests {
             line("2026-11-30", "/p/b", "haiku", Value::Null),
             line("2026-11-29", "/p/a", "opus", json!(1.0)),
             line("2026-11-01", "/p/a", "opus", json!(9.0)),
+            line("2026-08-01", "/p/a", "opus", json!(7.0)),
             "not json".to_owned(),
         ];
         let result = totals(lines.iter().map(String::as_str), today, &tz);
         let days = result["days"].as_array().unwrap();
-        assert_eq!(days.len(), 14);
+        assert_eq!(days.len(), 90);
         assert_eq!(days[0]["day"], "2026-11-30");
         assert_eq!(days[13]["day"], "2026-11-17");
+        assert_eq!(days[89]["day"], "2026-09-02");
         let rows = days[0]["rows"].as_array().unwrap();
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0], json!({ "project": "/p/a", "model": "opus", "turns": 2, "input": 20, "output": 4, "cache_read": 10, "cache_write": 2, "cost": 0.5 }));
         assert_eq!(rows[1]["cost"], Value::Null);
         assert_eq!(days[1]["rows"][0]["cost"], 1.0);
-        assert!(days[2..].iter().all(|d| d["rows"].as_array().unwrap().is_empty()));
+        assert_eq!(days[29]["rows"][0]["cost"], 9.0);
+        let empty = |d: &Value| d["rows"].as_array().unwrap().is_empty();
+        assert!(days[2..29].iter().all(empty) && days[30..].iter().all(empty), "older than 90 days: left out");
     }
 
     #[test]
@@ -148,7 +152,7 @@ mod tests {
         crate::rt::set_host(|_| {}, |_, _| {});
         serve();
         let hub = crate::api::hub();
-        assert!(hub.connect(Principal::Cli).command("u1", "usage_history", json!({})).is_ok_and(|r| r["days"].as_array().is_some_and(|d| d.len() == 14)));
+        assert!(hub.connect(Principal::Cli).command("u1", "usage_history", json!({})).is_ok_and(|r| r["days"].as_array().is_some_and(|d| d.len() == DAYS as usize)));
         assert!(matches!(hub.connect(Principal::Agent("1".into())).command("u2", "usage_history", json!({})), Err(Error::Forbidden(_))));
     }
 }

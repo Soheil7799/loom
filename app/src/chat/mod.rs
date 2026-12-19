@@ -12,6 +12,7 @@ mod feed;
 mod links;
 mod mentions;
 mod nav;
+mod side;
 pub mod find;
 pub mod model;
 pub mod render;
@@ -55,7 +56,8 @@ actions!(
     [
         CopySelection, Allow, Deny, SendForm, Stop, SendNow, NextMode, TakeSuggestion, Older, Newer, Top, End, PageUp,
         PageDown, PreviousMine, NextMine, NextAttention, PreviousAttention, BackToInput, Find, FindNext, FindPrevious,
-        CloseFind, CompleteUp, CompleteDown, CompleteTake, CompleteClose, LinkMenu, Dictate
+        CloseFind, CompleteUp, CompleteDown, CompleteTake, CompleteClose, LinkMenu, Dictate,
+        EveryTool, SideQuestion, SideToAgent, CloseSide
     ]
 );
 
@@ -98,6 +100,11 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-l", BackToInput, Some("Chat")),
         KeyBinding::new("ctrl-f", Find, Some("Chat")),
         KeyBinding::new("ctrl-shift-space", Dictate, Some("Chat")),
+        KeyBinding::new("alt-o", EveryTool, Some("Chat")),
+        KeyBinding::new("ctrl-;", SideQuestion, Some("Chat")),
+        // The side question's card, ahead of the chat's Esc (stop the turn).
+        KeyBinding::new("f", SideToAgent, Some("SideAnswer")),
+        KeyBinding::new("escape", CloseSide, Some("SideAnswer")),
         KeyBinding::new("menu", LinkMenu, Some("Chat")),
         KeyBinding::new("shift-f10", LinkMenu, Some("Chat")),
         // At the find box itself, ahead of the text input's own Enter (send) and Shift+Enter.
@@ -168,6 +175,8 @@ pub struct Chat {
     item_ix: Vec<Range<usize>>,
     /// Groups and calls the user opened or closed against how they start (their ids).
     toggled: HashSet<String>,
+    /// The conversation's items before this one are of finished turns (model::settled).
+    settled: usize,
     messages: Shared<Vec<Message>>,
     /// The list's rows, finer than messages (rows.rs).
     index: Shared<RowIndex>,
@@ -204,6 +213,8 @@ pub struct Chat {
     crew: Option<Feed>,
     /// Its context used, cost and the account's limits (`usage`).
     usage: Option<Feed>,
+    /// Every project's jobs (`jobs`): its own show above the composer.
+    jobs: Option<Feed>,
     /// The draft loomd last gave the input (a rewind's message, a queued one taken back).
     draft_seen: String,
     /// What waits in the agents' inputs (queued messages, a suggestion), and the agents (this
@@ -227,17 +238,22 @@ pub struct Chat {
     option_menu: loom_ui::menu::Open,
     /// Pictures pasted or dropped, shown in the composer and sent with the next message.
     images: Vec<std::sync::Arc<gpui::Image>>,
+    /// Ctrl+;: a side question's card (side.rs).
+    side: Option<side::Side>,
     /// Ctrl+F: the find box, the matches, and which one is shown.
     finding: Option<Entity<Input>>,
     found: Vec<select::Selection>,
     found_at: usize,
     /// What was searched for (the matches are found again when it changes, or the chat does).
     found_query: String,
+    /// Opened from a search of past conversations: the words its message holds, the match
+    /// shown the first in such a message (until the user moves on).
+    found_target: Vec<String>,
     /// ↑/↓ through the messages sent: which one is shown, and what was typed before.
     history_at: Option<usize>,
     history_draft: String,
-    /// A redraw a second from now is due (a call under way shows how long it has run).
-    ticking: bool,
+    /// When a redraw is due (a time shown changes then: how long a call or job has run).
+    ticking: Option<std::time::Instant>,
     _follow: Option<Task<()>>,
     /// The streaming reply shown a little at a time: its id, how much of it shows (bytes),
     /// and how much has come; the task revealing more each frame.
@@ -382,17 +398,22 @@ impl Render for Chat {
         let first_turn = self.messages.borrow().iter().position(|m| m.role == model::Role::User);
         let working = self.mine(&self.agents).is_some_and(|me| matches!(me["status"].as_str(), Some("working" | "starting")));
         // Drawn again when a time shown can change: a call under way (among the last messages)
-        // each second, the status line as its `tick` says.
+        // each second, its jobs and the status line as their ticks say.
         let line = self.status_line();
         let calling = working && self.messages.borrow().iter().rev().take(4).any(|m| m.tools.iter().any(|t| model::running(&t.status)));
-        let tick = if calling { Some(1) } else { line.as_ref().and_then(|l| l.tick) };
-        if let Some(tick) = tick.filter(|_| !self.ticking) {
-            self.ticking = true;
+        let tick = if calling { Some(1) } else { [self.jobs_tick(), line.as_ref().and_then(|l| l.tick)].into_iter().flatten().min() };
+        // (one due sooner than the one waited for, a job just started, is waited for too)
+        let due = tick.map(|tick| std::time::Instant::now() + std::time::Duration::from_secs(tick));
+        if let Some(due) = due.filter(|due| self.ticking.is_none_or(|at| at > *due)) {
+            self.ticking = Some(due);
             cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(std::time::Duration::from_secs(tick)).await;
+                cx.background_executor().timer(due.saturating_duration_since(std::time::Instant::now())).await;
                 this.update(cx, |c, cx| {
-                    c.ticking = false;
-                    cx.notify();
+                    // (else a sooner one took its place, and drew)
+                    if c.ticking == Some(due) {
+                        c.ticking = None;
+                        cx.notify();
+                    }
                 })
                 .ok();
             })
@@ -496,7 +517,7 @@ impl Render for Chat {
                 let empty = c.composer.as_ref().is_none_or(|i| i.read(cx).text().is_empty());
                 // (nor from a form's answer box: typed there)
                 let in_box = c.form_boxes.borrow().values().any(|b| b.read(cx).is_focused(window));
-                if in_box || c.finding_focused(window, cx) || !(empty && c.pick(*n, cx)) {
+                if in_box || c.side_typing() || c.finding_focused(window, cx) || !(empty && c.pick(*n, cx)) {
                     cx.propagate();
                 }
             }))
@@ -533,6 +554,17 @@ impl Render for Chat {
             }))
             .on_action(cx.listener(|c, _: &Find, window, cx| c.open_find(window, cx)))
             .on_action(cx.listener(Self::toggle_dictation))
+            .on_action(cx.listener(|c, _: &EveryTool, window, cx| {
+                // A row focused moves (rows come or go before it): the chat keeps the keys.
+                if !c.composer_focused(window, cx) {
+                    c.focus_handle.focus(window, cx);
+                }
+                c.toggle(model::ALL_TOOLS, cx);
+            }))
+            .on_action(cx.listener(|c, _: &SideQuestion, window, cx| c.open_side(window, cx)))
+            .on_action(cx.listener(|c, _: &CloseSide, window, cx| c.close_side(window, cx)))
+            // (typed while its box is open)
+            .on_action(cx.listener(|c, _: &SideToAgent, window, cx| if c.side_typing() { cx.propagate() } else { c.side_to_agent(window, cx) }))
             .on_action(cx.listener(|c, _: &LinkMenu, window, cx| c.keyed_link_menu(window, cx)))
             .on_action(cx.listener(|c, _: &CompleteUp, _, cx| c.complete_step(-1, cx)))
             .on_action(cx.listener(|c, _: &CompleteDown, _, cx| c.complete_step(1, cx)))
@@ -644,6 +676,8 @@ impl Render for Chat {
             })
             .children(self.plan_card(&theme))
             .children(self.crew_strip(&theme, cx))
+            .children(self.jobs_strip(&theme))
+            .children(self.side_card(&theme, cx))
             .children(self.input_bar(&theme, window, line.as_ref(), cx))
             .children(self.option_menu.as_ref().map(|(menu, at)| loom_ui::popover::place(*at, menu.clone())))
             .children(self.composer.clone().map(|composer| {

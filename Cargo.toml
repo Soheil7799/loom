@@ -9,11 +9,17 @@ opt-level = 3
 opt-level = 3
 lto = "thin"
 codegen-units = 1
-strip = true
+# (symbols kept, debug info not: a crash's backtrace names its functions)
+strip = "debuginfo"
 
 [workspace]
 members = ["core", "proto", "link", "remote", "daemon", "ui", "app"]
 resolver = "3"
+
+# Clippy (CI runs it with warnings as errors). Callback and handler types stay spelled out where
+# they are used, as Zed's GPUI code has them, not named once in a `type`.
+[workspace.lints.clippy]
+type_complexity = "allow"
 
 # libnevis and the patched GPUI it builds on (its vendor/PATCHES.md), from one tag: a bump
 # changes it here and in the cosmic-text patch below (two tags of one repo would be two GPUIs).

@@ -22,6 +22,7 @@ impl Agents {
             // As Ctrl+Q: it asks first when quitting would lose something.
             "quit" => window.defer(cx, |window, cx| window.dispatch_action(Box::new(crate::Quit), cx)),
             "away-end" => conn::command("loom window", "set_settings", json!({ "changes": { "away_until": 0 } })),
+            "hold-end" => conn::command("loom window", "set_settings", json!({ "changes": { "notices_held_until": 0 } })),
             // Enter goes to it; Ctrl+K opens its page (`more_of`).
             "agent" => {
                 if let Ok(agent) = rest.parse::<u32>() {
@@ -36,6 +37,11 @@ impl Agents {
             "wt-setup" => {
                 self.close_overlay(window, cx);
                 self.worktree_setup(rest.to_owned(), window, cx);
+                return false;
+            }
+            "wt-list" => {
+                self.close_overlay(window, cx);
+                self.worktree_list(PathBuf::from(rest), window, cx);
                 return false;
             }
             "wt" => {
@@ -409,6 +415,7 @@ impl Agents {
         };
         match what {
             "find" => dispatch(Box::new(crate::chat::Find), window, cx),
+            "side" => dispatch(Box::new(crate::chat::SideQuestion), window, cx),
             "schedule" => {
                 let Some(agent) = self.focused() else { return true };
                 let title = self.agents().iter().find(|a| a.id == agent).map(|a| a.title.clone()).unwrap_or_default();
@@ -430,6 +437,7 @@ impl Agents {
             "top" => dispatch(Box::new(crate::chat::Top), window, cx),
             "end" => dispatch(Box::new(crate::chat::End), window, cx),
             "input" => dispatch(Box::new(crate::chat::BackToInput), window, cx),
+            "every-tool" => dispatch(Box::new(crate::chat::EveryTool), window, cx),
             "mode" => {
                 let items = modes.into_iter().map(|(id, name)| {
                     let name = if name == id { mode_name(&id) } else { name };

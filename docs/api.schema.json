@@ -270,6 +270,14 @@
             "type": "string",
             "description": "the folder it works in (its project's, or a worktree of it)"
           },
+          "dirs": {
+            "type": "array",
+            "description": "folders it may work in too"
+          },
+          "parent": {
+            "type": "string",
+            "description": "the open agent that started it (loom_new_agent), null when none is"
+          },
           "status": {
             "type": "string",
             "description": "idle, working, asking, suspended, …"
@@ -357,6 +365,7 @@
           "project",
           "project_id",
           "cwd",
+          "dirs",
           "status",
           "unseen",
           "busy",
@@ -589,6 +598,10 @@
             "type": "string",
             "description": ""
           },
+          "cwd": {
+            "type": "string",
+            "description": "the folder it runs in"
+          },
           "name": {
             "type": "string",
             "description": ""
@@ -629,6 +642,7 @@
         "required": [
           "id",
           "project_id",
+          "cwd",
           "name",
           "command",
           "status",
@@ -2004,6 +2018,14 @@
           "summary": {
             "type": "boolean",
             "description": "the copy compacts itself first: a fresh start from Claude Code's summary of the conversation"
+          },
+          "send": {
+            "type": "string",
+            "description": "without `summary`: a first message the copy is sent"
+          },
+          "title": {
+            "type": "string",
+            "description": "without `summary`: the copy's title (else the agent's, \"(copy)\" after it)"
           }
         },
         "required": [
@@ -2011,6 +2033,36 @@
         ]
       },
       "result": "{}"
+    },
+    "side_question": {
+      "description": "A side question (Claude Code's /btw): answered from the conversation, with no tools, while the agent works too; neither it nor its answer is added to the conversation. The agent's program must be running.",
+      "who": [
+        "window",
+        "cli"
+      ],
+      "later": true,
+      "params": {
+        "type": "object",
+        "properties": {
+          "agent": {
+            "type": "string",
+            "description": "the agent's id"
+          },
+          "question": {
+            "type": "string",
+            "description": "what to ask about its conversation"
+          },
+          "history": {
+            "type": "array",
+            "description": "this side chat's earlier questions and answers, [{question, response}]"
+          }
+        },
+        "required": [
+          "agent",
+          "question"
+        ]
+      },
+      "result": "{answer}"
     },
     "clear": {
       "description": "/clear: the agent starts a fresh conversation (the old one stays among the past ones).",
@@ -2949,7 +3001,7 @@
       "result": "the `embeddings` item"
     },
     "usage_history": {
-      "description": "What the agents' turns used, by day (the last 14, today first, a day with none too), project and model: tokens by kind, and the cost Claude Code gave (null: none). Kept on this computer only.",
+      "description": "What the agents' turns used, by day (the last 90, today first, a day with none too), project and model: tokens by kind, and the cost Claude Code gave (null: none). Kept on this computer only.",
       "who": [
         "window",
         "cli"

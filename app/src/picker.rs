@@ -18,7 +18,7 @@ use crate::field::Input;
 use gpui::Focusable as _;
 use loom_ui::theme::Theme;
 
-actions!(picker, [Up, Down, PageUp, PageDown, Take, Close, Back, More, Second, Snooze, NextTab, PreviousTab]);
+actions!(picker, [Up, Down, PageUp, PageDown, Take, Close, Back, More, Second, Snooze, Elsewhere, NextTab, PreviousTab]);
 
 /// How far PageUp and PageDown move.
 const PAGE: isize = 8;
@@ -41,6 +41,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-enter", Second, Some("Picker > Input")),
         // The row put off until it has news (the inbox: snooze it).
         KeyBinding::new("alt-s", Snooze, Some("Picker > Input")),
+        // The row taken another way, if its owner has one (new agent: in its own worktree).
+        KeyBinding::new("alt-enter", Elsewhere, Some("Picker > Input")),
         // A picker with tabs switches them; one without lets the keys move the focus as before.
         KeyBinding::new("tab", NextTab, context),
         KeyBinding::new("shift-tab", PreviousTab, context),
@@ -59,8 +61,14 @@ pub struct SecondOf(pub String);
 /// Alt+S on an item: its id (the owner puts it off, if it can).
 pub struct SnoozeOf(pub String);
 
+/// Alt+Enter on an item: its id (the owner takes it another way, if it has one).
+pub struct ElsewhereOf(pub String);
+
 /// Another tab was switched to (`tab()` says which); the owner lists its items.
 pub struct Tabbed;
+
+/// A live picker's query changed (what is typed now): its owner lists the items for it.
+pub struct Typed(pub String);
 
 /// A first character that narrows the list to some groups (`>` loom's commands, `@` agents…).
 pub struct Prefix {
@@ -162,12 +170,19 @@ pub struct Picker {
     tab: usize,
     /// A quiet line under the list: the keys it takes (the filter's placeholder stays short).
     foot: Option<&'static str>,
+    /// Live: its owner lists the items for each query (`Typed`), shown as they come, not
+    /// filtered here.
+    live: bool,
+    /// Live, the items for the query typed not come yet.
+    waiting: bool,
 }
 
 impl EventEmitter<MoreOf> for Picker {}
 impl EventEmitter<SecondOf> for Picker {}
 impl EventEmitter<SnoozeOf> for Picker {}
+impl EventEmitter<ElsewhereOf> for Picker {}
 impl EventEmitter<Tabbed> for Picker {}
+impl EventEmitter<Typed> for Picker {}
 impl EventEmitter<Picked> for Picker {}
 impl EventEmitter<DismissEvent> for Picker {}
 
@@ -322,6 +337,12 @@ impl Picker {
         self
     }
 
+    /// Live: its owner lists the items for each query typed (`Typed`, then `set_items`).
+    pub fn live(mut self) -> Picker {
+        self.live = true;
+        self
+    }
+
     /// What is taken is remembered (as `name`) and listed first the next time.
     pub fn remembering(mut self, name: &'static str) -> Picker {
         self.recent = Some(name);
@@ -339,13 +360,18 @@ impl Picker {
                 if let Some(item) = keyed(&picker.items, input.read(cx).text()).filter(|_| picker.below.is_empty()) {
                     cx.emit(Picked(item.id.clone()));
                 }
+                if picker.live {
+                    let typed = input.read(cx).text().to_string();
+                    picker.waiting = !typed.trim().is_empty();
+                    cx.emit(Typed(typed));
+                }
                 cx.notify();
             }
         })
         .detach();
         let focus = input.read(cx).focus_handle(cx);
         focus.focus(window, cx);
-        Picker { title, items, below: Vec::new(), input, selected: 0, scroll: ScrollHandle::new(), asking, recent: None, armed: None, fallback: None, prefixes: &[], tabs: Vec::new(), tab: 0, foot: None }
+        Picker { title, items, below: Vec::new(), input, selected: 0, scroll: ScrollHandle::new(), asking, recent: None, armed: None, fallback: None, prefixes: &[], tabs: Vec::new(), tab: 0, foot: None, live: false, waiting: false }
     }
 
     /// What the empty filter says.
@@ -383,6 +409,7 @@ impl Picker {
             return cx.notify();
         }
         self.items = items;
+        self.waiting = false;
         self.selected = self.selected.min(self.items.len().saturating_sub(1));
         self.armed = None;
         cx.notify();
@@ -420,6 +447,7 @@ impl Picker {
     }
 
     /// Back to the first list, from however many pages over it.
+    #[allow(clippy::wrong_self_convention)] // ("to" as in going back, not a conversion)
     pub fn to_first(&mut self, cx: &mut Context<Self>) {
         while self.pop(cx) {}
     }
@@ -448,6 +476,10 @@ impl Picker {
         let recent = self.recent();
         let query = self.input.read(cx).text().trim_start().to_owned();
         let on_first = self.below.is_empty();
+        // Live: as its owner listed them for this query, its words marked.
+        if self.live && on_first {
+            return self.items.iter().map(|i| (i.clone(), word_marks(&i.label, &query))).collect();
+        }
         // `?`: the prefixes, each taken puts its mark in the box.
         if on_first && query == "?" && !self.prefixes.is_empty() {
             return self.prefixes.iter().map(|p| (Item::new(format!("prefix:{}", p.mark), format!("{}  {}", p.mark, p.what)), Vec::new())).collect();
@@ -524,6 +556,13 @@ impl Picker {
         }
     }
 
+    /// Alt+Enter: the selected item taken another way, its owner's to do.
+    fn elsewhere(&mut self, cx: &mut Context<Self>) {
+        if let Some((item, _)) = self.shown(cx).get(self.selected) {
+            cx.emit(ElsewhereOf(item.id.clone()));
+        }
+    }
+
     /// Tab, Shift+Tab: the next or previous tab, round the ends (on the first page only; with
     /// no tabs, the key goes on).
     fn turn(&mut self, by: isize, cx: &mut Context<Self>) {
@@ -569,7 +608,8 @@ impl Render for Picker {
         let nothing = shown.is_empty() && !self.asking && searching;
         let mark = HighlightStyle { color: Some(theme.accent), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() };
         let count = shown.len();
-        let status: SharedString = if nothing { "No matches".into() } else { format!("{count} {}", if count == 1 { "result" } else { "results" }).into() };
+        let none = if self.waiting { "Searching…" } else { "No matches" };
+        let status: SharedString = if nothing { none.into() } else { format!("{count} {}", if count == 1 { "result" } else { "results" }).into() };
         let armed = self.armed.clone();
         let mut last_group: Option<SharedString> = None;
         let mut rows = Vec::with_capacity(count * 2);
@@ -661,6 +701,7 @@ impl Render for Picker {
             .on_action(cx.listener(|p, _: &More, _, cx| p.more(cx)))
             .on_action(cx.listener(|p, _: &Second, _, cx| p.second(cx)))
             .on_action(cx.listener(|p, _: &Snooze, _, cx| p.snooze(cx)))
+            .on_action(cx.listener(|p, _: &Elsewhere, _, cx| p.elsewhere(cx)))
             .on_action(cx.listener(|p, _: &NextTab, _, cx| p.turn(1, cx)))
             .on_action(cx.listener(|p, _: &PreviousTab, _, cx| p.turn(-1, cx)))
             .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)))
@@ -710,7 +751,7 @@ impl Render for Picker {
                         .overflow_y_scroll()
                         .track_scroll(&self.scroll)
                         .children(rows)
-                        .when(nothing, |d| d.child(div().px(px(10.)).py(px(5.)).text_color(theme.quiet).child("No matches"))),
+                        .when(nothing, |d| d.child(div().px(px(10.)).py(px(5.)).text_color(theme.quiet).child(none))),
                 )
                 .child(libnevis::scrollbar::vertical("picked-bar", &self.scroll).color(theme.fg)),
             )
@@ -722,6 +763,22 @@ impl Render for Picker {
 fn keyed<'a>(items: &'a [Item], typed: &str) -> Option<&'a Item> {
     let digit = matches!(typed.as_bytes(), [b'1'..=b'9']);
     items.iter().find(|i| digit && i.key.as_deref() == Some(typed))
+}
+
+/// Where `query`'s words (any case) are in `label`: the bytes each character starts at.
+fn word_marks(label: &str, query: &str) -> Vec<usize> {
+    let lower = label.to_lowercase();
+    // (lowercasing changed a length: nothing marked rather than the wrong letters)
+    if lower.len() != label.len() {
+        return Vec::new();
+    }
+    let mut marks = Vec::new();
+    for word in query.to_lowercase().split_whitespace() {
+        for (at, found) in lower.match_indices(word) {
+            marks.extend(found.char_indices().map(|(i, _)| at + i));
+        }
+    }
+    marks
 }
 
 /// Matched bytes of `text` as ranges, each a whole character.
@@ -744,6 +801,14 @@ fn marks_to_ranges(text: &str, marks: &[usize]) -> Vec<Range<usize>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_live_pickers_words_are_marked_wherever_they_are() {
+        assert_eq!(marks_to_ranges("the dentist on friday", &word_marks("the dentist on friday", "Friday DENT")), [4..8, 15..21]);
+        let persian = marks_to_ranges("سلام loom", &word_marks("سلام loom", "سلام"));
+        assert_eq!((persian.len(), persian.first()), (1, Some(&(0.."سلام".len()))));
+        assert!(word_marks("anything", "").is_empty());
+    }
 
     #[test]
     fn fuzzy_finds_letters_in_order_word_starts_first() {
@@ -789,6 +854,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::single_range_in_vec_init)] // (a list of one range is what is meant)
     fn marks_join_into_ranges() {
         assert_eq!(marks_to_ranges("New agent", &[0, 1, 4]), [0..2, 4..5]);
         assert_eq!(marks_to_ranges("سلام", &[0, 2]), [0..4]);

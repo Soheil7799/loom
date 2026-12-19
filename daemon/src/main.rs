@@ -17,12 +17,14 @@ use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 mod notes;
+mod notices;
 
 use loom_core::agent::{Agent, Event};
 use loom_core::api::{Error, Principal};
 use loom_core::jobs::Jobs;
 use loom_core::state::{self, Saved};
 use loom_core::workspace::{Host, Workspace};
+use notices::Kind;
 use serde_json::json;
 
 const APP_ID: &str = "dev.shirvani.Loom";
@@ -105,6 +107,7 @@ impl Daemon {
         if let Some(session) = agent.session_id() {
             self.scribe.check_now(&session, true);
         }
+        notices::close(agent.id);
         self.bridges.closed(agent.id);
         self.ws.close_agent(agent);
         self.save_soon();
@@ -126,7 +129,7 @@ impl Daemon {
                 "open_file" => "wants you to see a file",
                 _ => params["message"].as_str().unwrap_or("needs you"),
             };
-            desktop(&found.title(), what, Some(&found));
+            desktop(&found.title(), what, Some(&found), Kind::Needs);
         }
         asked
     }
@@ -158,12 +161,16 @@ impl Host for Daemon {
         if looking && matches!(event, Event::Done) {
             agent.mark_seen();
         }
+        // Answered (here, in the pill, on Telegram): its notice asking goes.
+        if !matches!(event, Event::Asked(_)) && agent.questions().is_empty() {
+            notices::answered(agent.id);
+        }
         self.bridges.agent_event(agent, &event, looking);
         // A copy (rewind, fork) opens beside it, as in the window.
         if let Event::Forked(saved, send) = &event {
             let copy = self.ws.add_agent((**saved).clone());
-            for text in send {
-                copy.submit_with(text.clone(), Vec::new());
+            for (text, origin) in send {
+                copy.submit_from(text.clone(), Vec::new(), *origin);
             }
         }
         // Scribe reads conversations as in the window: quiet after a turn, before compacting.
@@ -181,11 +188,11 @@ impl Host for Daemon {
             && !agent.quiet.get()
             && !self.window_active()
         {
-            desktop(&agent.title(), &format!("Wants to: {title}"), Some(agent));
+            desktop(&agent.title(), &format!("Wants to: {title}"), Some(agent), Kind::Question);
         }
         if matches!(event, Event::Done) && loom_core::settings::get().notify_done && !agent.quiet.get() && !looking {
             let said = agent.last_reply(140).filter(|r| !r.is_empty());
-            desktop(&agent.title(), said.as_deref().unwrap_or("Finished"), Some(agent));
+            desktop(&agent.title(), said.as_deref().unwrap_or("Finished"), Some(agent), Kind::Done);
         }
         self.publish_soon();
         if !matches!(event, Event::Changed) {
@@ -195,8 +202,8 @@ impl Host for Daemon {
 
     fn notify(&self, agent: Option<&Rc<Agent>>, title: &str, body: &str) {
         match agent {
-            Some(agent) => desktop(&agent.title(), body, Some(agent)),
-            None => desktop(title, body, None),
+            Some(agent) => desktop(&agent.title(), body, Some(agent), Kind::Needs),
+            None => desktop(title, body, None, Kind::Needs),
         }
     }
 
@@ -210,11 +217,19 @@ impl Host for Daemon {
 static CLICKED: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<u32>> = std::sync::OnceLock::new();
 
 /// A word on the desktop (`notify-send`, where there is one), and in loomd's output; with the
-/// icon of the project it is about. One about an agent opens it in loom's window when clicked.
-fn desktop(title: &str, body: &str, agent: Option<&Agent>) {
+/// icon of the project it is about. One about an agent opens it in loom's window when clicked,
+/// and takes the place of the agent's notice before (notices.rs). While notices are held, only
+/// counted.
+fn desktop(title: &str, body: &str, agent: Option<&Agent>, kind: Kind) {
     eprintln!("loomd: {title}: {body}");
+    if notices::hold(agent.map(|a| a.id), kind) {
+        return;
+    }
     if std::env::var_os("LOOM_TEST_INSTANCE").is_some() {
         return;
+    }
+    if let Some(agent) = agent {
+        notices::close(agent.id);
     }
     let mut send = std::process::Command::new("notify-send");
     send.arg("--app-name=loom");
@@ -235,9 +250,20 @@ fn desktop(title: &str, body: &str, agent: Option<&Agent>) {
         .spawn();
     // Waited for, off this thread (no zombie left).
     let id = agent.map(|a| a.id);
-    if let Ok(child) = spawned {
+    if let Ok(mut child) = spawned {
+        if let Some(id) = id {
+            notices::shown(id, child.id(), kind);
+        }
         std::thread::spawn(move || {
-            let clicked = child.wait_with_output().is_ok_and(|out| String::from_utf8_lossy(&out.stdout).lines().any(|l| l.trim() == "default"));
+            let mut said = String::new();
+            if let Some(mut out) = child.stdout.take() {
+                let _ = std::io::Read::read_to_string(&mut out, &mut said);
+            }
+            if let Some(id) = id {
+                notices::gone(id, child.id());
+            }
+            let _ = child.wait();
+            let clicked = said.lines().any(|l| l.trim() == "default");
             if clicked && let (Some(id), Some(tell)) = (id, CLICKED.get()) {
                 let _ = tell.send(id);
             }
@@ -475,6 +501,7 @@ async fn run() -> u8 {
         jobs.stop_all();
     }
     loom_core::browser::stop_all();
+    notices::close_all();
     let _ = std::fs::remove_file(&socket);
     0
 }
@@ -513,7 +540,16 @@ fn commands(daemon: &Rc<Daemon>) {
                 1 => "An agent decided a question itself: see its board.".to_owned(),
                 n => format!("Agents decided {n} questions themselves: see their boards."),
             };
-            desktop("Away mode ended", &said, None);
+            desktop("Away mode ended", &said, None, Kind::Summary);
+        }
+        // Notices held no more (their time past, or ended): what came meanwhile, in one.
+        if !loom_core::settings::notices_held() {
+            if loom_core::settings::get().notices_held_until != 0 {
+                loom_core::settings::update(|s| s.notices_held_until = 0);
+            }
+            if let Some(said) = notices::release() {
+                desktop("While notices were held", &said, None, Kind::Summary);
+            }
         }
         true
     });
@@ -545,6 +581,7 @@ fn commands(daemon: &Rc<Daemon>) {
         // (the palette's and the overview's "last used" order).
         for id in daemon.looking.borrow().1.clone() {
             if let Some(agent) = daemon.ws.agent(id).filter(|_| daemon.looking_at(id)) {
+                notices::seen(id);
                 agent.mark_seen();
                 if !(before.0 && before.1.contains(&id)) {
                     agent.mark_used();

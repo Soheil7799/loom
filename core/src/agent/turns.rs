@@ -14,20 +14,22 @@ impl Agent {
         crate::log::debug!(format!("agent {}", self.id), "compacts before resting: {} tokens", self.view.context_used());
         self.resting.set(true);
         self.view.notice("Suspending: compacting the conversation first (open it and press Esc to keep it all).", "dim");
-        self.queue.borrow_mut().push_back((REST_COMPACT.to_owned(), Vec::new(), vec![Origin::Agent]));
+        self.queue.borrow_mut().push_back((REST_COMPACT.to_owned(), Vec::new(), vec![Origin::Loom]));
         self.send_next();
     }
 
     /// A recipe: its first step sent as a message (now, or when this turn ends), each next
     /// one when the turn before it ends; run within `bounds`. `by_hand`: the user started it
-    /// (the usage brake never holds it), else an agent did.
-    pub fn run_recipe(self: &Rc<Self>, steps: Vec<String>, bounds: Bounds, by_hand: bool) {
+    /// (the usage brake never holds it), else an agent did. `origin`: how its steps go
+    /// to Claude (loom's own from the window; an agent's from the CLI, which any agent can pass for).
+    pub fn run_recipe(self: &Rc<Self>, steps: Vec<String>, bounds: Bounds, by_hand: bool, origin: Origin) {
         let mut steps: VecDeque<String> = steps.into_iter().filter(|s| !s.trim().is_empty()).collect();
         let Some(first) = steps.pop_front() else { return };
         self.drop_steps();
         *self.recipe.borrow_mut() = steps;
         self.start_run(bounds);
         self.recipe_by_hand.set(by_hand);
+        self.recipe_origin.set(origin);
         self.submit_step(first);
     }
 
@@ -38,7 +40,7 @@ impl Agent {
             self.recipe.borrow_mut().push_front(text);
             return;
         }
-        self.submit_with(text, Vec::new());
+        self.submit_from(text, Vec::new(), self.recipe_origin.get());
     }
 
     /// The plan's usage is over a brake (Settings) and this recipe isn't the user's own: its
@@ -222,7 +224,7 @@ impl Agent {
         }
     }
 
-    /// A message, with images attached (PNG), from an agent or loom: never a `!` command.
+    /// A message, with images attached (PNG), no person wrote: never a `!` or `/` command.
     pub fn submit_with(self: &Rc<Self>, text: String, images: Vec<Png>) {
         self.submit_from(text, images, Origin::Agent);
     }
@@ -315,7 +317,7 @@ impl Agent {
         self.release_if_unbraked(now);
         if self.continue_at.get().is_some_and(|at| at <= now) {
             crate::log::debug!(format!("agent {}", self.id), "continues after the usage limit");
-            self.submit_with(CONTINUE.to_owned(), Vec::new());
+            self.submit_from(CONTINUE.to_owned(), Vec::new(), Origin::Loom);
         }
     }
 
@@ -352,7 +354,7 @@ impl Agent {
         };
         let prompt = self.prompt_blocks(&text, &images);
         let weak = Rc::downgrade(self);
-        let params = json!({ "sessionId": session, "prompt": prompt, "_meta": { "steering": { "idleBehavior": "promptRequired" } } });
+        let params = json!({ "sessionId": session, "prompt": prompt, "_meta": { "steering": { "idleBehavior": "promptRequired" }, "loom": { "from": wire(&from) } } });
         conn.request("_session/steering", params, move |result| {
             let Some(agent) = weak.upgrade() else { return };
             crate::log::debug!(format!("agent {}", agent.id), "steer: {result:?}");
@@ -445,9 +447,9 @@ impl Agent {
         if let Some(step) = step {
             self.recorded.message_starts();
             self.view.user(&step);
-            self.queue.borrow_mut().push_back((step, Vec::new(), vec![Origin::Agent]));
+            self.queue.borrow_mut().push_back((step, Vec::new(), vec![Origin::Loom]));
         }
-        let Some((text, images, _)) = self.queue.borrow_mut().pop_front() else { return };
+        let Some((text, images, from)) = self.queue.borrow_mut().pop_front() else { return };
         // Nothing to say (a command's output already went with an earlier message).
         if text.is_empty() && images.is_empty() && self.context.borrow().is_empty() {
             self.send_next();
@@ -460,7 +462,7 @@ impl Agent {
         self.read_turn_changes();
         self.last_heard.set(phase::now());
         self.turn_since.set(phase::now());
-        self.lull.set((phase::Lull::Api, phase::now())); self.thought.set(0); self.browsing.set(false);
+        self.lull.set((phase::Lull::Api, phase::now())); self.thought.set(0); self.browsing.set(false); self.checking.take();
         self.retry.take();
         self.compacting.take();
         self.done_owed.set(false);
@@ -484,7 +486,7 @@ impl Agent {
         }
         conn.request(
             "session/prompt",
-            json!({ "sessionId": session, "prompt": prompt }),
+            json!({ "sessionId": session, "prompt": prompt, "_meta": { "loom": { "from": wire(&from) } } }),
             move |result| {
                 let Some(agent) = weak.upgrade() else { return };
                 crate::log::debug!(format!("agent {}", agent.id), "turn ends after {:.1}s: {}", started.elapsed().as_secs_f64(), match &result {
@@ -492,6 +494,7 @@ impl Agent {
                     Err(err) => format!("error {err}"),
                 });
                 agent.turn.set(false);
+                agent.checking.take();
                 let reply = agent.reply.take();
                 if !quiet {
                     agent.journal("assistant", &reply);
@@ -689,17 +692,49 @@ fn left_out(dropped: usize) -> String {
     }
 }
 
-/// Who wrote a message: only a person's may start a `!command`.
+/// Who wrote a message: only a person's may start a `!command`, and Claude Code is told which
+/// words are its user's (`wire`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Origin {
     /// Typed in loom's window (or set there, as a schedule).
     Person,
-    /// An agent's or loom's own words (a schedule or brief it made, a fork, loom_tell, the CLI).
+    /// Words no person wrote (a schedule or brief an agent made, loom_tell, the CLI).
     #[default]
     Agent,
+    /// loom's own steps (a recipe's, the `/compact` before a rest or a copy, going on after
+    /// the usage limit) and a bridge's messages, its linked user's. Sent as they are, so a
+    /// `/command` in them runs; never a `!command`.
+    Loom,
+}
+
+/// Who wrote a message of parts from `from`, as loom tells Claude Code (`_meta.loom.from`):
+/// "person", "agent" (no part a person's), "mixed" (an agent's part among others), "loom"
+/// (loom's own, a person's with loom's, or pictures only).
+pub fn wire(from: &[Origin]) -> &'static str {
+    match from {
+        [] => "loom",
+        _ if from.iter().all(|f| *f == Origin::Person) => "person",
+        _ if from.iter().all(|f| *f == Origin::Agent) => "agent",
+        _ if from.contains(&Origin::Agent) => "mixed",
+        _ => "loom",
+    }
 }
 
 /// The command `text` runs as, if a person sends it (`!command`).
 pub fn shell_command(text: &str) -> Option<&str> {
     text.trim_start().strip_prefix('!').map(str::trim).filter(|c| !c.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Origin::{Agent, Loom, Person};
+
+    #[test]
+    fn a_message_is_an_agents_only_when_no_person_wrote_any_of_it() {
+        let wire = super::wire;
+        assert_eq!((wire(&[Person]), wire(&[Person, Person])), ("person", "person"));
+        assert_eq!((wire(&[Agent]), wire(&[Agent, Agent])), ("agent", "agent"));
+        assert_eq!((wire(&[Person, Agent]), wire(&[Loom, Agent])), ("mixed", "mixed"));
+        assert_eq!((wire(&[Loom]), wire(&[Person, Loom]), wire(&[])), ("loom", "loom", "loom"));
+    }
 }

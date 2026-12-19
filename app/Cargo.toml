@@ -5,6 +5,9 @@ edition = "2024"
 description = "A light, keyboard-first home for coding agents (GPUI + Claude Code)"
 license = "GPL-3.0-or-later"
 
+[lints]
+workspace = true
+
 [dependencies]
 loom-core = { path = "../core" }
 loom-ui = { path = "../ui" }

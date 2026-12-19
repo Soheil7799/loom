@@ -29,6 +29,7 @@ mod questions;
 mod rewind;
 mod session;
 mod shell;
+mod side;
 mod subs;
 pub mod transcript;
 mod turns;
@@ -223,7 +224,7 @@ pub enum Event {
     /// run (why, and whether that stopped its turn under way).
     Guarded(String, bool),
     /// A copy (rewind, fork) to open, and what to send it once open (in order).
-    Forked(Box<Saved>, Vec<String>),
+    Forked(Box<Saved>, Vec<(String, Origin)>),
     /// The conversation is being compacted (what came before is about to be summarised).
     Compacting,
 }
@@ -296,6 +297,8 @@ pub struct Agent {
     pub cwd: PathBuf,
     /// The repository it works in (see app::project_of).
     pub project: PathBuf,
+    /// The session of the agent that started it (loom_new_agent), if one did.
+    pub parent: Option<String>,
     pub view: Rc<dyn View>,
     /// The same view, keeping the conversation as data too (for `history`).
     recorded: Rc<transcript::Recorded>,
@@ -366,7 +369,7 @@ pub struct Agent {
     /// Commands running in the background, shown in the strip: key → since when.
     commands: RefCell<HashMap<String, Instant>>,
     /// Folders beyond `cwd` it may work in.
-    dirs: RefCell<Vec<PathBuf>>,
+    pub(crate) dirs: RefCell<Vec<PathBuf>>,
     /// A turn Claude started by itself (a background task ended): since when, and the timer
     /// that ends it once quiet.
     autonomous: Cell<Option<Instant>>,
@@ -383,6 +386,8 @@ pub struct Agent {
     held_until: Cell<Option<i64>>,
     /// The recipe under way is the user's own (started by hand): the usage brake never holds it.
     recipe_by_hand: Cell<bool>,
+    /// How the running recipe's steps go to Claude (`run_recipe`).
+    recipe_origin: Cell<Origin>,
     /// Waiting for a login in the tray to end.
     login_watch: RefCell<Option<Timer>>,
     /// The `!command` running, if one is (its process group).
@@ -430,6 +435,9 @@ pub struct Agent {
     lull: Cell<(phase::Lull, i64)>,
     /// Claude Code's estimate of the tokens thought so far in this stretch of thinking.
     thought: Cell<u64>,
+    /// The call auto mode is checking before it runs (its toolCallId), until that call goes
+    /// on or the turn ends.
+    checking: RefCell<Option<String>>,
     /// This turn drove the project's browser (its view offers the user a Stop).
     pub browsing: Cell<bool>,
     /// An API request being retried: what it says, since when, and when it goes again.
@@ -509,6 +517,7 @@ impl Agent {
         let agent = Rc::new(Agent {
             id,
             project,
+            parent: saved.parent,
             cwd: saved.cwd,
             view: recorded.clone(),
             recorded,
@@ -557,6 +566,7 @@ impl Agent {
             continue_at: Cell::new(None),
             held_until: Cell::new(None),
             recipe_by_hand: Cell::new(false),
+            recipe_origin: Cell::new(Origin::Agent),
             login_watch: RefCell::default(),
             modes: RefCell::default(),
             // Shown while it rests (its own, else Settings'), and asked of its session as it
@@ -582,6 +592,7 @@ impl Agent {
             autonomous_since: Cell::new(phase::now()),
             lull: Cell::new((phase::Lull::Api, phase::now())),
             thought: Cell::new(0),
+            checking: RefCell::default(),
             browsing: Cell::new(false),
             retry: RefCell::default(),
             compacting: Cell::new(None),
@@ -795,7 +806,7 @@ mod tests {
     #[test]
     fn a_resting_agent_takes_a_mode_for_when_it_starts() {
         let dir = std::env::temp_dir();
-        let saved = Saved { cwd: dir.clone(), session_id: None, title: String::new(), named: false, draft: String::new(), dirs: Vec::new(), used: 1, awake: false, quiet: false, options: Value::Null, chosen: json!({}), mode: String::new() };
+        let saved = Saved { cwd: dir.clone(), session_id: None, title: String::new(), named: false, draft: String::new(), dirs: Vec::new(), used: 1, awake: false, quiet: false, options: Value::Null, chosen: json!({}), mode: String::new(), parent: None };
         let agent = Agent::new(9_001, saved, dir.clone(), crate::jobs::Jobs::new(dir).0);
         assert!(agent.modes().1.contains(&"plan".to_owned()));
         assert_eq!(agent.choose_mode("plan"), Ok(()));
@@ -808,7 +819,7 @@ mod tests {
     #[test]
     fn a_turn_the_usage_limit_stopped_waits_for_the_reset_and_can_be_called_off() {
         let dir = std::env::temp_dir();
-        let saved = Saved { cwd: dir.clone(), session_id: None, title: String::new(), named: false, draft: String::new(), dirs: Vec::new(), used: 1, awake: false, quiet: false, options: Value::Null, chosen: json!({}), mode: String::new() };
+        let saved = Saved { cwd: dir.clone(), session_id: None, title: String::new(), named: false, draft: String::new(), dirs: Vec::new(), used: 1, awake: false, quiet: false, options: Value::Null, chosen: json!({}), mode: String::new(), parent: None };
         let agent = Agent::new(9_002, saved, dir.clone(), crate::jobs::Jobs::new(dir).0);
         let now = crate::state::now() as i64;
         agent.continue_after(now - 5);
@@ -829,11 +840,11 @@ mod tests {
     #[test]
     fn an_unattended_run_waits_while_the_plan_is_over_its_brake() {
         let dir = std::env::temp_dir();
-        let saved = Saved { cwd: dir.clone(), session_id: None, title: "Nightly".into(), named: true, draft: String::new(), dirs: Vec::new(), used: 1, awake: false, quiet: false, options: Value::Null, chosen: json!({}), mode: String::new() };
+        let saved = Saved { cwd: dir.clone(), session_id: None, title: "Nightly".into(), named: true, draft: String::new(), dirs: Vec::new(), used: 1, awake: false, quiet: false, options: Value::Null, chosen: json!({}), mode: String::new(), parent: None };
         let agent = Agent::new(9_003, saved, dir.clone(), crate::jobs::Jobs::new(dir).0);
         let now = crate::state::now() as i64;
         agent.recorded.set_limits(json!({ "windows": [{ "kind": "five_hour", "utilization": 0.85, "resetsAt": now + 3600 }] }));
-        agent.run_recipe(vec!["first".into(), "second".into()], Bounds::default(), false);
+        agent.run_recipe(vec!["first".into(), "second".into()], Bounds::default(), false, Origin::Agent);
         assert_eq!(agent.recipe.borrow().iter().map(String::as_str).collect::<Vec<_>>(), ["first", "second"], "not started");
         assert_eq!(agent.held_until.get(), Some(now + 3660), "until a minute after the reset");
         let shown = agent.recorded.transcript.borrow().since("", 0).to_string();
@@ -852,9 +863,22 @@ mod tests {
         assert!(!agent.braked());
     }
 
+    #[test]
+    fn a_recipe_from_the_cli_goes_as_an_agents_words() {
+        crate::rt::set_host(|_| {}, |_, _| {});
+        let agent = test_agent(9_031);
+        agent.turn.set(true);
+        agent.ready.set(true);
+        // (any agent can pass for the CLI: its `/command` must not run as the user's)
+        agent.run_recipe(vec!["/compact now".into()], Bounds::default(), true, Origin::Agent);
+        assert_eq!(agent.take_waiting().unwrap().2, [Origin::Agent]);
+        agent.run_recipe(vec!["/compact now".into()], Bounds::default(), true, Origin::Loom);
+        assert_eq!(agent.take_waiting().unwrap().2, [Origin::Loom]);
+    }
+
     fn test_agent(id: u32) -> Rc<Agent> {
         let dir = std::env::temp_dir();
-        let saved = Saved { cwd: dir.clone(), session_id: None, title: "Nightly".into(), named: true, draft: String::new(), dirs: Vec::new(), used: 1, awake: false, quiet: false, options: Value::Null, chosen: json!({}), mode: String::new() };
+        let saved = Saved { cwd: dir.clone(), session_id: None, title: "Nightly".into(), named: true, draft: String::new(), dirs: Vec::new(), used: 1, awake: false, quiet: false, options: Value::Null, chosen: json!({}), mode: String::new(), parent: None };
         Agent::new(id, saved, dir.clone(), crate::jobs::Jobs::new(dir).0)
     }
 
@@ -876,6 +900,24 @@ mod tests {
         assert!(!agent.browsing.get());
         agent.update(&call("agent-browser --cdp 21000 snapshot -i"));
         assert!(agent.browsing.get());
+    }
+
+    #[test]
+    fn auto_modes_check_is_said_for_its_call_only_until_that_call_goes_on() {
+        crate::rt::set_host(|_| {}, |_, _| {});
+        let agent = test_agent(9_103);
+        agent.turn.set(true);
+        agent.turn_since.set(phase::now() - 5);
+        let call = |id: &str, title: &str| json!({ "sessionUpdate": "tool_call", "toolCallId": id, "status": "pending", "title": title, "kind": "execute" });
+        let said = |agent: &Agent| agent.phase().map(|p| p.text).unwrap_or_default();
+        agent.update(&call("t1", "ls"));
+        agent.update(&json!({ "sessionUpdate": "permission_check", "toolCallId": "t1", "checking": true }));
+        assert_eq!(said(&agent), "Auto mode checks: ls");
+        agent.update(&json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "failed" }));
+        assert!(agent.checking.borrow().is_none(), "refused: its check is over with no status told");
+        agent.update(&call("t2", "pwd"));
+        agent.update(&json!({ "sessionUpdate": "permission_check", "toolCallId": "t1", "checking": true }));
+        assert_eq!(said(&agent), "Running pwd", "only the call checked says so");
     }
 
     #[test]
@@ -982,7 +1024,7 @@ mod tests {
         let agent = test_agent(9_009);
         agent.ready.set(true);
         agent.turn.set(true);
-        agent.run_recipe(vec!["one".into(), "two".into()], Bounds { max_minutes: Some(5), ..Bounds::default() }, true);
+        agent.run_recipe(vec!["one".into(), "two".into()], Bounds { max_minutes: Some(5), ..Bounds::default() }, true, Origin::Loom);
         assert!(agent.has_pending(), "waits for the turn's end");
         assert!(agent.run.borrow().as_ref().is_some_and(|r| r.started.is_some()));
     }
@@ -1068,7 +1110,7 @@ mod tests {
         let vault = std::env::temp_dir().join(format!("loom-notes-bridges-{}", std::process::id()));
         std::fs::create_dir_all(&vault).unwrap();
         crate::settings::adopt(crate::settings::Settings { notes_enabled: true, notes_vault: vault.to_string_lossy().into_owned(), ..crate::settings::Settings::default() });
-        let saved = Saved { cwd: vault.clone(), session_id: None, title: "Notes".into(), named: true, draft: String::new(), dirs: Vec::new(), used: 1, awake: false, quiet: false, options: Value::Null, chosen: json!({}), mode: String::new() };
+        let saved = Saved { cwd: vault.clone(), session_id: None, title: "Notes".into(), named: true, draft: String::new(), dirs: Vec::new(), used: 1, awake: false, quiet: false, options: Value::Null, chosen: json!({}), mode: String::new(), parent: None };
         let chat = Agent::new(9_022, saved, vault.clone(), crate::jobs::Jobs::new(vault.clone()).0);
         chat.turn.set(true);
         chat.ready.set(true);

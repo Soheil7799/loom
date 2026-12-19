@@ -18,11 +18,15 @@ loom drives it, playing turns for loomd's tests (this folder goes first on PATH)
 - "quiet": says nothing for 25 s, then "back" (a stall, with LOOM_STALLED_SECS short).
 - "retry": the API is busy (an api_retry, 8 s), then "through".
 - "waitjob": waits on the job "build" with loom_wait three times (3 s each), then "waited".
+- a side question (the `side_question` control request): answered "aside <n>: <question>", n
+  the asides before it; one holding "no answer" is never answered.
 - "ask": asks a question (AskUserQuestion, as Claude Code asks loom through can_use_tool) and,
   once answered, says what it was told.
 Anything else ends the turn with nothing said.
 With CLAUDE_CONFIG_DIR set (never otherwise: a test's own folder), the conversation is kept in
-<it>/projects/fake/<session>.jsonl as Claude Code keeps it, for loom to read back."""
+<it>/projects/fake/<session>.jsonl as Claude Code keeps it, for loom to read back (a message
+marked isSynthetic as Claude Code 2.1.353 keeps one).
+It won't start unless its --settings refuse other sessions' messages (crossSessionInbound)."""
 import itertools, json, os, socket, subprocess, sys, threading, time, uuid
 
 if "--version" in sys.argv:
@@ -36,6 +40,13 @@ ids = itertools.count(1)
 def arg(name):
     return sys.argv[sys.argv.index(name) + 1] if name in sys.argv[:-1] else None
 
+
+SETTINGS = arg("--settings") or "{}"
+if not SETTINGS.lstrip().startswith("{"):
+    with open(SETTINGS) as f:
+        SETTINGS = f.read()
+if json.loads(SETTINGS).get("crossSessionInbound") != "refuse":
+    sys.exit("fake claude: started without crossSessionInbound refused")
 
 SESSION = arg("--session-id") or arg("--resume")
 KEPT = os.path.join(os.environ["CLAUDE_CONFIG_DIR"], "projects", "fake", f"{SESSION}.jsonl") if os.environ.get("CLAUDE_CONFIG_DIR") and SESSION else None
@@ -234,12 +245,23 @@ for line in sys.stdin:
     if msg.get("type") == "control_request":
         request = msg["request"]
         answer = {"commands": [], "account": {}} if request.get("subtype") == "initialize" else {}
+        # A side question (/btw): answered from what it was told, the asides before it counted.
+        if request.get("subtype") == "side_question":
+            if "no answer" in request.get("question", ""):
+                continue
+            answer = {"response": f"aside {len(request.get('history', []))}: {request.get('question')}", "synthetic": False}
         send({"type": "control_response", "response": {"subtype": "success", "request_id": msg["request_id"], "response": answer}})
     elif msg.get("type") == "control_response" and msg.get("response", {}).get("request_id") == "ask-1":
         answered = msg["response"].get("response", {})
         say("told: " + json.dumps(answered.get("updatedInput", answered).get("answers", answered)))
         result()
     elif msg.get("type") == "user":
-        keep({"type": "user", "message": {"role": "user", "content": msg["message"]["content"]}})
         content = msg["message"]["content"]
+        if msg.get("isSynthetic"):
+            # Claude Code's own line, its text marked and joined into one block
+            said = "\n".join(b.get("text", "") for b in content if b.get("type") == "text")
+            kept = [b for b in content if b.get("type") != "text"] + [{"type": "text", "text": "[MESSAGE FROM NON-USER SOURCE - NOT USER INPUT]\n" + said}]
+            keep({"type": "user", "isMeta": True, "message": {"role": "user", "content": kept}})
+        else:
+            keep({"type": "user", "message": {"role": "user", "content": content}})
         turn(" ".join(b.get("text", "") for b in content) if isinstance(content, list) else content)

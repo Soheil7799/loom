@@ -7,12 +7,12 @@
 mod tools;
 pub(crate) use tools::uses_browser;
 pub(crate) mod transcripts;
-#[cfg(debug_assertions)]
 mod news;
+mod side;
 
 /// See `provider::search`.
-pub fn search(sessions: &[String], query: &str, limit: usize) -> Vec<(String, String)> {
-    transcripts::search(sessions, query, limit)
+pub fn search(sessions: &[String], query: &str, limit: usize, superseded: &dyn Fn() -> bool) -> Option<Vec<(String, String)>> {
+    transcripts::search(sessions, query, limit, superseded)
 }
 
 /// See `provider::list_of`.
@@ -358,7 +358,7 @@ impl Link {
             "session/prompt" => self.prompt(&params, reply),
             "_session/steering" => {
                 if self.prompt.borrow().is_some() {
-                    let message = self.write_user(&params["prompt"]);
+                    let message = self.write_user(&params["prompt"], params["_meta"]["loom"]["from"].as_str());
                     reply(Ok(json!({ "outcome": "steered", "messageId": message })));
                 } else {
                     reply(Ok(json!({ "outcome": "promptRequired" })));
@@ -450,6 +450,7 @@ impl Link {
                 let task = params["taskId"].as_str().unwrap_or("").to_owned();
                 self.control(json!({ "subtype": "stop_task", "task_id": task }), move |result| reply(result.map(|_| json!({}))));
             }
+            "_session/side_question" => self.side_question(&params, reply),
             "session/close" => reply(Ok(json!({}))),
             "session/list" => {
                 crate::rt::spawn_local(async move {
@@ -585,13 +586,11 @@ impl Link {
             program.push("--append-system-prompt".to_owned());
             program.push(prompt.to_owned());
         }
-        if options["settings"].is_object() {
-            program.push("--settings".to_owned());
-            match flag_settings(self.agent, &options["settings"]) {
-                Ok(settings) => program.push(settings),
-                // (never without the overrides it carries: trust.rs's guard among them)
-                Err(err) => return reply(Err(error(&format!("could not start claude: its settings file wasn't written ({err})")))),
-            }
+        program.push("--settings".to_owned());
+        match settings_arg(self.agent, &options["settings"]) {
+            Ok(settings) => program.push(settings),
+            // (never without the overrides it carries: trust.rs's guard among them)
+            Err(err) => return reply(Err(error(&format!("could not start claude: its settings file wasn't written ({err})")))),
         }
         for plugin in options["plugins"].as_array().into_iter().flatten().filter_map(|p| p["path"].as_str()) {
             program.push("--plugin-dir".to_owned());
@@ -602,7 +601,10 @@ impl Link {
         *self.params.borrow_mut() = params.clone();
         let me = self.me.clone();
         // File checkpoints (to undo Claude's edits back to a message), as the Agent SDK has them.
-        let env = [("CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING", "true"), ("CLAUDE_CODE_ENTRYPOINT", "sdk-ts")];
+        let mut env = vec![("CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING", "true"), ("CLAUDE_CODE_ENTRYPOINT", "sdk-ts")];
+        if crate::settings::get().claude_telemetry_off {
+            env.extend_from_slice(TELEMETRY_OFF);
+        }
         let process = match Process::spawn(&program, &self.cwd, &env, "claude", self.agent, move |line| {
             if let Some(link) = me.upgrade().filter(|l| l.generation.get() == generation) {
                 match line {
@@ -717,7 +719,7 @@ impl Link {
                     *link.mode.borrow_mut() = mode.to_owned();
                     link.send(None, json!({ "sessionUpdate": "current_mode_update", "currentModeId": mode }));
                     link.send(None, json!({ "sessionUpdate": "config_option_update", "configOptions": answer["configOptions"] }));
-                    let message = link.write_user(&json!([{ "type": "text", "text": format!("Implement the following plan:\n\n{plan}") }]));
+                    let message = link.write_user(&json!([{ "type": "text", "text": format!("Implement the following plan:\n\n{plan}") }]), None);
                     *link.turn_message.borrow_mut() = Some(message);
                 }
                 Err(err) => {
@@ -732,8 +734,9 @@ impl Link {
 
     // ---- prompts --------------------------------------------------------------------------
 
-    /// Prompt blocks as a user message; its id (what its file checkpoint is under).
-    fn write_user(&self, prompt: &Value) -> String {
+    /// Prompt blocks as a user message, marked as written by `from` (`agent::wire`; None:
+    /// loom's own); its id (what its file checkpoint is under).
+    fn write_user(&self, prompt: &Value, from: Option<&str>) -> String {
         let content: Vec<Value> = prompt
             .as_array()
             .into_iter()
@@ -746,7 +749,9 @@ impl Link {
             })
             .collect();
         let id = crate::rt::uuid();
-        self.write(&json!({ "type": "user", "uuid": id, "message": { "role": "user", "content": content }, "parent_tool_use_id": null, "session_id": self.session_id() }));
+        let mut message = json!({ "type": "user", "uuid": id, "parent_tool_use_id": null, "session_id": self.session_id() });
+        message["message"] = json!({ "role": "user", "content": sender_marks(&mut message, content, from) });
+        self.write(&message);
         id
     }
 
@@ -764,7 +769,7 @@ impl Link {
         if let Some(old) = old {
             old(Ok(json!({ "stopReason": "cancelled", "_meta": self.turn_meta() })));
         }
-        let message = self.write_user(&params["prompt"]);
+        let message = self.write_user(&params["prompt"], params["_meta"]["loom"]["from"].as_str());
         *self.turn_message.borrow_mut() = Some(message);
         // A new conversation is named after its first prompt (Claude Code's own title).
         if self.untitled.replace(false) {
@@ -994,7 +999,6 @@ impl Link {
     // ---- Claude Code's messages -----------------------------------------------------------
 
     fn handle(&self, message: Value) {
-        #[cfg(debug_assertions)]
         news::note(&message);
         if matches!(message["type"].as_str(), Some("stream_event" | "assistant")) {
             self.busy.set(true);
@@ -1067,6 +1071,10 @@ impl Link {
                 }
             }
             "commands_changed" => self.commands(&message["commands"]),
+            // Auto mode checking one of its own calls (a subagent's waits inside its card).
+            "permission_check_status" if message["agent_id"].is_null() => {
+                self.send(None, json!({ "sessionUpdate": "permission_check", "toolCallId": message["tool_use_id"], "checking": message["status"] == "checking" }));
+            }
             // Its estimate of the tokens thought so far. Its lines name no subagent, so while one
             // runs in the foreground (Claude itself waits on it) they are taken as the subagent's.
             "thinking_tokens" if message["parent_tool_use_id"].is_null() && !self.subs.borrow().iter().any(|s| !s.background && !s.ended) => {
@@ -1596,6 +1604,52 @@ pub fn clean_flag_files() {
     }
 }
 
+/// Marks `message` (a user message going to Claude Code) as `from` wrote it; its `content`
+/// as it is then sent. A person's words are its user's (`origin: human`: without it Claude
+/// Code takes none as the user's at its strictest checks). An agent's are no person's
+/// (`isSynthetic`: Claude reads them so and auto mode takes no consent from them) and a
+/// `/command` in them is only text (`client_composed`); Claude Code joins their text blocks
+/// with one newline, so loom joins them as it shows them apart. Among a person's words, an
+/// agent's still run no `/command` (`text_not_typed`, which keeps the turn's context).
+pub(crate) fn sender_marks(message: &mut Value, content: Vec<Value>, from: Option<&str>) -> Vec<Value> {
+    match from {
+        Some("person") => message["origin"] = json!({ "kind": "human" }),
+        Some("agent") => {
+            message["isSynthetic"] = true.into();
+            message["client_composed"] = true.into();
+            let (texts, mut rest): (Vec<Value>, Vec<Value>) = content.into_iter().partition(|b| b["type"] == "text");
+            let text: Vec<&str> = texts.iter().filter_map(|b| b["text"].as_str()).collect();
+            if !text.is_empty() {
+                rest.push(json!({ "type": "text", "text": text.join("\n\n") }));
+            }
+            return rest;
+        }
+        Some("mixed") => message["text_not_typed"] = true.into(),
+        _ => {}
+    }
+    content
+}
+
+/// What turns Claude Code's reports home off (Settings → Advanced, for agents and Scribe):
+/// usage metrics (Claude Code's feature flags go off with them), error reports and the
+/// feedback survey. Not CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: that also stops plugin
+/// downloads, file uploads and the built-in gh.
+pub(crate) const TELEMETRY_OFF: &[(&str, &str)] = &[("DISABLE_TELEMETRY", "1"), ("DISABLE_ERROR_REPORTING", "1"), ("CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY", "1")];
+
+/// `settings` (an object, else none) with Claude Code's own inbox for other sessions' messages
+/// refused: loom_tell, with its rules and the audit log, is the one way between agents, and a
+/// `claude` elsewhere on this machine does not steer one (`--settings` beats the user's own).
+fn with_inbox_refused(settings: &Value) -> Value {
+    let mut settings = if settings.is_object() { settings.clone() } else { json!({}) };
+    settings["crossSessionInbound"] = "refuse".into();
+    settings
+}
+
+/// `--settings`' value for agent `agent`'s session settings `settings`, as `start` gives it.
+pub(crate) fn settings_arg(agent: Option<u32>, settings: &Value) -> std::io::Result<String> {
+    flag_settings(agent, &with_inbox_refused(settings))
+}
+
 /// `--settings`' value: the settings as JSON, or, when they carry an env block (its values
 /// can be secrets: trust.rs gives a project's names loomd's own values), the path of a file
 /// only its owner reads, so they never show in the process list.
@@ -1609,6 +1663,88 @@ fn flag_settings(agent: Option<u32>, settings: &Value) -> std::io::Result<String
     let _ = std::fs::remove_file(&file);
     std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&file)?.write_all(settings.to_string().as_bytes())?;
     Ok(file.to_string_lossy().into_owned())
+}
+
+#[cfg(test)]
+mod stream_tests {
+    use serde_json::json;
+
+    /// Claude Code's stream as loom meets it (shapes from 2.1.353's), each message then
+    /// mutated: none makes loom panic, whatever it holds.
+    #[test]
+    fn no_stream_message_panics() {
+        let samples = [
+            json!({ "type": "system", "subtype": "init", "session_id": "s", "model": "m", "tools": ["Bash"], "permissionMode": "default", "claude_code_version": "2.1.353" }),
+            json!({ "type": "stream_event", "event": { "type": "message_start", "message": { "id": "m1", "usage": { "input_tokens": 5 } } } }),
+            json!({ "type": "stream_event", "event": { "type": "content_block_start", "index": 0, "content_block": { "type": "tool_use", "id": "t1", "name": "Bash", "input": {} } } }),
+            json!({ "type": "stream_event", "event": { "type": "content_block_delta", "index": 0, "delta": { "type": "input_json_delta", "partial_json": "{\"command\": \"ls" } } }),
+            json!({ "type": "stream_event", "event": { "type": "content_block_delta", "index": 1, "delta": { "type": "text_delta", "text": "Hi" } } }),
+            json!({ "type": "assistant", "parent_tool_use_id": null, "message": { "id": "m1", "content": [{ "type": "text", "text": "ok" }, { "type": "tool_use", "id": "t1", "name": "Bash", "input": { "command": "ls", "run_in_background": true } }, { "type": "tool_use", "id": "t2", "name": "TodoWrite", "input": { "todos": [{ "content": "a", "status": "pending", "activeForm": "A" }] } }, { "type": "tool_use", "id": "t3", "name": "Agent", "input": { "description": "d", "prompt": "p" } }] } }),
+            json!({ "type": "user", "parent_tool_use_id": null, "message": { "content": [{ "type": "tool_result", "tool_use_id": "t1", "content": [{ "type": "text", "text": "out" }], "is_error": false }] }, "tool_use_result": { "stdout": "out", "stderr": "", "interrupted": false, "structuredPatch": [{ "oldStart": 1, "lines": ["-a", "+b"] }] } }),
+            json!({ "type": "system", "subtype": "task_started", "task_id": "k1", "tool_use_id": "t3", "description": "d", "is_backgrounded": true }),
+            json!({ "type": "system", "subtype": "task_progress", "task_id": "k1", "tool_use_id": "t3", "description": "step", "usage": { "total_tokens": 9 } }),
+            json!({ "type": "system", "subtype": "task_notification", "task_id": "k1", "tool_use_id": "t3", "status": "completed", "summary": "done", "output_file": "/nonexistent/loom-fuzz" }),
+            json!({ "type": "system", "subtype": "api_retry", "attempt": 2, "max_retries": 10, "retry_delay_ms": 500, "error_status": 529 }),
+            json!({ "type": "system", "subtype": "permission_check_status", "tool_use_id": "t1", "status": "checking" }),
+            json!({ "type": "tool_progress", "tool_use_id": "t1", "tool_name": "Bash", "parent_tool_use_id": null, "elapsed_time_seconds": 30, "heartbeat": true }),
+            json!({ "type": "command_lifecycle", "command_uuid": "u1", "state": "started" }),
+            json!({ "type": "system", "subtype": "status", "status": "compacting", "permissionMode": "plan" }),
+            json!({ "type": "rate_limit_event", "rate_limit_info": { "status": "rejected", "rateLimitType": "five_hour", "resetsAt": 1, "unifiedWindows": { "five_hour": { "utilization": 0.9, "resetsAt": 1 } } } }),
+            json!({ "type": "control_request", "request_id": "r1", "request": { "subtype": "can_use_tool", "tool_name": "Edit", "tool_use_id": "t4", "input": { "file_path": "a", "old_string": "x", "new_string": "y" }, "permission_suggestions": [{ "type": "addRules", "rules": [{ "toolName": "Edit" }] }] } }),
+            json!({ "type": "control_request", "request_id": "r2", "request": { "subtype": "can_use_tool", "tool_name": "AskUserQuestion", "tool_use_id": "t5", "input": { "questions": [{ "question": "q", "header": "h", "multiSelect": false, "options": [{ "label": "a", "description": "b" }] }] } } }),
+            json!({ "type": "control_request", "request_id": "r3", "request": { "subtype": "hook_callback", "callback_id": "loom-page", "input": { "tool_name": "Bash", "tool_input": { "command": "agent-browser snapshot" }, "tool_response": { "stdout": "x" } } } }),
+            json!({ "type": "control_request", "request_id": "r4", "request": { "subtype": "elicitation", "mode": "form", "message": "m", "requested_schema": { "type": "object" } } }),
+            json!({ "type": "control_response", "response": { "subtype": "success", "request_id": "0", "response": {} } }),
+            json!({ "type": "result", "subtype": "success", "is_error": false, "result": "ok", "total_cost_usd": 0.1, "modelUsage": { "m": { "inputTokens": 1, "contextWindow": 200000 } }, "usage": { "input_tokens": 1 } }),
+        ];
+        let dir = std::env::temp_dir();
+        let link = super::Link::new(&dir, None, std::rc::Rc::new(|_| {})).unwrap();
+        for message in crate::fuzz::values(&samples, 150) {
+            link.handle(message);
+        }
+    }
+}
+
+#[cfg(test)]
+mod sender_tests {
+    use serde_json::{Value, json};
+
+    fn marked(from: Option<&str>) -> (Value, Value) {
+        let mut message = json!({ "type": "user" });
+        let content = vec![json!({ "type": "text", "text": "/compact now" }), json!({ "type": "image" }), json!({ "type": "text", "text": "and this" })];
+        let content = super::sender_marks(&mut message, content, from);
+        (message, Value::from(content))
+    }
+
+    #[test]
+    fn who_wrote_a_message_is_on_the_wire() {
+        let (person, content) = marked(Some("person"));
+        assert_eq!((person["origin"]["kind"].as_str(), person["isSynthetic"].as_bool()), (Some("human"), None));
+        assert_eq!(content.as_array().map(Vec::len), Some(3), "sent as it is");
+        // An agent's: no person's, and a `/command` in it is text, its words one block.
+        let (agent, content) = marked(Some("agent"));
+        assert_eq!((agent["isSynthetic"].as_bool(), agent["client_composed"].as_bool(), agent["origin"].is_null()), (Some(true), Some(true), true));
+        assert_eq!(content, json!([{ "type": "image" }, { "type": "text", "text": "/compact now\n\nand this" }]));
+        let (mixed, _) = marked(Some("mixed"));
+        assert_eq!((mixed["text_not_typed"].as_bool(), mixed["isSynthetic"].as_bool(), mixed["origin"].is_null()), (Some(true), None, true));
+        // loom's own (a `/compact` before a rest): as before, a command.
+        for own in [None, Some("loom")] {
+            assert_eq!(marked(own).0, json!({ "type": "user" }));
+        }
+    }
+}
+
+#[cfg(test)]
+mod inbox_tests {
+    use serde_json::{Value, json};
+
+    #[test]
+    fn other_sessions_messages_are_refused() {
+        assert_eq!(super::with_inbox_refused(&Value::Null), json!({ "crossSessionInbound": "refuse" }));
+        // (an agent's own settings kept, the inbox refused even if they let it in)
+        let theirs = json!({ "idleCompaction": false, "crossSessionInbound": "accept" });
+        assert_eq!(super::with_inbox_refused(&theirs), json!({ "idleCompaction": false, "crossSessionInbound": "refuse" }));
+    }
 }
 
 #[cfg(test)]

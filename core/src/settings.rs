@@ -20,6 +20,9 @@ pub struct Settings {
     /// Away until then (unix seconds; 0: here): Claude's own questions are answered "decide
     /// yourself" (never a permission). Ended by loomd when the time comes.
     pub away_until: u64,
+    /// Desktop notices held until then (unix seconds; 0: shown): none pops, and loomd says
+    /// in one notice what came meanwhile once the time is past.
+    pub notices_held_until: u64,
     pub notify_questions: bool,
     pub notify_done: bool,
     /// A small pill on top of every window while an agent waits on the user and loom's
@@ -128,6 +131,9 @@ pub struct Settings {
     pub brake_weekly: u64,
     /// Agents of one project may send each other short messages (loom_tell).
     pub agent_messages: bool,
+    /// Claude Code's usage metrics, error reports and feedback survey off for the Claude Code
+    /// loom runs (provider::TELEMETRY_OFF); off by default, as Claude Code has it.
+    pub claude_telemetry_off: bool,
     /// Meaning search (embed.rs) for loom_find and for the note search, off by default; the
     /// model and where Ollama answers.
     pub embed_code: bool,
@@ -142,6 +148,7 @@ impl Default for Settings {
             idle_minutes: 45,
             mcp_on_demand: true,
             away_until: 0,
+            notices_held_until: 0,
             notify_questions: true,
             notify_done: true,
             needs_you_pill: true,
@@ -197,6 +204,7 @@ impl Default for Settings {
             brake_five_hour: 80,
             brake_weekly: 90,
             agent_messages: true,
+            claude_telemetry_off: false,
             embed_code: false,
             embed_notes: false,
             embed_model: "embeddinggemma-2:270m-q8_0-text".to_owned(),
@@ -285,10 +293,14 @@ const WINDOW_ONLY: &[&str] = &[
     "notesVault",
     // answers agents' questions for the user: never turned on by one
     "awayUntil",
+    // keeps the user from hearing of agents: never turned on by one
+    "noticesHeldUntil",
     // how loom's window shows the agents: the window's own
     "calm",
     // agents messaging each other: never turned back on by one
     "agentMessages",
+    // what Claude Code sends home
+    "claudeTelemetryOff",
     // meaning search: where code and notes are sent to be read, and which
     "embedUrl",
     "embedModel",
@@ -308,6 +320,11 @@ pub fn away_answer() -> Option<String> {
             clock(until)
         )
     })
+}
+
+/// Desktop notices held now (`notices_held_until` still to come).
+pub fn notices_held() -> bool {
+    get().notices_held_until > crate::state::now()
 }
 
 /// The next `hour`:00 to come, local time (tomorrow's once today's is past), unix seconds.
@@ -523,6 +540,7 @@ fn parse(text: &str) -> Settings {
         idle_minutes: v["idleMinutes"].as_u64().unwrap_or(d.idle_minutes),
         mcp_on_demand: v["mcpOnDemand"].as_bool().unwrap_or(d.mcp_on_demand),
         away_until: v["awayUntil"].as_u64().unwrap_or(d.away_until),
+        notices_held_until: v["noticesHeldUntil"].as_u64().unwrap_or(d.notices_held_until),
         notify_questions: flag("notifyQuestions", d.notify_questions),
         notify_done: flag("notifyDone", d.notify_done),
         needs_you_pill: flag("needsYouPill", d.needs_you_pill),
@@ -583,6 +601,7 @@ fn parse(text: &str) -> Settings {
         brake_five_hour: v["brakeFiveHour"].as_u64().filter(|p| *p <= 100).unwrap_or(d.brake_five_hour),
         brake_weekly: v["brakeWeekly"].as_u64().filter(|p| *p <= 100).unwrap_or(d.brake_weekly),
         agent_messages: flag("agentMessages", d.agent_messages),
+        claude_telemetry_off: flag("claudeTelemetryOff", d.claude_telemetry_off),
         embed_code: flag("embedCode", d.embed_code),
         embed_notes: flag("embedNotes", d.embed_notes),
         embed_model: string("embedModel", &d.embed_model),
@@ -595,6 +614,7 @@ fn render(s: &Settings) -> String {
         "idleMinutes": s.idle_minutes,
         "mcpOnDemand": s.mcp_on_demand,
         "awayUntil": s.away_until,
+        "noticesHeldUntil": s.notices_held_until,
         "notifyQuestions": s.notify_questions,
         "notifyDone": s.notify_done,
         "needsYouPill": s.needs_you_pill,
@@ -650,6 +670,7 @@ fn render(s: &Settings) -> String {
         "brakeFiveHour": s.brake_five_hour,
         "brakeWeekly": s.brake_weekly,
         "agentMessages": s.agent_messages,
+        "claudeTelemetryOff": s.claude_telemetry_off,
         "embedCode": s.embed_code,
         "embedNotes": s.embed_notes,
         "embedModel": s.embed_model,
@@ -660,6 +681,20 @@ fn render(s: &Settings) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn no_settings_file_makes_it_panic() {
+        // (an agent can write the file loomd reads when it starts)
+        let file: serde_json::Value = serde_json::from_str(&super::render(&super::Settings::default())).unwrap();
+        for v in crate::fuzz::values(&[file], 400) {
+            let settings = super::parse(&v.to_string());
+            let _ = super::with_changes(&settings, &v);
+            let _ = super::from_item(&v, &settings);
+        }
+        for text in crate::fuzz::strings(&[r#"{"idleMinutes":30,"textScale":1.1,"defaultOptions":{"a":"b"}}"#], 600) {
+            super::parse(&text);
+        }
+    }
+
     #[test]
     fn a_worktree_setup_is_kept_per_project_and_blank_ones_dropped() {
         let changed = super::with_changes(&super::Settings::default(), &serde_json::json!({ "worktree_setup": { "/p": " npm ci ", "/q": "  " } })).unwrap();
@@ -725,6 +760,11 @@ mod tests {
         assert!(away_answer().is_some_and(|a| a.contains(&clock(now + 600)) && a.contains("Decide yourself")));
         CURRENT.with(|c| *c.borrow_mut() = Some(Settings { away_until: now - 1, ..Settings::default() }));
         assert!(away_answer().is_none());
+        assert!(WINDOW_ONLY.contains(&"noticesHeldUntil"), "an agent never silences the user");
+        CURRENT.with(|c| *c.borrow_mut() = Some(Settings { notices_held_until: now + 600, ..Settings::default() }));
+        assert!(notices_held());
+        CURRENT.with(|c| *c.borrow_mut() = Some(Settings { notices_held_until: now - 1, ..Settings::default() }));
+        assert!(!notices_held());
         let seven = next_clock(7).unwrap();
         assert!(seven > now && seven <= now + 24 * 3600 + 3600 && clock(seven) == "07:00");
         CURRENT.with(|c| *c.borrow_mut() = None);

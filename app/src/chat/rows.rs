@@ -59,6 +59,10 @@ fn segments_in(b: &Block, range: &Range<usize>) -> usize {
 pub fn parts(m: &Message) -> Vec<Part> {
     let whole = |chunks| Part { block: 0, chunk: 0, chunks, range: 0..0, seg0: 0 };
     if m.role == Role::Tool {
+        // A finished turn's group with nothing left to show (model::Fold): no rows.
+        if m.tools.is_empty() && m.blocks.is_empty() {
+            return Vec::new();
+        }
         if m.tools.is_empty() || m.folded {
             return vec![whole(1)];
         }

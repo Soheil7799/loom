@@ -34,13 +34,13 @@ impl Agent {
     /// announced as Forked with `draft` in its input.
     /// `title`: the copy's (none: this one's, marked a copy); `send`: messages it is sent once
     /// open, in order.
-    pub fn fork(self: &Rc<Self>, at: Option<String>, draft: String, title: Option<String>, send: Vec<String>) {
+    pub fn fork(self: &Rc<Self>, at: Option<String>, draft: String, title: Option<String>, send: Vec<(String, Origin)>) {
         let (Some(conn), Some(session)) = (self.conn.borrow().clone(), self.session_id.borrow().clone()) else {
             self.view.notice("Nothing to copy yet: send a message first.", "dim");
             return;
         };
         let mut params = self.session_params();
-        params["sessionId"] = session.into();
+        params["sessionId"] = session.clone().into();
         if let Some(at) = &at {
             params["_meta"]["jetbrains"] = json!({ "air": { "fork": { "version": 1, "messageId": at } } });
         }
@@ -56,6 +56,8 @@ impl Agent {
                     saved.title = title.clone();
                     saved.named = true;
                     saved.draft = draft.clone();
+                    // A copy loom_new_agent made is this one's helper; any other copy stands alone.
+                    saved.parent = (send.first().map(|(text, _)| text.as_str()) == Some(crate::workspace::FORK_COMPACT)).then(|| session.clone());
                     // The fork's own process opens it; this one is not needed for it.
                     let _ = conn_close(&agent, id);
                     agent.emit(Event::Forked(Box::new(saved), send.clone()));

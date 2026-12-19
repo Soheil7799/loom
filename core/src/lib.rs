@@ -65,3 +65,6 @@ pub mod window;
 pub mod workflow;
 pub mod workspace;
 pub mod worktrees;
+
+#[cfg(test)]
+mod fuzz;

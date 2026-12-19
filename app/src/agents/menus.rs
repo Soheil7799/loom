@@ -129,7 +129,7 @@ impl Agents {
         let (board, term, open, copy, fold, remove) = (path.clone(), path.clone(), path, id.clone(), id.clone(), id.clone());
         let collapsed = p.collapsed;
         let new_here = id.clone();
-        let (worktree, setup) = (PathBuf::from(&id), id.clone());
+        let (worktree, setup, worktrees) = (PathBuf::from(&id), id.clone(), PathBuf::from(&id));
         // its own settings run commands nobody trusted (trust.rs): it can be trusted here
         let (trust_root, trust_project) = (loom_core::trust::root(&worktree), worktree.clone());
         let untrusted = !loom_core::trust::risky(&worktree).is_empty() && !loom_core::trust::trusted(&trust_root);
@@ -139,6 +139,7 @@ impl Agents {
                 .item("New agent here", loom_ui::menu::on(&this, move |a, w, cx| a.run_then_focus("new_agent", json!({ "folder": new_here }), w, cx)))
                 .item("New agent in a worktree of its own…", loom_ui::menu::on(&this, move |a, w, cx| a.new_worktree_agent(worktree.clone(), w, cx)))
                 .item("Worktree setup command…", loom_ui::menu::on(&this, move |a, w, cx| a.worktree_setup(setup.clone(), w, cx)))
+                .item("Worktrees of this project…", loom_ui::menu::on(&this, move |a, w, cx| a.worktree_list(worktrees.clone(), w, cx)))
                 .item("Board and conversations…", loom_ui::menu::on(&this, move |a, w, cx| a.open_board(board.clone(), w, cx)));
             // (with the new agents: what their start loads)
             let menu = if untrusted { menu.item("Trust this project's Claude settings…", loom_ui::menu::on(&this, move |a, w, cx| a.trust_project(&trust_project, w, cx))) } else { menu };

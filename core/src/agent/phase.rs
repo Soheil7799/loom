@@ -194,9 +194,9 @@ impl Agent {
         let workflows = self.workflows.borrow().iter().filter(|w| !w.done()).count();
         let count = running.len() + workflows;
         let tool = turn.or(autonomous).and_then(|from| {
-            let (title, kind, started) = self.recorded.transcript.borrow().running_tool(from.max(0) as u64 * 1000)?;
+            let (id, title, kind, started) = self.recorded.transcript.borrow().running_tool(from.max(0) as u64 * 1000)?;
             let title = if title.is_empty() { "a tool".to_owned() } else { title };
-            let text = if kind == "execute" { format!("Running {title}") } else { title };
+            let text = if self.checking.borrow().as_deref() == Some(id.as_str()) { format!("Auto mode checks: {title}") } else if kind == "execute" { format!("Running {title}") } else { title };
             Some((text, (started / 1000) as i64))
         });
         let limited = match (self.continue_at.get(), self.held_until.get()) {

@@ -45,7 +45,7 @@ pub const STALLED: Duration = Duration::from_secs(180);
 pub type Looking = Rc<dyn Fn(&Agent) -> bool>;
 
 /// What a copy made by loom_new_agent keeps when it compacts, before its brief.
-const FORK_COMPACT: &str = "/compact You are a copy of this conversation, about to be given a side task. Keep what that needs: decisions made and why, the files and code involved, what is done and what is open.";
+pub(crate) const FORK_COMPACT: &str = "/compact You are a copy of this conversation, about to be given a side task. Keep what that needs: decisions made and why, the files and code involved, what is done and what is open.";
 
 pub struct Workspace {
     pub app_id: String,
@@ -281,8 +281,8 @@ impl Workspace {
             .map(|p| json!({ "id": p.path.to_string_lossy(), "name": self.project_label(&p.path), "collapsed": p.collapsed }))
             .collect();
         crate::api::hub().store("projects").set(projects);
-        let items = self
-            .agents_in_order()
+        let agents = self.agents_in_order();
+        let items = agents
             .iter()
             .map(|agent| {
                 let phase = agent.phase();
@@ -297,7 +297,11 @@ impl Workspace {
                     "questions": agent.open_questions().len(),
                     "used": crate::api::time(agent.used.get() as i64),
                     "project_id": agent.project.to_string_lossy(),
+                    // The open agent that started it (loom_new_agent), if one is.
+                    "parent": agent.parent.as_ref().and_then(|s| agents.iter().find(|p| p.id != agent.id && p.session_id().as_deref() == Some(s.as_str()))).map(|p| p.id.to_string()),
                     "cwd": agent.cwd.to_string_lossy(),
+                    // Folders it may work in too (a worktree there is in use).
+                    "dirs": agent.dirs.borrow().iter().map(|d| d.to_string_lossy().into_owned()).collect::<Vec<_>>(),
                     "place": agent.place(),
                     "edited": agent.files().len(),
                     "awake": agent.awake.get(),
@@ -573,7 +577,7 @@ impl Workspace {
                 let brief = params["brief"].as_str().map(str::trim).filter(|b| !b.is_empty()).ok_or("the brief: what the new agent is to do, and what it needs to know")?.to_owned();
                 let title = params["title"].as_str().map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned);
                 if params["fork"].as_bool() == Some(true) {
-                    a.fork(None, String::new(), title, vec![FORK_COMPACT.to_owned(), brief]);
+                    a.fork(None, String::new(), title, vec![(FORK_COMPACT.to_owned(), Origin::Loom), (brief, Origin::Agent)]);
                     return Ok(json!({ "started": "a copy of you, compacted, then given the brief" }));
                 }
                 let folder = match params["folder"].as_str().filter(|f| !f.is_empty()) {
@@ -584,6 +588,7 @@ impl Workspace {
                 if let Some(title) = title {
                     (saved.title, saved.named) = (title, true);
                 }
+                saved.parent = a.session_id();
                 let new = self.add_agent(saved);
                 new.submit_with(brief, Vec::new());
                 self.publish_agents();
@@ -746,6 +751,9 @@ impl Workspace {
             let Some(query) = params["query"].as_str().filter(|q| !q.trim().is_empty()).map(str::to_owned) else {
                 return reply(Err(Error::Invalid("search_conversations needs words to find".into())));
             };
+            // Searched as the user types: each search stops once a newer one is asked.
+            static SEARCHES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let asked = SEARCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
             let folders = match params["folder"].as_str() {
                 Some(folder) => vec![state::expand(Path::new(folder))],
                 None => crate::project_files::projects(),
@@ -758,8 +766,12 @@ impl Workspace {
                 crate::rt::spawn_local(async move {
                     let sessions: Vec<String> = mine.iter().map(|p| p.session_id.clone()).collect();
                     // Newest first (as listed), 30 at most: enough to pick from, and the search stops there.
-                    let Ok(found) = crate::rt::spawn_blocking(move || crate::provider::search(&sessions, &query, 30)).await else {
+                    let superseded = move || SEARCHES.load(std::sync::atomic::Ordering::Relaxed) != asked;
+                    let Ok(found) = crate::rt::spawn_blocking(move || crate::provider::search(&sessions, &query, 30, &superseded)).await else {
                         return reply(Err(Error::Failed("the search stopped unexpectedly".into())));
+                    };
+                    let Some(found) = found else {
+                        return reply(Err(Error::Failed("a newer search took its place".into())));
                     };
                     let found: Vec<Value> = found
                         .iter()
@@ -790,7 +802,7 @@ impl Workspace {
                 return Ok(json!({ "agent": open.id.to_string() }));
             }
             // A folder gone since: its project, else home (as the window resumes it).
-            let saved = Saved { cwd: start_folder(&folder), session_id: Some(session.to_owned()), title: params["title"].as_str().unwrap_or("").to_owned(), named: false, draft: String::new(), dirs: Vec::new(), used: state::now(), awake: false, quiet: false, options: Value::Null, chosen: json!({}), mode: String::new() };
+            let saved = Saved { cwd: start_folder(&folder), session_id: Some(session.to_owned()), title: params["title"].as_str().unwrap_or("").to_owned(), named: false, draft: String::new(), dirs: Vec::new(), used: state::now(), awake: false, quiet: false, options: Value::Null, chosen: json!({}), mode: String::new(), parent: None };
             let agent = ws.add_agent(saved);
             Ok(json!({ "agent": agent.id.to_string() }))
         });
@@ -884,7 +896,7 @@ impl Workspace {
         let agent = match &schedule.session_id {
             Some(session) => self.agent_with_session(session).unwrap_or_else(|| {
                 self.closed.borrow_mut().retain(|c| c.session_id.as_deref() != Some(session.as_str()));
-                self.add_agent(Saved { cwd, session_id: Some(session.clone()), title: schedule.title.clone(), named: false, draft: String::new(), used: state::now(), awake: false, quiet: false, dirs: Vec::new(), options: Value::Null, chosen: json!({}), mode: String::new() })
+                self.add_agent(Saved { cwd, session_id: Some(session.clone()), title: schedule.title.clone(), named: false, draft: String::new(), used: state::now(), awake: false, quiet: false, dirs: Vec::new(), options: Value::Null, chosen: json!({}), mode: String::new(), parent: None })
             }),
             None => self.add_agent(Saved::new(cwd)),
         };

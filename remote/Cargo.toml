@@ -5,6 +5,9 @@ edition = "2024"
 description = "loom's remote bridge: your agents on your other devices, over iroh"
 license = "GPL-3.0-or-later"
 
+[lints]
+workspace = true
+
 [dependencies]
 loom-link = { path = "../link" }
 iroh = "1.4"

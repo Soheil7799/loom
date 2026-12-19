@@ -162,7 +162,7 @@ fn refresh(watch: &Rc<RefCell<Watch>>, cx: &mut App) {
         feed.update();
     }
     // Off (or never possible here): a pill shown goes.
-    if !loom_core::settings::get().needs_you_pill || w.unsupported {
+    if !loom_core::settings::get().needs_you_pill || loom_core::settings::notices_held() || w.unsupported {
         if let Some(shown) = w.shown.take() {
             shown.update(cx, |_, window, _| window.remove_window()).ok();
         }

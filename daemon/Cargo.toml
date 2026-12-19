@@ -5,8 +5,12 @@ edition = "2024"
 description = "loom's core as its own program: agents, jobs, bridges and the API, with no window"
 license = "GPL-3.0-or-later"
 
+[lints]
+workspace = true
+
 [dependencies]
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+libc = "0.2"
 loom-core = { path = "../core" }
 serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1", features = ["rt", "macros", "signal", "time", "sync"] }

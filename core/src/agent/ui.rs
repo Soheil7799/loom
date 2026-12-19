@@ -132,6 +132,7 @@ impl Agent {
             chosen: self.chosen.borrow().clone(),
             // Its own choice only: a mode that came from Settings follows them again next time.
             mode: self.chosen.borrow()["mode"].as_str().unwrap_or_default().to_owned(),
+            parent: self.parent.clone(),
         }
     }
 
@@ -400,7 +401,7 @@ fn kept_for_input(text: &str, from: &[Origin]) -> (String, bool) {
         .split(APART)
         .enumerate()
         .filter(|(i, part)| {
-            let agents_bang = from.get(*i).copied().unwrap_or_default() == Origin::Agent && shell_command(part).is_some();
+            let agents_bang = from.get(*i).copied().unwrap_or_default() != Origin::Person && shell_command(part).is_some();
             dropped |= agents_bang;
             !agents_bang
         })

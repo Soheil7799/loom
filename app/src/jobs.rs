@@ -174,6 +174,11 @@ impl Tray {
         &self.mine
     }
 
+    /// Where every project's running jobs run (a worktree there is in use).
+    pub fn running_cwds(&self) -> Vec<PathBuf> {
+        self.jobs.as_ref().map_or_else(Vec::new, |f| f.items().iter().filter(|j| j["status"] != "exited").filter_map(|j| j["cwd"].as_str().map(PathBuf::from)).collect())
+    }
+
     /// Every project's jobs still running (what quitting would stop).
     pub fn running_all(&self) -> usize {
         self.jobs.as_ref().map_or(0, |f| f.items().iter().filter(|j| j["status"] != "exited").count())

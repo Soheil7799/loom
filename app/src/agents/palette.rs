@@ -42,6 +42,7 @@ impl Agents {
             let (modes, mode, options, commands) = chat.read(cx).palette_facts();
             let group = "This conversation";
             items.push(Item::new("chat:find", "Find in the conversation").group(group).keywords("search").key(Some("Ctrl+F".into())));
+            items.push(Item::new("chat:side", "Ask a side question (not added to the conversation)").group(group).keywords("btw aside quick question").key(Some("Ctrl+;".into())));
             items.push(Item::new("chat:stop", "Stop the agent's turn").group(group).keywords("kill cancel interrupt").key(Some("Esc".into())));
             items.push(Item::new("chat:send-now", "Send now (into the running turn)").group(group).key(Some("Ctrl+Enter".into())));
             if !modes.is_empty() {
@@ -71,6 +72,7 @@ impl Agents {
                 ("top", "To the conversation's start", "Ctrl+Home", "top first"),
                 ("end", "To the latest message", "Ctrl+End", "bottom last"),
                 ("input", "Back to the message box", "Ctrl+L", "composer type"),
+                ("every-tool", "Show or fold finished turns' tool calls", "Alt+O", "verbose collapse expand calls"),
             ] {
                 items.push(Item::new(format!("chat:{id}"), label).group(group).keywords(words).key(Some(key.into())));
             }
@@ -144,6 +146,10 @@ impl Agents {
         }
         if self.settings()["away_until"].as_u64().unwrap_or(0) > loom_core::state::now() {
             items.push(Item::new("away-end", "End away mode (agents ask you again)").group("loom"));
+        }
+        let held = self.settings()["notices_held_until"].as_u64().unwrap_or(0);
+        if held > loom_core::state::now() {
+            items.push(Item::new("hold-end", format!("Let notices through again (held until {})", loom_core::settings::clock(held))).group("loom").keywords("notifications"));
         }
         // Each project and each agent: a page of what can be done with it.
         for p in self.projects().iter() {
@@ -255,6 +261,7 @@ impl Agents {
             Item::new(format!("new:{path}"), "New agent here"),
             Item::new(format!("wt:{path}"), "New agent in a worktree of its own…").keywords("branch git"),
             Item::new(format!("wt-setup:{path}"), "Worktree setup command…").keywords("install npm cargo branch git"),
+            Item::new(format!("wt-list:{path}"), "Worktrees of this project…").keywords("stale merged remove clean branch git"),
             Item::new(format!("board:{path}"), "Board and past conversations"),
             Item::new(format!("term:{path}"), "Scratch terminal here"),
             Item::new(format!("p:files:{path}"), "Open in the file manager"),

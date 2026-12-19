@@ -119,6 +119,8 @@ fn item(jobs: &Jobs, id: Id, restarting: bool) {
     crate::api::hub().store("jobs").upsert(json!({
         "id": id.to_string(),
         "project_id": jobs.cwd().to_string_lossy(),
+        // Where it runs (a worktree there is in use).
+        "cwd": info.cwd.map_or_else(|| jobs.cwd().to_path_buf(), |cwd| jobs.cwd().join(cwd)).to_string_lossy(),
         "name": info.name,
         "command": info.command,
         "status": status,

@@ -34,6 +34,8 @@ Who: window, cli, bridge, agent.
 | `project` | string | its project's name |
 | `project_id` | string | its project's id (folder) |
 | `cwd` | string | the folder it works in (its project's, or a worktree of it) |
+| `dirs` | array | folders it may work in too |
+| `parent` | string? | the open agent that started it (loom_new_agent), null when none is |
 | `status` | string | idle, working, asking, suspended, … |
 | `unseen` | boolean | something new the user hasn't seen |
 | `busy` | boolean | a turn under way |
@@ -130,6 +132,7 @@ Who: window, cli.
 |---|---|---|
 | `id` | string |  |
 | `project_id` | string |  |
+| `cwd` | string | the folder it runs in |
 | `name` | string |  |
 | `command` | string |  |
 | `status` | string | running, restarting, exited |
@@ -651,6 +654,20 @@ Who: window, cli. Result: `{}`.
 |---|---|---|
 | `agent` | string | the agent's id |
 | `summary` | boolean? | the copy compacts itself first: a fresh start from Claude Code's summary of the conversation |
+| `send` | string? | without `summary`: a first message the copy is sent |
+| `title` | string? | without `summary`: the copy's title (else the agent's, "(copy)" after it) |
+
+### `side_question`
+
+A side question (Claude Code's /btw): answered from the conversation, with no tools, while the agent works too; neither it nor its answer is added to the conversation. The agent's program must be running.
+
+Who: window, cli. Result: `{answer}`, once done.
+
+| Param | Type | |
+|---|---|---|
+| `agent` | string | the agent's id |
+| `question` | string | what to ask about its conversation |
+| `history` | array? | this side chat's earlier questions and answers, [{question, response}] |
 
 ### `clear`
 
@@ -1060,7 +1077,7 @@ Who: window, cli. Result: `the `embeddings` item`, once done.
 
 ### `usage_history`
 
-What the agents' turns used, by day (the last 14, today first, a day with none too), project and model: tokens by kind, and the cost Claude Code gave (null: none). Kept on this computer only.
+What the agents' turns used, by day (the last 90, today first, a day with none too), project and model: tokens by kind, and the cost Claude Code gave (null: none). Kept on this computer only.
 
 Who: window, cli. Result: `{days: [{day, rows: [{project, model, turns, input, output, cache_read, cache_write, cost}]}]}`.
 

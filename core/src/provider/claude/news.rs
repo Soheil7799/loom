@@ -1,6 +1,6 @@
-//! Dev builds only: the first time Claude Code sends a kind of message loom has not met (a
-//! message type, a system subtype, a stream event, a content block), it is noted once in
-//! agents.log, so what a new Claude Code adds is seen. Release builds leave this out.
+//! The first time Claude Code sends a kind of message loom has not met (a message type, a
+//! system subtype, a stream event, a content block), it is noted once in agents.log, so what a
+//! new Claude Code adds is seen. Release builds note its kind only, never what it says.
 
 use serde_json::Value;
 use std::collections::HashSet;
@@ -31,6 +31,13 @@ const MET: &[&str] = &[
     "system/hook_started",
     "system/hook_progress",
     "system/hook_response",
+    // Auto mode checking a call: said in the phase while it lasts.
+    "system/permission_check_status",
+    // A running tool's heartbeat: its phase is timed from its start already.
+    "tool_progress",
+    // A message's way through Claude Code's queue: steering's answer and take-back tell loom.
+    "command_lifecycle",
+    "stream_event/ping",
     "stream_event/message_start",
     "stream_event/message_delta",
     "stream_event/message_stop",
@@ -78,15 +85,19 @@ fn kinds(message: &Value) -> Vec<String> {
 
 /// Notes the kinds of `message` loom has not met, each once per run.
 pub fn note(message: &Value) {
+    // (a test's messages never reach the user's log)
+    if cfg!(test) {
+        return;
+    }
     static SEEN: Mutex<Option<HashSet<String>>> = Mutex::new(None);
     let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
     let seen = seen.get_or_insert_with(HashSet::new);
     for kind in kinds(message) {
         if !MET.contains(&kind.as_str()) && seen.insert(kind.clone()) {
-            let sample: String = message.to_string().chars().take(400).collect();
+            let sample: String = if cfg!(debug_assertions) { format!(" · {}", message.to_string().chars().take(400).collect::<String>()) } else { String::new() };
             use std::os::unix::fs::OpenOptionsExt;
             let log = std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(crate::provider::process::log_path());
-            let _ = log.and_then(|mut f| writeln!(f, "loom: new from Claude Code: {kind} · {sample}"));
+            let _ = log.and_then(|mut f| writeln!(f, "loom: new from Claude Code: {kind}{sample}"));
         }
     }
 }
@@ -99,6 +110,7 @@ mod tests {
     fn each_kind_is_named_down_to_its_blocks() {
         let new = |m| super::kinds(&m).into_iter().filter(|k| !super::MET.contains(&k.as_str())).collect::<Vec<_>>();
         assert!(new(json!({ "type": "system", "subtype": "thinking_tokens" })).is_empty());
+        assert!(new(json!({ "type": "tool_progress", "elapsed_time_seconds": 30 })).is_empty());
         assert!(new(json!({ "type": "stream_event", "event": { "type": "content_block_delta", "delta": { "type": "signature_delta" } } })).is_empty());
         assert_eq!(new(json!({ "type": "system", "subtype": "brand_new" })), ["system/brand_new"]);
         assert_eq!(new(json!({ "type": "assistant", "message": { "content": [{ "type": "text" }, { "type": "server_tool_use" }] } })), ["assistant/server_tool_use"]);

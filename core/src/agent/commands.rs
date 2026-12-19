@@ -75,8 +75,10 @@ fn handle() {
             Ok(checked) => checked,
             Err(err) => return reply(Err(err)),
         };
+        // A bridge speaks for its one linked user: sent as before, never a `!command`.
+        let origin = match who { Principal::Window => super::Origin::Person, Principal::Bridge(_) => super::Origin::Loom, _ => super::Origin::Agent };
         if images.is_empty() {
-            agent.submit_from(text, Vec::new(), if *who == Principal::Window { super::Origin::Person } else { super::Origin::Agent });
+            agent.submit_from(text, Vec::new(), origin);
             return reply(Ok(json!({})));
         }
         let Some(to_png) = TO_PNG.with_borrow(Clone::clone) else { return reply(Err(Error::Failed("pictures can't be read here".into()))) };
@@ -114,7 +116,7 @@ fn handle() {
                         let links: Vec<String> = saved.iter().map(|p| format!("![[{p}]]")).collect();
                         format!("{text}\n\n(Kept for now; a note that links it keeps it: {})", links.join(" ")).trim_start().to_owned()
                     };
-                    agent.submit_with(text, pngs);
+                    agent.submit_from(text, pngs, origin);
                     Ok(json!({}))
                 }
             });
@@ -188,7 +190,9 @@ fn handle() {
             return Err(Error::Forbidden("a check command, but from loom's window".into()));
         }
         // From loom's window or the CLI: the user's own doing (never held by the usage brake).
-        agent.run_recipe(steps, bounds, matches!(who, Principal::Window | Principal::Cli));
+        // Sent as loom's own from the window only: an agent's process passes for the CLI.
+        let origin = if *who == Principal::Window { super::Origin::Loom } else { super::Origin::Agent };
+        agent.run_recipe(steps, bounds, matches!(who, Principal::Window | Principal::Cli), origin);
         Ok(json!({}))
     });
     hub.handle("set_quiet", |who, params| {
@@ -263,11 +267,25 @@ fn handle() {
         let agent = person(who, params, "copy conversations")?;
         if params["summary"].as_bool() == Some(true) {
             // The copy compacts itself: its context is then Claude Code's summary alone.
-            agent.fork(None, String::new(), Some(format!("{} (from summary)", agent.title())), vec![SUMMARY_COMPACT.to_owned()]);
+            agent.fork(None, String::new(), Some(format!("{} (from summary)", agent.title())), vec![(SUMMARY_COMPACT.to_owned(), super::Origin::Loom)]);
         } else {
-            agent.fork(None, String::new(), None, Vec::new());
+            // (a side question carried on as an agent: its first message, under its own title)
+            let send = params["send"].as_str().filter(|s| !s.trim().is_empty()).map(|s| (s.to_owned(), if *who == Principal::Window { super::Origin::Loom } else { super::Origin::Agent })).into_iter().collect();
+            agent.fork(None, String::new(), params["title"].as_str().map(str::to_owned), send);
         }
         Ok(json!({}))
+    });
+    // Ctrl+; in the window: asked beside the conversation, never added to it.
+    hub.handle_later("side_question", |who, params, reply| {
+        let agent = match person(who, params, "ask side questions") {
+            Ok(agent) => agent,
+            Err(err) => return reply(Err(err)),
+        };
+        let Some(question) = params["question"].as_str().filter(|q| !q.trim().is_empty()) else {
+            return reply(Err(Error::Invalid("side_question needs a question".into())));
+        };
+        let history = params["history"].as_array().map_or_else(|| json!([]), |h| json!(h));
+        agent.side_question(question, history, move |answer| reply(answer.map(|answer| json!({ "answer": answer })).map_err(Error::Failed)));
     });
     hub.handle("clear", |who, params| {
         let agent = person(who, params, "clear conversations")?;

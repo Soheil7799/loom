@@ -79,7 +79,7 @@ impl Agent {
             });
             return;
         }
-        self.submit_with(format!("Stop the background workflow {} (task {}) with TaskStop. Nothing else.", run.name(), run.task()), Vec::new());
+        self.submit_from(format!("Stop the background workflow {} (task {}) with TaskStop. Nothing else.", run.name(), run.task()), Vec::new(), Origin::Loom);
         // Once nothing of that request is left (its turn over, or taken back) and the workflow
         // still runs, Stop is offered again.
         let (weak, card) = (Rc::downgrade(self), Rc::downgrade(run));
@@ -199,6 +199,19 @@ impl Agent {
                 _ => phase::Lull::Api,
             });
         }
+        // Auto mode checking a call: the phase says so while it lasts (it can take a while).
+        if kind == "permission_check" && !self.replaying.get() {
+            let call = update["toolCallId"].as_str().map(str::to_owned);
+            if update["checking"].as_bool() == Some(true) {
+                *self.checking.borrow_mut() = call;
+            } else if *self.checking.borrow() == call {
+                self.checking.take();
+            }
+        }
+        // The call checked went on (it ran, or was refused): its check is over.
+        if kind == "tool_call_update" && self.checking.borrow().as_deref() == update["toolCallId"].as_str() {
+            self.checking.take();
+        }
         // Thinking told only by its size (its words may not stream): thinking all the same.
         if kind == "thinking_tokens" && !self.replaying.get() {
             self.set_lull(phase::Lull::Thinking);
@@ -226,6 +239,8 @@ impl Agent {
                     Some(more) => format!("{}: {more}", update["title"].as_str().unwrap_or("Notice")),
                     None => update["title"].as_str().unwrap_or("Notice").to_owned(),
                 };
+                // (clippy's unwrap_or would pass any severity through, not only these two)
+                #[allow(clippy::manual_unwrap_or)]
                 let class = match update["severity"].as_str() {
                     Some(severity @ ("error" | "warning")) => severity,
                     _ => "dim",

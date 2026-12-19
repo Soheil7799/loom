@@ -5,6 +5,9 @@ edition = "2024"
 description = "loom's look in GPUI: theme, fonts and widgets, knowing nothing of loomd"
 license = "GPL-3.0-or-later"
 
+[lints]
+workspace = true
+
 [dependencies]
 loom-proto = { path = "../proto" }
 gpui = { workspace = true }

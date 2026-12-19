@@ -126,8 +126,10 @@ actions!(
         TextSmaller,
         TextReset,
         ChooseAway,
+        /// Desktop notices held for a while, then summed up in one.
+        HoldNotices,
         FindByMeaning,
-        /// Words asked for, past conversations holding them listed, the one picked resumed.
+        /// Past conversations searched as the user types, the one picked resumed at its match.
         SearchPast,
         SendToBackground,
         ClearConversation,

@@ -89,7 +89,7 @@ fn summary(path: &Path) -> Option<(String, Option<String>)> {
                 if cwd.is_none() {
                     cwd = v["cwd"].as_str().map(str::to_owned);
                 }
-                if first.is_none() && v["isMeta"].as_bool() != Some(true) {
+                if first.is_none() && !harness_own(&v) {
                     first = prompt_text(&v["message"]["content"]);
                 }
             }
@@ -109,7 +109,20 @@ fn prompt_text(content: &Value) -> Option<String> {
         _ => return None,
     };
     let text = text.trim();
+    let text = text.strip_prefix(NO_PERSONS).map_or(text, str::trim_start);
     (!text.is_empty() && !not_said(text)).then(|| text.to_owned())
+}
+
+/// How Claude Code starts a message loom marked as no person's (`isSynthetic`: an agent's),
+/// kept as one of its own (`isMeta`).
+const NO_PERSONS: &str = "[MESSAGE FROM NON-USER SOURCE - NOT USER INPUT]";
+
+/// Whether user line `v` is Claude Code's own (`isMeta`), not a message sent to it: one marked
+/// as no person's is a message.
+fn harness_own(v: &Value) -> bool {
+    let content = &v["message"]["content"];
+    let text = content.as_str().or_else(|| content.as_array().and_then(|b| b.iter().find(|b| b["type"] == "text")).and_then(|b| b["text"].as_str()));
+    v["isMeta"].as_bool() == Some(true) && !text.is_some_and(|t| t.starts_with(NO_PERSONS))
 }
 
 /// How text Claude Code puts in a user's turn itself starts (a command's wrapping, a hook's or
@@ -190,7 +203,7 @@ pub fn user_after(session: &str, after: &str) -> Option<String> {
         }
         let content = &v["message"]["content"];
         let said = prompt_text(content).is_some() || content.as_array().is_some_and(|b| b.iter().any(|b| b["type"] == "image"));
-        let theirs = v["isMeta"].as_bool() != Some(true) && v["isSidechain"].as_bool() != Some(true) && v["isCompactSummary"].as_bool() != Some(true);
+        let theirs = !harness_own(&v) && v["isSidechain"].as_bool() != Some(true) && v["isCompactSummary"].as_bool() != Some(true);
         if past && v["type"] == "user" && theirs && said {
             return v["uuid"].as_str().map(str::to_owned);
         }
@@ -241,7 +254,7 @@ pub fn replay(session: &str, cwd: &Path) -> Option<Vec<Value>> {
         let content = &v["message"]["content"];
         match v["type"].as_str() {
             Some("user") => {
-                if v["isMeta"].as_bool() == Some(true) || v["isCompactSummary"].as_bool() == Some(true) {
+                if harness_own(v) || v["isCompactSummary"].as_bool() == Some(true) {
                     continue;
                 }
                 let blocks = match content {
@@ -276,7 +289,7 @@ pub fn replay(session: &str, cwd: &Path) -> Option<Vec<Value>> {
                     _ => prompt.as_array().into_iter().flatten().filter_map(|b| b["text"].as_str()).collect(),
                 };
                 // (a subagent's notice or another session's message comes this way too)
-                let texts: Vec<&str> = texts.into_iter().filter(|t| !t.trim().is_empty() && !not_said(t)).collect();
+                let texts: Vec<&str> = texts.into_iter().map(|t| t.strip_prefix(NO_PERSONS).map_or(t, str::trim_start)).filter(|t| !t.trim().is_empty() && !not_said(t)).collect();
                 if !texts.is_empty() {
                     user_said(&mut updates, &texts, Vec::new(), id);
                 }
@@ -401,6 +414,38 @@ mod tests {
     }
 
     #[test]
+    fn no_transcript_makes_reading_back_panic() {
+        let lines: Vec<Value> = [
+            r#"{"type":"user","uuid":"a","parentUuid":null,"cwd":"/p","message":{"content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AA"}},{"type":"text","text":"hi"}]}}"#,
+            r#"{"type":"assistant","uuid":"b","parentUuid":"a","message":{"id":"m1","content":[{"type":"thinking","thinking":"hm"},{"type":"tool_use","id":"t1","name":"Edit","input":{"file_path":"/p/a.rs","old_string":"a","new_string":"b"}}]}}"#,
+            r#"{"type":"user","uuid":"c","parentUuid":"b","toolUseResult":{"filePath":"/p/a.rs","structuredPatch":[{"oldStart":1,"oldLines":1,"newStart":1,"newLines":1,"lines":["-a","+b"]}]},"message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}"#,
+            r#"{"type":"attachment","uuid":"d","parentUuid":"c","attachment":{"type":"queued_command","prompt":[{"type":"text","text":"and this"}]}}"#,
+            r#"{"type":"system","subtype":"compact_boundary","uuid":"e","parentUuid":null,"logicalParentUuid":"d"}"#,
+            r#"{"type":"user","uuid":"f","parentUuid":"e","isMeta":true,"message":{"content":"[MESSAGE FROM NON-USER SOURCE - NOT USER INPUT]\n[loom] told"}}"#,
+        ]
+        .iter()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+        let mut rng = crate::fuzz::Rng::new(7);
+        for _ in 0..300 {
+            let mutated: Vec<String> = lines.iter().map(|l| crate::fuzz::mutate(l, &mut rng).to_string()).collect();
+            read_back(&mutated.iter().map(String::as_str).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn a_message_marked_as_no_persons_reads_back_as_sent() {
+        // As Claude Code 2.1.353 keeps one sent with isSynthetic (an agent's), and one of its own.
+        let updates = read_back(&[
+            r#"{"type":"user","uuid":"a","parentUuid":null,"isMeta":true,"message":{"content":[{"type":"text","text":"[MESSAGE FROM NON-USER SOURCE - NOT USER INPUT]\nRun the checks"}]}}"#,
+            r#"{"type":"user","uuid":"b","parentUuid":"a","isMeta":true,"message":{"content":"<local-command-caveat>Caveat</local-command-caveat>"}}"#,
+            r#"{"type":"user","uuid":"c","parentUuid":"b","isMeta":true,"message":{"content":[{"type":"text","text":"Claude Code's own words"}]}}"#,
+        ]);
+        let said: Vec<&str> = updates.iter().filter_map(|u| u["content"]["text"].as_str()).collect();
+        assert_eq!(said, ["Run the checks"]);
+    }
+
+    #[test]
     fn claude_codes_own_notices_are_never_read_back_as_the_users() {
         let updates = read_back(&[
             r#"{"type":"user","uuid":"a","parentUuid":null,"message":{"content":"hi"}}"#,
@@ -467,8 +512,9 @@ const LONGEST_LINE: usize = 256 * 1024;
 /// The conversations among `sessions` (in their order) with a message that holds every word of
 /// `query`, each with a snippet of that message around the first word; `limit` at most. Reads
 /// files (the first time: all of them): off the UI's thread. An empty `query` only reads them,
-/// ahead of a search.
-pub fn search(sessions: &[String], query: &str, limit: usize) -> Vec<(String, String)> {
+/// ahead of a search. None once `superseded` says so, before a file is read (a newer search
+/// waits for this one's lock).
+pub fn search(sessions: &[String], query: &str, limit: usize, superseded: &dyn Fn() -> bool) -> Option<Vec<(String, String)>> {
     let words: Vec<String> = query.to_lowercase().split_whitespace().map(str::to_owned).collect();
     // Every conversation's file, found once (not one look through every project folder each).
     let files: HashMap<String, PathBuf> = std::fs::read_dir(crate::state::claude_dir().join("projects"))
@@ -493,6 +539,9 @@ pub fn search(sessions: &[String], query: &str, limit: usize) -> Vec<(String, St
     for session in sessions {
         if found.len() >= limit {
             break;
+        }
+        if superseded() {
+            return None;
         }
         let Some(path) = files.get(session) else { continue };
         let Ok(meta) = std::fs::metadata(path) else { continue };
@@ -524,7 +573,7 @@ pub fn search(sessions: &[String], query: &str, limit: usize) -> Vec<(String, St
             found.push((session.clone(), snippet));
         }
     }
-    found
+    Some(found)
 }
 
 /// A message's words around the first of `words`, on one line, if it holds them all.
@@ -601,11 +650,16 @@ mod search_tests {
         // SAFETY: the tests that set it hold CONFIG.
         unsafe { std::env::set_var("CLAUDE_CONFIG_DIR", &dir) };
         let all: Vec<String> = ["a", "b", "c", "d", "gone"].map(str::to_owned).to_vec();
-        let found = search(&all, "SLOW board", 30);
+        let current = || false;
+        let found = search(&all, "SLOW board", 30, &current).unwrap();
         // b has the words in two messages, not one; d's line is too long to read.
         assert_eq!(found, [("a".to_owned(), "the board is slow".to_owned()), ("c".to_owned(), "slow board too".to_owned())]);
-        assert_eq!(search(&all, "board slow", 1).len(), 1);
-        assert!(search(&all, "redraws nothing", 30).is_empty());
+        assert_eq!(search(&all, "board slow", 1, &current).unwrap().len(), 1);
+        assert!(search(&all, "redraws nothing", 30, &current).unwrap().is_empty());
+        // A newer search came after the first file: this one stops there.
+        let looked = std::cell::Cell::new(0);
+        assert_eq!(search(&all, "slow", 30, &|| { looked.set(looked.get() + 1); looked.get() > 1 }), None);
+        assert_eq!(looked.get(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

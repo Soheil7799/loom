@@ -19,7 +19,7 @@ impl Agents {
     /// Ctrl+n: the nth agent of Open as the sidebar numbers it (those loomd lists).
     pub(super) fn running_nth(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
         let agents = self.agents();
-        if let Some(&id) = self.running.iter().filter(|id| agents.iter().any(|a| a.id == **id)).nth(n) {
+        if let Some(&id) = self.open_ids(&agents).get(n) {
             self.focus(id, window, cx);
         }
     }
