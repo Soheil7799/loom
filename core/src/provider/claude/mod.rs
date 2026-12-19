@@ -9,6 +9,7 @@ pub(crate) use tools::uses_browser;
 pub(crate) mod transcripts;
 #[cfg(debug_assertions)]
 mod news;
+mod side;
 
 /// See `provider::search`.
 pub fn search(sessions: &[String], query: &str, limit: usize) -> Vec<(String, String)> {
@@ -450,6 +451,7 @@ impl Link {
                 let task = params["taskId"].as_str().unwrap_or("").to_owned();
                 self.control(json!({ "subtype": "stop_task", "task_id": task }), move |result| reply(result.map(|_| json!({}))));
             }
+            "_session/side_question" => self.side_question(&params, reply),
             "session/close" => reply(Ok(json!({}))),
             "session/list" => {
                 crate::rt::spawn_local(async move {

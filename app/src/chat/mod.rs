@@ -12,6 +12,7 @@ mod feed;
 mod links;
 mod mentions;
 mod nav;
+mod side;
 pub mod find;
 pub mod model;
 pub mod render;
@@ -56,7 +57,7 @@ actions!(
         CopySelection, Allow, Deny, SendForm, Stop, SendNow, NextMode, TakeSuggestion, Older, Newer, Top, End, PageUp,
         PageDown, PreviousMine, NextMine, NextAttention, PreviousAttention, BackToInput, Find, FindNext, FindPrevious,
         CloseFind, CompleteUp, CompleteDown, CompleteTake, CompleteClose, LinkMenu, Dictate,
-        EveryTool
+        EveryTool, SideQuestion, SideToAgent, CloseSide
     ]
 );
 
@@ -100,6 +101,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-f", Find, Some("Chat")),
         KeyBinding::new("ctrl-shift-space", Dictate, Some("Chat")),
         KeyBinding::new("alt-o", EveryTool, Some("Chat")),
+        KeyBinding::new("ctrl-;", SideQuestion, Some("Chat")),
+        // The side question's card, ahead of the chat's Esc (stop the turn).
+        KeyBinding::new("f", SideToAgent, Some("SideAnswer")),
+        KeyBinding::new("escape", CloseSide, Some("SideAnswer")),
         KeyBinding::new("menu", LinkMenu, Some("Chat")),
         KeyBinding::new("shift-f10", LinkMenu, Some("Chat")),
         // At the find box itself, ahead of the text input's own Enter (send) and Shift+Enter.
@@ -233,6 +238,8 @@ pub struct Chat {
     option_menu: loom_ui::menu::Open,
     /// Pictures pasted or dropped, shown in the composer and sent with the next message.
     images: Vec<std::sync::Arc<gpui::Image>>,
+    /// Ctrl+;: a side question's card (side.rs).
+    side: Option<side::Side>,
     /// Ctrl+F: the find box, the matches, and which one is shown.
     finding: Option<Entity<Input>>,
     found: Vec<select::Selection>,
@@ -502,7 +509,7 @@ impl Render for Chat {
                 let empty = c.composer.as_ref().is_none_or(|i| i.read(cx).text().is_empty());
                 // (nor from a form's answer box: typed there)
                 let in_box = c.form_boxes.borrow().values().any(|b| b.read(cx).is_focused(window));
-                if in_box || c.finding_focused(window, cx) || !(empty && c.pick(*n, cx)) {
+                if in_box || c.side_typing() || c.finding_focused(window, cx) || !(empty && c.pick(*n, cx)) {
                     cx.propagate();
                 }
             }))
@@ -546,6 +553,10 @@ impl Render for Chat {
                 }
                 c.toggle(model::ALL_TOOLS, cx);
             }))
+            .on_action(cx.listener(|c, _: &SideQuestion, window, cx| c.open_side(window, cx)))
+            .on_action(cx.listener(|c, _: &CloseSide, window, cx| c.close_side(window, cx)))
+            // (typed while its box is open)
+            .on_action(cx.listener(|c, _: &SideToAgent, window, cx| if c.side_typing() { cx.propagate() } else { c.side_to_agent(window, cx) }))
             .on_action(cx.listener(|c, _: &LinkMenu, window, cx| c.keyed_link_menu(window, cx)))
             .on_action(cx.listener(|c, _: &CompleteUp, _, cx| c.complete_step(-1, cx)))
             .on_action(cx.listener(|c, _: &CompleteDown, _, cx| c.complete_step(1, cx)))
@@ -658,6 +669,7 @@ impl Render for Chat {
             .children(self.plan_card(&theme))
             .children(self.crew_strip(&theme, cx))
             .children(self.jobs_strip(&theme))
+            .children(self.side_card(&theme, cx))
             .children(self.input_bar(&theme, window, line.as_ref(), cx))
             .children(self.option_menu.as_ref().map(|(menu, at)| loom_ui::popover::place(*at, menu.clone())))
             .children(self.composer.clone().map(|composer| {

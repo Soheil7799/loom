@@ -18,6 +18,8 @@ loom drives it, playing turns for loomd's tests (this folder goes first on PATH)
 - "quiet": says nothing for 25 s, then "back" (a stall, with LOOM_STALLED_SECS short).
 - "retry": the API is busy (an api_retry, 8 s), then "through".
 - "waitjob": waits on the job "build" with loom_wait three times (3 s each), then "waited".
+- a side question (the `side_question` control request): answered "aside <n>: <question>", n
+  the asides before it.
 - "ask": asks a question (AskUserQuestion, as Claude Code asks loom through can_use_tool) and,
   once answered, says what it was told.
 Anything else ends the turn with nothing said.
@@ -234,6 +236,9 @@ for line in sys.stdin:
     if msg.get("type") == "control_request":
         request = msg["request"]
         answer = {"commands": [], "account": {}} if request.get("subtype") == "initialize" else {}
+        # A side question (/btw): answered from what it was told, the asides before it counted.
+        if request.get("subtype") == "side_question":
+            answer = {"response": f"aside {len(request.get('history', []))}: {request.get('question')}", "synthetic": False}
         send({"type": "control_response", "response": {"subtype": "success", "request_id": msg["request_id"], "response": answer}})
     elif msg.get("type") == "control_response" and msg.get("response", {}).get("request_id") == "ask-1":
         answered = msg["response"].get("response", {})

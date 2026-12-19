@@ -265,9 +265,23 @@ fn handle() {
             // The copy compacts itself: its context is then Claude Code's summary alone.
             agent.fork(None, String::new(), Some(format!("{} (from summary)", agent.title())), vec![SUMMARY_COMPACT.to_owned()]);
         } else {
-            agent.fork(None, String::new(), None, Vec::new());
+            // (a side question carried on as an agent: its first message, under its own title)
+            let send = params["send"].as_str().filter(|s| !s.trim().is_empty()).map(str::to_owned).into_iter().collect();
+            agent.fork(None, String::new(), params["title"].as_str().map(str::to_owned), send);
         }
         Ok(json!({}))
+    });
+    // Ctrl+; in the window: asked beside the conversation, never added to it.
+    hub.handle_later("side_question", |who, params, reply| {
+        let agent = match person(who, params, "ask side questions") {
+            Ok(agent) => agent,
+            Err(err) => return reply(Err(err)),
+        };
+        let Some(question) = params["question"].as_str().filter(|q| !q.trim().is_empty()) else {
+            return reply(Err(Error::Invalid("side_question needs a question".into())));
+        };
+        let history = params["history"].as_array().map_or_else(|| json!([]), |h| json!(h));
+        agent.side_question(question, history, move |answer| reply(answer.map(|answer| json!({ "answer": answer })).map_err(Error::Failed)));
     });
     hub.handle("clear", |who, params| {
         let agent = person(who, params, "clear conversations")?;

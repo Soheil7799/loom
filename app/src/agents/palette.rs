@@ -42,6 +42,7 @@ impl Agents {
             let (modes, mode, options, commands) = chat.read(cx).palette_facts();
             let group = "This conversation";
             items.push(Item::new("chat:find", "Find in the conversation").group(group).keywords("search").key(Some("Ctrl+F".into())));
+            items.push(Item::new("chat:side", "Ask a side question (not added to the conversation)").group(group).keywords("btw aside quick question").key(Some("Ctrl+;".into())));
             items.push(Item::new("chat:stop", "Stop the agent's turn").group(group).keywords("kill cancel interrupt").key(Some("Esc".into())));
             items.push(Item::new("chat:send-now", "Send now (into the running turn)").group(group).key(Some("Ctrl+Enter".into())));
             if !modes.is_empty() {

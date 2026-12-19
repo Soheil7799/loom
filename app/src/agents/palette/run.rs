@@ -409,6 +409,7 @@ impl Agents {
         };
         match what {
             "find" => dispatch(Box::new(crate::chat::Find), window, cx),
+            "side" => dispatch(Box::new(crate::chat::SideQuestion), window, cx),
             "schedule" => {
                 let Some(agent) = self.focused() else { return true };
                 let title = self.agents().iter().find(|a| a.id == agent).map(|a| a.title.clone()).unwrap_or_default();
