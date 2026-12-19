@@ -498,6 +498,7 @@ async fn run() -> u8 {
     }
     notes.stop_all();
     daemon.save();
+    loom_core::digest::save();
     drop(scribe_view);
     for jobs in daemon.jobs.borrow().values() {
         jobs.stop_all();

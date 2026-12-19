@@ -386,6 +386,41 @@ mod tests {
         project
     }
 
+    /// What the user asks git to do (a worktree made, Review's commit) runs no hook and no
+    /// fsmonitor an agent may have put in the repo, but the repo's filters still run: git-crypt
+    /// must encrypt what is committed and decrypt what is checked out.
+    #[test]
+    fn acting_runs_the_repos_filters_but_no_hook() {
+        use std::os::unix::fs::PermissionsExt;
+        let project = repo("hooks");
+        let root = project.parent().unwrap().to_owned();
+        let script = |path: PathBuf, what: &str| {
+            std::fs::write(&path, format!("#!/bin/sh\ntouch '{}'\n", root.join(format!("ran-{what}")).display())).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        for hook in ["post-checkout", "pre-commit", "reference-transaction"] {
+            script(project.join(".git/hooks").join(hook), hook);
+        }
+        script(root.join("fsmonitor"), "fsmonitor");
+        let monitor = root.join("fsmonitor").to_string_lossy().into_owned();
+        for (key, value) in [("core.fsmonitor", monitor.as_str()), ("filter.up.clean", "tr a-z A-Z"), ("filter.up.smudge", "tr A-Z a-z"), ("filter.up.required", "true"), ("user.name", "t"), ("user.email", "t@t")] {
+            git(&project, &["config", key, value]).unwrap();
+        }
+        std::fs::write(project.join(".gitattributes"), "*.txt filter=up\n").unwrap();
+        std::fs::write(project.join("a.txt"), "secret\n").unwrap();
+        git_acting(&project, &["add", "a.txt", ".gitattributes"]).unwrap();
+        git_acting(&project, &["commit", "-q", "-m", "a"]).unwrap();
+        assert_eq!(git(&project, &["show", "HEAD:a.txt"]).unwrap(), "SECRET\n", "cleaned as committed");
+        let dir = add(&project, "hooked").unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "secret\n", "smudged as checked out");
+        let ran = || std::fs::read_dir(&root).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("ran-")).collect::<Vec<_>>();
+        assert_eq!(ran(), Vec::<String>::new());
+        // the user's own git runs them: the test would see one
+        std::process::Command::new("git").arg("-C").arg(&project).args(["commit", "-q", "--allow-empty", "-m", "b"]).output().unwrap();
+        assert!(ran().contains(&"ran-pre-commit".to_owned()), "{:?}", ran());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn port_bases_never_clash() {
         let names: Vec<String> = (0..1200).map(|i| format!("branch-{i}")).collect();

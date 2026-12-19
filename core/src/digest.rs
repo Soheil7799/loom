@@ -6,10 +6,13 @@
 //! in loom's state folder (`digest.json`, the user's alone), by conversation, so Home's Done
 //! today still counts them after loomd restarts (its agents then have other ids).
 
-use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -22,6 +25,9 @@ const KEPT: usize = 2000;
 const NAMED: usize = 3;
 /// Commits asked of git per folder.
 const COMMITS: usize = 50;
+/// How long new notes wait to be written: one write (and fsync) for a burst of them, and a
+/// crash loses at most these seconds' (loomd stopping writes them at once).
+const SAVE_AFTER: Duration = Duration::from_secs(3);
 
 /// Something an agent did, as it happened.
 #[derive(Clone, Debug, PartialEq)]
@@ -48,7 +54,14 @@ thread_local! {
     static NOTES: RefCell<VecDeque<Note>> = RefCell::default();
     /// Where today's notes are kept (none: in memory only, as in tests).
     static FILE: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+    /// A write is waiting (`SAVE_AFTER`).
+    static SAVING: Cell<bool> = const { Cell::new(false) };
 }
+
+/// Each copy of the notes taken to be written gets the next number; the newest written stays:
+/// a write off the core's thread that ends late never lands over a newer one.
+static TAKEN: AtomicU64 = AtomicU64::new(0);
+static WRITTEN: Mutex<BTreeMap<PathBuf, u64>> = Mutex::new(BTreeMap::new());
 
 /// Today's notes read back from loom's state folder (`app_id`'s: a test instance keeps its own).
 pub fn init(app_id: &str) {
@@ -79,13 +92,43 @@ fn load(file: &Path) {
     });
 }
 
-/// Today's notes with a conversation, written down (none outside loomd).
-fn save() {
-    let Some(file) = FILE.with_borrow(|f| f.clone()) else { return };
+/// Today's notes with a conversation, written down now (loomd stopping; none outside loomd).
+pub fn save() {
+    if let Some((file, bytes, taken)) = taken() {
+        write(&file, &bytes, taken);
+    }
+}
+
+/// Today's notes written in a while (`SAVE_AFTER`), off the core's thread.
+fn save_soon() {
+    if FILE.with_borrow(Option::is_none) || SAVING.replace(true) {
+        return;
+    }
+    let _ = crate::rt::timeout_once(SAVE_AFTER, || {
+        SAVING.set(false);
+        if let Some((file, bytes, taken)) = taken() {
+            std::thread::spawn(move || write(&file, &bytes, taken));
+        }
+    });
+}
+
+/// Today's notes with a conversation as they are now, to be written: where, what, its number.
+fn taken() -> Option<(PathBuf, Vec<u8>, u64)> {
+    let file = FILE.with_borrow(|f| f.clone())?;
     let today = midnight();
     let notes: Vec<Value> = NOTES.with_borrow(|notes| notes.iter().filter(|n| n.at >= today && n.session.is_some()).map(to_json).collect());
-    if let Err(err) = crate::state::write_private(&file, Value::Array(notes).to_string().as_bytes()) {
-        crate::log::write("digest", &err);
+    Some((file, Value::Array(notes).to_string().into_bytes(), TAKEN.fetch_add(1, Ordering::SeqCst) + 1))
+}
+
+fn write(file: &Path, bytes: &[u8], taken: u64) {
+    let mut written = WRITTEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let newest = written.entry(file.to_owned()).or_default();
+    if *newest > taken {
+        return;
+    }
+    match crate::state::write_private(file, bytes) {
+        Ok(()) => *newest = taken,
+        Err(err) => crate::log::write("digest", &err),
     }
 }
 
@@ -118,7 +161,7 @@ fn from_json(said: &Value) -> Option<Note> {
 /// Agent `agent` (in conversation `session`) did `what`, now.
 pub fn note(agent: u32, session: Option<&str>, what: Noted) {
     note_at(agent, session, jiff::Timestamp::now().as_second(), what);
-    save();
+    save_soon();
 }
 
 fn note_at(agent: u32, session: Option<&str>, at: i64, what: Noted) {
@@ -305,7 +348,8 @@ mod tests {
         note_at(9_401, Some("s-1"), now, Noted::StepDone("Parse".into()));
         note_at(9_401, Some("s-1"), now, Noted::Run { text: "checked".into(), failed: false });
         note_at(9_402, None, now, Noted::Failed("no conversation: not kept".into()));
-        note(9_401, Some("s-1"), Noted::Failed("rate limited".into()));
+        note_at(9_401, Some("s-1"), now, Noted::Failed("rate limited".into()));
+        save();
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
         // loomd restarts: its memory gone, the agent back under another id.
@@ -316,6 +360,46 @@ mod tests {
         assert_eq!((said["turns"].as_u64(), said["done"].clone(), said["failures"].as_u64(), said["runs"].as_array().map(Vec::len)), (Some(1), json!(["Parse"]), Some(1), Some(1)), "yesterday's left out: {said}");
         assert_eq!(summary(2, Some("s-2"), 0), None, "another conversation's never");
         assert_eq!(summary(9_402, None, 0), None);
+        let _ = std::fs::remove_file(&file);
+    }
+
+    /// Notes in a burst are written once, a while after the first, off the core's thread.
+    #[test]
+    fn notes_are_written_together_a_while_later() {
+        let timers: Rc<RefCell<Vec<Box<dyn FnOnce()>>>> = Rc::default();
+        let later = timers.clone();
+        crate::rt::set_host(|_| {}, move |after, f| {
+            assert_eq!(after, SAVE_AFTER);
+            later.borrow_mut().push(f);
+        });
+        let file = std::env::temp_dir().join(format!("loom-digest-soon-{}.json", crate::rt::uuid()));
+        FILE.with_borrow_mut(|f| *f = Some(file.clone()));
+        note(9_501, Some("s-soon"), Noted::StepDone("one".into()));
+        note(9_501, Some("s-soon"), Noted::StepDone("two".into()));
+        assert_eq!(timers.borrow().len(), 1, "one write waits for both");
+        assert!(!file.exists(), "nothing written yet");
+        let due = timers.borrow_mut().pop().unwrap();
+        due();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !file.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let kept: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(kept.iter().filter(|n| n["session"] == "s-soon").count(), 2);
+        note(9_501, Some("s-soon"), Noted::StepDone("three".into()));
+        assert_eq!(timers.borrow().len(), 1, "a new note after the write waits for the next one");
+        FILE.with_borrow_mut(|f| *f = None);
+        let _ = std::fs::remove_file(&file);
+    }
+
+    /// A late write of older notes never lands over the newer ones written meanwhile.
+    #[test]
+    fn an_older_copy_never_lands_over_a_newer_one() {
+        let file = std::env::temp_dir().join(format!("loom-digest-order-{}.json", crate::rt::uuid()));
+        let (older, newer) = (TAKEN.fetch_add(1, Ordering::SeqCst) + 1, TAKEN.fetch_add(1, Ordering::SeqCst) + 1);
+        write(&file, b"[\"newer\"]", newer);
+        write(&file, b"[\"older\"]", older);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "[\"newer\"]");
         let _ = std::fs::remove_file(&file);
     }
 
