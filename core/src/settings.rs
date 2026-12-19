@@ -669,6 +669,20 @@ fn render(s: &Settings) -> String {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn no_settings_file_makes_it_panic() {
+        // (an agent can write the file loomd reads when it starts)
+        let file: serde_json::Value = serde_json::from_str(&super::render(&super::Settings::default())).unwrap();
+        for v in crate::fuzz::values(&[file], 400) {
+            let settings = super::parse(&v.to_string());
+            let _ = super::with_changes(&settings, &v);
+            let _ = super::from_item(&v, &settings);
+        }
+        for text in crate::fuzz::strings(&[r#"{"idleMinutes":30,"textScale":1.1,"defaultOptions":{"a":"b"}}"#], 600) {
+            super::parse(&text);
+        }
+    }
+
+    #[test]
     fn a_worktree_setup_is_kept_per_project_and_blank_ones_dropped() {
         let changed = super::with_changes(&super::Settings::default(), &serde_json::json!({ "worktree_setup": { "/p": " npm ci ", "/q": "  " } })).unwrap();
         assert_eq!(changed.worktree_setup.get("/p").map(String::as_str), Some("npm ci"));

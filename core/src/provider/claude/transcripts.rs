@@ -414,6 +414,26 @@ mod tests {
     }
 
     #[test]
+    fn no_transcript_makes_reading_back_panic() {
+        let lines: Vec<Value> = [
+            r#"{"type":"user","uuid":"a","parentUuid":null,"cwd":"/p","message":{"content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AA"}},{"type":"text","text":"hi"}]}}"#,
+            r#"{"type":"assistant","uuid":"b","parentUuid":"a","message":{"id":"m1","content":[{"type":"thinking","thinking":"hm"},{"type":"tool_use","id":"t1","name":"Edit","input":{"file_path":"/p/a.rs","old_string":"a","new_string":"b"}}]}}"#,
+            r#"{"type":"user","uuid":"c","parentUuid":"b","toolUseResult":{"filePath":"/p/a.rs","structuredPatch":[{"oldStart":1,"oldLines":1,"newStart":1,"newLines":1,"lines":["-a","+b"]}]},"message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}"#,
+            r#"{"type":"attachment","uuid":"d","parentUuid":"c","attachment":{"type":"queued_command","prompt":[{"type":"text","text":"and this"}]}}"#,
+            r#"{"type":"system","subtype":"compact_boundary","uuid":"e","parentUuid":null,"logicalParentUuid":"d"}"#,
+            r#"{"type":"user","uuid":"f","parentUuid":"e","isMeta":true,"message":{"content":"[MESSAGE FROM NON-USER SOURCE - NOT USER INPUT]\n[loom] told"}}"#,
+        ]
+        .iter()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+        let mut rng = crate::fuzz::Rng::new(7);
+        for _ in 0..300 {
+            let mutated: Vec<String> = lines.iter().map(|l| crate::fuzz::mutate(l, &mut rng).to_string()).collect();
+            read_back(&mutated.iter().map(String::as_str).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
     fn a_message_marked_as_no_persons_reads_back_as_sent() {
         // As Claude Code 2.1.353 keeps one sent with isSynthetic (an agent's), and one of its own.
         let updates = read_back(&[

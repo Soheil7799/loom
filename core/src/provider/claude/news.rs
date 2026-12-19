@@ -85,6 +85,10 @@ fn kinds(message: &Value) -> Vec<String> {
 
 /// Notes the kinds of `message` loom has not met, each once per run.
 pub fn note(message: &Value) {
+    // (a test's messages never reach the user's log)
+    if cfg!(test) {
+        return;
+    }
     static SEEN: Mutex<Option<HashSet<String>>> = Mutex::new(None);
     let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
     let seen = seen.get_or_insert_with(HashSet::new);

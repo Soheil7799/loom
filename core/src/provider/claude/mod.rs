@@ -1659,6 +1659,46 @@ fn flag_settings(agent: Option<u32>, settings: &Value) -> std::io::Result<String
 }
 
 #[cfg(test)]
+mod stream_tests {
+    use serde_json::json;
+
+    /// Claude Code's stream as loom meets it (shapes from 2.1.353's), each message then
+    /// mutated: none makes loom panic, whatever it holds.
+    #[test]
+    fn no_stream_message_panics() {
+        let samples = [
+            json!({ "type": "system", "subtype": "init", "session_id": "s", "model": "m", "tools": ["Bash"], "permissionMode": "default", "claude_code_version": "2.1.353" }),
+            json!({ "type": "stream_event", "event": { "type": "message_start", "message": { "id": "m1", "usage": { "input_tokens": 5 } } } }),
+            json!({ "type": "stream_event", "event": { "type": "content_block_start", "index": 0, "content_block": { "type": "tool_use", "id": "t1", "name": "Bash", "input": {} } } }),
+            json!({ "type": "stream_event", "event": { "type": "content_block_delta", "index": 0, "delta": { "type": "input_json_delta", "partial_json": "{\"command\": \"ls" } } }),
+            json!({ "type": "stream_event", "event": { "type": "content_block_delta", "index": 1, "delta": { "type": "text_delta", "text": "Hi" } } }),
+            json!({ "type": "assistant", "parent_tool_use_id": null, "message": { "id": "m1", "content": [{ "type": "text", "text": "ok" }, { "type": "tool_use", "id": "t1", "name": "Bash", "input": { "command": "ls", "run_in_background": true } }, { "type": "tool_use", "id": "t2", "name": "TodoWrite", "input": { "todos": [{ "content": "a", "status": "pending", "activeForm": "A" }] } }, { "type": "tool_use", "id": "t3", "name": "Agent", "input": { "description": "d", "prompt": "p" } }] } }),
+            json!({ "type": "user", "parent_tool_use_id": null, "message": { "content": [{ "type": "tool_result", "tool_use_id": "t1", "content": [{ "type": "text", "text": "out" }], "is_error": false }] }, "tool_use_result": { "stdout": "out", "stderr": "", "interrupted": false, "structuredPatch": [{ "oldStart": 1, "lines": ["-a", "+b"] }] } }),
+            json!({ "type": "system", "subtype": "task_started", "task_id": "k1", "tool_use_id": "t3", "description": "d", "is_backgrounded": true }),
+            json!({ "type": "system", "subtype": "task_progress", "task_id": "k1", "tool_use_id": "t3", "description": "step", "usage": { "total_tokens": 9 } }),
+            json!({ "type": "system", "subtype": "task_notification", "task_id": "k1", "tool_use_id": "t3", "status": "completed", "summary": "done", "output_file": "/nonexistent/loom-fuzz" }),
+            json!({ "type": "system", "subtype": "api_retry", "attempt": 2, "max_retries": 10, "retry_delay_ms": 500, "error_status": 529 }),
+            json!({ "type": "system", "subtype": "permission_check_status", "tool_use_id": "t1", "status": "checking" }),
+            json!({ "type": "tool_progress", "tool_use_id": "t1", "tool_name": "Bash", "parent_tool_use_id": null, "elapsed_time_seconds": 30, "heartbeat": true }),
+            json!({ "type": "command_lifecycle", "command_uuid": "u1", "state": "started" }),
+            json!({ "type": "system", "subtype": "status", "status": "compacting", "permissionMode": "plan" }),
+            json!({ "type": "rate_limit_event", "rate_limit_info": { "status": "rejected", "rateLimitType": "five_hour", "resetsAt": 1, "unifiedWindows": { "five_hour": { "utilization": 0.9, "resetsAt": 1 } } } }),
+            json!({ "type": "control_request", "request_id": "r1", "request": { "subtype": "can_use_tool", "tool_name": "Edit", "tool_use_id": "t4", "input": { "file_path": "a", "old_string": "x", "new_string": "y" }, "permission_suggestions": [{ "type": "addRules", "rules": [{ "toolName": "Edit" }] }] } }),
+            json!({ "type": "control_request", "request_id": "r2", "request": { "subtype": "can_use_tool", "tool_name": "AskUserQuestion", "tool_use_id": "t5", "input": { "questions": [{ "question": "q", "header": "h", "multiSelect": false, "options": [{ "label": "a", "description": "b" }] }] } } }),
+            json!({ "type": "control_request", "request_id": "r3", "request": { "subtype": "hook_callback", "callback_id": "loom-page", "input": { "tool_name": "Bash", "tool_input": { "command": "agent-browser snapshot" }, "tool_response": { "stdout": "x" } } } }),
+            json!({ "type": "control_request", "request_id": "r4", "request": { "subtype": "elicitation", "mode": "form", "message": "m", "requested_schema": { "type": "object" } } }),
+            json!({ "type": "control_response", "response": { "subtype": "success", "request_id": "0", "response": {} } }),
+            json!({ "type": "result", "subtype": "success", "is_error": false, "result": "ok", "total_cost_usd": 0.1, "modelUsage": { "m": { "inputTokens": 1, "contextWindow": 200000 } }, "usage": { "input_tokens": 1 } }),
+        ];
+        let dir = std::env::temp_dir();
+        let link = super::Link::new(&dir, None, std::rc::Rc::new(|_| {})).unwrap();
+        for message in crate::fuzz::values(&samples, 150) {
+            link.handle(message);
+        }
+    }
+}
+
+#[cfg(test)]
 mod sender_tests {
     use serde_json::{Value, json};
 
