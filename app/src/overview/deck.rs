@@ -1,8 +1,9 @@
-//! Home as a deck, a tablet's home screen: widgets of fixed places and sizes on a grid (four
-//! columns, two when the main view is narrow), each a glance at one thing. A widget with
-//! nothing to show says so calmly in its place; Needs you and Agents grow to two rows only
+//! Home as a deck: widgets of fixed places and sizes on a grid (four columns, two when the main
+//! view is narrow), each a glance at one thing. A widget with nothing to show folds into one
+//! quiet line under the deck; one still loading shows its frame, never "nothing"; Needs you
+//! comes first, full width, while it holds anything. Needs you and Agents grow to two rows only
 //! when they hold more than three. The user orders and hides them (Settings, or Arrange… under
-//! the deck); in loom's order: the clock with the agents' states, the plan's limits as rings, what needs you, the
+//! the deck); in loom's order: the time with the agents' states, the plan's limits as rings, what needs you, the
 //! agents, today's prompts, the jobs, what got done today, the last 7 days' tokens, the repos
 //! and who is on what, Claude Code's own sessions outside loom (read only, while its CLI can list
 //! them); then the user's own (commands in Settings) and the agents' own cards
@@ -81,9 +82,42 @@ fn synced(feed: &Option<loom_core::window::feed::Feed>) -> bool {
     feed.as_ref().is_some_and(|f| f.synced())
 }
 
-/// What a widget says with nothing to show, in its middle.
-fn calm(text: &str, theme: &Theme) -> AnyElement {
-    div().flex_1().flex().items_center().justify_center().text_size(px(scale::TEXT_MD)).text_color(theme.quiet).child(text.to_owned()).into_any_element()
+/// A widget as the deck draws it: its card, or, with nothing to show, its words in the quiet
+/// line under the deck (its icon and what it would say).
+enum Drawn {
+    Card(AnyElement),
+    Quiet(&'static str, String),
+}
+
+/// The quiet line under the deck: each widget with nothing to show, an icon and a few words.
+fn quiet_line(quiet: Vec<(&'static str, String)>, cols: u16, theme: &Theme) -> AnyElement {
+    div()
+        .id("deck-quiet")
+        .role(Role::List)
+        .aria_label("Nothing to show")
+        .col_span(cols)
+        .flex()
+        .flex_wrap()
+        .gap_x(px(16.))
+        .gap_y(px(6.))
+        .px(px(8.))
+        .text_size(px(scale::TEXT_SM))
+        .text_color(theme.quiet)
+        .children(quiet.into_iter().enumerate().map(|(i, (icon, said))| div().id(("deck-quiet", i)).role(Role::ListItem).aria_label(said.clone()).flex().items_center().gap(px(6.)).child(crate::icons::icon(icon, theme.quiet, 12.)).child(said)))
+        .into_any_element()
+}
+
+/// What got done in `digest`'s projects: turns, files changed, commits and the steps done;
+/// None when nothing was (the widget folds).
+fn day_done(projects: &[Value]) -> Option<(usize, usize, usize, Vec<String>)> {
+    let (mut turns, mut files, mut steps) = (0, 0, Vec::new());
+    for a in projects.iter().flat_map(|p| p["agents"].as_array().into_iter().flatten()) {
+        turns += a["turns"].as_u64().unwrap_or(0) as usize;
+        files += a["files"].as_u64().unwrap_or(0) as usize;
+        steps.extend(a["done"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned));
+    }
+    let commits: usize = projects.iter().map(|p| p["commits"].as_array().map_or(0, Vec::len)).sum();
+    (turns > 0 || commits > 0).then_some((turns, files, commits, steps))
 }
 
 /// `rows`, as many as fit (`fit`), the last of them "and N more" when there are more.
@@ -296,17 +330,16 @@ impl Overview {
     }
 
     /// The plan's limits as rings, one widget each (two kept in place before any is known).
-    fn limits(&self, cols: u16, theme: &Theme) -> Vec<AnyElement> {
+    fn limits(&self, cols: u16, theme: &Theme) -> Vec<Drawn> {
         if !synced(&self.usage) {
-            return ["five_hour", "seven_day"].iter().enumerate().map(|(i, kind)| self.loading(&format!("limit-{i}"), &limit_name(kind), crate::icons::CUP, (1, 1), cols, theme)).collect();
+            return ["five_hour", "seven_day"].iter().enumerate().map(|(i, kind)| Drawn::Card(self.loading(&format!("limit-{i}"), &limit_name(kind), crate::icons::CUP, (1, 1), cols, theme))).collect();
         }
         let account = self.usage.as_ref().and_then(|f| f.items().iter().find(|i| i["id"] == "account").cloned());
         let windows: Vec<Value> = account.as_ref().and_then(|a| a["windows"].as_array().cloned()).unwrap_or_default();
-        let shown: Vec<(String, Option<f64>, Option<String>)> = if windows.is_empty() {
-            vec![(limit_name("five_hour"), None, None), (limit_name("seven_day"), None, None)]
-        } else {
-            windows.iter().take(2).map(|w| (limit_name(w["kind"].as_str().unwrap_or("limit")), w["utilization"].as_f64().map(loom_core::unattended::percent), when(&w["resets_at"]))).collect()
-        };
+        if windows.is_empty() {
+            return vec![Drawn::Quiet(crate::icons::CUP, "Plan limits after the first reply".to_owned())];
+        }
+        let shown: Vec<(String, Option<f64>, Option<String>)> = windows.iter().take(2).map(|w| (limit_name(w["kind"].as_str().unwrap_or("limit")), w["utilization"].as_f64().map(loom_core::unattended::percent), when(&w["resets_at"]))).collect();
         shown
             .into_iter()
             .enumerate()
@@ -317,11 +350,7 @@ impl Overview {
                     _ => theme.accent,
                 };
                 let said = used.map_or("—".to_owned(), |u| format!("{u:.0}%"));
-                let under = match (&used, resets) {
-                    (None, _) => "After the first reply".to_owned(),
-                    (_, Some(at)) => format!("Resets {at}"),
-                    (_, None) => String::new(),
-                };
+                let under = resets.map(|at| format!("Resets {at}")).unwrap_or_default();
                 card(&format!("limit-{i}"), &name, crate::icons::CUP, (1, 1), cols, None, theme)
                     .aria_label(format!("{name}: {said} used. {under}"))
                     .child(
@@ -337,6 +366,7 @@ impl Overview {
                     )
                     .into_any_element()
             })
+            .map(Drawn::Card)
             .collect()
     }
 
@@ -380,9 +410,13 @@ impl Overview {
     }
 
     /// Every agent: its state, what it does now or how far its todo is, going to it.
-    fn agents_widget(&self, agents: &[SideAgent], cols: u16, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn agents_widget(&self, agents: &[SideAgent], cols: u16, theme: &Theme, cx: &mut Context<Self>) -> Drawn {
         if !synced(&self.agents) {
-            return self.loading("agents", "Agents", crate::icons::WORKSHOP, (2, 1), cols, theme);
+            return Drawn::Card(self.loading("agents", "Agents", crate::icons::WORKSHOP, (2, 1), cols, theme));
+        }
+        if agents.is_empty() {
+            // (the clock's line says "No agents open")
+            return Drawn::Quiet(crate::icons::WORKSHOP, "Ctrl+Shift+N opens a project".to_owned());
         }
         let rows: Vec<AnyElement> = by_state(agents)
             .into_iter()
@@ -398,20 +432,19 @@ impl Overview {
             .collect();
         let n = rows.len();
         let h = if n > FIT[0] { 2 } else { 1 };
-        let body = if rows.is_empty() { vec![calm("No agents open: Ctrl+Shift+N opens a project", theme)] } else { capped(rows, FIT[h - 1], theme) };
-        card("agents", "Agents", crate::icons::WORKSHOP, (2, h as u16), cols, (n > 0).then(|| count(n, theme.quiet)), theme).child(div().flex_1().flex().flex_col().gap(px(2.)).children(body)).into_any_element()
+        Drawn::Card(card("agents", "Agents", crate::icons::WORKSHOP, (2, h as u16), cols, Some(count(n, theme.quiet)), theme).child(div().flex_1().flex().flex_col().gap(px(2.)).children(capped(rows, FIT[h - 1], theme))).into_any_element())
     }
 
     /// Today's scheduled prompts, time first; how many come later.
-    fn today(&self, cols: u16, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn today(&self, cols: u16, theme: &Theme, cx: &mut Context<Self>) -> Drawn {
         if !synced(&self.schedules) {
-            return self.loading("today", "Today", crate::icons::HISTORY, (2, 1), cols, theme);
+            return Drawn::Card(self.loading("today", "Today", crate::icons::HISTORY, (2, 1), cols, theme));
         }
         let now = loom_core::schedule::now();
         let schedules: Vec<Value> = self.schedules.as_ref().map(|f| f.items().clone()).unwrap_or_default();
         let (mut today, later): (Vec<&Value>, Vec<&Value>) = schedules.iter().partition(|s| s["paused"] != true && Schedule::from_item(s).is_some_and(|s| loom_core::schedule::due_today(&s, &now)));
         today.sort_by_key(|s| loom_core::api::seconds(&s["next"]).unwrap_or(i64::MAX));
-        let mut rows: Vec<AnyElement> = today
+        let rows: Vec<AnyElement> = today
             .iter()
             .enumerate()
             .map(|(i, s)| {
@@ -419,20 +452,18 @@ impl Overview {
                 self.deck_row(SharedString::from(format!("deck-today-{i}")), theme.accent, at, Some(super::one_paragraph(s["prompt"].as_str().unwrap_or_default())), s["title"].as_str().map(str::to_owned), None, theme, cx)
             })
             .collect();
-        let rows = if rows.is_empty() {
-            vec![calm(if later.is_empty() { "No prompts scheduled" } else { "Nothing scheduled for today" }, theme)]
-        } else {
-            rows = capped(rows, if later.is_empty() { FIT[0] } else { FIT[0] - 1 }, theme);
-            rows
-        };
+        if rows.is_empty() {
+            return Drawn::Quiet(crate::icons::HISTORY, if later.is_empty() { "No prompts scheduled".to_owned() } else { format!("Nothing scheduled for today, {} later", later.len()) });
+        }
+        let rows = capped(rows, if later.is_empty() { FIT[0] } else { FIT[0] - 1 }, theme);
         let later = (!later.is_empty()).then(|| div().text_size(px(scale::TEXT_SM)).text_color(theme.quiet).child(format!("{} more scheduled later", later.len())));
-        card("today", "Today", crate::icons::HISTORY, (2, 1), cols, None, theme).child(div().flex_1().flex().flex_col().gap(px(2.)).children(rows)).children(later).into_any_element()
+        Drawn::Card(card("today", "Today", crate::icons::HISTORY, (2, 1), cols, None, theme).child(div().flex_1().flex().flex_col().gap(px(2.)).children(rows)).children(later).into_any_element())
     }
 
     /// The jobs: those running with how long, then the last finished ones.
-    fn jobs_widget(&self, agents: &[SideAgent], cols: u16, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn jobs_widget(&self, agents: &[SideAgent], cols: u16, theme: &Theme, cx: &mut Context<Self>) -> Drawn {
         if !synced(&self.jobs) {
-            return self.loading("jobs", "Jobs", crate::icons::JOBS, (2, 1), cols, theme);
+            return Drawn::Card(self.loading("jobs", "Jobs", crate::icons::JOBS, (2, 1), cols, theme));
         }
         let mut jobs: Vec<Value> = self.jobs.as_ref().map(|f| f.items().clone()).unwrap_or_default();
         let running = |j: &Value| j["status"] != "exited";
@@ -452,50 +483,41 @@ impl Overview {
                 self.deck_row(SharedString::from(format!("deck-job-{}", j["id"].as_str().unwrap_or_default())), color, name, None, Some(aside), by, theme, cx)
             })
             .collect();
-        let body = if rows.is_empty() { vec![calm("No jobs", theme)] } else { capped(rows, FIT[0], theme) };
-        card("jobs", "Jobs", crate::icons::JOBS, (2, 1), cols, (n > 0).then(|| said(format!("{n} running"), theme.accent)), theme).child(div().flex_1().flex().flex_col().gap(px(2.)).children(body)).into_any_element()
+        if rows.is_empty() {
+            return Drawn::Quiet(crate::icons::JOBS, "No jobs".to_owned());
+        }
+        Drawn::Card(card("jobs", "Jobs", crate::icons::JOBS, (2, 1), cols, (n > 0).then(|| said(format!("{n} running"), theme.accent)), theme).child(div().flex_1().flex().flex_col().gap(px(2.)).children(capped(rows, FIT[0], theme))).into_any_element())
     }
 
     /// What got done since midnight (`digest`): turns, files, commits and todo steps, big.
-    fn done_today(&self, cols: u16, theme: &Theme) -> AnyElement {
-        let Some(done) = &self.done else { return self.loading("done", "Done today", crate::icons::MARK_CHECK, (2, 1), cols, theme) };
-        let projects = done.as_array().map(Vec::as_slice).unwrap_or_default();
-        let agents = projects.iter().flat_map(|p| p["agents"].as_array().into_iter().flatten());
-        let (mut turns, mut files, mut steps) = (0, 0, Vec::new());
-        for a in agents {
-            turns += a["turns"].as_u64().unwrap_or(0);
-            files += a["files"].as_u64().unwrap_or(0);
-            steps.extend(a["done"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned));
-        }
-        let commits: usize = projects.iter().map(|p| p["commits"].as_array().map_or(0, Vec::len)).sum();
-        let stats = [(turns as usize, "turn", "turns"), (files as usize, "file changed", "files changed"), (commits, "commit", "commits"), (steps.len(), "step done", "steps done")];
-        let stat = |(n, one, many): (usize, &str, &str)| div().flex().flex_col().child(div().text_size(px(scale::TEXT_BIG)).font(fonts::digits(FontWeight::LIGHT)).child(n.to_string())).child(div().text_size(px(scale::TEXT_SM)).text_color(theme.quiet).child(word(n, one, many).to_owned()));
-        let body = if turns == 0 && commits == 0 {
-            calm("Nothing done yet today", theme)
-        } else {
-            div()
-                .flex_1()
-                .flex()
-                .flex_col()
-                .justify_between()
-                .child(div().flex().gap(px(22.)).children(stats.into_iter().map(stat)))
-                .when_some(steps.last(), |d, last| d.child(div().truncate().text_size(px(scale::TEXT_SM)).text_color(theme.quiet).child(format!("Last done: {last}"))))
-                .into_any_element()
+    fn done_today(&self, cols: u16, theme: &Theme) -> Drawn {
+        let Some(done) = &self.done else { return Drawn::Card(self.loading("done", "Done today", crate::icons::MARK_CHECK, (2, 1), cols, theme)) };
+        let Some((turns, files, commits, steps)) = day_done(done.as_array().map(Vec::as_slice).unwrap_or_default()) else {
+            return Drawn::Quiet(crate::icons::MARK_CHECK, "Nothing done yet today".to_owned());
         };
-        card("done", "Done today", crate::icons::MARK_CHECK, (2, 1), cols, None, theme).child(body).into_any_element()
+        let stats = [(turns, "turn", "turns"), (files, "file changed", "files changed"), (commits, "commit", "commits"), (steps.len(), "step done", "steps done")];
+        let stat = |(n, one, many): (usize, &str, &str)| div().flex().flex_col().child(div().text_size(px(scale::TEXT_BIG)).font(fonts::digits(FontWeight::LIGHT)).child(n.to_string())).child(div().text_size(px(scale::TEXT_SM)).text_color(theme.quiet).child(word(n, one, many).to_owned()));
+        let body = div()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .justify_between()
+            .child(div().flex().gap(px(22.)).children(stats.into_iter().map(stat)))
+            .when_some(steps.last(), |d, last| d.child(div().truncate().text_size(px(scale::TEXT_SM)).text_color(theme.quiet).child(format!("Last done: {last}"))));
+        Drawn::Card(card("done", "Done today", crate::icons::MARK_CHECK, (2, 1), cols, None, theme).child(body).into_any_element())
     }
 
     /// The last 7 days' tokens as bars, today's at the right.
-    fn tokens_widget(&self, cols: u16, theme: &Theme) -> AnyElement {
-        let Some(days) = &self.days else { return self.loading("tokens", "Tokens, last 7 days", crate::icons::SLIDERS, (2, 1), cols, theme) };
+    fn tokens_widget(&self, cols: u16, theme: &Theme) -> Drawn {
+        let Some(days) = &self.days else { return Drawn::Card(self.loading("tokens", "Tokens, last 7 days", crate::icons::SLIDERS, (2, 1), cols, theme)) };
         let week: Vec<(String, u64)> = days.iter().take(7).rev().map(|d| (d["day"].as_str().unwrap_or_default().to_owned(), day_tokens(d))).collect();
         let most = week.iter().map(|(_, n)| *n).max().unwrap_or(0);
         let today = week.last().map_or(0, |(_, n)| *n);
-        let body = if most == 0 {
-            calm("No tokens used this week", theme)
-        } else {
-            let last = week.len().saturating_sub(1);
-            div()
+        if most == 0 {
+            return Drawn::Quiet(crate::icons::SLIDERS, "No tokens used this week".to_owned());
+        }
+        let last = week.len().saturating_sub(1);
+        let body = div()
                 .flex_1()
                 .flex()
                 .items_end()
@@ -512,28 +534,30 @@ impl Overview {
                         .gap(px(4.))
                         .child(div().w_full().max_w(px(28.)).rounded(px(scale::RADIUS_XS)).bg(if i == last { theme.accent } else { theme.fg.opacity(0.16) }).h(px((n as f32 / most as f32 * 62.).max(2.))))
                         .child(div().text_size(px(scale::TEXT_XS)).text_color(theme.quiet).child(weekday))
-                }))
-                .into_any_element()
-        };
-        card("tokens", "Tokens, last 7 days", crate::icons::SLIDERS, (2, 1), cols, Some(div().text_size(px(scale::TEXT_SM)).font(fonts::digits(FontWeight::NORMAL)).text_color(theme.quiet).child(format!("today {}", tokens(today))).into_any_element()), theme)
-            .child(body)
-            .into_any_element()
+                }));
+        Drawn::Card(
+            card("tokens", "Tokens, last 7 days", crate::icons::SLIDERS, (2, 1), cols, Some(div().text_size(px(scale::TEXT_SM)).font(fonts::digits(FontWeight::NORMAL)).text_color(theme.quiet).child(format!("today {}", tokens(today))).into_any_element()), theme)
+                .child(body)
+                .into_any_element(),
+        )
     }
 
     /// The repos with something to say: branch, changes, commits not pushed.
-    fn repos(&self, cols: u16, theme: &Theme) -> AnyElement {
+    fn repos(&self, cols: u16, theme: &Theme) -> Drawn {
         if !synced(&self.projects) || !self.branches.known() {
-            return self.loading("repos", "Repos", crate::icons::GRAPH, (2, 1), cols, theme);
+            return Drawn::Card(self.loading("repos", "Repos", crate::icons::GRAPH, (2, 1), cols, theme));
         }
         let rows = self.branches.rows(theme);
-        let body = if rows.is_empty() { vec![calm("Every repo is clean", theme)] } else { capped(rows, FIT[0], theme) };
-        card("repos", "Repos", crate::icons::GRAPH, (2, 1), cols, None, theme).child(div().flex_1().flex().flex_col().gap(px(4.)).children(body)).into_any_element()
+        if rows.is_empty() {
+            return Drawn::Quiet(crate::icons::GRAPH, "Every repo is clean".to_owned());
+        }
+        Drawn::Card(card("repos", "Repos", crate::icons::GRAPH, (2, 1), cols, None, theme).child(div().flex_1().flex().flex_col().gap(px(4.)).children(capped(rows, FIT[0], theme))).into_any_element())
     }
 
     /// The files each agent edited lately, newest first.
-    fn who(&self, cols: u16, theme: &Theme) -> AnyElement {
+    fn who(&self, cols: u16, theme: &Theme) -> Drawn {
         if self.edits.is_null() {
-            return self.loading("who", "Who's on what", crate::icons::CHANGES, (2, 1), cols, theme);
+            return Drawn::Card(self.loading("who", "Who's on what", crate::icons::CHANGES, (2, 1), cols, theme));
         }
         let mut edits: Vec<&Value> = self.edits["projects"].as_array().into_iter().flatten().flat_map(|p| p["edits"].as_array().into_iter().flatten()).collect();
         edits.sort_by_key(|e| e["minutes"].as_u64().unwrap_or(u64::MAX));
@@ -547,12 +571,14 @@ impl Overview {
                     .text_size(px(scale::TEXT_MD))
                     .child(div().flex_shrink_0().max_w(px(160.)).truncate().font_weight(FontWeight::MEDIUM).child(e["title"].as_str().unwrap_or_default().to_owned()))
                     .child(div().flex_1().min_w_0().truncate().font(fonts::font(fonts::MONO, FontWeight::NORMAL)).text_size(px(scale::TEXT_SM)).text_color(theme.quiet).child(e["file"].as_str().unwrap_or_default().to_owned()))
-                    .child(div().flex_shrink_0().text_size(px(scale::TEXT_SM)).text_color(theme.quiet).child(loom_core::paths::ago(e["minutes"].as_u64().unwrap_or(0) * 60)))
+                    .child(div().flex_shrink_0().text_size(px(scale::TEXT_SM)).font(fonts::digits(FontWeight::NORMAL)).text_color(theme.quiet).child(loom_core::paths::ago(e["minutes"].as_u64().unwrap_or(0) * 60)))
                     .into_any_element()
             })
             .collect();
-        let body = if rows.is_empty() { vec![calm("No files edited lately", theme)] } else { capped(rows, FIT[0], theme) };
-        card("who", "Who's on what", crate::icons::CHANGES, (2, 1), cols, None, theme).child(div().flex_1().flex().flex_col().gap(px(4.)).children(body)).into_any_element()
+        if rows.is_empty() {
+            return Drawn::Quiet(crate::icons::CHANGES, "No files edited lately".to_owned());
+        }
+        Drawn::Card(card("who", "Who's on what", crate::icons::CHANGES, (2, 1), cols, None, theme).child(div().flex_1().flex().flex_col().gap(px(4.)).children(capped(rows, FIT[0], theme))).into_any_element())
     }
 
     /// The agents' own cards (`loom_widget`): a big value, a bar, a few lines; whose, at the
@@ -584,7 +610,7 @@ impl Overview {
 
     /// Claude Code's own sessions, outside loom (its background ones, those in a terminal), read
     /// only: each one's state, name and folder. None when its CLI can't list them.
-    fn outside(&self, cols: u16, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn outside(&self, cols: u16, theme: &Theme, cx: &mut Context<Self>) -> Option<Drawn> {
         let all = self.outside.as_ref()?;
         // (one loom resumed is loom's)
         let ours: Vec<String> = self.overview.as_ref().map(|f| f.items().iter().filter_map(|c| c["session"].as_str().map(str::to_owned)).collect()).unwrap_or_default();
@@ -608,8 +634,10 @@ impl Overview {
             })
             .collect();
         let n = rows.len();
-        let body = if rows.is_empty() { vec![calm("No Claude Code sessions outside loom", theme)] } else { capped(rows, FIT[0], theme) };
-        Some(card("outside", "Outside loom", crate::icons::TAIL, (2, 1), cols, (n > 0).then(|| count(n, theme.quiet)), theme).child(div().flex_1().flex().flex_col().gap(px(2.)).children(body)).into_any_element())
+        if n == 0 {
+            return Some(Drawn::Quiet(crate::icons::TAIL, "No Claude Code sessions outside loom".to_owned()));
+        }
+        Some(Drawn::Card(card("outside", "Outside loom", crate::icons::TAIL, (2, 1), cols, Some(count(n, theme.quiet)), theme).child(div().flex_1().flex().flex_col().gap(px(2.)).children(capped(rows, FIT[0], theme))).into_any_element()))
     }
 
     /// The user's own cards (commands in Settings, run by loomd): a big value and a few lines,
@@ -637,7 +665,7 @@ impl Overview {
     pub(super) fn deck(&self, agents: &[SideAgent], cols: u16, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let moves: Vec<Value> = self.moves.as_ref().map(|f| f.items().iter().rev().filter(|m| m["done"] != true).cloned().collect()).unwrap_or_default();
         let (order, hidden) = self.deck_settings();
-        let mut deck = Vec::new();
+        let mut drawn = Vec::new();
         // Needs you first, whatever the order, while it holds anything.
         let mut first = None;
         for (key, hidden) in loom_core::settings::deck(&order, &hidden) {
@@ -645,23 +673,34 @@ impl Overview {
                 continue;
             }
             match key {
-                "clock" => deck.push(self.clock(agents, moves.len(), cols, theme)),
-                "limits" => deck.extend(self.limits(cols, theme)),
+                "clock" => drawn.push(Drawn::Card(self.clock(agents, moves.len(), cols, theme))),
+                "limits" => drawn.extend(self.limits(cols, theme)),
                 "needs" => first = self.needs(agents, &moves, cols, theme, cx),
-                "agents" => deck.push(self.agents_widget(agents, cols, theme, cx)),
-                "today" => deck.push(self.today(cols, theme, cx)),
-                "jobs" => deck.push(self.jobs_widget(agents, cols, theme, cx)),
-                "done" => deck.push(self.done_today(cols, theme)),
-                "tokens" => deck.push(self.tokens_widget(cols, theme)),
-                "repos" => deck.push(self.repos(cols, theme)),
-                "who" => deck.push(self.who(cols, theme)),
-                "outside" => deck.extend(self.outside(cols, theme, cx)),
-                "yours" => deck.extend(self.yours(cols, theme)),
-                "cards" => deck.extend(self.agent_cards(agents, cols, theme, cx)),
+                "agents" => drawn.push(self.agents_widget(agents, cols, theme, cx)),
+                "today" => drawn.push(self.today(cols, theme, cx)),
+                "jobs" => drawn.push(self.jobs_widget(agents, cols, theme, cx)),
+                "done" => drawn.push(self.done_today(cols, theme)),
+                "tokens" => drawn.push(self.tokens_widget(cols, theme)),
+                "repos" => drawn.push(self.repos(cols, theme)),
+                "who" => drawn.push(self.who(cols, theme)),
+                "outside" => drawn.extend(self.outside(cols, theme, cx)),
+                "yours" => drawn.extend(self.yours(cols, theme).into_iter().map(Drawn::Card)),
+                "cards" => drawn.extend(self.agent_cards(agents, cols, theme, cx).into_iter().map(Drawn::Card)),
                 _ => {}
             }
         }
-        first.into_iter().chain(deck).collect()
+        let mut deck: Vec<AnyElement> = first.into_iter().collect();
+        let mut quiet = Vec::new();
+        for d in drawn {
+            match d {
+                Drawn::Card(card) => deck.push(card),
+                Drawn::Quiet(icon, said) => quiet.push((icon, said)),
+            }
+        }
+        if !quiet.is_empty() {
+            deck.push(quiet_line(quiet, cols, theme));
+        }
+        deck
     }
 
     /// The deck's order and the widgets hidden, as loomd's settings say.
@@ -776,6 +815,15 @@ mod tests {
         assert!(!active_lately(&json!({ "started": now - 148 * 86_400, "updated": null }), now), "no file: its start tells");
         assert!(!active_lately(&json!({ "started": now - 9 * 86_400, "updated": now - 8 * 86_400 }), now));
         assert!(active_lately(&json!({}), now), "nothing known: shown");
+    }
+
+    #[test]
+    fn a_day_with_nothing_done_folds() {
+        assert_eq!(day_done(&[]), None);
+        let idle = [json!({ "agents": [{ "turns": 0, "files": 0, "done": [] }], "commits": [] })];
+        assert_eq!(day_done(&idle), None, "agents with no turns: nothing done");
+        let busy = [json!({ "agents": [{ "turns": 2, "files": 3, "done": ["Write the test"] }], "commits": ["abc"] })];
+        assert_eq!(day_done(&busy), Some((2, 3, 1, vec!["Write the test".to_owned()])));
     }
 
     #[test]
