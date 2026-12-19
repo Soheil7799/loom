@@ -21,6 +21,7 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     steps:
       # Actions pinned by commit (a moved tag runs nothing new); no token left in .git/config
       # for build scripts to read.
@@ -51,7 +52,8 @@ jobs:
 
       - name: Build and test
         run: |
-          rustup update stable --no-self-update
+          # Pinned: a new Rust release changes nothing here until this line does.
+          rustup toolchain install 1.100.1 --profile minimal --component clippy --no-self-update && rustup default 1.100.1
           # Built first: the daemon's tests start loom-remote beside loomd.
           cargo build --locked --workspace
           cargo test --locked --workspace
@@ -62,6 +64,7 @@ jobs:
   # Dependencies' licences (loom is GPL-3.0-or-later), known advisories and sources: deny.toml.
   deny:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
