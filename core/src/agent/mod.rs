@@ -435,8 +435,9 @@ pub struct Agent {
     lull: Cell<(phase::Lull, i64)>,
     /// Claude Code's estimate of the tokens thought so far in this stretch of thinking.
     thought: Cell<u64>,
-    /// Auto mode is checking the call it is about to run.
-    checking: Cell<bool>,
+    /// The call auto mode is checking before it runs (its toolCallId), until that call goes
+    /// on or the turn ends.
+    checking: RefCell<Option<String>>,
     /// This turn drove the project's browser (its view offers the user a Stop).
     pub browsing: Cell<bool>,
     /// An API request being retried: what it says, since when, and when it goes again.
@@ -591,7 +592,7 @@ impl Agent {
             autonomous_since: Cell::new(phase::now()),
             lull: Cell::new((phase::Lull::Api, phase::now())),
             thought: Cell::new(0),
-            checking: Cell::new(false),
+            checking: RefCell::default(),
             browsing: Cell::new(false),
             retry: RefCell::default(),
             compacting: Cell::new(None),
@@ -899,6 +900,24 @@ mod tests {
         assert!(!agent.browsing.get());
         agent.update(&call("agent-browser --cdp 21000 snapshot -i"));
         assert!(agent.browsing.get());
+    }
+
+    #[test]
+    fn auto_modes_check_is_said_for_its_call_only_until_that_call_goes_on() {
+        crate::rt::set_host(|_| {}, |_, _| {});
+        let agent = test_agent(9_103);
+        agent.turn.set(true);
+        agent.turn_since.set(phase::now() - 5);
+        let call = |id: &str, title: &str| json!({ "sessionUpdate": "tool_call", "toolCallId": id, "status": "pending", "title": title, "kind": "execute" });
+        let said = |agent: &Agent| agent.phase().map(|p| p.text).unwrap_or_default();
+        agent.update(&call("t1", "ls"));
+        agent.update(&json!({ "sessionUpdate": "permission_check", "toolCallId": "t1", "checking": true }));
+        assert_eq!(said(&agent), "Auto mode checks: ls");
+        agent.update(&json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "failed" }));
+        assert!(agent.checking.borrow().is_none(), "refused: its check is over with no status told");
+        agent.update(&call("t2", "pwd"));
+        agent.update(&json!({ "sessionUpdate": "permission_check", "toolCallId": "t1", "checking": true }));
+        assert_eq!(said(&agent), "Running pwd", "only the call checked says so");
     }
 
     #[test]

@@ -175,15 +175,16 @@ impl Transcript {
     }
 
     /// The latest of the agent's own tool calls still running, begun at `from` (Unix ms) or
-    /// later (not a subagent's call, nor its launch card): its title, kind and start (Unix ms).
+    /// later (not a subagent's call, nor its launch card): its id, title, kind and start (Unix ms).
     /// The same call made again and again right before it (a wait on one job) counts from the
     /// first.
-    pub fn running_tool(&self, from: u64) -> Option<(String, String, u64)> {
+    pub fn running_tool(&self, from: u64) -> Option<(String, String, String, u64)> {
         let own = |e: &Value| e["kind"] == "tool" && e["parent"].is_null() && e["subagent"].is_null();
         let mut calls = self.entries.iter().rev().map(|(_, e)| e).filter(|e| own(e)).take_while(|e| e["started"].as_u64().unwrap_or(0) >= from);
         let call = calls.find(|e| matches!(e["status"].as_str(), Some("pending" | "in_progress")))?;
         let started = calls.take_while(|e| e["title"] == call["title"]).filter_map(|e| e["started"].as_u64()).last();
-        Some((call["title"].as_str().unwrap_or_default().to_owned(), call["tool"].as_str().unwrap_or_default().to_owned(), started.or(call["started"].as_u64()).unwrap_or(from)))
+        let text = |key: &str| call[key].as_str().unwrap_or_default().to_owned();
+        Some((text("id"), text("title"), text("tool"), started.or(call["started"].as_u64()).unwrap_or(from)))
     }
 
     /// Question `id` settled: answered (`answer` "→ …") or dropped (any other words).
@@ -758,7 +759,7 @@ mod tests {
         call(&mut t, "w1", "Waiting for job test", "completed", 2000);
         call(&mut t, "w2", "Waiting for job test", "completed", 3000);
         call(&mut t, "w3", "Waiting for job test", "in_progress", 4000);
-        assert_eq!(t.running_tool(900), Some(("Waiting for job test".into(), "other".into(), 2000)), "back to the first of the run, not across another call nor before the turn");
+        assert_eq!(t.running_tool(900), Some(("w3".into(), "Waiting for job test".into(), "other".into(), 2000)), "back to the first of the run, not across another call nor before the turn");
         call(&mut t, "w3", "Waiting for job test", "completed", 4000);
         assert_eq!(t.running_tool(900), None);
         // A subagent's launch card runs as long as it does: not the agent's own call.

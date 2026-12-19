@@ -201,7 +201,16 @@ impl Agent {
         }
         // Auto mode checking a call: the phase says so while it lasts (it can take a while).
         if kind == "permission_check" && !self.replaying.get() {
-            self.checking.set(update["checking"].as_bool() == Some(true));
+            let call = update["toolCallId"].as_str().map(str::to_owned);
+            if update["checking"].as_bool() == Some(true) {
+                *self.checking.borrow_mut() = call;
+            } else if *self.checking.borrow() == call {
+                self.checking.take();
+            }
+        }
+        // The call checked went on (it ran, or was refused): its check is over.
+        if kind == "tool_call_update" && self.checking.borrow().as_deref() == update["toolCallId"].as_str() {
+            self.checking.take();
         }
         // Thinking told only by its size (its words may not stream): thinking all the same.
         if kind == "thinking_tokens" && !self.replaying.get() {
