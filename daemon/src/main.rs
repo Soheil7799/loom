@@ -893,9 +893,10 @@ fn commands(daemon: &Rc<Daemon>) {
         };
         let s = loom_core::settings::get();
         let model = s.embed_code.then(|| loom_core::embed::Model::from_settings(&s));
+        let skip = s.not_indexed.clone();
         loom_core::rt::spawn_local(async move {
             let answer = loom_core::rt::spawn_blocking(move || {
-                let a = loom_core::code_search::find(&root, &project, &query, limit, model);
+                let a = loom_core::code_search::find(&root, &project, &query, limit, model, &skip);
                 let found: Vec<serde_json::Value> = a.found.iter().map(|f| json!({ "path": f.path, "line": f.line, "head": f.head, "doc": f.doc, "also": f.also, "peek": f.peek })).collect();
                 let used: Vec<serde_json::Value> = a.used.iter().map(|(path, line, text)| json!({ "path": path, "line": line, "text": text })).collect();
                 json!({ "found": found, "note": a.note, "used": used })

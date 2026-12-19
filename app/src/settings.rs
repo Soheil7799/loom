@@ -130,6 +130,7 @@ fn minutes(n: u64) -> String {
 }
 
 const ADVANCED: &[(&str, &[Switch])] = &[
+    ("Code search", &[]),
     ("Meaning search", &[("embed_code", "Search code by meaning"), ("embed_notes", "Search notes by meaning")]),
     ("Agent tools", &[("browser_devtools", "Use Chrome DevTools MCP"), ("strict_sandbox", "Strict sandbox")]),
     ("Troubleshooting", &[("debug_log", "Debug log")]),
@@ -338,6 +339,7 @@ impl Settings {
             ("Agents", "compact_tokens", "Remind me to compact at"),
             ("Agents", "idle_minutes", "Suspend idle agents after"),
             ("Agents", "rest_compact_tokens", "Compact before suspending at"),
+            ("Advanced", "not_indexed", "Folders code search leaves out"),
             ("Advanced", "embed_model", "Meaning search: model"),
             ("Advanced", "embed_url", "Meaning search: Ollama's address"),
             ("Notes", "scribe_model", "Scribe's model"),
@@ -520,6 +522,26 @@ impl Render for Settings {
                     ("Meaning search", control_row("Model", "Changing it reads all code and notes again once; loom downloads it if it is missing.", self.dropdown("embed_model", "Meaning search model", models, &model, None, &theme, cx), &theme).into_any_element()),
                     ("Meaning search", div().flex().flex_col().gap(px(4.)).px(px(10.)).py(px(6.)).child("Ollama's address").child(div().text_size(px(12.)).text_color(theme.quiet).child("Where Ollama answers on this computer. Enter saves it.")).child(self.field("embed_url")).into_any_element()),
                 ];
+                // The folders code search leaves out, each with its Remove, under the Choose button.
+                let skipped: Vec<String> = values["not_indexed"].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(str::to_owned)).collect();
+                let all = skipped.clone();
+                extra.push(("Code search", control_row("Folders left out", "loom_find skips the code in them (others' code beside yours). Quick open still lists their files.", small("not-indexed-add", "Choose…", &theme, move |_, cx| choose_not_indexed(all.clone(), cx)).aria_label("Choose a folder to leave out of code search"), &theme).into_any_element()));
+                for (i, folder) in skipped.iter().enumerate() {
+                    let kept: Vec<String> = skipped.iter().filter(|f| *f != folder).cloned().collect();
+                    extra.push((
+                        "Code search",
+                        div()
+                            .id(("not-indexed", i))
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .px(px(10.))
+                            .py(px(6.))
+                            .child(div().flex_1().min_w_0().truncate().font_family(loom_ui::fonts::MONO).text_size(px(13.)).child(folder.clone()))
+                            .child(small(("not-indexed-remove", i), "Remove", &theme, move |_, _| Settings::set("not_indexed", json!(kept))).aria_label(format!("Search {folder} again")))
+                            .into_any_element(),
+                    ));
+                }
                 body = switches_and(body, ADVANCED, &mut extra);
                 if on("debug_log") {
                     body = body.child(
@@ -736,6 +758,24 @@ impl Settings {
 }
 
 /// The vault's folder from the system's dialog, saved.
+/// A folder picked, added to the ones code search leaves out (`kept`, as saved).
+fn choose_not_indexed(kept: Vec<String>, cx: &mut App) {
+    let paths = cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Leave it out".into()) });
+    cx.spawn(async move |_| {
+        if let Ok(Ok(Some(paths))) = paths.await
+            && let Some(folder) = paths.into_iter().next()
+        {
+            let folder = folder.to_string_lossy().into_owned();
+            let mut list = kept;
+            if !list.contains(&folder) {
+                list.push(folder);
+            }
+            Settings::set("not_indexed", json!(list));
+        }
+    })
+    .detach();
+}
+
 fn choose_vault(cx: &mut App) {
     let paths = cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Use it".into()) });
     cx.spawn(async move |_| {
