@@ -8,8 +8,9 @@
 //! agents, today's prompts, the jobs, what got done today, the last 7 days' tokens, the repos
 //! and who is on what, Claude Code's own sessions outside loom (read only, while its CLI can list
 //! them); then the user's own (commands in Settings) and the agents' own cards
-//! (`loom_widget`). A row about an agent goes
-//! to it on a click.
+//! (`loom_widget`).
+//! A row about an agent goes to it on a click. A bigger size shows more, never bigger text
+//! (Small: one figure or one line).
 
 use std::f32::consts::{FRAC_PI_2, TAU};
 use std::time::Instant;
@@ -212,6 +213,33 @@ fn needs_count(n: usize, theme: &Theme) -> AnyElement {
 /// A count with its words ("2 running"), for a widget's header.
 fn said(text: String, color: Hsla) -> AnyElement {
     div().text_size(px(scale::TEXT_MD)).font(fonts::digits(FontWeight::SEMIBOLD)).text_color(color).child(text).into_any_element()
+}
+
+/// A Small widget's one figure, big, its words beside it ("2 running").
+fn figure(value: String, words: &str, theme: &Theme) -> gpui::Div {
+    div()
+        .flex()
+        .items_end()
+        .gap(px(scale::SPACE_SM))
+        .min_w_0()
+        .child(div().flex_shrink_0().text_size(px(scale::TEXT_BIG)).line_height(px(32.)).font(fonts::digits(FontWeight::LIGHT)).child(value))
+        .child(div().min_w_0().pb(px(4.)).truncate().text_size(px(scale::TEXT_SM)).text_color(theme.quiet).child(words.to_owned()))
+}
+
+/// A line under a widget's rows or figure, small, in `color`.
+fn small_line(text: String, color: Hsla) -> gpui::Div {
+    div().min_w_0().truncate().text_size(px(scale::TEXT_SM)).text_color(color).child(text)
+}
+
+/// The lines a user's or an agent's card shows under its value (`valued`: it has one) at
+/// `size`: Small one (two without a value), Medium two (four), Large eight.
+fn card_lines(size: Size, valued: bool) -> usize {
+    match (size, valued) {
+        (Size::Large, _) => 8,
+        (Size::Small, true) => 1,
+        (_, true) | (Size::Small, false) => 2,
+        _ => 4,
+    }
 }
 
 /// The word for `n` of a thing: `one` at 1, `many` otherwise.
@@ -599,46 +627,43 @@ impl Overview {
             .into_any_element()
     }
 
-    /// The plan's limits as rings, one widget each (two kept in place before any is known).
-    fn limits(&self, theme: &Theme) -> Vec<Drawn> {
-        let size = self.cells("limits");
+    /// The plan's limits as rings, each with its name and when it resets: Small, the one
+    /// nearest its end; Medium, both.
+    fn limits(&self, theme: &Theme) -> Drawn {
+        let size = self.size("limits");
+        let cells = size.cells();
         if !synced(&self.usage) {
-            return ["five_hour", "seven_day"].iter().enumerate().map(|(i, kind)| Drawn::Loading(size, self.loading(&format!("limit-{i}"), &limit_name(kind), crate::icons::GAUGE, size, theme))).collect();
+            return Drawn::Loading(cells, self.loading("limits", "Plan limits", crate::icons::GAUGE, cells, theme));
         }
         let account = self.usage.as_ref().and_then(|f| f.items().iter().find(|i| i["id"] == "account").cloned());
         let windows: Vec<Value> = account.as_ref().and_then(|a| a["windows"].as_array().cloned()).unwrap_or_default();
         if windows.is_empty() {
-            return vec![Drawn::Quiet(crate::icons::GAUGE, "Plan limits after the first reply".to_owned())];
+            return Drawn::Quiet(crate::icons::GAUGE, "Plan limits after the first reply".to_owned());
         }
-        let shown: Vec<(String, Option<f64>, Option<String>)> = windows.iter().take(2).map(|w| (limit_name(w["kind"].as_str().unwrap_or("limit")), w["utilization"].as_f64().map(loom_core::unattended::percent), when(&w["resets_at"]))).collect();
-        shown
-            .into_iter()
-            .enumerate()
-            .map(|(i, (name, used, resets))| {
-                let color = match used {
-                    Some(u) if u >= 100. => theme.err,
-                    Some(u) if u >= 80. => theme.wait,
-                    _ => theme.accent,
-                };
-                let said = used.map_or("—".to_owned(), |u| format!("{u:.0}%"));
-                let under = resets.map(|at| format!("Resets {at}")).unwrap_or_default();
-                card(&format!("limit-{i}"), &name, crate::icons::GAUGE, size, None, theme)
-                    .aria_label(format!("{name}: {said} used. {under}"))
-                    .child(
-                        div()
-                            .flex_1()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .justify_center()
-                            .gap(px(4.))
-                            .child(div().relative().size(px(64.)).flex_shrink_0().child(ring(used.unwrap_or(0.) as f32 / 100., color, theme.line, 64.)).child(div().absolute().inset_0().flex().items_center().justify_center().text_size(px(scale::TEXT_LG)).font(fonts::digits(FontWeight::SEMIBOLD)).child(said)))
-                            .child(div().max_w_full().truncate().text_size(px(scale::TEXT_SM)).text_color(theme.quiet).child(under)),
-                    )
-                    .into_any_element()
-            })
-            .map(|card| Drawn::Card(size, card))
-            .collect()
+        let mut shown: Vec<(String, Option<f64>, Option<String>)> = windows.iter().take(2).map(|w| (limit_name(w["kind"].as_str().unwrap_or("limit")), w["utilization"].as_f64().map(loom_core::unattended::percent), when(&w["resets_at"]))).collect();
+        if size == Size::Small {
+            shown.sort_by(|a, b| b.1.unwrap_or(0.).total_cmp(&a.1.unwrap_or(0.)));
+            shown.truncate(1);
+        }
+        let label = shown.iter().map(|(name, used, resets)| format!("{name}: {} used{}", used.map_or("not known".to_owned(), |u| format!("{u:.0}%")), resets.as_ref().map(|at| format!(", resets {at}")).unwrap_or_default())).collect::<Vec<_>>().join(". ");
+        let rings = shown.into_iter().map(|(name, used, resets)| {
+            let color = match used {
+                Some(u) if u >= 100. => theme.err,
+                Some(u) if u >= 80. => theme.wait,
+                _ => theme.accent,
+            };
+            let said = used.map_or("—".to_owned(), |u| format!("{u:.0}%"));
+            // (the ring at the left, its name and reset beside it: a row high, not two)
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(scale::SPACE_LG))
+                .child(div().relative().size(px(64.)).flex_shrink_0().child(ring(used.unwrap_or(0.) as f32 / 100., color, theme.line, 64.)).child(div().absolute().inset_0().flex().items_center().justify_center().text_size(px(scale::TEXT_LG)).font(fonts::digits(FontWeight::SEMIBOLD)).child(said)))
+                .child(div().min_w_0().flex().flex_col().gap(px(2.)).child(small_line(name, theme.fg)).children(resets.map(|at| small_line(format!("Resets {at}"), theme.quiet))))
+        });
+        Drawn::Card(cells, card("limits", "Plan limits", crate::icons::GAUGE, cells, None, theme).aria_label(format!("Plan limits. {label}")).child(div().flex_1().flex().items_center().gap(px(scale::SPACE_LG)).children(rings)).into_any_element())
     }
 
     /// What needs the user: agents' questions, permissions and failures, stalled turns, what
@@ -731,6 +756,8 @@ impl Overview {
         if agents.is_empty() {
             return None;
         }
+        // (Medium: what each does; Large and Wide: its project too)
+        let projects = self.size("agents") != Size::Medium;
         let rows: Vec<Row> = by_state(agents)
             .into_iter()
             .map(|a| {
@@ -740,7 +767,7 @@ impl Overview {
                     Status::Suspended => Some("resting".to_owned()),
                     _ => todo.or_else(|| (a.used > 0).then(|| loom_core::paths::ago((loom_core::state::now()).saturating_sub(a.used)))),
                 };
-                Row::new(SharedString::from(format!("deck-agent-{}", a.id)), status_color(a.status, theme), a.title.clone(), sub, Some(a.project_name.clone()), Some(a.id))
+                Row::new(SharedString::from(format!("deck-agent-{}", a.id)), status_color(a.status, theme), a.title.clone(), sub, projects.then(|| a.project_name.clone()), Some(a.id))
             })
             .collect();
         let n = rows.len();
@@ -802,8 +829,16 @@ impl Overview {
         if rows.is_empty() {
             return Drawn::Quiet(crate::icons::JOBS, "No jobs".to_owned());
         }
-        let size = self.cells("jobs");
-        Drawn::Card(size, card("jobs", "Jobs", crate::icons::JOBS, size, (n > 0).then(|| said(format!("{n} running"), theme.accent)), theme).child(self.rows("jobs", rows, fit(size), theme, cx)).into_any_element())
+        let size = self.size("jobs");
+        let cells = size.cells();
+        if size == Size::Small {
+            // (how many run, big; under it, how many failed, else how many are done)
+            let failed = jobs.iter().filter(|j| !running(j) && j["exit_code"].as_i64() != Some(0)).count();
+            let (line, color) = if failed > 0 { (format!("{failed} failed"), theme.err) } else { (format!("{} done", jobs.len() - n), theme.quiet) };
+            let label = format!("Jobs: {n} running, {line}");
+            return Drawn::Card(cells, card("jobs", "Jobs", crate::icons::JOBS, cells, None, theme).aria_label(label).child(figure(n.to_string(), "running", theme)).child(small_line(line, color)).into_any_element());
+        }
+        Drawn::Card(cells, card("jobs", "Jobs", crate::icons::JOBS, cells, (n > 0).then(|| said(format!("{n} running"), theme.accent)), theme).child(self.rows("jobs", rows, fit(cells), theme, cx)).into_any_element())
     }
 
     /// What got done since midnight (`digest`): turns, files, commits and todo steps, big.
@@ -813,16 +848,26 @@ impl Overview {
         let Some((turns, files, commits, steps)) = day_done(done.as_array().map(Vec::as_slice).unwrap_or_default()) else {
             return Drawn::Quiet(crate::icons::CIRCLE_CHECK, "Nothing done yet today".to_owned());
         };
+        let kind = self.size("done");
         let stats = [(turns, "turn", "turns"), (files, "file changed", "files changed"), (commits, "commit", "commits"), (steps.len(), "step done", "steps done")];
+        if kind == Size::Small {
+            // (one figure: the commits, else the turns)
+            let (n, one, many) = if commits > 0 { stats[2] } else { stats[0] };
+            return Drawn::Card(size, card("done", "Done today", crate::icons::CIRCLE_CHECK, size, None, theme).aria_label(format!("Done today: {n} {}", word(n, one, many))).child(figure(n.to_string(), word(n, one, many), theme)).into_any_element());
+        }
         let stat = |(n, one, many): (usize, &str, &str)| div().flex().flex_col().child(div().text_size(px(scale::TEXT_BIG)).font(fonts::digits(FontWeight::LIGHT)).child(n.to_string())).child(div().text_size(px(scale::TEXT_SM)).text_color(theme.quiet).child(word(n, one, many).to_owned()));
+        // Large: the last steps done, newest first; else the last one.
+        let last: Vec<&String> = steps.iter().rev().take(if kind == Size::Large { 6 } else { 1 }).collect();
         let body = div()
             .flex_1()
             .flex()
             .flex_col()
             .justify_between()
+            .gap(px(scale::SPACE_SM))
             // (only what was done: no row of big zeros)
-            .child(div().flex().gap(px(22.)).children(stats.into_iter().filter(|(n, ..)| *n > 0).map(stat)))
-            .when_some(steps.last(), |d, last| d.child(div().truncate().text_size(px(scale::TEXT_SM)).text_color(theme.quiet).child(format!("Last done: {last}"))));
+            .child(div().flex().flex_wrap().gap_x(px(22.)).children(stats.into_iter().filter(|(n, ..)| *n > 0).map(stat)))
+            .when(kind != Size::Large, |d| d.children(last.first().map(|last| small_line(format!("Last done: {last}"), theme.quiet))))
+            .when(kind == Size::Large && !last.is_empty(), |d| d.child(div().flex().flex_col().gap(px(2.)).child(small_line("Last done".to_owned(), theme.quiet)).children(last.iter().map(|s| div().min_w_0().truncate().text_size(px(scale::TEXT_MD)).child(format!("✓ {s}"))))));
         Drawn::Card(size, card("done", "Done today", crate::icons::CIRCLE_CHECK, size, None, theme).child(body).into_any_element())
     }
 
@@ -836,6 +881,12 @@ impl Overview {
         if most == 0 {
             return Drawn::Quiet(crate::icons::CHART, "No tokens used this week".to_owned());
         }
+        let kind = self.size("tokens");
+        if kind == Size::Small {
+            return Drawn::Card(size, card("tokens", "Tokens, last 7 days", crate::icons::CHART, size, None, theme).aria_label(format!("Tokens today: {}", tokens(today))).child(figure(tokens(today), "today", theme)).into_any_element());
+        }
+        // (Wide: each day's tokens under its bar)
+        let values = kind == Size::Wide;
         let last = week.len().saturating_sub(1);
         let body = div()
                 .flex_1()
@@ -853,6 +904,7 @@ impl Overview {
                         .items_center()
                         .gap(px(4.))
                         .child(div().w_full().max_w(px(28.)).rounded(px(scale::RADIUS_XS)).bg(if i == last { theme.accent } else { theme.fg.opacity(0.16) }).h(px((n as f32 / most as f32 * 62.).max(2.))))
+                        .when(values, |d| d.child(div().text_size(px(scale::TEXT_XS)).font(fonts::digits(FontWeight::NORMAL)).child(tokens(n))))
                         .child(div().text_size(px(scale::TEXT_XS)).text_color(theme.quiet).child(weekday))
                 }));
         Drawn::Card(
@@ -917,7 +969,8 @@ impl Overview {
                 let agent = agents.iter().find(|a| w["agent"].as_str() == Some(a.id.to_string().as_str()))?;
                 let id = agent.id;
                 let title = w["title"].as_str().unwrap_or_default();
-                let size = self.chosen("cards").unwrap_or(if lines(w) > 0 { Size::Medium } else { Size::Small }).cells();
+                let kind = self.chosen("cards").unwrap_or(if lines(w) > 0 { Size::Medium } else { Size::Small });
+                let size = kind.cells();
                 let whose = div().max_w(px(140.)).truncate().text_size(px(scale::TEXT_SM)).text_color(theme.quiet).child(agent.title.clone()).into_any_element();
                 let key = SharedString::from(format!("agent-{}", w["id"].as_str().unwrap_or_default()));
                 let handle = self.handle(&key, true, cx);
@@ -930,7 +983,7 @@ impl Overview {
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(Open(id))))
                     .when_some(w["value"].as_str(), |d, v| d.child(div().text_size(px(scale::TEXT_BIG)).line_height(px(32.)).font_weight(FontWeight::LIGHT).truncate().child(v.to_owned())))
                     .when_some(w["progress"].as_f64(), |d, p| d.child(bar(p as f32, theme.accent, theme)))
-                    .children(w["lines"].as_array().into_iter().flatten().filter_map(Value::as_str).take(if w["value"].is_string() { 2 } else { 4 }).map(|l| div().truncate().text_size(px(scale::TEXT_SM)).text_color(theme.quiet).child(l.to_owned())));
+                    .children(w["lines"].as_array().into_iter().flatten().filter_map(Value::as_str).take(card_lines(kind, w["value"].is_string())).map(|l| div().truncate().text_size(px(scale::TEXT_SM)).text_color(theme.quiet).child(l.to_owned())));
                 Some(Drawn::Card(size, card.into_any_element()))
             })
             .collect()
@@ -965,8 +1018,16 @@ impl Overview {
         if n == 0 {
             return Some(Drawn::Quiet(crate::icons::TAIL, "No Claude Code sessions outside loom".to_owned()));
         }
-        let size = self.cells("outside");
-        Some(Drawn::Card(size, card("outside", "Outside loom", crate::icons::TAIL, size, Some(count(n, theme.quiet)), theme).child(self.rows("outside", rows, fit(size), theme, cx)).into_any_element()))
+        let size = self.size("outside");
+        let cells = size.cells();
+        if size == Size::Small {
+            // (a working one's dot is the accent)
+            let working = rows.iter().filter(|r| r.dot == theme.accent).count();
+            let line = (working > 0).then(|| format!("{working} working"));
+            let label = [Some(format!("Outside loom: {n} {}", word(n, "session", "sessions"))), line.clone()].into_iter().flatten().collect::<Vec<_>>().join(", ");
+            return Some(Drawn::Card(cells, card("outside", "Outside loom", crate::icons::TAIL, cells, None, theme).aria_label(label).child(figure(n.to_string(), word(n, "session", "sessions"), theme)).children(line.map(|l| small_line(l, theme.accent))).into_any_element()));
+        }
+        Some(Drawn::Card(cells, card("outside", "Outside loom", crate::icons::TAIL, cells, Some(count(n, theme.quiet)), theme).child(self.rows("outside", rows, fit(cells), theme, cx)).into_any_element()))
     }
 
     /// The user's own cards (commands in Settings, run by loomd): a big value and a few lines,
@@ -981,11 +1042,12 @@ impl Overview {
                 let lines: Vec<String> = w["lines"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
                 let failed = w["failed"] == true;
                 let label = [Some(title.to_owned()), w["value"].as_str().map(str::to_owned)].into_iter().flatten().chain(lines.iter().cloned()).collect::<Vec<_>>().join(", ");
-                let size = self.chosen("yours").unwrap_or(if lines.is_empty() { Size::Small } else { Size::Medium }).cells();
+                let kind = self.chosen("yours").unwrap_or(if lines.is_empty() { Size::Small } else { Size::Medium });
+                let size = kind.cells();
                 let card = card(&format!("yours-{title}"), title, crate::icons::WIDGETS, size, None, theme)
                     .aria_label(label)
                     .when_some(w["value"].as_str(), |d, v| d.child(div().text_size(px(scale::TEXT_BIG)).line_height(px(32.)).font_weight(FontWeight::LIGHT).truncate().when(failed, |d| d.text_color(theme.err)).child(v.to_owned())))
-                    .children(lines.into_iter().take(if w["value"].is_string() { 2 } else { 4 }).map(|l| div().truncate().text_size(px(scale::TEXT_SM)).text_color(theme.quiet).child(l)))
+                    .children(lines.into_iter().take(card_lines(kind, w["value"].is_string())).map(|l| div().truncate().text_size(px(scale::TEXT_SM)).text_color(theme.quiet).child(l)))
                     .into_any_element();
                 Drawn::Card(size, card)
             })
@@ -1010,7 +1072,7 @@ impl Overview {
                     clock = Some(drawn.len());
                     drawn.push((key, Drawn::Card(Size::Wide.cells(), self.clock(agents, moves.len(), theme))));
                 }
-                "limits" => self.limits(theme).into_iter().for_each(add),
+                "limits" => add(self.limits(theme)),
                 "needs" => {
                     let card;
                     (card, needs) = self.needs(agents, &moves, theme, cx);
@@ -1066,9 +1128,14 @@ impl Overview {
         grid::chosen(key, saved.as_deref())
     }
 
-    /// Widget `key`'s (columns, rows): the user's size for it, else its own.
+    /// Widget `key`'s size: the user's for it, else its own.
+    fn size(&self, key: &str) -> Size {
+        self.chosen(key).unwrap_or_else(|| grid::size(key, None))
+    }
+
+    /// Widget `key`'s (columns, rows).
     fn cells(&self, key: &str) -> (u16, u16) {
-        self.chosen(key).unwrap_or_else(|| grid::size(key, None)).cells()
+        self.size(key).cells()
     }
 
     /// The deck's order and the widgets hidden, as loomd's settings say.
