@@ -77,25 +77,30 @@ impl DraggedNew {
 impl Render for DraggedNew {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx);
-        ghost(self.key, &theme).w(px(240.))
+        ghost(self.key, &theme).w(px(CATALOG_ROW.0)).h(px(CATALOG_ROW.1))
     }
 }
 
-/// What a drag shows under the pointer: the widget's frame and name, lifted by one soft shadow.
+/// A catalog row's size (the panel's 300 px less its edge and padding): a row dragged is drawn
+/// so, the pointer staying where it took it.
+const CATALOG_ROW: (f32, f32) = (266., 56.);
+
+/// What a drag shows under the pointer: the widget's frame and name, filled as a thing picked
+/// up (the cards' fill would blend in), lifted by one soft shadow.
 fn ghost(key: &'static str, theme: &Theme) -> gpui::Div {
     div()
         .p(px(scale::SPACE_LG))
         .rounded(px(scale::RADIUS_MD))
-        .bg(theme.bubble)
+        .bg(theme.selected())
         .shadow_lg()
         .cursor_grabbing()
         .flex()
-        .items_center()
+        .items_start()
         .gap(px(6.))
         .text_size(px(scale::TEXT_SM))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(theme.quiet)
-        .child(crate::icons::icon(icon_of(key), theme.quiet, scale::ICON))
+        .text_color(theme.on_selected_quiet())
+        .child(crate::icons::icon(icon_of(key), theme.on_selected_quiet(), scale::ICON))
         .child(name_of(key))
 }
 
@@ -440,6 +445,8 @@ impl Overview {
         let spans: Vec<(&str, (u16, u16))> = cards.iter().map(|(k, size, _)| (*k, *size)).collect();
         let cells = grid::place(&spans, cols);
         *edit.cells.borrow_mut() = cards.iter().map(|(k, ..)| *k).zip(cells.iter().copied()).collect();
+        // (each card's size as last laid out, before the measures start over: a drag's ghost)
+        let laid: Vec<(&str, gpui::Size<Pixels>)> = edit.rects.borrow().iter().map(|(k, b)| (*k, b.size)).collect();
         edit.rects.borrow_mut().clear();
         let mut seen: Vec<&str> = Vec::new();
         cards
@@ -450,7 +457,8 @@ impl Overview {
                 let first = !seen.contains(&key);
                 seen.push(key);
                 let body = card.unwrap_or_else(|| placeholder(size, theme));
-                super::cell(at).relative().child(body).child(self.handle_over(key, i, first, &order, theme, cx)).into_any_element()
+                let size = laid.iter().find(|(k, _)| *k == key).map_or(gpui::size(px(240.), px(ROW)), |(_, s)| *s);
+                super::cell(at).relative().child(body).child(self.handle_over(key, i, first, size, &order, theme, cx)).into_any_element()
             })
             .collect()
     }
@@ -458,11 +466,11 @@ impl Overview {
     /// Over card `i` of widget `key` in edit mode: what takes the pointer (a click or a right
     /// click opens its menu, a drag moves it, drops land here) and, on its `first` card, the
     /// keys; its bounds kept for the drag.
-    fn handle_over(&self, key: &'static str, i: usize, first: bool, order: &[&str], theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    #[allow(clippy::too_many_arguments)]
+    fn handle_over(&self, key: &'static str, i: usize, first: bool, size: gpui::Size<Pixels>, order: &[&str], theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let Some(edit) = &self.edit else { return div().into_any_element() };
         let rects = edit.rects.clone();
         let measure = gpui::canvas(move |bounds, _, _| rects.borrow_mut().push((key, bounds)), |_, _, _, _| {}).absolute().inset_0();
-        let size = edit.rects.borrow().iter().find(|(k, _)| *k == key).map_or(gpui::size(px(240.), px(ROW)), |(_, b)| b.size);
         let overlay = loom_ui::focus::ring(div(), theme)
             .id(SharedString::from(format!("deck-edit-{i}")))
             .absolute()
