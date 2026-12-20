@@ -4606,6 +4606,27 @@
       },
       "result": "{}"
     },
+    "run_widget": {
+      "description": "Runs one of the user's own widgets' commands again now (a failed card's Retry), unless it still runs.",
+      "who": [
+        "window",
+        "cli"
+      ],
+      "later": false,
+      "params": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "one of the user's own widgets (`widgets` with `yours`)"
+          }
+        },
+        "required": [
+          "title"
+        ]
+      },
+      "result": "{}"
+    },
     "decision_confirm": {
       "description": "The user confirms a decision an agent proposed: kept, and handed to Scribe for the project's notes.",
       "who": [

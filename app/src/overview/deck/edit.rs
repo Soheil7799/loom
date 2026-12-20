@@ -417,7 +417,7 @@ impl Overview {
         for (key, d) in drawn {
             match d {
                 Drawn::Card(size, card) | Drawn::Loading(size, card) => cards.push((key, size, Some(card))),
-                Drawn::Quiet(icon, said) => cards.push((key, self.cells(key), Some(folded(key, icon, &said, self.cells(key), theme)))),
+                Drawn::Quiet(icon, said) | Drawn::Empty(icon, said) => cards.push((key, self.cells(key), Some(folded(key, icon, &said, self.cells(key), theme)))),
             }
         }
         let mut order = self.shown_keys();

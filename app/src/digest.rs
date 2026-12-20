@@ -13,6 +13,8 @@ use serde_json::{Value, json};
 
 /// Away this long, the user is told what happened meanwhile.
 const AWAY: Duration = Duration::from_secs(2 * 3600);
+/// How many times the digest is asked before it is given up (a second apart).
+const ASKS: usize = 15;
 
 /// A digest with something in it came: the home is worth showing. `at_start`: the one asked
 /// for as the window opened (a launch that focused an agent keeps it in view).
@@ -99,13 +101,22 @@ impl Digest {
         if away < AWAY.as_secs() {
             return;
         }
-        let (done, answer) = async_channel::bounded::<Value>(1);
-        conn::command_result("loom window", "digest", json!({ "since": loom_core::api::time(left as i64) }), move |result| {
-            // (an older loomd has no digest: nothing shown)
-            let _ = done.try_send(result.unwrap_or(Value::Null));
-        });
+        let since = json!({ "since": loom_core::api::time(left as i64) });
         cx.spawn(async move |this, cx| {
-            let Ok(said) = answer.recv().await else { return };
+            // (at start, loomd may not answer yet: asked again each second, a while; an older
+            // loomd has no digest: nothing shown)
+            let mut said = Value::Null;
+            for _ in 0..ASKS {
+                let (done, answer) = async_channel::bounded(1);
+                conn::command_result("loom window", "digest", since.clone(), move |result| {
+                    let _ = done.try_send(result.ok());
+                });
+                if let Ok(Some(answered)) = answer.recv().await {
+                    said = answered;
+                    break;
+                }
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+            }
             let projects = said["projects"].as_array().cloned().unwrap_or_default();
             if projects.is_empty() {
                 return;

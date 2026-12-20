@@ -1767,6 +1767,16 @@ Who: window, cli. Result: `{}`.
 | `project` | string |  |
 | `card` | integer |  |
 
+### `run_widget`
+
+Runs one of the user's own widgets' commands again now (a failed card's Retry), unless it still runs.
+
+Who: window, cli. Result: `{}`.
+
+| Param | Type | |
+|---|---|---|
+| `title` | string | one of the user's own widgets (`widgets` with `yours`) |
+
 ### `decision_confirm`
 
 The user confirms a decision an agent proposed: kept, and handed to Scribe for the project's notes.

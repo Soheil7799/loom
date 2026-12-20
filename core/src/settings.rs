@@ -175,11 +175,18 @@ pub const DECK: &[(&str, &str)] = &[
     ("outside", "Outside loom"),
     ("yours", "Your widgets"),
     ("cards", "Agents' cards"),
+    ("digest", "While you were away"),
+    ("todo", "Todo"),
+    ("decisions", "Decisions"),
 ];
 
+/// Home's widgets that start hidden (in the catalog): shown once the user shows them, which
+/// saves them in the order.
+const OFF: &[&str] = &["digest", "todo", "decisions"];
+
 /// Home's widgets in the order `order` gives (unknown keys dropped), each with whether it is
-/// `hidden`. A widget `order` doesn't name (new since it was saved) comes after the one before
-/// it in loom's order.
+/// `hidden` (or one of `OFF` that `order` doesn't name). A widget `order` doesn't name (new since
+/// it was saved) comes after the one before it in loom's order.
 pub fn deck(order: &[String], hidden: &[String]) -> Vec<(&'static str, bool)> {
     let mut keys: Vec<&'static str> = Vec::new();
     for key in order {
@@ -195,7 +202,7 @@ pub fn deck(order: &[String], hidden: &[String]) -> Vec<(&'static str, bool)> {
             keys.insert(at, *key);
         }
     }
-    keys.into_iter().map(|k| (k, hidden.iter().any(|h| h == k))).collect()
+    keys.into_iter().map(|k| (k, hidden.iter().any(|h| h == k) || OFF.contains(&k) && !order.iter().any(|o| o == k))).collect()
 }
 
 /// `deck` with widget `key` moved `by` places (−1 earlier, 1 later) or its `hidden` flipped:
@@ -880,12 +887,14 @@ mod tests {
         assert_eq!((at("who"), at("weather")), (Some(0), None), "unknown and twice-named dropped");
         assert_eq!(at("limits"), at("clock").map(|c| c + 1), "one not saved comes after the one before it in loom's order");
         assert_eq!(d.len(), DECK.len());
-        assert_eq!(d.iter().filter(|(_, h)| *h).map(|(k, _)| *k).collect::<Vec<_>>(), ["clock"]);
+        assert_eq!(d.iter().filter(|(_, h)| *h).map(|(k, _)| *k).collect::<Vec<_>>(), ["digest", "todo", "decisions", "clock"], "and those that start hidden (placed after who)");
         let (order, hidden) = deck_change(&[], &[], "limits", -1, false);
         assert_eq!(&order[..2], ["limits", "clock"]);
-        assert!(hidden.is_empty());
+        assert_eq!(hidden, OFF, "saved hidden with the order");
+        let (shown, still) = deck_change(&order, &hidden, "todo", 0, true);
+        assert!(deck(&shown, &still).contains(&("todo", false)) && !still.contains(&"todo".to_owned()), "shown, it stays shown");
         let (order2, hidden) = deck_change(&order, &hidden, "limits", -1, true);
-        assert_eq!((&order2[..2], hidden), (&order[..2], vec!["limits".to_owned()]), "first stays first; hidden flips");
+        assert_eq!((&order2[..2], hidden), (&order[..2], ["limits", "digest", "todo", "decisions"].map(str::to_owned).to_vec()), "first stays first; hidden flips");
         assert!(WINDOW_ONLY.contains(&"deckHidden"), "an agent never hides Needs you");
         let sized = parse(r#"{ "deckSizes": { "jobs": "l", "tokens": 3 } }"#);
         assert_eq!(sized.deck_sizes.into_iter().collect::<Vec<_>>(), [("jobs".to_owned(), "l".to_owned())], "only sizes said as words kept");

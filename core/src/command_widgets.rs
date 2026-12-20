@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use crate::api::{Error, Principal};
 use crate::settings::CommandWidget;
 
 /// A command stopped after this long (with everything it started).
@@ -28,8 +29,21 @@ thread_local! {
     static RAN: RefCell<HashMap<String, (i64, bool)>> = RefCell::default();
 }
 
-/// The widgets' cards kept current: run now, again when the settings change, and as they are due.
+/// The widgets' cards kept current: run now, again when the settings change, as they are due,
+/// and when the user asks (`run_widget`, a failed card's Retry).
 pub fn serve() {
+    crate::api::hub().handle("run_widget", |who, params| {
+        if !matches!(who, Principal::Window | Principal::Cli) {
+            return Err(Error::Forbidden("the user's widgets are the user's to run".into()));
+        }
+        let title = params["title"].as_str().ok_or_else(|| Error::Invalid("which widget? its title".into()))?;
+        let widget = crate::settings::get().command_widgets.into_iter().find(|w| w.title == title).ok_or_else(|| Error::NotFound(format!("widget {title}")))?;
+        if RAN.with_borrow_mut(|ran| again(ran, &key(&widget))) {
+            crate::api::hub().store("widgets").upsert(card(&widget, None));
+            tick();
+        }
+        Ok(json!({}))
+    });
     tick();
     crate::settings::on_change(|_| tick());
     std::mem::forget(crate::rt::every(TICK, || {
@@ -49,6 +63,15 @@ fn key(widget: &CommandWidget) -> String {
 /// Whether a widget last run at `last` (and whether it still runs) is due at `now`.
 fn due(last: Option<(i64, bool)>, every_minutes: u64, now: i64) -> bool {
     last.is_none_or(|(at, running)| !running && now - at >= every_minutes.max(1) as i64 * 60)
+}
+
+/// Widget `key` made due now, unless it still runs (never twice at once): true when it was.
+fn again(ran: &mut HashMap<String, (i64, bool)>, key: &str) -> bool {
+    if ran.get(key).is_some_and(|(_, running)| *running) {
+        return false;
+    }
+    ran.remove(key);
+    true
 }
 
 fn tick() {
@@ -175,6 +198,10 @@ mod tests {
         assert!(!due(Some((1000, true)), 5, 9999), "never twice at once");
         assert!(due(Some((1000, false)), 0, 1060), "a minute at least");
         assert!(!due(Some((1000, false)), 0, 1059));
+        let mut ran = HashMap::from([("a".to_owned(), (1000, false)), ("b".to_owned(), (1000, true))]);
+        assert!(again(&mut ran, "a") && due(ran.get("a").copied(), 5, 1001), "Retry: due at once");
+        assert!(!again(&mut ran, "b") && ran.contains_key("b"), "not while it runs");
+        assert!(again(&mut ran, "never run"));
     }
 
     #[test]

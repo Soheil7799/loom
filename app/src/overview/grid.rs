@@ -55,8 +55,8 @@ use Size::{Large, Medium, Small, Wide};
 /// and the sizes it can take.
 pub const DECK: &[(&str, Size, &[Size])] = &[
     ("clock", Wide, &[Wide]),
-    // shortcut: two ring cards until Plan limits is one widget (then Medium, both rings)
-    ("limits", Small, &[Small, Medium]),
+    // (Small: the fuller limit's ring; Medium: both)
+    ("limits", Medium, &[Small, Medium]),
     ("needs", Wide, &[Wide]),
     // (Medium, two rows high once it holds more than three: Home stays dense)
     ("agents", Medium, &[Medium, Large, Wide]),
@@ -70,6 +70,9 @@ pub const DECK: &[(&str, Size, &[Size])] = &[
     // (unless the user gives them one: Small with a value only, Medium with lines)
     ("yours", Small, &[Small, Medium, Large]),
     ("cards", Small, &[Small, Medium, Large]),
+    ("digest", Wide, &[Medium, Wide]),
+    ("todo", Medium, &[Medium, Large]),
+    ("decisions", Medium, &[Medium, Large]),
 ];
 
 /// The widget that comes first, the full width, wherever the order puts it.
