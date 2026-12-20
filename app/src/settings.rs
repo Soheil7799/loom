@@ -375,7 +375,7 @@ impl Settings {
             ("Appearance", "text_scale", "Conversation text size"),
             ("Appearance", "terminal_font", "Terminal font"),
             ("General", "editor", "Program that opens files"),
-            ("General", "deck_order", "Home's widgets: their order, and those hidden"),
+            ("General", "deck_order", "Home's widgets: their order, sizes, and those hidden"),
             ("General", "command_widgets", "Your widgets on Home: commands"),
             ("Agents", "default_mode", "Permission mode for agents with none of their own"),
             ("Agents", "compact_tokens", "Remind me to compact at"),
@@ -469,7 +469,7 @@ impl Render for Settings {
                 body = switches_and(body, GENERAL, &mut vec![("Editor and terminal", editor.into_any_element())]);
                 // Home's widgets, as Arrange… under Home's deck shows them.
                 let strings = |key: &str| values[key].as_array().into_iter().flatten().filter_map(|k| k.as_str().map(str::to_owned)).collect::<Vec<_>>();
-                body = body.section("Home").child(self.mark("deck_order", crate::overview::arrange_rows(&strings("deck_order"), &strings("deck_hidden"), &theme)));
+                body = body.section("Home").child(self.mark("deck_order", crate::overview::arrange_rows(&strings("deck_order"), &strings("deck_hidden"), &values["deck_sizes"], &theme)));
                 body = self.your_widgets(body, &values, &theme, cx);
             }
             "Appearance" => {

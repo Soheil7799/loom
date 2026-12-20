@@ -1,8 +1,9 @@
-//! Home as a deck: widgets of fixed places on a grid (four columns, two when the main view is
-//! narrow), each a glance at one thing, at least a row high and as tall as what it holds. A widget with nothing to show folds into one
+//! Home as a deck: widgets on a grid (four columns, two when the main view is narrow), each a
+//! glance at one thing, of the size the user gives it and packed in their order (grid.rs), at
+//! least a row high and as tall as what it holds. A widget with nothing to show folds into one
 //! quiet line under the deck; one still loading shows its frame, never "nothing"; Needs you
 //! comes first, full width, while it holds anything. Needs you and Agents grow to two rows only
-//! when they hold more than three. The user orders and hides them (Settings, or Arrange… under
+//! when they hold more than three. The user orders, sizes and hides them (Settings, or Arrange… under
 //! the deck); in loom's order: the time with the agents' states, the plan's limits as rings, what needs you, the
 //! agents, today's prompts, the jobs, what got done today, the last 7 days' tokens, the repos
 //! and who is on what, Claude Code's own sessions outside loom (read only, while its CLI can list
@@ -23,10 +24,11 @@ use loom_ui::theme::Theme;
 use loom_core::window::conn;
 use serde_json::{Value, json};
 
+use super::grid::{self, Size};
 use super::{Open, Overview, overlap_pairs, status_color, todo_line};
 
 /// A widget's least height a grid row high (it grows with what it holds, up to `FIT` rows; the
-/// others in its grid row stretch to it), and the gap between widgets.
+/// others in its grid row stretch to it), and the gap between widgets (and grid rows).
 const ROW: f32 = 96.;
 pub(super) const GAP: f32 = scale::SPACE_LG;
 /// From this width, four columns; narrower, two.
@@ -36,19 +38,24 @@ pub(super) const WIDEST: f32 = 1180.;
 /// How many one-line rows fit a widget one grid row high, and two high.
 const FIT: [usize; 2] = [3, 9];
 
+/// How many one-line rows fit a widget of `size` (columns, rows).
+fn fit((_, h): (u16, u16)) -> usize {
+    FIT[(h as usize).clamp(1, FIT.len()) - 1]
+}
+
 /// The columns for a deck `width` wide.
 pub(super) fn columns(width: f32) -> u16 {
     if width >= FOUR_FROM { 4 } else { 2 }
 }
 
-/// A widget's frame: `w` columns (at most the deck's) by `h` rows, its name over what it holds.
-fn shell(id: &str, label: SharedString, (w, h): (u16, u16), cols: u16, theme: &Theme) -> gpui::Stateful<gpui::Div> {
+/// A widget's frame, `h` rows high at least (its place on the grid is `cell`'s), its name over
+/// what it holds.
+fn shell(id: &str, label: SharedString, (_, h): (u16, u16), theme: &Theme) -> gpui::Stateful<gpui::Div> {
     div()
         .id(SharedString::from(format!("deck-{id}")))
         .role(Role::Region)
         .aria_label(label)
-        .col_span(w.min(cols))
-        .row_span(h)
+        .flex_1()
         .min_h(px(ROW * h as f32 + GAP * (h as f32 - 1.)))
         .min_w_0()
         .flex()
@@ -60,9 +67,16 @@ fn shell(id: &str, label: SharedString, (w, h): (u16, u16), cols: u16, theme: &T
         .overflow_hidden()
 }
 
+/// A card in its place on the grid: `at`'s columns and rows, the card filling it (the others in
+/// its grid row stretch to the tallest).
+fn cell(at: grid::Cell, card: AnyElement) -> AnyElement {
+    // (a span first: it sets both ends, the start then overrides the first)
+    div().col_span(at.w).col_start(at.col as i16 + 1).row_span(at.h).row_start(at.row as i16 + 1).min_w_0().flex().flex_col().child(card).into_any_element()
+}
+
 /// A widget with its name (and icon) at the top, `aside` at the right of it.
-fn card(id: &str, title: &str, icon: &'static str, size: (u16, u16), cols: u16, aside: Option<AnyElement>, theme: &Theme) -> gpui::Stateful<gpui::Div> {
-    shell(id, SharedString::from(title.to_owned()), size, cols, theme).child(
+fn card(id: &str, title: &str, icon: &'static str, size: (u16, u16), aside: Option<AnyElement>, theme: &Theme) -> gpui::Stateful<gpui::Div> {
+    shell(id, SharedString::from(title.to_owned()), size, theme).child(
         div()
             .flex()
             .items_center()
@@ -88,19 +102,19 @@ fn synced(feed: &Option<loom_core::window::feed::Feed>) -> bool {
 /// A widget as the deck draws it: its card, or, with nothing to show, its words in the quiet
 /// line under the deck (its icon and what it would say).
 enum Drawn {
-    Card(AnyElement),
+    /// Its card and the (columns, rows) it takes.
+    Card((u16, u16), AnyElement),
     /// Its frame while its source hasn't answered.
-    Loading(AnyElement),
+    Loading((u16, u16), AnyElement),
     Quiet(&'static str, String),
 }
 
 /// The quiet line under the deck: each widget with nothing to show, an icon and a few words.
-fn quiet_line(quiet: Vec<(&'static str, String)>, cols: u16, theme: &Theme) -> AnyElement {
+fn quiet_line(quiet: Vec<(&'static str, String)>, theme: &Theme) -> AnyElement {
     div()
         .id("deck-quiet")
         .role(Role::List)
         .aria_label("Nothing to show")
-        .col_span(cols)
         .flex()
         .flex_wrap()
         .gap_x(px(16.))
@@ -316,10 +330,10 @@ fn by_state(agents: &[SideAgent]) -> Vec<&SideAgent> {
 impl Overview {
     /// A widget whose source hasn't answered yet: its frame and name over an empty body (two
     /// quiet bars, in its rows' place, once it is `LATE`), never a claim that it is empty.
-    fn loading(&self, id: &str, title: &str, icon: &'static str, size: (u16, u16), cols: u16, theme: &Theme) -> AnyElement {
+    fn loading(&self, id: &str, title: &str, icon: &'static str, size: (u16, u16), theme: &Theme) -> AnyElement {
         let late = self.shown_at.is_some_and(|at| at.elapsed() >= LATE);
         let bar = |share: f32| div().h(px(10.)).w(gpui::relative(share)).rounded(px(scale::RADIUS_XS)).bg(theme.fg.opacity(0.06));
-        card(id, title, icon, size, cols, None, theme).aria_label(format!("{title}, loading")).child(div().flex_1().flex().flex_col().gap(px(8.)).pt(px(4.)).when(late, |d| d.child(bar(0.7)).child(bar(0.45)))).into_any_element()
+        card(id, title, icon, size, None, theme).aria_label(format!("{title}, loading")).child(div().flex_1().flex().flex_col().gap(px(8.)).pt(px(4.)).when(late, |d| d.child(bar(0.7)).child(bar(0.45)))).into_any_element()
     }
 
     /// The focus handle of row `id` (made the first time it is drawn), a tab stop or not.
@@ -548,7 +562,7 @@ impl Overview {
 
     /// The time and date in a line, the agents' states under it (on the wallpaper, no card);
     /// "Nothing needs you" there once that is known, as Needs you then isn't drawn.
-    fn clock(&self, agents: &[SideAgent], moves: usize, cols: u16, theme: &Theme) -> AnyElement {
+    fn clock(&self, agents: &[SideAgent], moves: usize, theme: &Theme) -> AnyElement {
         let now = loom_core::schedule::now();
         let need = agents.iter().filter(|a| needs_you(a)).count() + moves;
         let working = agents.iter().filter(|a| matches!(a.status, Status::Working | Status::Starting)).count();
@@ -568,7 +582,6 @@ impl Overview {
             .id("deck-clock")
             .role(Role::Region)
             .aria_label(SharedString::from(format!("{}, {said}", now.strftime("%H:%M, %A %-d %B"))))
-            .col_span(cols)
             .flex()
             .flex_col()
             .gap(px(4.))
@@ -587,9 +600,10 @@ impl Overview {
     }
 
     /// The plan's limits as rings, one widget each (two kept in place before any is known).
-    fn limits(&self, cols: u16, theme: &Theme) -> Vec<Drawn> {
+    fn limits(&self, theme: &Theme) -> Vec<Drawn> {
+        let size = self.cells("limits");
         if !synced(&self.usage) {
-            return ["five_hour", "seven_day"].iter().enumerate().map(|(i, kind)| Drawn::Loading(self.loading(&format!("limit-{i}"), &limit_name(kind), crate::icons::GAUGE, (1, 1), cols, theme))).collect();
+            return ["five_hour", "seven_day"].iter().enumerate().map(|(i, kind)| Drawn::Loading(size, self.loading(&format!("limit-{i}"), &limit_name(kind), crate::icons::GAUGE, size, theme))).collect();
         }
         let account = self.usage.as_ref().and_then(|f| f.items().iter().find(|i| i["id"] == "account").cloned());
         let windows: Vec<Value> = account.as_ref().and_then(|a| a["windows"].as_array().cloned()).unwrap_or_default();
@@ -608,7 +622,7 @@ impl Overview {
                 };
                 let said = used.map_or("—".to_owned(), |u| format!("{u:.0}%"));
                 let under = resets.map(|at| format!("Resets {at}")).unwrap_or_default();
-                card(&format!("limit-{i}"), &name, crate::icons::GAUGE, (1, 1), cols, None, theme)
+                card(&format!("limit-{i}"), &name, crate::icons::GAUGE, size, None, theme)
                     .aria_label(format!("{name}: {said} used. {under}"))
                     .child(
                         div()
@@ -623,15 +637,15 @@ impl Overview {
                     )
                     .into_any_element()
             })
-            .map(Drawn::Card)
+            .map(|card| Drawn::Card(size, card))
             .collect()
     }
 
     /// What needs the user: agents' questions, permissions and failures, stalled turns, what
     /// they asked the user to do, and two agents on the same files.
     /// None while nothing does (the clock's line says so): Needs you is never folded away.
-    /// With it, its rows' ids in order.
-    fn needs(&self, agents: &[SideAgent], moves: &[Value], cols: u16, theme: &Theme, cx: &mut Context<Self>) -> (Option<AnyElement>, Vec<SharedString>) {
+    /// With it, its (columns, rows) and its rows' ids in order.
+    fn needs(&self, agents: &[SideAgent], moves: &[Value], theme: &Theme, cx: &mut Context<Self>) -> (Option<((u16, u16), AnyElement)>, Vec<SharedString>) {
         // (not known yet: not drawn, nothing claimed)
         if !synced(&self.agents) {
             return (None, Vec::new());
@@ -686,11 +700,12 @@ impl Overview {
             return (None, order);
         }
         let h = if n > FIT[0] { 2 } else { 1 };
+        let size = (Size::Wide.cells().0, h as u16);
         let height = self.needs_height.clone();
         let measure = gpui::canvas(move |bounds, _, _| height.set(bounds.size.height / px(1.)), |_, _, _, _| {}).absolute().inset_0();
         let body = if n == 0 { div().text_size(px(scale::TEXT_MD)).text_color(theme.quiet).child("Nothing else needs you").into_any_element() } else { self.rows("needs", rows, FIT[h - 1], theme, cx) };
         let card = Some(
-            card("needs", "Needs you", crate::icons::BELL, (cols, h as u16), cols, (n > 0).then(|| needs_count(n, theme)), theme)
+            card("needs", "Needs you", crate::icons::BELL, size, (n > 0).then(|| needs_count(n, theme)), theme)
                 .relative()
                 .when(held, |d| d.min_h(px(self.needs_height.get())))
                 // (the pointer resting on it while keys answer still holds it)
@@ -702,15 +717,16 @@ impl Overview {
                 .child(measure)
                 .child(body)
                 .into_any_element(),
-        );
+        )
+        .map(|card| (size, card));
         (card, order)
     }
 
     /// Every agent: its state, what it does now or how far its todo is, going to it. None
     /// without any (the clock's line says so, and how to start one).
-    fn agents_widget(&self, agents: &[SideAgent], cols: u16, theme: &Theme, cx: &mut Context<Self>) -> Option<Drawn> {
+    fn agents_widget(&self, agents: &[SideAgent], theme: &Theme, cx: &mut Context<Self>) -> Option<Drawn> {
         if !synced(&self.agents) {
-            return Some(Drawn::Loading(self.loading("agents", "Agents", crate::icons::WORKSHOP, (2, 1), cols, theme)));
+            return Some(Drawn::Loading(self.cells("agents"), self.loading("agents", "Agents", crate::icons::WORKSHOP, self.cells("agents"), theme)));
         }
         if agents.is_empty() {
             return None;
@@ -728,14 +744,16 @@ impl Overview {
             })
             .collect();
         let n = rows.len();
-        let h = if n > FIT[0] { 2 } else { 1 };
-        Some(Drawn::Card(card("agents", "Agents", crate::icons::WORKSHOP, (2, h as u16), cols, Some(count(n, theme.quiet)), theme).child(self.rows("agents", rows, FIT[h - 1], theme, cx)).into_any_element()))
+        // (two rows high once it holds more than three, at any size)
+        let (w, h) = self.cells("agents");
+        let size = (w, if n > FIT[0] { 2 } else { h });
+        Some(Drawn::Card(size, card("agents", "Agents", crate::icons::WORKSHOP, size, Some(count(n, theme.quiet)), theme).child(self.rows("agents", rows, fit(size), theme, cx)).into_any_element()))
     }
 
     /// Today's scheduled prompts, time first; how many come later.
-    fn today(&self, cols: u16, theme: &Theme, cx: &mut Context<Self>) -> Drawn {
+    fn today(&self, theme: &Theme, cx: &mut Context<Self>) -> Drawn {
         if !synced(&self.schedules) {
-            return Drawn::Loading(self.loading("today", "Today", crate::icons::CLOCK, (2, 1), cols, theme));
+            return Drawn::Loading(self.cells("today"), self.loading("today", "Today", crate::icons::CLOCK, self.cells("today"), theme));
         }
         let now = loom_core::schedule::now();
         let schedules: Vec<Value> = self.schedules.as_ref().map(|f| f.items().clone()).unwrap_or_default();
@@ -752,15 +770,16 @@ impl Overview {
         if rows.is_empty() {
             return Drawn::Quiet(crate::icons::CLOCK, if later.is_empty() { "No prompts scheduled".to_owned() } else { format!("Nothing scheduled for today, {} later", later.len()) });
         }
-        let rows = self.rows("today", rows, if later.is_empty() { FIT[0] } else { FIT[0] - 1 }, theme, cx);
+        let size = self.cells("today");
+        let rows = self.rows("today", rows, if later.is_empty() { fit(size) } else { fit(size) - 1 }, theme, cx);
         let later = (!later.is_empty()).then(|| div().text_size(px(scale::TEXT_SM)).text_color(theme.quiet).child(format!("{} more scheduled later", later.len())));
-        Drawn::Card(card("today", "Today", crate::icons::CLOCK, (2, 1), cols, None, theme).child(rows).children(later).into_any_element())
+        Drawn::Card(size, card("today", "Today", crate::icons::CLOCK, size, None, theme).child(rows).children(later).into_any_element())
     }
 
     /// The jobs: those running with how long, then the last finished ones.
-    fn jobs_widget(&self, agents: &[SideAgent], cols: u16, theme: &Theme, cx: &mut Context<Self>) -> Drawn {
+    fn jobs_widget(&self, agents: &[SideAgent], theme: &Theme, cx: &mut Context<Self>) -> Drawn {
         if !synced(&self.jobs) {
-            return Drawn::Loading(self.loading("jobs", "Jobs", crate::icons::JOBS, (2, 1), cols, theme));
+            return Drawn::Loading(self.cells("jobs"), self.loading("jobs", "Jobs", crate::icons::JOBS, self.cells("jobs"), theme));
         }
         let mut jobs: Vec<Value> = self.jobs.as_ref().map(|f| f.items().clone()).unwrap_or_default();
         let running = |j: &Value| j["status"] != "exited";
@@ -783,12 +802,14 @@ impl Overview {
         if rows.is_empty() {
             return Drawn::Quiet(crate::icons::JOBS, "No jobs".to_owned());
         }
-        Drawn::Card(card("jobs", "Jobs", crate::icons::JOBS, (2, 1), cols, (n > 0).then(|| said(format!("{n} running"), theme.accent)), theme).child(self.rows("jobs", rows, FIT[0], theme, cx)).into_any_element())
+        let size = self.cells("jobs");
+        Drawn::Card(size, card("jobs", "Jobs", crate::icons::JOBS, size, (n > 0).then(|| said(format!("{n} running"), theme.accent)), theme).child(self.rows("jobs", rows, fit(size), theme, cx)).into_any_element())
     }
 
     /// What got done since midnight (`digest`): turns, files, commits and todo steps, big.
-    fn done_today(&self, cols: u16, theme: &Theme) -> Drawn {
-        let Some(done) = &self.done else { return Drawn::Loading(self.loading("done", "Done today", crate::icons::CIRCLE_CHECK, (2, 1), cols, theme)) };
+    fn done_today(&self, theme: &Theme) -> Drawn {
+        let size = self.cells("done");
+        let Some(done) = &self.done else { return Drawn::Loading(size, self.loading("done", "Done today", crate::icons::CIRCLE_CHECK, size, theme)) };
         let Some((turns, files, commits, steps)) = day_done(done.as_array().map(Vec::as_slice).unwrap_or_default()) else {
             return Drawn::Quiet(crate::icons::CIRCLE_CHECK, "Nothing done yet today".to_owned());
         };
@@ -802,12 +823,13 @@ impl Overview {
             // (only what was done: no row of big zeros)
             .child(div().flex().gap(px(22.)).children(stats.into_iter().filter(|(n, ..)| *n > 0).map(stat)))
             .when_some(steps.last(), |d, last| d.child(div().truncate().text_size(px(scale::TEXT_SM)).text_color(theme.quiet).child(format!("Last done: {last}"))));
-        Drawn::Card(card("done", "Done today", crate::icons::CIRCLE_CHECK, (2, 1), cols, None, theme).child(body).into_any_element())
+        Drawn::Card(size, card("done", "Done today", crate::icons::CIRCLE_CHECK, size, None, theme).child(body).into_any_element())
     }
 
     /// The last 7 days' tokens as bars, today's at the right.
-    fn tokens_widget(&self, cols: u16, theme: &Theme) -> Drawn {
-        let Some(days) = &self.days else { return Drawn::Loading(self.loading("tokens", "Tokens, last 7 days", crate::icons::CHART, (2, 1), cols, theme)) };
+    fn tokens_widget(&self, theme: &Theme) -> Drawn {
+        let size = self.cells("tokens");
+        let Some(days) = &self.days else { return Drawn::Loading(size, self.loading("tokens", "Tokens, last 7 days", crate::icons::CHART, size, theme)) };
         let week: Vec<(String, u64)> = days.iter().take(7).rev().map(|d| (d["day"].as_str().unwrap_or_default().to_owned(), day_tokens(d))).collect();
         let most = week.iter().map(|(_, n)| *n).max().unwrap_or(0);
         let today = week.last().map_or(0, |(_, n)| *n);
@@ -834,28 +856,30 @@ impl Overview {
                         .child(div().text_size(px(scale::TEXT_XS)).text_color(theme.quiet).child(weekday))
                 }));
         Drawn::Card(
-            card("tokens", "Tokens, last 7 days", crate::icons::CHART, (2, 1), cols, Some(div().text_size(px(scale::TEXT_SM)).font(fonts::digits(FontWeight::NORMAL)).text_color(theme.quiet).child(format!("today {}", tokens(today))).into_any_element()), theme)
+            size,
+            card("tokens", "Tokens, last 7 days", crate::icons::CHART, size, Some(div().text_size(px(scale::TEXT_SM)).font(fonts::digits(FontWeight::NORMAL)).text_color(theme.quiet).child(format!("today {}", tokens(today))).into_any_element()), theme)
                 .child(body)
                 .into_any_element(),
         )
     }
 
     /// The repos with something to say: branch, changes, commits not pushed.
-    fn repos(&self, cols: u16, theme: &Theme) -> Drawn {
+    fn repos(&self, theme: &Theme) -> Drawn {
         if !synced(&self.projects) || !self.branches.known() {
-            return Drawn::Loading(self.loading("repos", "Repos", crate::icons::GRAPH, (2, 1), cols, theme));
+            return Drawn::Loading(self.cells("repos"), self.loading("repos", "Repos", crate::icons::GRAPH, self.cells("repos"), theme));
         }
         let rows = self.branches.rows(theme);
         if rows.is_empty() {
             return Drawn::Quiet(crate::icons::GRAPH, "Every repo is clean".to_owned());
         }
-        Drawn::Card(card("repos", "Repos", crate::icons::GRAPH, (2, 1), cols, None, theme).child(div().flex_1().flex().flex_col().gap(px(4.)).children(capped(rows, FIT[0], theme))).into_any_element())
+        let size = self.cells("repos");
+        Drawn::Card(size, card("repos", "Repos", crate::icons::GRAPH, size, None, theme).child(div().flex_1().flex().flex_col().gap(px(4.)).children(capped(rows, fit(size), theme))).into_any_element())
     }
 
     /// The files each agent edited lately, newest first.
-    fn who(&self, cols: u16, theme: &Theme) -> Drawn {
+    fn who(&self, theme: &Theme) -> Drawn {
         if self.edits.is_null() {
-            return Drawn::Loading(self.loading("who", "Who's on what", crate::icons::CHANGES, (2, 1), cols, theme));
+            return Drawn::Loading(self.cells("who"), self.loading("who", "Who's on what", crate::icons::CHANGES, self.cells("who"), theme));
         }
         let mut edits: Vec<&Value> = self.edits["projects"].as_array().into_iter().flatten().flat_map(|p| p["edits"].as_array().into_iter().flatten()).collect();
         edits.sort_by_key(|e| e["minutes"].as_u64().unwrap_or(u64::MAX));
@@ -876,12 +900,13 @@ impl Overview {
         if rows.is_empty() {
             return Drawn::Quiet(crate::icons::CHANGES, "No files edited lately".to_owned());
         }
-        Drawn::Card(card("who", "Who's on what", crate::icons::CHANGES, (2, 1), cols, None, theme).child(div().flex_1().flex().flex_col().gap(px(4.)).children(capped(rows, FIT[0], theme))).into_any_element())
+        let size = self.cells("who");
+        Drawn::Card(size, card("who", "Who's on what", crate::icons::CHANGES, size, None, theme).child(div().flex_1().flex().flex_col().gap(px(4.)).children(capped(rows, fit(size), theme))).into_any_element())
     }
 
     /// The agents' own cards (`loom_widget`): a big value, a bar, a few lines; whose, at the
-    /// top right, going to it. Wide when it has lines.
-    fn agent_cards(&self, agents: &[SideAgent], cols: u16, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// top right, going to it. Medium when it has lines, Small without, unless the user sized them.
+    fn agent_cards(&self, agents: &[SideAgent], theme: &Theme, cx: &mut Context<Self>) -> Vec<Drawn> {
         let mut cards: Vec<Value> = self.widgets.as_ref().map(|f| f.items().clone()).unwrap_or_default();
         let lines = |w: &Value| w["lines"].as_array().map_or(0, Vec::len);
         // (wide ones first: the narrow ones then pair up)
@@ -892,11 +917,11 @@ impl Overview {
                 let agent = agents.iter().find(|a| w["agent"].as_str() == Some(a.id.to_string().as_str()))?;
                 let id = agent.id;
                 let title = w["title"].as_str().unwrap_or_default();
-                let wide = lines(w) > 0;
+                let size = self.chosen("cards").unwrap_or(if lines(w) > 0 { Size::Medium } else { Size::Small }).cells();
                 let whose = div().max_w(px(140.)).truncate().text_size(px(scale::TEXT_SM)).text_color(theme.quiet).child(agent.title.clone()).into_any_element();
                 let key = SharedString::from(format!("agent-{}", w["id"].as_str().unwrap_or_default()));
                 let handle = self.handle(&key, true, cx);
-                let card = loom_ui::focus::ring(card(&key, title, crate::icons::WIDGETS, (if wide { 2 } else { 1 }, 1), cols, Some(whose), theme), theme)
+                let card = loom_ui::focus::ring(card(&key, title, crate::icons::WIDGETS, size, Some(whose), theme), theme)
                     .track_focus(&handle)
                     .role(Role::Button)
                     .aria_label(format!("{title}, from {}: go to it", agent.title))
@@ -906,14 +931,14 @@ impl Overview {
                     .when_some(w["value"].as_str(), |d, v| d.child(div().text_size(px(scale::TEXT_BIG)).line_height(px(32.)).font_weight(FontWeight::LIGHT).truncate().child(v.to_owned())))
                     .when_some(w["progress"].as_f64(), |d, p| d.child(bar(p as f32, theme.accent, theme)))
                     .children(w["lines"].as_array().into_iter().flatten().filter_map(Value::as_str).take(if w["value"].is_string() { 2 } else { 4 }).map(|l| div().truncate().text_size(px(scale::TEXT_SM)).text_color(theme.quiet).child(l.to_owned())));
-                Some(card.into_any_element())
+                Some(Drawn::Card(size, card.into_any_element()))
             })
             .collect()
     }
 
     /// Claude Code's own sessions, outside loom (its background ones, those in a terminal), read
     /// only: each one's state, name and folder. None when its CLI can't list them.
-    fn outside(&self, cols: u16, theme: &Theme, cx: &mut Context<Self>) -> Option<Drawn> {
+    fn outside(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Drawn> {
         let all = self.outside.as_ref()?;
         // (one loom resumed is loom's)
         let ours: Vec<String> = self.overview.as_ref().map(|f| f.items().iter().filter_map(|c| c["session"].as_str().map(str::to_owned)).collect()).unwrap_or_default();
@@ -940,12 +965,14 @@ impl Overview {
         if n == 0 {
             return Some(Drawn::Quiet(crate::icons::TAIL, "No Claude Code sessions outside loom".to_owned()));
         }
-        Some(Drawn::Card(card("outside", "Outside loom", crate::icons::TAIL, (2, 1), cols, Some(count(n, theme.quiet)), theme).child(self.rows("outside", rows, FIT[0], theme, cx)).into_any_element()))
+        let size = self.cells("outside");
+        Some(Drawn::Card(size, card("outside", "Outside loom", crate::icons::TAIL, size, Some(count(n, theme.quiet)), theme).child(self.rows("outside", rows, fit(size), theme, cx)).into_any_element()))
     }
 
     /// The user's own cards (commands in Settings, run by loomd): a big value and a few lines,
-    /// a failure in the error colour. Wide when it has lines.
-    fn yours(&self, cols: u16, theme: &Theme) -> Vec<AnyElement> {
+    /// a failure in the error colour. Medium when it has lines, Small without, unless the user
+    /// sized them.
+    fn yours(&self, theme: &Theme) -> Vec<Drawn> {
         let cards: Vec<Value> = self.widgets.as_ref().map(|f| f.items().iter().filter(|w| w["yours"] == true).cloned().collect()).unwrap_or_default();
         cards
             .iter()
@@ -954,45 +981,53 @@ impl Overview {
                 let lines: Vec<String> = w["lines"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
                 let failed = w["failed"] == true;
                 let label = [Some(title.to_owned()), w["value"].as_str().map(str::to_owned)].into_iter().flatten().chain(lines.iter().cloned()).collect::<Vec<_>>().join(", ");
-                card(&format!("yours-{title}"), title, crate::icons::WIDGETS, (if lines.is_empty() { 1 } else { 2 }, 1), cols, None, theme)
+                let size = self.chosen("yours").unwrap_or(if lines.is_empty() { Size::Small } else { Size::Medium }).cells();
+                let card = card(&format!("yours-{title}"), title, crate::icons::WIDGETS, size, None, theme)
                     .aria_label(label)
                     .when_some(w["value"].as_str(), |d, v| d.child(div().text_size(px(scale::TEXT_BIG)).line_height(px(32.)).font_weight(FontWeight::LIGHT).truncate().when(failed, |d| d.text_color(theme.err)).child(v.to_owned())))
                     .children(lines.into_iter().take(if w["value"].is_string() { 2 } else { 4 }).map(|l| div().truncate().text_size(px(scale::TEXT_SM)).text_color(theme.quiet).child(l)))
-                    .into_any_element()
+                    .into_any_element();
+                Drawn::Card(size, card)
             })
             .collect()
     }
 
     /// The deck, `cols` columns, in the user's order (Settings, or Arrange… below it), the
-    /// widgets they hid left out.
+    /// widgets they hid left out, each card in its place on the grid (`grid::place`).
     pub(super) fn deck(&self, agents: &[SideAgent], cols: u16, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let moves: Vec<Value> = self.moves.as_ref().map(|f| f.items().iter().rev().filter(|m| m["done"] != true).cloned().collect()).unwrap_or_default();
         let (order, hidden) = self.deck_settings();
-        let mut drawn = Vec::new();
-        // Needs you first, whatever the order, while it holds anything.
-        let (mut first, mut needs) = (None, Vec::new());
+        let mut drawn: Vec<(&'static str, Drawn)> = Vec::new();
+        let mut needs = Vec::new();
         let mut clock = None;
         for (key, hidden) in loom_core::settings::deck(&order, &hidden) {
             if hidden {
                 continue;
             }
+            let mut add = |d: Drawn| drawn.push((key, d));
             match key {
                 "clock" => {
                     clock = Some(drawn.len());
-                    drawn.push(Drawn::Card(self.clock(agents, moves.len(), cols, theme)));
+                    drawn.push((key, Drawn::Card(Size::Wide.cells(), self.clock(agents, moves.len(), theme))));
                 }
-                "limits" => drawn.extend(self.limits(cols, theme)),
-                "needs" => (first, needs) = self.needs(agents, &moves, cols, theme, cx),
-                "agents" => drawn.extend(self.agents_widget(agents, cols, theme, cx)),
-                "today" => drawn.push(self.today(cols, theme, cx)),
-                "jobs" => drawn.push(self.jobs_widget(agents, cols, theme, cx)),
-                "done" => drawn.push(self.done_today(cols, theme)),
-                "tokens" => drawn.push(self.tokens_widget(cols, theme)),
-                "repos" => drawn.push(self.repos(cols, theme)),
-                "who" => drawn.push(self.who(cols, theme)),
-                "outside" => drawn.extend(self.outside(cols, theme, cx)),
-                "yours" => drawn.extend(self.yours(cols, theme).into_iter().map(Drawn::Card)),
-                "cards" => drawn.extend(self.agent_cards(agents, cols, theme, cx).into_iter().map(Drawn::Card)),
+                "limits" => self.limits(theme).into_iter().for_each(add),
+                "needs" => {
+                    let card;
+                    (card, needs) = self.needs(agents, &moves, theme, cx);
+                    if let Some((size, card)) = card {
+                        add(Drawn::Card(size, card));
+                    }
+                }
+                "agents" => self.agents_widget(agents, theme, cx).into_iter().for_each(add),
+                "today" => add(self.today(theme, cx)),
+                "jobs" => add(self.jobs_widget(agents, theme, cx)),
+                "done" => add(self.done_today(theme)),
+                "tokens" => add(self.tokens_widget(theme)),
+                "repos" => add(self.repos(theme)),
+                "who" => add(self.who(theme)),
+                "outside" => self.outside(theme, cx).into_iter().for_each(add),
+                "yours" => self.yours(theme).into_iter().for_each(add),
+                "cards" => self.agent_cards(agents, theme, cx).into_iter().for_each(add),
                 _ => {}
             }
         }
@@ -1000,29 +1035,40 @@ impl Overview {
         // alone (it spans every column) until all is known or `LATE`, so the deck lays out once,
         // not as each answer comes (or in four columns, then two).
         let late = self.shown_at.is_none_or(|at| at.elapsed() >= LATE);
-        if self.width.get() <= 0. || !late && drawn.iter().any(|d| matches!(d, Drawn::Loading(_))) {
+        if self.width.get() <= 0. || !late && drawn.iter().any(|(_, d)| matches!(d, Drawn::Loading(..))) {
             self.needs_order.borrow_mut().clear();
-            return clock.map(|at| drawn.swap_remove(at)).into_iter().filter_map(|d| if let Drawn::Card(c) = d { Some(c) } else { None }).collect();
-        }
-        // Needs you's rows moved (one came, went or changed places): what is now under the
-        // pointer, or has the keyboard, waits the settle delay before it takes an answer.
-        if *self.needs_order.borrow() != needs {
+            drawn = clock.map(|at| drawn.swap_remove(at)).into_iter().collect();
+        } else if *self.needs_order.borrow() != needs {
+            // Needs you's rows moved (one came, went or changed places): what is now under the
+            // pointer, or has the keyboard, waits the settle delay before it takes an answer.
             self.needs_order.replace(needs);
             self.settle.borrow_mut().moved(Instant::now());
             self.notify_settled(cx);
         }
-        let mut deck: Vec<AnyElement> = first.into_iter().collect();
+        let mut cards: Vec<(&str, (u16, u16), AnyElement)> = Vec::new();
         let mut quiet = Vec::new();
-        for d in drawn {
+        for (key, d) in drawn {
             match d {
-                Drawn::Card(card) | Drawn::Loading(card) => deck.push(card),
+                Drawn::Card(size, card) | Drawn::Loading(size, card) => cards.push((key, size, card)),
                 Drawn::Quiet(icon, said) => quiet.push((icon, said)),
             }
         }
         if !quiet.is_empty() {
-            deck.push(quiet_line(quiet, cols, theme));
+            cards.push(("quiet", Size::Wide.cells(), quiet_line(quiet, theme)));
         }
-        deck
+        let cells = grid::place(&cards.iter().map(|(key, size, _)| (*key, *size)).collect::<Vec<_>>(), cols);
+        cards.into_iter().zip(cells).map(|((.., card), at)| cell(at, card)).collect()
+    }
+
+    /// The size the user gave widget `key` (Settings, or Arrange…), if it can take it.
+    fn chosen(&self, key: &str) -> Option<Size> {
+        let saved = self.settings.as_ref().and_then(|f| f.items().first().and_then(|i| i["deck_sizes"][key].as_str().map(str::to_owned)));
+        grid::chosen(key, saved.as_deref())
+    }
+
+    /// Widget `key`'s (columns, rows): the user's size for it, else its own.
+    fn cells(&self, key: &str) -> (u16, u16) {
+        self.chosen(key).unwrap_or_else(|| grid::size(key, None)).cells()
     }
 
     /// The deck's order and the widgets hidden, as loomd's settings say.
@@ -1030,6 +1076,11 @@ impl Overview {
         let item = self.settings.as_ref().and_then(|f| f.items().first().cloned()).unwrap_or_default();
         let strings = |key: &str| item[key].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>();
         (strings("deck_order"), strings("deck_hidden"))
+    }
+
+    /// The sizes the user gave the deck's widgets, as loomd's settings say.
+    fn deck_sizes(&self) -> Value {
+        self.settings.as_ref().and_then(|f| f.items().first().map(|i| i["deck_sizes"].clone())).unwrap_or_default()
     }
 
     /// Under the deck: Arrange…, or, open, each widget with Earlier, Later and Hide (or Show).
@@ -1057,14 +1108,15 @@ impl Overview {
             .rounded(px(scale::RADIUS_LG))
             .bg(theme.bubble)
             .child(div().flex().items_center().gap(px(8.)).child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child("Arrange Home")).child(loom_ui::button::small("deck-arrange-done", "Done", theme, toggle)))
-            .child(arrange_rows(&order, &hidden, theme))
+            .child(arrange_rows(&order, &hidden, &self.deck_sizes(), theme))
             .into_any_element()
     }
 }
 
-/// Each of Home's widgets in order, a row with its name and Earlier, Later and Hide (or Show),
-/// saved at once (Home's Arrange… and Settings show the same list).
-pub(crate) fn arrange_rows(order: &[String], hidden: &[String], theme: &Theme) -> AnyElement {
+/// Each of Home's widgets in order, a row with its name, its size (a click: the next it can
+/// take) and Earlier, Later and Hide (or Show), saved at once (Home's Arrange… and Settings show
+/// the same list). `sizes`: the setting's (`deck_sizes`).
+pub(crate) fn arrange_rows(order: &[String], hidden: &[String], sizes: &Value, theme: &Theme) -> AnyElement {
     let deck = loom_core::settings::deck(order, hidden);
     let last = deck.len().saturating_sub(1);
     let rows = deck
@@ -1080,6 +1132,24 @@ pub(crate) fn arrange_rows(order: &[String], hidden: &[String], theme: &Theme) -
                 }
             };
             let button = |what: &str, label: String, by: isize, flip: bool| loom_ui::button::small(SharedString::from(format!("deck-{what}-{key}")), label, theme, change(by, flip));
+            // (Your widgets and the agents' cards, unsized, are Small or Medium by what they hold)
+            let saved = grid::chosen(key, sizes[*key].as_str());
+            let by_content = saved.is_none() && matches!(*key, "yours" | "cards");
+            let now = saved.unwrap_or_else(|| grid::size(key, None));
+            let resize = (grid::allowed(key).len() > 1).then(|| {
+                let next = if by_content { now } else { grid::next(key, now) };
+                let said = if by_content { "Auto" } else { now.name() };
+                let mut sizes = sizes.as_object().cloned().unwrap_or_default();
+                sizes.insert((*key).to_owned(), Value::from(next.key()));
+                loom_ui::button::small(SharedString::from(format!("deck-size-{key}")), said, theme, move |_, _| {
+                    loom_core::window::conn::command("loom window", "set_settings", serde_json::json!({ "changes": { "deck_sizes": sizes } }));
+                })
+                .aria_label(format!("Size of {name}: {said}. Change to {}", next.name()))
+                // (one width for every size: the buttons beside it stay put)
+                .min_w(px(72.))
+                .flex()
+                .justify_center()
+            });
             div()
                 .id(SharedString::from(format!("deck-row-{key}")))
                 .role(Role::ListItem)
@@ -1090,6 +1160,7 @@ pub(crate) fn arrange_rows(order: &[String], hidden: &[String], theme: &Theme) -
                 .px(px(10.))
                 .py(px(4.))
                 .child(div().flex_1().min_w_0().truncate().text_color(if *off { theme.quiet } else { theme.fg }).child(if *off { format!("{name} (hidden)") } else { name.to_owned() }))
+                .children(resize)
                 .when(i > 0, |d| d.child(button("earlier", "Earlier".into(), -1, false).aria_label(format!("Move {name} earlier"))))
                 .when(i < last, |d| d.child(button("later", "Later".into(), 1, false).aria_label(format!("Move {name} later"))))
                 .child(button("hide", if *off { "Show" } else { "Hide" }.into(), 0, true).aria_label(format!("{} {name}", if *off { "Show" } else { "Hide" })))

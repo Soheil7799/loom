@@ -5,6 +5,7 @@
 //! minute. It is the workshop's empty state too; with no project yet, the welcome instead.
 
 mod deck;
+mod grid;
 
 pub(crate) use deck::arrange_rows;
 

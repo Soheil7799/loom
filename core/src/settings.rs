@@ -143,6 +143,8 @@ pub struct Settings {
     /// Home's widgets (`DECK`'s keys) in the user's order (empty: loom's), and those hidden.
     pub deck_order: Vec<String>,
     pub deck_hidden: Vec<String>,
+    /// The size the user gave a widget on Home, by key ("s", "m", "l" or "w"; none: its own).
+    pub deck_sizes: std::collections::BTreeMap<String, String>,
     /// The user's own widgets on Home: commands loomd runs (command_widgets.rs).
     pub command_widgets: Vec<CommandWidget>,
 }
@@ -281,6 +283,7 @@ impl Default for Settings {
             embed_url: "http://127.0.0.1:11434".to_owned(),
             deck_order: Vec::new(),
             deck_hidden: Vec::new(),
+            deck_sizes: Default::default(),
             command_widgets: Vec::new(),
         }
     }
@@ -382,6 +385,7 @@ const WINDOW_ONLY: &[&str] = &[
     // Home's widgets: never Needs you hidden by an agent
     "deckOrder",
     "deckHidden",
+    "deckSizes",
     // commands loomd runs: never one an agent adds
     "commandWidgets",
 ];
@@ -687,6 +691,7 @@ fn parse(text: &str) -> Settings {
         embed_url: string("embedUrl", &d.embed_url),
         deck_order: strings("deckOrder"),
         deck_hidden: strings("deckHidden"),
+        deck_sizes: v["deckSizes"].as_object().map(|o| o.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned()))).collect()).unwrap_or_default(),
         command_widgets: v["commandWidgets"]
             .as_array()
             .into_iter()
@@ -768,6 +773,7 @@ fn render(s: &Settings) -> String {
         "embedUrl": s.embed_url,
         "deckOrder": s.deck_order,
         "deckHidden": s.deck_hidden,
+        "deckSizes": s.deck_sizes,
         "commandWidgets": s.command_widgets.iter().map(|w| json!({ "title": w.title, "command": w.command, "every_minutes": w.every_minutes })).collect::<Vec<_>>(),
     }))
     .unwrap_or_default()
@@ -881,6 +887,10 @@ mod tests {
         let (order2, hidden) = deck_change(&order, &hidden, "limits", -1, true);
         assert_eq!((&order2[..2], hidden), (&order[..2], vec!["limits".to_owned()]), "first stays first; hidden flips");
         assert!(WINDOW_ONLY.contains(&"deckHidden"), "an agent never hides Needs you");
+        let sized = parse(r#"{ "deckSizes": { "jobs": "l", "tokens": 3 } }"#);
+        assert_eq!(sized.deck_sizes.into_iter().collect::<Vec<_>>(), [("jobs".to_owned(), "l".to_owned())], "only sizes said as words kept");
+        let saved = with_changes(&Settings::default(), &json!({ "deck_sizes": { "repos": "m" } })).unwrap();
+        assert_eq!(parse(&render(&saved)).deck_sizes.get("repos").map(String::as_str), Some("m"), "saved as the order is");
     }
 
     #[test]
