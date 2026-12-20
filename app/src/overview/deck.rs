@@ -611,7 +611,12 @@ impl Overview {
                 .when(selected, |d| d.bg(theme.selected()))
                 // (the row with the keyboard keeps its fill under the pointer)
                 .when(!selected, |d| d.hover(|d| d.bg(theme.hover())))
-                .on_click(cx.listener(move |_, _, _, cx| cx.emit(Open(agent))))
+                // (not on a row the deck just moved under the pointer: as Allow, it waits to settle)
+                .on_click(cx.listener(move |o, _, _, cx| {
+                    if !o.settle.borrow().moving(Instant::now()) {
+                        cx.emit(Open(agent));
+                    }
+                }))
                 .into_any_element(),
             _ => row.into_any_element(),
         }
@@ -1016,7 +1021,11 @@ impl Overview {
                         .aria_label(format!("{title}, from {}: go to it", agent.title))
                         .cursor_pointer()
                         .hover(|d| d.bg(theme.hover()))
-                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(Open(id))))
+                        .on_click(cx.listener(move |o, _, _, cx| {
+                            if !o.settle.borrow().moving(Instant::now()) {
+                                cx.emit(Open(id));
+                            }
+                        }))
                 };
                 let card = card
                     .when_some(w["value"].as_str(), |d, v| d.child(div().text_size(px(scale::TEXT_BIG)).line_height(px(32.)).font_weight(FontWeight::LIGHT).truncate().child(v.to_owned())))
@@ -1264,7 +1273,7 @@ impl Overview {
         if self.edit.is_some() {
             return self.edit_deck(drawn, cols, theme, cx);
         }
-        let mut cards: Vec<(&str, (u16, u16), AnyElement)> = Vec::new();
+        let mut cards: Vec<(&'static str, (u16, u16), AnyElement)> = Vec::new();
         let mut quiet = Vec::new();
         for (key, d) in drawn {
             match d {
@@ -1277,6 +1286,14 @@ impl Overview {
             cards.push(("quiet", Size::Wide.cells(), quiet_line(quiet, theme)));
         }
         let cells = grid::place(&cards.iter().map(|(key, size, _)| (*key, *size)).collect::<Vec<_>>(), cols);
+        // The cards moved (one folded, grew or came): what is now under the pointer waits the
+        // settle delay before a click takes it, a row going to an agent as Allow.
+        let layout: Vec<(&'static str, grid::Cell)> = cards.iter().map(|(key, ..)| *key).zip(cells.iter().copied()).collect();
+        let was = self.layout.replace(layout.clone());
+        if !was.is_empty() && was != layout {
+            self.settle.borrow_mut().moved(Instant::now());
+            self.notify_settled(cx);
+        }
         cards.into_iter().zip(cells).map(|((.., card), at)| cell(at).child(card).into_any_element()).collect()
     }
 

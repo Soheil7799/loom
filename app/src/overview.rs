@@ -109,6 +109,9 @@ pub struct Overview {
     decisions: Option<Feed>,
     /// loomd's settings (the deck's order and the widgets hidden).
     settings: Option<Feed>,
+    /// Where each card of the deck was last placed: a change moves cards under the pointer, and a
+    /// click there waits the settle delay.
+    layout: RefCell<Vec<(&'static str, grid::Cell)>>,
     /// Edit Home, while on (deck/edit.rs).
     edit: Option<deck::Edit>,
     /// A widget's menu in edit mode, and where.
@@ -298,7 +301,7 @@ impl Overview {
                 }
             }
         });
-        let mut o = Overview { agents, overview, schedules, usage, projects, moves, jobs, widgets, decisions, settings, edit: None, menu: None, days: None, done: None, shown_at: None, handles: RefCell::default(), bounds: Rc::default(), cursor: HashMap::new(), asks: HashMap::new(), settle: RefCell::default(), needs_order: RefCell::default(), needs_hovered: false, needs_held_until: None, needs_height: Rc::default(), focused: None, width: Rc::new(Cell::new(0.)), branches: Default::default(), loomd_older: false, shown: false, todos: HashMap::new(), edits: Value::Null, wake, asking: None, outside: None, outside_at: None, digest, _follow: follow, _edits: edits, _repos: repos, _tick: tick, _outside: outside };
+        let mut o = Overview { agents, overview, schedules, usage, projects, moves, jobs, widgets, decisions, settings, layout: RefCell::default(), edit: None, menu: None, days: None, done: None, shown_at: None, handles: RefCell::default(), bounds: Rc::default(), cursor: HashMap::new(), asks: HashMap::new(), settle: RefCell::default(), needs_order: RefCell::default(), needs_hovered: false, needs_held_until: None, needs_height: Rc::default(), focused: None, width: Rc::new(Cell::new(0.)), branches: Default::default(), loomd_older: false, shown: false, todos: HashMap::new(), edits: Value::Null, wake, asking: None, outside: None, outside_at: None, digest, _follow: follow, _edits: edits, _repos: repos, _tick: tick, _outside: outside };
         o.follow_todos();
         o
     }

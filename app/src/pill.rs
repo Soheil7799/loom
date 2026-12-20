@@ -103,6 +103,12 @@ impl Settle {
         self.from = Some(now);
     }
 
+    /// Whether what is shown moved (or was answered) less than the settle delay before `now`: a
+    /// click on what just came under the pointer waits too.
+    pub(crate) fn moving(&self, now: Instant) -> bool {
+        self.from.is_some_and(|from| now.saturating_duration_since(from) < SETTLE)
+    }
+
     /// A key let go.
     pub(crate) fn released(&mut self) {
         self.held = false;
