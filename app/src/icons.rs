@@ -61,6 +61,7 @@ icons! {
     CHART = "chart-column",
     GAUGE = "gauge",
     TODO = "list-checks",
+    GRIP = "grip-horizontal",
     // loom's own marks (breathing while something works: motion::breathing)
     MARK_RING = "mark-ring",
     MARK_DOT = "mark-dot",

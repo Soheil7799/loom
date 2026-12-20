@@ -467,6 +467,8 @@ impl Overview {
                 let first = !seen.contains(&key);
                 seen.push(key);
                 let body = card.unwrap_or_else(|| placeholder(size, theme));
+                // (the clock has no card: editing, it gets one, a thing to pick up like the rest)
+                let body = if key == "clock" { div().flex_1().flex().flex_col().justify_center().min_h(px(ROW)).py(px(scale::SPACE_SM)).rounded(px(scale::RADIUS_MD)).bg(theme.bubble).child(body).into_any_element() } else { body };
                 let size = laid.iter().find(|(k, _)| *k == key).map_or(gpui::size(px(240.), px(ROW)), |(_, s)| *s);
                 super::cell(at).relative().child(body).child(self.handle_over(key, i, first, size, &order, theme, cx)).into_any_element()
             })
@@ -488,7 +490,10 @@ impl Overview {
             .rounded(px(scale::RADIUS_MD))
             // (the card under it takes no click: no Allow, no row opening its agent)
             .occlude()
+            .hover(|d| d.bg(theme.hover()))
             .child(measure)
+            // (a grip in the top padding, centred: it can be picked up; Needs you can't)
+            .when(key != grid::PINNED, |d| d.child(div().absolute().top_0().left_0().right_0().flex().justify_center().child(crate::icons::icon(crate::icons::GRIP, theme.quiet, scale::ICON))))
             .on_click(cx.listener(move |o, _, window, cx| o.widget_menu(key, window, cx)))
             .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |o, _, window, cx| o.widget_menu(key, window, cx)))
             // (Needs you is locked: never lifted)
@@ -499,7 +504,7 @@ impl Overview {
             return overlay.into_any_element();
         }
         let Some(handle) = self.edit_handle(key, cx) else { return overlay.into_any_element() };
-        let label = format!("{}, {}, {}. Enter: its menu", name_of(key), self.size_now(key).name(), Self::place_said(order, key));
+        let label = if key == grid::PINNED { LOCKED.to_owned() } else { format!("{}, {}, {}. Enter for options", name_of(key), self.size_now(key).name(), Self::place_said(order, key)) };
         overlay
             .track_focus(&handle)
             .key_context("DeckEdit")

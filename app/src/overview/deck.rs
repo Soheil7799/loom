@@ -402,7 +402,8 @@ impl Overview {
         let mut stops: Vec<SharedString> = goes.iter().map(|(id, _)| id.clone()).collect();
         // "and N more" of rows going to agents: a stop too, the agent switcher (Ctrl+K) on it.
         let more_id = SharedString::from(format!("deck-{widget}-more"));
-        let switcher = more.is_some() && !stops.is_empty() && matches!(widget, "needs" | "agents");
+        // (editing Home, the content is only a picture: no stops, no buttons)
+        let switcher = more.is_some() && !stops.is_empty() && matches!(widget, "needs" | "agents") && self.edit.is_none();
         if switcher {
             stops.push(more_id.clone());
         }
@@ -532,15 +533,16 @@ impl Overview {
     /// `entry`: the row of its widget Tab stops at.
     fn row(&self, r: Row, entry: &Option<SharedString>, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let label = r.said.clone().unwrap_or_else(|| [Some(r.text.clone()), r.sub.clone(), r.aside.clone()].into_iter().flatten().collect::<Vec<_>>().join(", "));
-        let handle = r.agent.map(|_| self.handle(&r.id, entry.as_ref() == Some(&r.id), cx));
+        // (editing Home: a picture of the row, nothing in it to press or for a screen reader)
+        let editing = self.edit.is_some();
+        let handle = r.agent.filter(|_| !editing).map(|_| self.handle(&r.id, entry.as_ref() == Some(&r.id), cx));
         let selected = handle.is_some() && handle == self.focused;
         let quiet = if selected { theme.on_selected_quiet() } else { theme.quiet };
         let asks = r.ask.is_some();
         let id = r.id.clone();
         let row = div()
             .id(r.id)
-            .role(Role::ListItem)
-            .aria_label(label.clone())
+            .when(!editing, |d| d.role(Role::ListItem).aria_label(label.clone()))
             .flex()
             .items_center()
             .gap(px(8.))
@@ -559,7 +561,7 @@ impl Overview {
             // (a permission's line wraps, never cut: Allow allows all of it)
             .children(r.sub.map(|s| div().flex_1().min_w_0().when(!asks, |d| d.truncate()).text_color(quiet).child(s)))
             .children(r.aside.map(|s| div().flex_shrink_0().max_w(gpui::relative(0.3)).truncate().text_size(px(scale::TEXT_SM)).font(fonts::digits(FontWeight::NORMAL)).text_color(quiet).child(s)))
-            .when_some(r.ask.zip(r.agent), |d, (ask, agent)| {
+            .when_some(r.ask.zip(r.agent).filter(|_| !editing), |d, (ask, agent)| {
                 let settle = self.settle.borrow();
                 // Answered here: said in the buttons' place (a second click there goes nowhere)
                 // until loomd takes the row away.
@@ -756,7 +758,7 @@ impl Overview {
         let measure = gpui::canvas(move |bounds, _, _| height.set(bounds.size.height / px(1.)), |_, _, _, _| {}).absolute().inset_0();
         let body = if n == 0 { div().text_size(px(scale::TEXT_MD)).text_color(theme.quiet).child("Nothing else needs you").into_any_element() } else { self.rows("needs", rows, FIT[h - 1], theme, cx) };
         let card = Some(
-            card("needs", "Needs you", crate::icons::BELL, size, (n > 0).then(|| needs_count(n, theme)), theme)
+            card("needs", "Needs you", crate::icons::BELL, size, (n > 0).then(|| if self.edit.is_some() { count(n, theme.wait) } else { needs_count(n, theme) }), theme)
                 .relative()
                 .when(held, |d| d.min_h(px(self.needs_height.get())))
                 // (the pointer resting on it while keys answer still holds it)
@@ -1002,14 +1004,21 @@ impl Overview {
                 let size = kind.cells();
                 let whose = div().max_w(px(140.)).truncate().text_size(px(scale::TEXT_SM)).text_color(theme.quiet).child(agent.title.clone()).into_any_element();
                 let key = SharedString::from(format!("agent-{}", w["id"].as_str().unwrap_or_default()));
-                let handle = self.handle(&key, true, cx);
-                let card = loom_ui::focus::ring(card(&key, title, crate::icons::WIDGETS, size, Some(whose), theme), theme)
-                    .track_focus(&handle)
-                    .role(Role::Button)
-                    .aria_label(format!("{title}, from {}: go to it", agent.title))
-                    .cursor_pointer()
-                    .hover(|d| d.bg(theme.hover()))
-                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(Open(id))))
+                let card = card(&key, title, crate::icons::WIDGETS, size, Some(whose), theme);
+                // (editing Home: a picture of it, nothing to press)
+                let card = if self.edit.is_some() {
+                    card
+                } else {
+                    let handle = self.handle(&key, true, cx);
+                    loom_ui::focus::ring(card, theme)
+                        .track_focus(&handle)
+                        .role(Role::Button)
+                        .aria_label(format!("{title}, from {}: go to it", agent.title))
+                        .cursor_pointer()
+                        .hover(|d| d.bg(theme.hover()))
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(Open(id))))
+                };
+                let card = card
                     .when_some(w["value"].as_str(), |d, v| d.child(div().text_size(px(scale::TEXT_BIG)).line_height(px(32.)).font_weight(FontWeight::LIGHT).truncate().child(v.to_owned())))
                     .when_some(w["progress"].as_f64(), |d, p| d.child(bar(p as f32, theme.accent, theme)))
                     .children(w["lines"].as_array().into_iter().flatten().filter_map(Value::as_str).take(card_lines(kind, w["value"].is_string())).map(|l| div().truncate().text_size(px(scale::TEXT_SM)).text_color(theme.quiet).child(l.to_owned())));
@@ -1087,7 +1096,7 @@ impl Overview {
                     .aria_label(format!("Run {title} again"));
                     let label = [title.to_owned(), why.clone()].into_iter().chain(said.iter().cloned()).collect::<Vec<_>>().join(", ");
                     let body = div().flex().flex_col().gap(px(2.)).child(small_line(why, theme.err)).children(said.into_iter().map(|l| small_line(l, theme.quiet)));
-                    return Drawn::Card(size, card.aria_label(label).child(body).child(div().flex().child(retry)).into_any_element());
+                    return Drawn::Card(size, card.aria_label(label).child(body).when(self.edit.is_none(), |d| d.child(div().flex().child(retry))).into_any_element());
                 }
                 let label = [Some(title.to_owned()), w["value"].as_str().map(str::to_owned)].into_iter().flatten().chain(lines.iter().cloned()).collect::<Vec<_>>().join(", ");
                 let card = card
@@ -1132,7 +1141,7 @@ impl Overview {
         .line_height(px(16.))
         .into_any_element();
         let title = format!("While you were away ({})", away_for(away));
-        Drawn::Card(size, card("digest", &title, crate::icons::HISTORY, size, Some(dismiss), theme).child(self.rows("digest", rows, fit(size), theme, cx)).into_any_element())
+        Drawn::Card(size, card("digest", &title, crate::icons::HISTORY, size, self.edit.is_none().then_some(dismiss), theme).child(self.rows("digest", rows, fit(size), theme, cx)).into_any_element())
     }
 
     /// The todo of the agent working, else the one last used, that keeps one: how far it is (a
