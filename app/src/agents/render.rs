@@ -30,7 +30,9 @@ impl Render for Agents {
         // A narrow window (half a tiling WM's screen): the chat keeps 400 px, and the files
         // panel, opened on purpose, wins over the sidebar (it comes back as the window widens).
         // The right panel of the shown view: the Notes' tools, or the workshop's files panel.
-        let files_shown = !calm_mode && !self.zoomed && (self.jobs_open || match self.view {
+        // Home has neither strip nor panel: the deck takes the width.
+        let home = self.view == View::Overview;
+        let files_shown = !calm_mode && !home && !self.zoomed && (self.jobs_open || match self.view {
             View::Notes => self.notes_panel_open && self.notes.is_some(),
             _ => self.files_open,
         });
@@ -47,7 +49,7 @@ impl Render for Agents {
         let (files_width, sidebar) = widths(room, panel_want, files_shown, sidebar_want);
         let (sidebar_drawn, sidebar_width) = (sidebar.is_some(), sidebar.unwrap_or_default());
         // The middle's width (the window less the strips, the sidebar, the panel and gaps).
-        let centre_room = room - if calm_mode { 48. } else { 96. } - if sidebar_drawn { sidebar_width + 6. } else { 0. } - if files_shown { files_width + 6. } else { 0. } - 8.;
+        let centre_room = room - if calm_mode || home { 48. } else { 96. } - if sidebar_drawn { sidebar_width + 6. } else { 0. } - if files_shown { files_width + 6. } else { 0. } - 8.;
         let dark = theme.window.l < 0.5;
         let terminal = self.terminal_shown.then(|| self.terminal_folder.clone()).flatten().and_then(|f| self.terminals.get(&f).cloned());
         // loom's mark at the top of the left strip, opening About; loomd's state a dot on its
@@ -143,18 +145,25 @@ impl Render for Agents {
             }))
             .on_action(cx.listener(Self::cancel_rename))
             .on_action(cx.listener(|a, _: &jobs::RunCommand, w, cx| {
-                a.jobs_open = true;
+                // (on Home, only the tray's command box: Home has no panel)
+                a.jobs_open |= a.view != View::Overview;
                 a.tray.update(cx, |t, cx| t.ask_command(w, cx));
                 cx.notify();
             }))
-            .on_action(cx.listener(|a, _: &jobs::PeekNewest, _, cx| a.toggle_jobs(cx)))
+            .on_action(cx.listener(|a, _: &jobs::PeekNewest, _, cx| {
+                // (Home has no panel: its Jobs widget shows them)
+                if a.view != View::Overview {
+                    a.toggle_jobs(cx);
+                }
+            }))
             .on_action(cx.listener(|a, _: &jobs::ClearFinished, _, cx| a.tray.update(cx, |t, _| t.clear_finished())))
             .on_action(cx.listener(|a, _: &ShowCheatsheet, w, cx| a.cheatsheet(w, cx)))
             .on_action(cx.listener(|a, _: &crate::widgets::FoldWidgets, _, cx| a.todos.update(cx, |t, cx| t.fold_all(true, cx))))
             .on_action(cx.listener(|a, _: &crate::widgets::UnfoldWidgets, _, cx| a.todos.update(cx, |t, cx| t.fold_all(false, cx))))
             .on_action(cx.listener(|a, _: &ShowUsageHistory, w, cx| a.usage_history(w, cx)))
             .on_action(cx.listener(|a, _: &ToggleFiles, window, cx| {
-                if a.calm() {
+                // (calm and Home have no panel)
+                if a.calm() || a.view == View::Overview {
                     return;
                 }
                 if std::mem::take(&mut a.jobs_open) {
@@ -433,7 +442,7 @@ impl Render for Agents {
                     }))
                     .child(self.dock(window, cx)),
             )
-            .when(!calm_mode, |d| d.child(self.right_strip(&theme, cx)))
+            .when(!calm_mode && !home, |d| d.child(self.right_strip(&theme, cx)))
             .children(self.overlay.clone().map(|view| {
                 // (no fade: the palette opens by key many times a day)
                 div().id("overlay").absolute().inset_0().flex().justify_center().pt(px(80.)).bg(theme.scrim()).occlude().child(view)

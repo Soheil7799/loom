@@ -145,8 +145,8 @@ impl Agents {
     /// Tool `n` (from 0) of the shown view's right strip shown; the shown one again hides the
     /// panel.
     pub(super) fn pick_tool(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
-        // (calm freezes the layout: leaving calm, it is as it was)
-        if self.calm() {
+        // (calm freezes the layout: leaving calm, it is as it was; Home has no strip)
+        if self.calm() || self.view == View::Overview {
             return;
         }
         // From the jobs, a tool shows (even the one under them).
