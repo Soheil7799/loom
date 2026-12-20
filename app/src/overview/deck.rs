@@ -28,7 +28,7 @@ use super::{Open, Overview, overlap_pairs, status_color, todo_line};
 /// A widget's least height a grid row high (it grows with what it holds, up to `FIT` rows; the
 /// others in its grid row stretch to it), and the gap between widgets.
 const ROW: f32 = 96.;
-const GAP: f32 = 14.;
+pub(super) const GAP: f32 = scale::SPACE_LG;
 /// From this width, four columns; narrower, two.
 pub(super) const FOUR_FROM: f32 = 720.;
 /// The widest the deck grows.
@@ -53,9 +53,9 @@ fn shell(id: &str, label: SharedString, (w, h): (u16, u16), cols: u16, theme: &T
         .min_w_0()
         .flex()
         .flex_col()
-        .gap(px(10.))
-        .p(px(16.))
-        .rounded(px(scale::RADIUS_LG))
+        .gap(px(scale::SPACE_SM))
+        .p(px(scale::SPACE_LG))
+        .rounded(px(scale::RADIUS_MD))
         .bg(theme.bubble)
         .overflow_hidden()
 }
@@ -70,7 +70,7 @@ fn card(id: &str, title: &str, icon: &'static str, size: (u16, u16), cols: u16, 
             .text_size(px(scale::TEXT_SM))
             .font_weight(FontWeight::MEDIUM)
             .text_color(theme.quiet)
-            .child(crate::icons::icon(icon, theme.quiet, 14.))
+            .child(crate::icons::icon(icon, theme.quiet, scale::ICON))
             .child(div().flex_1().min_w_0().truncate().child(title.to_owned()))
             .children(aside),
     )

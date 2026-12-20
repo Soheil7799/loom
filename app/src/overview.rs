@@ -897,7 +897,7 @@ impl Render for Overview {
                     .children(asking)
                     .children(left_off)
                     .children(digest)
-                    .when_some(deck, |d, deck| d.child(div().relative().w_full().grid().grid_cols(cols).gap(px(14.)).child(measure).children(deck)))
+                    .when_some(deck, |d, deck| d.child(div().relative().w_full().grid().grid_cols(cols).gap(px(deck::GAP)).child(measure).children(deck)))
                     .when(!first_run, |d| d.child(self.arrange(&theme, cx))),
             )
             .when(first_run, |d| d.child(welcome(&theme)))

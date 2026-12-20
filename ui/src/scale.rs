@@ -1,4 +1,4 @@
-//! loom's type and corner scales: the sizes text and rounding come in. New code picks from
+//! loom's type, corner and spacing scales: the sizes text, rounding and gaps come in. New code picks from
 //! these; a value between two steps is a slip, folded to the nearer one.
 
 /// Badges, counts, fine print.
@@ -22,3 +22,11 @@ pub const RADIUS_SM: f32 = 6.;
 pub const RADIUS_MD: f32 = 8.;
 /// Panels, dialogs, islands. (Pills and dots: `rounded_full`.)
 pub const RADIUS_LG: f32 = 12.;
+
+/// Space inside a group: a card's name to what it holds. (Every gap a multiple of 4.)
+pub const SPACE_SM: f32 = 8.;
+/// Space between groups: a card's padding, the gap between cards.
+pub const SPACE_LG: f32 = 16.;
+
+/// An icon beside a name or label.
+pub const ICON: f32 = 16.;
