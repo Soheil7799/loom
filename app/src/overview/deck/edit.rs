@@ -235,6 +235,15 @@ impl Overview {
         self.chosen(key).unwrap_or_else(|| grid::size(key, None))
     }
 
+    /// Widget `key`'s size as said: the user's, else its own; "Auto" for those sized by what
+    /// they hold until the user picks one (none is drawn at a size it doesn't say).
+    fn size_said(&self, key: &str) -> &'static str {
+        match self.chosen(key) {
+            None if grid::BY_CONTENT.contains(&key) => "Auto",
+            _ => self.size_now(key).name(),
+        }
+    }
+
     /// The deck saved as `shown` (in that order) and `hidden`, `said` in the live region.
     fn save_deck(&mut self, shown: &[&str], hidden: &[&str], said: String, cx: &mut Context<Self>) {
         let Some(edit) = self.edit.as_mut() else { return };
@@ -281,7 +290,7 @@ impl Overview {
         let now = self.size_now(key);
         match grid::resized(key, now, by) {
             Some(size) => self.set_size(key, size, cx),
-            None => self.say_edit(format!("{} stays {}", name_of(key), now.name()), cx),
+            None => self.say_edit(format!("{} stays {}", name_of(key), self.size_said(key)), cx),
         }
     }
 
@@ -403,7 +412,8 @@ impl Overview {
             return self.say_edit(LOCKED.to_owned(), cx);
         }
         let shown = self.shown_keys();
-        let (now, sizes) = (self.size_now(key), grid::allowed(key));
+        // (the size it has, checked; none for "Auto")
+        let (now, sizes) = ((self.chosen(key).is_some() || !grid::BY_CONTENT.contains(&key)).then(|| self.size_now(key)), grid::allowed(key));
         let below = self.edit.as_ref().and_then(|e| e.rects.borrow().iter().find(|(k, _)| *k == key).map(|(_, b)| *b));
         let this = cx.entity().downgrade();
         let menu = cx.new(|cx| {
@@ -417,7 +427,7 @@ impl Overview {
             if sizes.len() > 1 {
                 menu = menu.section();
                 for &size in sizes {
-                    menu = menu.item(size.name(), loom_ui::menu::on(&this, move |o, _, cx| o.set_size(key, size, cx))).chosen(size == now);
+                    menu = menu.item(size.name(), loom_ui::menu::on(&this, move |o, _, cx| o.set_size(key, size, cx))).chosen(Some(size) == now);
                 }
             }
             menu.section().item("Remove from Home", loom_ui::menu::on(&this, move |o, window, cx| o.remove_widget(key, window, cx))).hint("Delete").danger()
@@ -504,7 +514,7 @@ impl Overview {
             return overlay.into_any_element();
         }
         let Some(handle) = self.edit_handle(key, cx) else { return overlay.into_any_element() };
-        let label = if key == grid::PINNED { LOCKED.to_owned() } else { format!("{}, {}, {}. Enter for options", name_of(key), self.size_now(key).name(), Self::place_said(order, key)) };
+        let label = if key == grid::PINNED { LOCKED.to_owned() } else { format!("{}, {}, {}. Enter for options", name_of(key), self.size_said(key), Self::place_said(order, key)) };
         overlay
             .track_focus(&handle)
             .key_context("DeckEdit")

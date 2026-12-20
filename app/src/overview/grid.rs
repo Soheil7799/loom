@@ -58,7 +58,7 @@ pub const DECK: &[(&str, Size, &[Size])] = &[
     // (Small: the fuller limit's ring; Medium: both)
     ("limits", Medium, &[Small, Medium]),
     ("needs", Wide, &[Wide]),
-    // (Medium, two rows high once it holds more than three: Home stays dense)
+    // (Medium: three rows, the rest "and N more")
     ("agents", Medium, &[Medium, Large, Wide]),
     ("today", Medium, &[Medium, Large]),
     ("jobs", Medium, &[Small, Medium, Large]),
@@ -74,6 +74,10 @@ pub const DECK: &[(&str, Size, &[Size])] = &[
     ("todo", Medium, &[Medium, Large]),
     ("decisions", Medium, &[Medium, Large]),
 ];
+
+/// The widgets of several cards, each its own size by what it holds (a value only: Small; lines:
+/// Medium) until the user gives them one: their size reads "Auto" until then.
+pub const BY_CONTENT: [&str; 2] = ["yours", "cards"];
 
 /// The widget that comes first, the full width, wherever the order puts it.
 pub const PINNED: &str = "needs";

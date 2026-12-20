@@ -2,8 +2,9 @@
 //! glance at one thing, of the size the user gives it and packed in their order (grid.rs), at
 //! least a row high and as tall as what it holds. A widget with nothing to show folds into one
 //! quiet line under the deck; one still loading shows its frame, never "nothing"; Needs you
-//! comes first, full width, while it holds anything. Needs you and Agents grow to two rows only
-//! when they hold more than three. The user orders, sizes and hides them (Settings, or Arrange… under
+//! comes first, full width, while it holds anything, two rows high when it holds more than three
+//! (it has no size of its own); every other widget is drawn exactly at its size, rows past what
+//! fits said as "and N more". The user orders, sizes and hides them (Settings, or Arrange… under
 //! the deck); in loom's order: the time with the agents' states, the plan's limits as rings, what needs you, the
 //! agents, today's prompts, the jobs, what got done today, the last 7 days' tokens, the repos
 //! and who is on what, Claude Code's own sessions outside loom (read only, while its CLI can list
@@ -799,9 +800,8 @@ impl Overview {
             })
             .collect();
         let n = rows.len();
-        // (two rows high once it holds more than three, at any size)
-        let (w, h) = self.cells("agents");
-        let size = (w, if n > FIT[0] { 2 } else { h });
+        // (exactly its size: what doesn't fit is "and N more")
+        let size = self.cells("agents");
         Drawn::Card(size, card("agents", "Agents", crate::icons::WORKSHOP, size, Some(count(n, theme.quiet)), theme).child(self.rows("agents", rows, fit(size), theme, cx)).into_any_element())
     }
 
