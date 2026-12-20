@@ -82,6 +82,8 @@ pub struct Overview {
     jobs: Option<Feed>,
     /// The agents' own cards (`loom_widget`).
     widgets: Option<Feed>,
+    /// Every project's decisions (the Decisions widget).
+    decisions: Option<Feed>,
     /// loomd's settings (the deck's order and the widgets hidden).
     settings: Option<Feed>,
     /// Arrange… open under the deck: each widget moved or hidden there.
@@ -200,7 +202,7 @@ impl Overview {
             })
         };
         let (agents, overview, schedules, usage, projects, moves) = (feed("agents"), feed("overview"), feed("schedules"), feed("usage"), feed("projects"), feed("your_move"));
-        let (jobs, widgets, settings) = (feed("jobs"), feed("widgets"), feed("settings"));
+        let (jobs, widgets, settings, decisions) = (feed("jobs"), feed("widgets"), feed("settings"), feed("decisions"));
         let follow = cx.spawn(async move |this, cx| {
             while woken.recv().await.is_ok() {
                 if this.update(cx, |o, cx| o.update(cx)).is_err() {
@@ -271,7 +273,7 @@ impl Overview {
                 }
             }
         });
-        let mut o = Overview { agents, overview, schedules, usage, projects, moves, jobs, widgets, settings, arranging: false, days: None, done: None, shown_at: None, handles: RefCell::default(), bounds: Rc::default(), cursor: HashMap::new(), asks: HashMap::new(), settle: RefCell::default(), needs_order: RefCell::default(), needs_hovered: false, needs_held_until: None, needs_height: Rc::default(), focused: None, width: Rc::new(Cell::new(0.)), branches: Default::default(), loomd_older: false, shown: false, todos: HashMap::new(), edits: Value::Null, wake, asking: None, outside: None, outside_at: None, digest, _follow: follow, _edits: edits, _repos: repos, _tick: tick, _outside: outside };
+        let mut o = Overview { agents, overview, schedules, usage, projects, moves, jobs, widgets, decisions, settings, arranging: false, days: None, done: None, shown_at: None, handles: RefCell::default(), bounds: Rc::default(), cursor: HashMap::new(), asks: HashMap::new(), settle: RefCell::default(), needs_order: RefCell::default(), needs_hovered: false, needs_held_until: None, needs_height: Rc::default(), focused: None, width: Rc::new(Cell::new(0.)), branches: Default::default(), loomd_older: false, shown: false, todos: HashMap::new(), edits: Value::Null, wake, asking: None, outside: None, outside_at: None, digest, _follow: follow, _edits: edits, _repos: repos, _tick: tick, _outside: outside };
         o.follow_todos();
         o
     }
@@ -399,7 +401,7 @@ impl Overview {
 
     /// What came, taken in.
     fn update(&mut self, cx: &mut Context<Self>) {
-        for f in [&self.agents, &self.overview, &self.schedules, &self.usage, &self.projects, &self.moves, &self.jobs, &self.widgets, &self.settings].into_iter().flatten() {
+        for f in [&self.agents, &self.overview, &self.schedules, &self.usage, &self.projects, &self.moves, &self.jobs, &self.widgets, &self.decisions, &self.settings].into_iter().flatten() {
             f.update();
         }
         // An agent's files changed (its place moved: loomd read its repo again), or the
@@ -856,7 +858,8 @@ impl Render for Overview {
         };
         let notice = self.loomd_notice(&theme, cx);
         let asking = self.asking_form(&theme, cx);
-        let digest = self.away_digest(&agents, &theme, cx);
+        // (on the deck, While you were away is its widget)
+        let digest = if self.on_deck("digest") { None } else { self.away_digest(&agents, &theme, cx) };
         let left_off = self.left_off(&agents, &theme, cx);
         // No project yet (as loomd says, not before it has): the welcome, centred, in place
         // of the deck.

@@ -70,6 +70,9 @@ pub const DECK: &[(&str, Size, &[Size])] = &[
     // (unless the user gives them one: Small with a value only, Medium with lines)
     ("yours", Small, &[Small, Medium, Large]),
     ("cards", Small, &[Small, Medium, Large]),
+    ("digest", Wide, &[Medium, Wide]),
+    ("todo", Medium, &[Medium, Large]),
+    ("decisions", Medium, &[Medium, Large]),
 ];
 
 /// The widget that comes first, the full width, wherever the order puts it.

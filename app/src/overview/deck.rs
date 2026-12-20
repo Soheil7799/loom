@@ -8,7 +8,7 @@
 //! agents, today's prompts, the jobs, what got done today, the last 7 days' tokens, the repos
 //! and who is on what, Claude Code's own sessions outside loom (read only, while its CLI can list
 //! them); then the user's own (commands in Settings) and the agents' own cards
-//! (`loom_widget`).
+//! (`loom_widget`); and, shown from the catalog, While you were away, a Todo and the Decisions.
 //! A row about an agent goes to it on a click. A bigger size shows more, never bigger text
 //! (Small: one figure or one line). A failed command says why on its card, with Retry.
 
@@ -166,11 +166,13 @@ struct Row {
     aside: Option<String>,
     agent: Option<u32>,
     ask: Option<Ask>,
+    /// What a screen reader hears, when more than it shows (its dot's meaning).
+    said: Option<String>,
 }
 
 impl Row {
     fn new(id: SharedString, dot: Hsla, text: String, sub: Option<String>, aside: Option<String>, agent: Option<u32>) -> Row {
-        Row { id, dot, text, sub, aside, agent, ask: None }
+        Row { id, dot, text, sub, aside, agent, ask: None, said: None }
     }
 }
 
@@ -523,7 +525,7 @@ impl Overview {
     /// A one-line row; with `agent`, a button going to it, filled while it has the keyboard;
     /// `entry`: the row of its widget Tab stops at.
     fn row(&self, r: Row, entry: &Option<SharedString>, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let label = [Some(r.text.clone()), r.sub.clone(), r.aside.clone()].into_iter().flatten().collect::<Vec<_>>().join(", ");
+        let label = r.said.clone().unwrap_or_else(|| [Some(r.text.clone()), r.sub.clone(), r.aside.clone()].into_iter().flatten().collect::<Vec<_>>().join(", "));
         let handle = r.agent.map(|_| self.handle(&r.id, entry.as_ref() == Some(&r.id), cx));
         let selected = handle.is_some() && handle == self.focused;
         let quiet = if selected { theme.on_selected_quiet() } else { theme.quiet };
@@ -1092,6 +1094,102 @@ impl Overview {
             .collect()
     }
 
+    /// While you were away (until dismissed): the projects' commits and each agent that did
+    /// something, in a line (what it did, its project at the right); Dismiss in its header (its
+    /// one Tab stop). Nothing under the deck without it: it comes after an absence only.
+    fn digest_widget(&self, agents: &[SideAgent], theme: &Theme, cx: &mut Context<Self>) -> Drawn {
+        use crate::digest::{Tone, agent_lines, away_for, commits_line};
+        let size = self.cells("digest");
+        let Some((away, projects)) = self.digest.read(cx).shown.clone() else { return Drawn::Empty(crate::icons::HISTORY, "Nothing new while you were away".to_owned()) };
+        let mut rows = Vec::new();
+        for (i, p) in projects.iter().enumerate() {
+            let id = p["project"].as_str().unwrap_or_default();
+            let name = agents.iter().find(|a| a.project.to_string_lossy() == id).map_or_else(|| id.rsplit('/').next().unwrap_or(id).to_owned(), |a| a.project_name.clone());
+            if let Some(line) = commits_line(p) {
+                rows.push(Row::new(SharedString::from(format!("deck-digest-{i}")), theme.ok, name.clone(), Some(line), None, None));
+            }
+            for (j, a) in p["agents"].as_array().into_iter().flatten().enumerate() {
+                let lines = agent_lines(a);
+                let has = |tone: Tone| lines.iter().any(|(_, t)| *t == tone);
+                let color = if has(Tone::Failed) { theme.err } else if has(Tone::Waiting) { theme.wait } else { theme.accent };
+                let did = lines.into_iter().map(|(line, _)| line).collect::<Vec<_>>().join(" · ");
+                rows.push(Row::new(SharedString::from(format!("deck-digest-{i}-{j}")), color, a["title"].as_str().unwrap_or_default().to_owned(), Some(did).filter(|d| !d.is_empty()), Some(name.clone()), None));
+            }
+        }
+        let digest = self.digest.downgrade();
+        let dismiss = loom_ui::button::small("deck-digest-dismiss", "Dismiss", theme, move |_, cx| {
+            digest.update(cx, |d, cx| d.dismiss(cx)).ok();
+        })
+        .aria_label("Dismiss what happened while you were away")
+        // (no taller than the header's line)
+        .py(px(0.))
+        .line_height(px(16.))
+        .into_any_element();
+        let title = format!("While you were away ({})", away_for(away));
+        Drawn::Card(size, card("digest", &title, crate::icons::HISTORY, size, Some(dismiss), theme).child(self.rows("digest", rows, fit(size), theme, cx)).into_any_element())
+    }
+
+    /// The todo of the agent working, else the one last used, that keeps one: how far it is (a
+    /// bar, "4 of 9"), the agent and what it does now, going to it; Large, the steps to come.
+    fn todo_widget(&self, agents: &[SideAgent], theme: &Theme, cx: &mut Context<Self>) -> Drawn {
+        let size = self.size("todo");
+        let cells = size.cells();
+        if !synced(&self.agents) {
+            return Drawn::Loading(cells, self.loading("todo", "Todo", crate::icons::TODO, cells, theme));
+        }
+        let Some((agent, todo)) = by_state(agents).into_iter().find_map(|a| Some((a, self.todo_of(a.id).filter(|t| loom_core::todo::progress(t).1 > 0)?))) else {
+            return Drawn::Quiet(crate::icons::TODO, "No agent keeps a todo".to_owned());
+        };
+        let (done, all) = loom_core::todo::progress(&todo);
+        let steps = todo["steps"].as_array().cloned().unwrap_or_default();
+        let current = steps.iter().position(|s| s["status"] == "doing");
+        let text = |key: &str| todo[key].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+        let now = text("now").or_else(|| current.and_then(|i| steps[i]["title"].as_str().map(str::to_owned))).or_else(|| text("goal"));
+        let mut rows = vec![Row::new(SharedString::from(format!("deck-todo-{}", agent.id)), status_color(agent.status, theme), agent.title.clone(), now, None, Some(agent.id))];
+        if size == Size::Large {
+            // (the steps not finished, and the one being done)
+            let open = |(i, s): &(usize, &Value)| Some(*i) == current || !matches!(s["status"].as_str(), Some("done" | "skipped"));
+            rows.extend(steps.iter().enumerate().filter(open).map(|(i, s)| {
+                let (_, color) = crate::widgets::step_mark(s["status"].as_str().unwrap_or("todo"), theme);
+                Row::new(SharedString::from(format!("deck-todo-step-{i}")), color, format!("{}.", i + 1), s["title"].as_str().map(str::to_owned), None, None)
+            }));
+        }
+        let share = if all == 0 { 0. } else { done as f32 / all as f32 };
+        let body = div().flex_1().flex().flex_col().gap(px(scale::SPACE_SM)).child(bar(share, theme.ok, theme)).child(self.rows("todo", rows, fit(cells) - 1, theme, cx));
+        Drawn::Card(cells, card("todo", "Todo", crate::icons::TODO, cells, Some(said(format!("{done} of {all}"), theme.quiet)), theme).aria_label(format!("Todo of {}: {done} of {all} done", agent.title)).child(body).into_any_element())
+    }
+
+    /// The decisions agents kept with the user, every project's: those to confirm first, then
+    /// the newest; what, why, the project at the right (confirmed in the Widgets panel).
+    fn decisions_widget(&self, theme: &Theme, cx: &mut Context<Self>) -> Drawn {
+        let cells = self.cells("decisions");
+        if !synced(&self.decisions) {
+            return Drawn::Loading(cells, self.loading("decisions", "Decisions", crate::icons::SCRIBE, cells, theme));
+        }
+        let mut all: Vec<Value> = self.decisions.as_ref().map(|f| f.items().clone()).unwrap_or_default();
+        if all.is_empty() {
+            return Drawn::Quiet(crate::icons::SCRIBE, "No decisions kept yet".to_owned());
+        }
+        // (newest first, as loomd gives them; those to confirm before the rest)
+        all.sort_by_key(|d| d["state"] == "confirmed");
+        let proposed = all.iter().filter(|d| d["state"] != "confirmed").count();
+        // (Large: each one's project at the right)
+        let projects = cells == Size::Large.cells();
+        let rows: Vec<Row> = all
+            .iter()
+            .map(|d| {
+                let open = d["state"] != "confirmed";
+                let text = |key: &str| d[key].as_str().filter(|t| !t.is_empty()).map(str::to_owned);
+                let (what, why, project) = (text("what").unwrap_or_default(), text("why"), text("project_name"));
+                let said = [Some(format!("{}: {what}", if open { "To confirm" } else { "Decision" })), why.clone().map(|w| format!("because {w}")), project.clone()].into_iter().flatten().collect::<Vec<_>>().join(", ");
+                let mut row = Row::new(SharedString::from(format!("deck-decision-{}", d["id"].as_str().unwrap_or_default())), if open { theme.wait } else { theme.ok }, what, why, project.filter(|_| projects), None);
+                row.said = Some(said);
+                row
+            })
+            .collect();
+        Drawn::Card(cells, card("decisions", "Decisions", crate::icons::SCRIBE, cells, (proposed > 0).then(|| said(format!("{proposed} to confirm"), theme.wait)), theme).child(self.rows("decisions", rows, fit(cells), theme, cx)).into_any_element())
+    }
+
     /// The deck, `cols` columns, in the user's order (Settings, or Arrange… below it), the
     /// widgets they hid left out, each card in its place on the grid (`grid::place`).
     pub(super) fn deck(&self, agents: &[SideAgent], cols: u16, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -1128,6 +1226,9 @@ impl Overview {
                 "outside" => add(self.outside(theme, cx)),
                 "yours" => self.yours(theme).into_iter().for_each(add),
                 "cards" => self.agent_cards(agents, theme, cx).into_iter().for_each(add),
+                "digest" => add(self.digest_widget(agents, theme, cx)),
+                "todo" => add(self.todo_widget(agents, theme, cx)),
+                "decisions" => add(self.decisions_widget(theme, cx)),
                 _ => {}
             }
         }
@@ -1175,6 +1276,12 @@ impl Overview {
     /// Widget `key`'s (columns, rows).
     fn cells(&self, key: &str) -> (u16, u16) {
         self.size(key).cells()
+    }
+
+    /// Whether widget `key` is on Home (not hidden).
+    pub(super) fn on_deck(&self, key: &str) -> bool {
+        let (order, hidden) = self.deck_settings();
+        loom_core::settings::deck(&order, &hidden).iter().any(|(k, hidden)| *k == key && !hidden)
     }
 
     /// The deck's order and the widgets hidden, as loomd's settings say.

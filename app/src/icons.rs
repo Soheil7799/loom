@@ -60,6 +60,7 @@ icons! {
     CIRCLE_CHECK = "circle-check",
     CHART = "chart-column",
     GAUGE = "gauge",
+    TODO = "list-checks",
     // loom's own marks (breathing while something works: motion::breathing)
     MARK_RING = "mark-ring",
     MARK_DOT = "mark-dot",

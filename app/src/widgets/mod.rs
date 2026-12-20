@@ -18,6 +18,7 @@ use loom_ui::theme::Theme;
 use serde_json::Value;
 
 pub use rows::{OpenAgent, decision_row, move_row};
+pub(crate) use todo::mark as step_mark;
 use state::{Folds, Kind, Lists, Model, Watch};
 
 actions!(

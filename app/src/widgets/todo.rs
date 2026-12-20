@@ -24,7 +24,7 @@ pub(super) fn status_colour(status: Status, theme: &Theme) -> Hsla {
 }
 
 /// A step's mark and its colour.
-fn mark(status: &str, theme: &Theme) -> (&'static str, Hsla) {
+pub(crate) fn mark(status: &str, theme: &Theme) -> (&'static str, Hsla) {
     match status {
         "done" => ("✓", theme.ok),
         "doing" => ("●", theme.accent),
