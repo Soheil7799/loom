@@ -29,6 +29,9 @@ pub(crate) struct Edit {
     drag: Option<Dragging>,
     said: String,
     cells: RefCell<Vec<(&'static str, grid::Cell)>>,
+    /// The widgets with nothing to show (folded under the deck after Done), as last drawn: Small,
+    /// after the others, so entering edit mode moves no card that shows something.
+    folded: RefCell<Vec<&'static str>>,
     rects: Rc<RefCell<Vec<(&'static str, Bounds<Pixels>)>>>,
     handles: RefCell<HashMap<&'static str, FocusHandle>>,
 }
@@ -150,10 +153,12 @@ fn nothing(key: &str) -> &'static str {
     }
 }
 
-/// A widget with nothing to show, in edit mode: its frame at its size, its words in the middle.
-fn folded(key: &'static str, icon: &'static str, said: &str, size: (u16, u16), theme: &Theme) -> AnyElement {
+/// A widget with nothing to show, in edit mode: Small, on the pane's colour (not a card's: it
+/// isn't on Home after Done), its words and "Hidden while empty".
+fn folded(key: &'static str, icon: &'static str, said: &str, theme: &Theme) -> AnyElement {
     // (wrapped, never cut: a Small card is narrow)
-    card(key, name_of(key), icon, size, None, theme).child(div().flex_1().flex().flex_col().justify_center().child(div().w_full().text_center().text_size(px(scale::TEXT_SM)).text_color(theme.quiet).child(said.to_owned()))).into_any_element()
+    let line = |text: String| div().w_full().text_center().text_size(px(scale::TEXT_SM)).text_color(theme.quiet).child(text);
+    card(key, name_of(key), icon, Size::Small.cells(), None, theme).bg(theme.pane).child(div().flex_1().flex().flex_col().justify_center().gap(px(2.)).child(line(said.to_owned())).child(line("Hidden while empty".to_owned()))).into_any_element()
 }
 
 /// The placeholder's fill: the accent at 40 %. (Against a card that is about 2:1 dark and 1.5:1
@@ -194,7 +199,7 @@ impl Overview {
         }
         let (order, hidden) = self.deck_settings();
         let sizes = self.deck_sizes().as_object().cloned().unwrap_or_default();
-        self.edit = Some(Edit { cols: 0, order, hidden, sizes, drag: None, said: String::new(), cells: RefCell::default(), rects: Rc::default(), handles: RefCell::default() });
+        self.edit = Some(Edit { cols: 0, order, hidden, sizes, drag: None, said: String::new(), cells: RefCell::default(), folded: RefCell::default(), rects: Rc::default(), handles: RefCell::default() });
         if let Some(first) = self.shown_keys().into_iter().find(|k| *k != grid::PINNED).or(self.shown_keys().first().copied()) {
             self.focus_widget(first, window, cx);
         }
@@ -224,11 +229,14 @@ impl Overview {
         }
     }
 
-    /// The widgets shown, in order, Needs you first.
+    /// The widgets shown, in the order edit mode draws them: Needs you first, the folded ones
+    /// last. (Saved so: a folded one's place is its place among the folded; they fold away again
+    /// after Done, the others where they were.)
     fn shown_keys(&self) -> Vec<&'static str> {
         let (order, hidden) = self.deck_settings();
         let mut keys: Vec<&'static str> = loom_core::settings::deck(&order, &hidden).into_iter().filter(|(_, off)| !off).map(|(k, _)| k).collect();
-        keys.sort_by_key(|k| *k != grid::PINNED);
+        let folded = self.edit.as_ref().map(|e| e.folded.borrow().clone()).unwrap_or_default();
+        keys.sort_by_key(|k| (*k != grid::PINNED, folded.contains(k)));
         keys
     }
 
@@ -462,19 +470,26 @@ impl Overview {
     pub(super) fn edit_deck(&self, drawn: Vec<(&'static str, Drawn)>, cols: u16, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let Some(edit) = &self.edit else { return Vec::new() };
         let mut cards: Vec<(&'static str, (u16, u16), Option<AnyElement>)> = Vec::new();
+        let mut folds = Vec::new();
         for (key, d) in drawn {
             match d {
                 Drawn::Card(size, card) | Drawn::Loading(size, card) => cards.push((key, size, Some(card))),
-                Drawn::Quiet(icon, said) | Drawn::Empty(icon, said) => cards.push((key, self.cells(key), Some(folded(key, icon, &said, self.cells(key), theme)))),
+                Drawn::Quiet(icon, said) | Drawn::Empty(icon, said) => {
+                    folds.push(key);
+                    cards.push((key, Size::Small.cells(), Some(folded(key, icon, &said, theme))));
+                }
             }
         }
-        let mut order = self.shown_keys();
-        // (Needs you with nothing, no agents, no cards of yours: still there to move or remove)
-        for &key in &order {
+        // (Needs you with nothing: still there, to see where it goes)
+        for (key, _) in loom_core::settings::deck(&edit.order, &edit.hidden).into_iter().filter(|(_, off)| !off) {
             if !cards.iter().any(|(k, ..)| *k == key) {
-                cards.push((key, self.cells(key), Some(folded(key, icon_of(key), nothing(key), self.cells(key), theme))));
+                folds.push(key);
+                cards.push((key, Size::Small.cells(), Some(folded(key, icon_of(key), nothing(key), theme))));
             }
         }
+        // (known before the order: the folded go last in it)
+        *edit.folded.borrow_mut() = folds;
+        let mut order = self.shown_keys();
         if let Some(d) = edit.drag {
             if d.new {
                 cards.push((d.key, grid::size(d.key, None).cells(), None));
@@ -540,7 +555,13 @@ impl Overview {
             return overlay.role(Role::Button).aria_label(format!("{}, card {n} of {of}", name_of(key))).into_any_element();
         }
         let Some(handle) = self.edit_handle(key, cx) else { return overlay.into_any_element() };
-        let label = if key == grid::PINNED { LOCKED.to_owned() } else { format!("{}, {}, {}. Enter for options", name_of(key), self.size_said(key), Self::place_said(order, key)) };
+        let label = if key == grid::PINNED {
+            LOCKED.to_owned()
+        } else if edit.folded.borrow().contains(&key) {
+            format!("{}, hidden while empty, {}. Enter for options", name_of(key), Self::place_said(order, key))
+        } else {
+            format!("{}, {}, {}. Enter for options", name_of(key), self.size_said(key), Self::place_said(order, key))
+        };
         overlay
             .track_focus(&handle)
             .key_context("DeckEdit")
