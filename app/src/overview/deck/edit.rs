@@ -104,6 +104,9 @@ fn ghost(key: &'static str, theme: &Theme) -> gpui::Div {
         .child(name_of(key))
 }
 
+/// Said when Needs you is asked to move, go or open its menu.
+const LOCKED: &str = "Needs you stays first, on Home";
+
 /// Each widget's icon and what it shows, for the catalog (a widget not here: the widgets' icon,
 /// nothing said).
 const ABOUT: &[(&str, &str, &str)] = &[
@@ -294,6 +297,10 @@ impl Overview {
     /// Delete (the menu's Remove, a card dropped on the catalog): widget `key` hidden, in the
     /// catalog; the keys on the widget after it.
     fn remove_widget(&mut self, key: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        // (Needs you is locked: first, full width, on Home)
+        if key == grid::PINNED {
+            return self.say_edit(LOCKED.to_owned(), cx);
+        }
         let shown = self.shown_keys();
         let Some(at) = shown.iter().position(|k| *k == key) else { return };
         let left: Vec<&str> = shown.iter().copied().filter(|k| *k != key).collect();
@@ -391,19 +398,22 @@ impl Overview {
     /// Widget `key`'s menu (Enter or Space on it, a click, a right click): move it, size it,
     /// remove it; under its card.
     fn widget_menu(&mut self, key: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        // (Needs you has nothing to choose: it stays first and on Home)
+        if key == grid::PINNED {
+            return self.say_edit(LOCKED.to_owned(), cx);
+        }
         let shown = self.shown_keys();
         let (now, sizes) = (self.size_now(key), grid::allowed(key));
         let below = self.edit.as_ref().and_then(|e| e.rects.borrow().iter().find(|(k, _)| *k == key).map(|(_, b)| *b));
         let this = cx.entity().downgrade();
         let menu = cx.new(|cx| {
-            let pinned = "Needs you stays first";
             let mut menu = loom_ui::menu::Menu::new(format!("{}'s menu", name_of(key)), window, cx)
                 .item("Move earlier", loom_ui::menu::on(&this, move |o, _, cx| o.move_widget(key, -1, cx)))
                 .hint("←")
-                .enabled_because(grid::stepped(&shown, key, -1).is_some(), if key == grid::PINNED { pinned } else { "It is first" })
+                .enabled_because(grid::stepped(&shown, key, -1).is_some(), "It is first")
                 .item("Move later", loom_ui::menu::on(&this, move |o, _, cx| o.move_widget(key, 1, cx)))
                 .hint("→")
-                .enabled_because(grid::stepped(&shown, key, 1).is_some(), if key == grid::PINNED { pinned } else { "It is last" });
+                .enabled_because(grid::stepped(&shown, key, 1).is_some(), "It is last");
             if sizes.len() > 1 {
                 menu = menu.section();
                 for &size in sizes {
@@ -478,11 +488,11 @@ impl Overview {
             .rounded(px(scale::RADIUS_MD))
             // (the card under it takes no click: no Allow, no row opening its agent)
             .occlude()
-            .cursor_grab()
             .child(measure)
             .on_click(cx.listener(move |o, _, window, cx| o.widget_menu(key, window, cx)))
             .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |o, _, window, cx| o.widget_menu(key, window, cx)))
-            .on_drag(DraggedWidget { key, size }, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+            // (Needs you is locked: never lifted)
+            .when(key != grid::PINNED, |d| d.cursor_grab().on_drag(DraggedWidget { key, size }, |dragged, _, _, cx| cx.new(|_| dragged.clone())))
             .on_drop(cx.listener(|o, _: &DraggedWidget, window, cx| o.drop_dragged(window, cx)))
             .on_drop(cx.listener(|o, _: &DraggedNew, window, cx| o.drop_dragged(window, cx)));
         if !first {
