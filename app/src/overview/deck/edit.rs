@@ -127,7 +127,10 @@ const ABOUT: &[(&str, &str, &str)] = &[
     ("who", crate::icons::CHANGES, "The files each agent edited lately"),
     ("outside", crate::icons::TAIL, "Claude Code's sessions running outside loom"),
     ("yours", crate::icons::WIDGETS, "Your own commands' output (set in Settings)"),
-    ("cards", crate::icons::WIDGETS, "Cards your agents keep (loom_widget)"),
+    ("cards", crate::icons::WIDGETS, "Cards your agents pin here"),
+    ("digest", crate::icons::HISTORY, "What happened while you were away"),
+    ("todo", crate::icons::TODO, "The working agent's todo: how far, and what now"),
+    ("decisions", crate::icons::SCRIBE, "The decisions agents kept with you"),
 ];
 
 fn icon_of(key: &str) -> &'static str {
@@ -143,14 +146,11 @@ fn name_of(key: &str) -> &'static str {
     loom_core::settings::DECK.iter().find(|(k, _)| *k == key).map_or("Widget", |(_, name)| *name)
 }
 
-/// What a widget drawing nothing at all says in edit mode, where it still has its frame.
+/// What a widget drawing nothing at all says in edit mode, where it still has its frame (the
+/// others say their own words, from their bodies: one string for each).
 fn nothing(key: &str) -> &'static str {
     match key {
         "needs" => "Nothing needs you",
-        "agents" => "No agents open",
-        "outside" => "Claude Code can't list its sessions here",
-        "yours" => "None yet: add commands in Settings",
-        "cards" => "None yet: agents add them with loom_widget",
         _ => "Nothing to show now",
     }
 }
@@ -349,7 +349,7 @@ impl Overview {
         let left: Vec<&str> = shown.iter().copied().filter(|k| *k != key).collect();
         let mut hidden = self.hidden_keys();
         hidden.push(key);
-        self.save_deck(&left, &hidden, format!("{} removed, in the catalog", name_of(key)), cx);
+        self.save_deck(&left, &hidden, format!("{} hidden: drag it back from the right", name_of(key)), cx);
         if let Some(next) = left.get(at).or(left.last()).copied() {
             self.focus_widget(next, window, cx);
         }
@@ -595,7 +595,7 @@ impl Overview {
     pub(in crate::overview) fn edit_bar(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let edit = self.edit.as_ref()?;
         let said = edit.said.clone();
-        let shown = if said.is_empty() { "Drag a card, or: arrows move it, Shift+arrows resize, Enter its menu, Delete removes".to_owned() } else { said.clone() };
+        let shown = if said.is_empty() { "Drag to move. Arrows move, Shift+arrows resize, Delete removes".to_owned() } else { said.clone() };
         let this = cx.entity().downgrade();
         Some(
             div()
@@ -609,7 +609,7 @@ impl Overview {
                 .py(px(scale::SPACE_SM))
                 .rounded(px(scale::RADIUS_MD))
                 .bg(theme.bubble)
-                .child(div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD).child("Editing Home"))
+                .child(div().flex_shrink_0().font_weight(FontWeight::MEDIUM).child("Editing Home"))
                 .child(
                     div()
                         .id("deck-edit-said")
@@ -620,9 +620,9 @@ impl Overview {
                             node.set_live(gpui::accesskit::Live::Polite);
                             node.set_value(said.clone());
                         })
+                        // (wrapped, never cut: a narrow window still reads all of it)
                         .flex_1()
                         .min_w_0()
-                        .truncate()
                         .text_size(px(scale::TEXT_SM))
                         .text_color(theme.quiet)
                         .child(shown),
@@ -696,7 +696,7 @@ impl Overview {
             .overflow_y_scroll()
             .drag_over::<DraggedWidget>(move |style, _, _, _| style.bg(selected))
             .on_drop(cx.listener(|o, dragged: &DraggedWidget, window, cx| o.drop_on_catalog(dragged.key, window, cx)))
-            .child(div().text_size(px(scale::TEXT_MD)).font_weight(FontWeight::SEMIBOLD).child("Add to Home"))
+            .child(div().text_size(px(scale::TEXT_MD)).font_weight(FontWeight::MEDIUM).child("Add to Home"))
             .child(div().text_size(px(scale::TEXT_SM)).text_color(theme.quiet).child(words))
             .child(div().id("deck-catalog-list").role(Role::List).aria_label("Widgets not on Home").flex().flex_col().gap(px(2.)).children(rows))
             .into_any_element()

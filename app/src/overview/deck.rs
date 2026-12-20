@@ -912,7 +912,7 @@ impl Overview {
             // (only what was done: no row of big zeros)
             .child(div().flex().flex_wrap().gap_x(px(22.)).children(stats.into_iter().filter(|(n, ..)| *n > 0).map(stat)))
             .when(kind != Size::Large, |d| d.children(last.first().map(|last| small_line(format!("Last done: {last}"), theme.quiet))))
-            .when(kind == Size::Large && !last.is_empty(), |d| d.child(div().flex().flex_col().gap(px(2.)).child(small_line("Last done".to_owned(), theme.quiet)).children(last.iter().map(|s| div().min_w_0().truncate().text_size(px(scale::TEXT_MD)).child(format!("✓ {s}"))))));
+            .when(kind == Size::Large && !last.is_empty(), |d| d.child(div().flex().flex_col().gap(px(2.)).child(small_line("Last done".to_owned(), theme.quiet)).children(last.iter().map(|s| div().flex().items_center().gap(px(6.)).min_w_0().child(crate::icons::icon(crate::icons::CIRCLE_CHECK, theme.ok, 12.)).child(div().min_w_0().truncate().text_size(px(scale::TEXT_MD)).child((*s).clone()))))));
         Drawn::Card(size, card("done", "Done today", crate::icons::CIRCLE_CHECK, size, None, theme).child(body).into_any_element())
     }
 
@@ -1006,7 +1006,7 @@ impl Overview {
     fn agent_cards(&self, agents: &[SideAgent], theme: &Theme, cx: &mut Context<Self>) -> Vec<Drawn> {
         let mut cards: Vec<Value> = self.widgets.as_ref().map(|f| f.items().iter().filter(|w| agents.iter().any(|a| w["agent"].as_str() == Some(a.id.to_string().as_str()))).cloned().collect()).unwrap_or_default();
         if cards.is_empty() {
-            return vec![Drawn::Empty(crate::icons::WIDGETS, "Cards your agents keep for you show here".to_owned())];
+            return vec![Drawn::Empty(crate::icons::WIDGETS, "Agents can pin cards here".to_owned())];
         }
         let lines = |w: &Value| w["lines"].as_array().map_or(0, Vec::len);
         // (wide ones first: the narrow ones then pair up)
