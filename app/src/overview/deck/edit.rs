@@ -532,9 +532,12 @@ impl Overview {
                 // (its place among its widget's cards: the first takes the keys)
                 let n = (seen.iter().filter(|k| **k == key).count(), counts.iter().filter(|k| **k == key).count());
                 let slot = edit.drag.map_or(0, |d| d.slot.now);
-                let body = card.unwrap_or_else(|| placeholder(key, size, n.0 == 1, slot, theme));
-                // (the clock has no card: editing, it gets one, a thing to pick up like the rest)
-                let body = if key == "clock" { div().flex_1().flex().flex_col().justify_center().min_h(px(ROW)).py(px(scale::SPACE_SM)).rounded(px(scale::RADIUS_MD)).bg(theme.bubble).child(body).into_any_element() } else { body };
+                let body = match card {
+                    // (the clock has no card: editing, it gets one, a thing to pick up like the rest)
+                    Some(card) if key == "clock" => div().flex_1().flex().flex_col().justify_center().min_h(px(ROW)).py(px(scale::SPACE_SM)).rounded(px(scale::RADIUS_MD)).bg(theme.bubble).child(card).into_any_element(),
+                    Some(card) => card,
+                    None => placeholder(key, size, n.0 == 1, slot, theme),
+                };
                 let size = laid.iter().find(|(k, _)| *k == key).map_or(gpui::size(px(240.), px(ROW)), |(_, s)| *s);
                 super::cell(at).relative().child(body).child(self.handle_over(key, n, size, &order, theme, cx)).into_any_element()
             })
