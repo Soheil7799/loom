@@ -456,9 +456,13 @@ impl Overview {
             }
         }
         if let Some(d) = edit.drag {
-            let size = if d.new { grid::size(d.key, None).cells() } else { cards.iter().find(|(k, ..)| *k == d.key).map_or((1, 1), |(_, size, _)| *size) };
-            cards.retain(|(k, ..)| *k != d.key);
-            cards.push((d.key, size, None));
+            if d.new {
+                cards.push((d.key, grid::size(d.key, None).cells(), None));
+            }
+            // (a widget of several cards keeps their footprint: each a placeholder at its span)
+            for card in cards.iter_mut().filter(|(k, ..)| *k == d.key) {
+                card.2 = None;
+            }
             order = grid::moved(&order, d.key, d.slot.now);
         }
         cards.sort_by_key(|(k, ..)| order.iter().position(|o| o == k).unwrap_or(usize::MAX));
@@ -469,32 +473,33 @@ impl Overview {
         let laid: Vec<(&str, gpui::Size<Pixels>)> = edit.rects.borrow().iter().map(|(k, b)| (*k, b.size)).collect();
         edit.rects.borrow_mut().clear();
         let mut seen: Vec<&str> = Vec::new();
+        let counts: Vec<&str> = cards.iter().map(|(k, ..)| *k).collect();
         cards
             .into_iter()
             .zip(cells)
-            .enumerate()
-            .map(|(i, ((key, size, card), at))| {
-                let first = !seen.contains(&key);
+            .map(|((key, size, card), at)| {
                 seen.push(key);
+                // (its place among its widget's cards: the first takes the keys)
+                let n = (seen.iter().filter(|k| **k == key).count(), counts.iter().filter(|k| **k == key).count());
                 let body = card.unwrap_or_else(|| placeholder(size, theme));
                 // (the clock has no card: editing, it gets one, a thing to pick up like the rest)
                 let body = if key == "clock" { div().flex_1().flex().flex_col().justify_center().min_h(px(ROW)).py(px(scale::SPACE_SM)).rounded(px(scale::RADIUS_MD)).bg(theme.bubble).child(body).into_any_element() } else { body };
                 let size = laid.iter().find(|(k, _)| *k == key).map_or(gpui::size(px(240.), px(ROW)), |(_, s)| *s);
-                super::cell(at).relative().child(body).child(self.handle_over(key, i, first, size, &order, theme, cx)).into_any_element()
+                super::cell(at).relative().child(body).child(self.handle_over(key, n, size, &order, theme, cx)).into_any_element()
             })
             .collect()
     }
 
-    /// Over card `i` of widget `key` in edit mode: what takes the pointer (a click or a right
-    /// click opens its menu, a drag moves it, drops land here) and, on its `first` card, the
-    /// keys; its bounds kept for the drag.
-    #[allow(clippy::too_many_arguments)]
-    fn handle_over(&self, key: &'static str, i: usize, first: bool, size: gpui::Size<Pixels>, order: &[&str], theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    /// Over card `n` (from 1, of `of`) of widget `key` in edit mode: what takes the pointer (a
+    /// click or a right click opens its menu, a drag moves it, drops land here) and, on its first
+    /// card, the keys; its bounds kept for the drag.
+    fn handle_over(&self, key: &'static str, (n, of): (usize, usize), size: gpui::Size<Pixels>, order: &[&str], theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let Some(edit) = &self.edit else { return div().into_any_element() };
         let rects = edit.rects.clone();
         let measure = gpui::canvas(move |bounds, _, _| rects.borrow_mut().push((key, bounds)), |_, _, _, _| {}).absolute().inset_0();
         let overlay = loom_ui::focus::ring(div(), theme)
-            .id(SharedString::from(format!("deck-edit-{i}")))
+            // (by widget, not by place: its state stays with it as the cards move)
+            .id(SharedString::from(format!("deck-edit-{key}-{n}")))
             .absolute()
             .inset_0()
             .rounded(px(scale::RADIUS_MD))
@@ -510,8 +515,8 @@ impl Overview {
             .when(key != grid::PINNED, |d| d.cursor_grab().on_drag(DraggedWidget { key, size }, |dragged, _, _, cx| cx.new(|_| dragged.clone())))
             .on_drop(cx.listener(|o, _: &DraggedWidget, window, cx| o.drop_dragged(window, cx)))
             .on_drop(cx.listener(|o, _: &DraggedNew, window, cx| o.drop_dragged(window, cx)));
-        if !first {
-            return overlay.into_any_element();
+        if n > 1 {
+            return overlay.role(Role::Button).aria_label(format!("{}, card {n} of {of}", name_of(key))).into_any_element();
         }
         let Some(handle) = self.edit_handle(key, cx) else { return overlay.into_any_element() };
         let label = if key == grid::PINNED { LOCKED.to_owned() } else { format!("{}, {}, {}. Enter for options", name_of(key), self.size_said(key), Self::place_said(order, key)) };
