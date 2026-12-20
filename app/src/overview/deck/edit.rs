@@ -156,9 +156,29 @@ fn folded(key: &'static str, icon: &'static str, said: &str, size: (u16, u16), t
     card(key, name_of(key), icon, size, None, theme).child(div().flex_1().flex().flex_col().justify_center().child(div().w_full().text_center().text_size(px(scale::TEXT_SM)).text_color(theme.quiet).child(said.to_owned()))).into_any_element()
 }
 
-/// Where a dragged widget would land: its size, filled with the accent, no outline.
-fn placeholder((_, h): (u16, u16), theme: &Theme) -> AnyElement {
-    div().flex_1().min_h(px(ROW * h as f32 + GAP * (h as f32 - 1.))).rounded(px(scale::RADIUS_MD)).bg(theme.accent.opacity(0.12)).into_any_element()
+/// The placeholder's fill: the accent at 40 %. (Against a card that is about 2:1 dark and 1.5:1
+/// light; the 3:1 of a mark would need 54 % to 78 %, where no text keeps 4.5:1 on it: its words,
+/// in `fg`, carry it.)
+const PLACEHOLDER: f32 = 0.40;
+
+/// Where widget `key`, dragged, would land (`slot`): its size, filled with the accent, no
+/// outline, "{name} goes here" on its `first` card, fading in at each new place (none with less
+/// motion: GPUI drops it).
+fn placeholder(key: &'static str, (_, h): (u16, u16), first: bool, slot: usize, theme: &Theme) -> AnyElement {
+    let fill = div()
+        .flex_1()
+        .min_h(px(ROW * h as f32 + GAP * (h as f32 - 1.)))
+        .flex()
+        .items_center()
+        .justify_center()
+        .px(px(scale::SPACE_SM))
+        .rounded(px(scale::RADIUS_MD))
+        .bg(theme.accent.opacity(PLACEHOLDER))
+        .text_size(px(scale::TEXT_SM))
+        .text_color(theme.fg)
+        .when(first, |d| d.child(format!("{} goes here", name_of(key))));
+    // shortcut: the other cards jump to their new places, no slide; add a 200 ms FLIP keyed by widget if the jump reads badly
+    loom_ui::motion::fade_in(fill, SharedString::from(format!("deck-placeholder-{key}-{slot}")), 160).into_any_element()
 }
 
 impl Overview {
@@ -481,7 +501,8 @@ impl Overview {
                 seen.push(key);
                 // (its place among its widget's cards: the first takes the keys)
                 let n = (seen.iter().filter(|k| **k == key).count(), counts.iter().filter(|k| **k == key).count());
-                let body = card.unwrap_or_else(|| placeholder(size, theme));
+                let slot = edit.drag.map_or(0, |d| d.slot.now);
+                let body = card.unwrap_or_else(|| placeholder(key, size, n.0 == 1, slot, theme));
                 // (the clock has no card: editing, it gets one, a thing to pick up like the rest)
                 let body = if key == "clock" { div().flex_1().flex().flex_col().justify_center().min_h(px(ROW)).py(px(scale::SPACE_SM)).rounded(px(scale::RADIUS_MD)).bg(theme.bubble).child(body).into_any_element() } else { body };
                 let size = laid.iter().find(|(k, _)| *k == key).map_or(gpui::size(px(240.), px(ROW)), |(_, s)| *s);
@@ -646,5 +667,26 @@ impl Overview {
             .child(div().text_size(px(scale::TEXT_SM)).text_color(theme.quiet).child(words))
             .child(div().id("deck-catalog-list").role(Role::List).aria_label("Widgets not on Home").flex().flex_col().gap(px(2.)).children(rows))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_placeholders_words_read_in_every_theme() {
+        let painted = |c: gpui::Hsla| {
+            let c = c.to_rgb();
+            [c.r, c.g, c.b].map(|v| (v * 255.).round() as u8)
+        };
+        for (id, ..) in loom_proto::palette::THEMES {
+            for dark in [true, false] {
+                let t = Theme::named(id, dark);
+                let fill = t.pane.blend(t.accent.opacity(PLACEHOLDER));
+                let ratio = loom_proto::palette::contrast(painted(fill.blend(t.fg)), painted(fill));
+                assert!(ratio >= 4.5, "{id} {dark}: {ratio}");
+            }
+        }
     }
 }
