@@ -32,8 +32,9 @@ impl Render for Agents {
         // The right panel of the shown view: the Notes' tools, or the workshop's files panel.
         // Home has neither strip nor panel: the deck takes the width.
         let home = self.view == View::Overview;
-        // Home left, editing it ends.
+        // Editing Home: its catalog where the panel is elsewhere; Home left, editing ends.
         let editing = self.overview.as_ref().is_some_and(|o| o.read(cx).editing());
+        let catalog_shown = home && editing && !calm_mode && !self.zoomed;
         if editing && !home && let Some(overview) = self.overview.clone() {
             cx.defer(move |cx| overview.update(cx, |o, cx| o.stop_editing(cx)));
         }
@@ -51,10 +52,11 @@ impl Render for Agents {
         let room = f32::from(window.viewport_size().width);
         let panel_want = if self.view == View::Notes { self.notes_width } else { self.files.read(cx).width };
         let sidebar_want = (!self.zoomed && !self.sidebar_hidden && !calm_mode).then_some(self.sidebar_width);
-        let (files_width, sidebar) = widths(room, panel_want, files_shown, sidebar_want);
+        // (the catalog takes its room as a panel does: a narrow window hides the sidebar first)
+        let (files_width, sidebar) = if catalog_shown { widths(room, CATALOG_WIDTH, true, sidebar_want) } else { widths(room, panel_want, files_shown, sidebar_want) };
         let (sidebar_drawn, sidebar_width) = (sidebar.is_some(), sidebar.unwrap_or_default());
         // The middle's width (the window less the strips, the sidebar, the panel and gaps).
-        let centre_room = room - if calm_mode || home { 48. } else { 96. } - if sidebar_drawn { sidebar_width + 6. } else { 0. } - if files_shown { files_width + 6. } else { 0. } - 8.;
+        let centre_room = room - if calm_mode || home { 48. } else { 96. } - if sidebar_drawn { sidebar_width + 6. } else { 0. } - if files_shown { files_width + 6. } else { 0. } - if catalog_shown { CATALOG_WIDTH + 2. } else { 0. } - 8.;
         let dark = theme.window.l < 0.5;
         let terminal = self.terminal_shown.then(|| self.terminal_folder.clone()).flatten().and_then(|f| self.terminals.get(&f).cloned());
         // loom's mark at the top of the left strip, opening About; loomd's state a dot on its
@@ -452,6 +454,9 @@ impl Render for Agents {
                             _ => self.files.clone().cached(gpui::StyleRefinement::default().w(px(files_width)).h_full().flex_shrink_0()).into_any_element(),
                         };
                         d.child(self.edge(Resize::Files, &theme, cx)).child(panel)
+                    })
+                    .when_some(self.catalog.clone().filter(|_| catalog_shown), |d, catalog| {
+                        d.child(div().w(px(CATALOG_WIDTH)).h_full().flex_shrink_0().pl(px(2.)).child(div().size_full().rounded(px(12.)).bg(theme.window).shadow_md().overflow_hidden().child(catalog.cached(full()))))
                     }))
                     .child(self.dock(window, cx)),
             )
@@ -468,6 +473,9 @@ impl Render for Agents {
         crate::frame::wrap(root, window, cx)
     }
 }
+
+/// Home's catalog's width, while editing Home (the narrowest the right panel is elsewhere).
+const CATALOG_WIDTH: f32 = 300.;
 
 /// The right panel's width and the sidebar's (None: hidden) in a window `room` px wide, from
 /// the widths they were given (`sidebar_want` None: hidden by the user).

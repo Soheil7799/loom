@@ -14,7 +14,7 @@ use loom_ui::theme::Theme;
 use serde_json::{Map, Value, json};
 
 use super::super::grid::{self, Size};
-use super::super::{DeckAbove, DeckBelow, DeckEarlier, DeckLarger, DeckLater, DeckRemove, DeckSmaller, EditingChanged, Overview};
+use super::super::{DeckAbove, DeckBelow, DeckEarlier, DeckEscape, DeckLarger, DeckLater, DeckRemove, DeckSmaller, EditingChanged, Overview};
 use super::{Drawn, GAP, ROW, card};
 
 /// Edit Home, while on: the columns frozen as it began (0 until the deck is measured); the deck
@@ -62,6 +62,25 @@ impl Render for DraggedWidget {
     }
 }
 
+/// A catalog row being dragged onto the deck.
+#[derive(Clone)]
+pub(crate) struct DraggedNew {
+    key: &'static str,
+}
+
+impl DraggedNew {
+    pub(crate) fn key(&self) -> &'static str {
+        self.key
+    }
+}
+
+impl Render for DraggedNew {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::of(cx);
+        ghost(self.key, &theme).w(px(240.))
+    }
+}
+
 /// What a drag shows under the pointer: the widget's frame and name, lifted by one soft shadow.
 fn ghost(key: &'static str, theme: &Theme) -> gpui::Div {
     div()
@@ -100,6 +119,10 @@ const ABOUT: &[(&str, &str, &str)] = &[
 
 fn icon_of(key: &str) -> &'static str {
     ABOUT.iter().find(|(k, ..)| *k == key).map_or(crate::icons::WIDGETS, |(_, icon, _)| *icon)
+}
+
+fn about(key: &str) -> &'static str {
+    ABOUT.iter().find(|(k, ..)| *k == key).map_or("", |(.., about)| *about)
 }
 
 /// A widget's name, as Settings lists it.
@@ -349,6 +372,14 @@ impl Overview {
         cx.notify();
     }
 
+    /// A card dropped on the catalog: its widget removed.
+    fn drop_on_catalog(&mut self, key: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(edit) = self.edit.as_mut() {
+            edit.drag = None;
+        }
+        self.remove_widget(key, window, cx);
+    }
+
     /// Widget `key`'s menu (Enter or Space on it, a click, a right click): move it, size it,
     /// remove it; under its card.
     fn widget_menu(&mut self, key: &'static str, window: &mut Window, cx: &mut Context<Self>) {
@@ -441,7 +472,8 @@ impl Overview {
             .on_click(cx.listener(move |o, _, window, cx| o.widget_menu(key, window, cx)))
             .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |o, _, window, cx| o.widget_menu(key, window, cx)))
             .on_drag(DraggedWidget { key, size }, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
-            .on_drop(cx.listener(|o, _: &DraggedWidget, window, cx| o.drop_dragged(window, cx)));
+            .on_drop(cx.listener(|o, _: &DraggedWidget, window, cx| o.drop_dragged(window, cx)))
+            .on_drop(cx.listener(|o, _: &DraggedNew, window, cx| o.drop_dragged(window, cx)));
         if !first {
             return overlay.into_any_element();
         }
@@ -508,5 +540,70 @@ impl Overview {
                 )
                 .into_any_element(),
         )
+    }
+
+    /// The catalog, beside Home in edit mode (where the right rail is elsewhere): the widgets not
+    /// on Home, each a row to drag onto the deck or add with Enter; a card dropped on it is
+    /// removed from Home.
+    pub(crate) fn catalog(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = Theme::of(cx);
+        let hidden = self.hidden_keys();
+        let card_dragged = self.edit.as_ref().and_then(|e| e.drag).is_some_and(|d| !d.new);
+        let words = if card_dragged {
+            "Drop it here to remove it from Home"
+        } else if hidden.is_empty() {
+            "Every widget is on Home. Drag a card here to remove it."
+        } else {
+            "Drag one onto Home, or press Enter on it. Drag a card here to remove it."
+        };
+        let rows = hidden.into_iter().enumerate().map(|(i, key)| {
+            let (name, about, size) = (name_of(key), about(key), grid::size(key, None).name());
+            loom_ui::focus::ring(div(), &theme)
+                .id(("deck-catalog", i))
+                .role(Role::Button)
+                .aria_label(format!("Add {name} to Home. {about}. {size}"))
+                .tab_index(0)
+                .h(px(56.))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .px(px(12.))
+                .rounded(px(scale::RADIUS_SM))
+                .cursor_grab()
+                .hover(|d| d.bg(theme.hover()))
+                .child(crate::icons::icon(icon_of(key), theme.quiet, scale::ICON))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(div().truncate().text_size(px(scale::TEXT_MD)).font_weight(FontWeight::MEDIUM).child(name))
+                        .child(div().truncate().text_size(px(scale::TEXT_SM)).text_color(theme.quiet).child(about)),
+                )
+                .child(div().flex_shrink_0().px(px(6.)).rounded(px(scale::RADIUS_XS)).bg(theme.fg.opacity(0.08)).text_size(px(scale::TEXT_XS)).text_color(theme.quiet).child(size))
+                .on_click(cx.listener(move |o, _, window, cx| o.add_widget(key, None, window, cx)))
+                .on_drag(DraggedNew { key }, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+        });
+        let selected = theme.selected();
+        div()
+            .id("deck-catalog")
+            .key_context("DeckEditing")
+            .on_action(cx.listener(|o, _: &DeckEscape, window, cx| o.escape(window, cx)))
+            .role(Role::Region)
+            .aria_label("Add to Home")
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap(px(scale::SPACE_SM))
+            .p(px(scale::SPACE_LG))
+            .overflow_y_scroll()
+            .drag_over::<DraggedWidget>(move |style, _, _, _| style.bg(selected))
+            .on_drop(cx.listener(|o, dragged: &DraggedWidget, window, cx| o.drop_on_catalog(dragged.key, window, cx)))
+            .child(div().text_size(px(scale::TEXT_MD)).font_weight(FontWeight::SEMIBOLD).child("Add to Home"))
+            .child(div().text_size(px(scale::TEXT_SM)).text_color(theme.quiet).child(words))
+            .child(div().id("deck-catalog-list").role(Role::List).aria_label("Widgets not on Home").flex().flex_col().gap(px(2.)).children(rows))
+            .into_any_element()
     }
 }

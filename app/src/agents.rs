@@ -286,6 +286,8 @@ pub struct Agents {
     jobs_panel: Entity<crate::part::Part<Tray>>,
     todo_panel: Entity<crate::part::Part<crate::widgets::Todos>>,
     notes_panel: Option<Entity<crate::part::Part<crate::notes::Notes>>>,
+    /// Home's catalog, beside it while editing Home (made with the overview).
+    catalog: Option<Entity<crate::part::Part<Overview>>>,
     file_reader: Entity<crate::part::Part<crate::files::Files>>,
     /// The files panel (Ctrl+E), and whether it is shown.
     files: Entity<Files>,
@@ -465,7 +467,7 @@ impl Agents {
             }
         })
         .detach();
-        let mut agents = Agents { sidebar, jobs_panel, todo_panel, notes_panel: None, file_reader, side_agents: Default::default(), side_projects: Default::default(), side_drawn: Default::default(), side_hovered: false, previous: None, panes: Vec::new(), split: None, focus_handle,
+        let mut agents = Agents { sidebar, jobs_panel, todo_panel, notes_panel: None, catalog: None, file_reader, side_agents: Default::default(), side_projects: Default::default(), side_drawn: Default::default(), side_hovered: false, previous: None, panes: Vec::new(), split: None, focus_handle,
         tray,
         todos,
         files: {

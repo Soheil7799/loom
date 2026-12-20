@@ -945,7 +945,12 @@ impl Render for Overview {
                                         let (key, at) = (e.drag(cx).key(), e.event.position);
                                         o.drag_to(key, false, at, e.bounds.contains(&at), cx)
                                     }))
+                                    .on_drag_move(cx.listener(|o, e: &gpui::DragMoveEvent<deck::DraggedNew>, _, cx| {
+                                        let (key, at) = (e.drag(cx).key(), e.event.position);
+                                        o.drag_to(key, true, at, e.bounds.contains(&at), cx)
+                                    }))
                                     .on_drop(cx.listener(|o, _: &deck::DraggedWidget, window, cx| o.drop_dragged(window, cx)))
+                                    .on_drop(cx.listener(|o, _: &deck::DraggedNew, window, cx| o.drop_dragged(window, cx)))
                                 })
                                 .child(measure)
                                 .children(deck),
