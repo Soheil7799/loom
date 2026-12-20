@@ -246,10 +246,13 @@ impl Overview {
         keys
     }
 
-    /// The widgets hidden (the catalog's), in loom's order.
+    /// The widgets hidden (the catalog's), in loom's order (the catalog stays put as they come
+    /// and go).
     fn hidden_keys(&self) -> Vec<&'static str> {
         let (order, hidden) = self.deck_settings();
-        loom_core::settings::deck(&order, &hidden).into_iter().filter(|(_, off)| *off).map(|(k, _)| k).collect()
+        let mut keys: Vec<&'static str> = loom_core::settings::deck(&order, &hidden).into_iter().filter(|(_, off)| *off).map(|(k, _)| k).collect();
+        keys.sort_by_key(|k| loom_core::settings::DECK.iter().position(|(d, _)| d == k));
+        keys
     }
 
     /// Widget `key`'s focus handle in edit mode (made the first time it is asked for).
