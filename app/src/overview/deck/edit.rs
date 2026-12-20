@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use gpui::{AnyElement, Bounds, Context, FocusHandle, FontWeight, Pixels, Role, SharedString, Window, div, prelude::*, px};
+use gpui::{AnyElement, Bounds, Context, FocusHandle, FontWeight, Pixels, Point, Role, SharedString, Window, div, prelude::*, px};
 use loom_ui::scale;
 use loom_ui::theme::Theme;
 use serde_json::{Map, Value, json};
@@ -26,10 +26,58 @@ pub(crate) struct Edit {
     pub(super) order: Vec<String>,
     pub(super) hidden: Vec<String>,
     pub(super) sizes: Map<String, Value>,
+    drag: Option<Dragging>,
     said: String,
     cells: RefCell<Vec<(&'static str, grid::Cell)>>,
     rects: Rc<RefCell<Vec<(&'static str, Bounds<Pixels>)>>>,
     handles: RefCell<HashMap<&'static str, FocusHandle>>,
+}
+
+/// A widget being dragged over the deck: which, its place among the others there
+/// (`grid::moved`'s slot), and whether it comes from the catalog.
+#[derive(Clone, Copy, PartialEq)]
+struct Dragging {
+    key: &'static str,
+    slot: usize,
+    new: bool,
+}
+
+/// A card being dragged: its widget, drawn under the pointer at the card's size.
+#[derive(Clone)]
+pub(crate) struct DraggedWidget {
+    key: &'static str,
+    size: gpui::Size<Pixels>,
+}
+
+impl DraggedWidget {
+    pub(crate) fn key(&self) -> &'static str {
+        self.key
+    }
+}
+
+impl Render for DraggedWidget {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::of(cx);
+        ghost(self.key, &theme).w(self.size.width).h(self.size.height)
+    }
+}
+
+/// What a drag shows under the pointer: the widget's frame and name, lifted by one soft shadow.
+fn ghost(key: &'static str, theme: &Theme) -> gpui::Div {
+    div()
+        .p(px(scale::SPACE_LG))
+        .rounded(px(scale::RADIUS_MD))
+        .bg(theme.bubble)
+        .shadow_lg()
+        .cursor_grabbing()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .text_size(px(scale::TEXT_SM))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme.quiet)
+        .child(crate::icons::icon(icon_of(key), theme.quiet, scale::ICON))
+        .child(name_of(key))
 }
 
 /// Each widget's icon and what it shows, for the catalog (a widget not here: the widgets' icon,
@@ -95,7 +143,7 @@ impl Overview {
         }
         let (order, hidden) = self.deck_settings();
         let sizes = self.deck_sizes().as_object().cloned().unwrap_or_default();
-        self.edit = Some(Edit { cols: 0, order, hidden, sizes, said: String::new(), cells: RefCell::default(), rects: Rc::default(), handles: RefCell::default() });
+        self.edit = Some(Edit { cols: 0, order, hidden, sizes, drag: None, said: String::new(), cells: RefCell::default(), rects: Rc::default(), handles: RefCell::default() });
         if let Some(first) = self.shown_keys().into_iter().find(|k| *k != grid::PINNED).or(self.shown_keys().first().copied()) {
             self.focus_widget(first, window, cx);
         }
@@ -112,12 +160,16 @@ impl Overview {
         }
     }
 
-    /// Before a frame while editing: the columns frozen once the deck is measured.
-    pub(in crate::overview) fn edit_frame(&mut self, _: &mut Context<Self>) {
+    /// Before a frame while editing: the columns frozen once the deck is measured, and a drag
+    /// that ended off any drop target forgotten (the cards back where they were).
+    pub(in crate::overview) fn edit_frame(&mut self, cx: &mut Context<Self>) {
         let width = self.width.get();
         let Some(edit) = self.edit.as_mut() else { return };
         if edit.cols == 0 && width > 0. {
             edit.cols = super::columns(width);
+        }
+        if edit.drag.is_some() && !cx.has_active_drag() {
+            edit.drag = None;
         }
     }
 
@@ -225,6 +277,17 @@ impl Overview {
         }
     }
 
+    /// Enter on a catalog row, or its row dropped on the deck: widget `key` shown, at `slot`
+    /// among the others (None: last); the keys follow it.
+    fn add_widget(&mut self, key: &'static str, slot: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = self.shown_keys();
+        let added = grid::moved(&shown, key, slot.unwrap_or(shown.len()));
+        let hidden: Vec<&str> = self.hidden_keys().into_iter().filter(|k| *k != key).collect();
+        let said = format!("{} added at {}", name_of(key), Self::place_said(&added, key));
+        self.save_deck(&added, &hidden, said, cx);
+        self.focus_widget(key, window, cx);
+    }
+
     /// `said` in the live region (nothing changed).
     fn say_edit(&mut self, said: String, cx: &mut Context<Self>) {
         if let Some(edit) = self.edit.as_mut() {
@@ -233,9 +296,57 @@ impl Overview {
         }
     }
 
-    /// Esc: edit mode left.
-    pub(in crate::overview) fn escape(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.stop_editing(cx);
+    /// Esc: a drag cancelled; else edit mode left.
+    pub(in crate::overview) fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dragging = self.edit.as_ref().is_some_and(|e| e.drag.is_some());
+        if cx.stop_active_drag(window) || dragging {
+            if let Some(edit) = self.edit.as_mut() {
+                edit.drag = None;
+            }
+            cx.notify();
+        } else {
+            self.stop_editing(cx);
+        }
+    }
+
+    /// A drag over the window: where widget `key` (`new`: from the catalog) would land, from
+    /// the pointer; a catalog row only over the deck (`inside`), a card anywhere (dragged to the
+    /// catalog, its placeholder stays where it was).
+    pub(in crate::overview) fn drag_to(&mut self, key: &'static str, new: bool, pointer: Point<Pixels>, inside: bool, cx: &mut Context<Self>) {
+        let shown = self.shown_keys();
+        let Some(edit) = self.edit.as_mut() else { return };
+        if new && !inside {
+            if edit.drag.take().is_some() {
+                cx.notify();
+            }
+            return;
+        }
+        let current = match edit.drag {
+            Some(d) if d.key == key => d.slot,
+            _ if new => shown.len(),
+            _ => shown.iter().position(|k| *k == key).unwrap_or(0),
+        };
+        let slot = grid::slot_at(&edit.rects.borrow(), pointer, key, current);
+        let dragging = Some(Dragging { key, slot, new });
+        if edit.drag != dragging {
+            edit.drag = dragging;
+            cx.notify();
+        }
+    }
+
+    /// A drag dropped on the deck: its widget where its placeholder is.
+    pub(in crate::overview) fn drop_dragged(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(d) = self.edit.as_mut().and_then(|e| e.drag.take()) else { return };
+        if d.new {
+            return self.add_widget(d.key, Some(d.slot), window, cx);
+        }
+        let shown = self.shown_keys();
+        let moved = grid::moved(&shown, d.key, d.slot);
+        if moved != shown {
+            let said = format!("{} moved to {}", name_of(d.key), Self::place_said(&moved, d.key));
+            self.save_deck(&moved, &self.hidden_keys(), said, cx);
+        }
+        cx.notify();
     }
 
     /// Widget `key`'s menu (Enter or Space on it, a click, a right click): move it, size it,
@@ -278,12 +389,18 @@ impl Overview {
                 Drawn::Quiet(icon, said) => cards.push((key, self.cells(key), Some(folded(key, icon, &said, self.cells(key), theme)))),
             }
         }
-        let order = self.shown_keys();
+        let mut order = self.shown_keys();
         // (Needs you with nothing, no agents, no cards of yours: still there to move or remove)
         for &key in &order {
             if !cards.iter().any(|(k, ..)| *k == key) {
                 cards.push((key, self.cells(key), Some(folded(key, icon_of(key), nothing(key), self.cells(key), theme))));
             }
+        }
+        if let Some(d) = edit.drag {
+            let size = if d.new { grid::size(d.key, None).cells() } else { cards.iter().find(|(k, ..)| *k == d.key).map_or((1, 1), |(_, size, _)| *size) };
+            cards.retain(|(k, ..)| *k != d.key);
+            cards.push((d.key, size, None));
+            order = grid::moved(&order, d.key, d.slot);
         }
         cards.sort_by_key(|(k, ..)| order.iter().position(|o| o == k).unwrap_or(usize::MAX));
         let spans: Vec<(&str, (u16, u16))> = cards.iter().map(|(k, size, _)| (*k, *size)).collect();
@@ -311,6 +428,7 @@ impl Overview {
         let Some(edit) = &self.edit else { return div().into_any_element() };
         let rects = edit.rects.clone();
         let measure = gpui::canvas(move |bounds, _, _| rects.borrow_mut().push((key, bounds)), |_, _, _, _| {}).absolute().inset_0();
+        let size = edit.rects.borrow().iter().find(|(k, _)| *k == key).map_or(gpui::size(px(240.), px(ROW)), |(_, b)| b.size);
         let overlay = loom_ui::focus::ring(div(), theme)
             .id(SharedString::from(format!("deck-edit-{i}")))
             .absolute()
@@ -321,7 +439,9 @@ impl Overview {
             .cursor_grab()
             .child(measure)
             .on_click(cx.listener(move |o, _, window, cx| o.widget_menu(key, window, cx)))
-            .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |o, _, window, cx| o.widget_menu(key, window, cx)));
+            .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |o, _, window, cx| o.widget_menu(key, window, cx)))
+            .on_drag(DraggedWidget { key, size }, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+            .on_drop(cx.listener(|o, _: &DraggedWidget, window, cx| o.drop_dragged(window, cx)));
         if !first {
             return overlay.into_any_element();
         }

@@ -27,7 +27,7 @@ use serde_json::{Value, json};
 use super::grid::{self, Size};
 
 mod edit;
-pub(crate) use edit::Edit;
+pub(crate) use edit::{DraggedWidget, Edit};
 use super::{Open, Overview, overlap_pairs, status_color, todo_line};
 
 /// A widget's least height a grid row high (it grows with what it holds, up to `FIT` rows; the

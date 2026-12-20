@@ -174,6 +174,30 @@ pub fn resized(key: &str, now: Size, by: isize) -> Option<Size> {
     usize::try_from(at).ok().and_then(|at| sizes.get(at)).copied()
 }
 
+/// Where widget `dragged` would land, dragged to `pointer`: its place among the others (`moved`'s
+/// `slot`). `rects`: each card's key and bounds as last laid out, in the order shown, the
+/// dragged one's placeholder among them at `current`. Over a card: before its widget in its
+/// leading half, after it in its trailing half. Over the placeholder or no card: `current`
+/// (the placeholder moves under the pointer and stays, never flickering between two places).
+pub fn slot_at(rects: &[(&str, gpui::Bounds<gpui::Pixels>)], pointer: gpui::Point<gpui::Pixels>, dragged: &str, current: usize) -> usize {
+    let Some((key, bounds)) = rects.iter().find(|(_, b)| b.contains(&pointer)) else { return current };
+    if *key == dragged {
+        return current;
+    }
+    let mut shown: Vec<&str> = Vec::new();
+    for (k, _) in rects {
+        if !shown.contains(k) {
+            shown.push(k);
+        }
+    }
+    let at = shown.iter().position(|k| k == key).unwrap_or(shown.len());
+    let mut slot = at + usize::from(pointer.x >= bounds.center().x);
+    if shown.iter().position(|k| *k == dragged).is_some_and(|p| p < slot) {
+        slot -= 1;
+    }
+    slot
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -245,6 +269,24 @@ mod tests {
         assert_eq!(neighbour(&cells, "clock", false), None);
         assert_eq!(neighbour(&cells, "repos", true), None);
         assert_eq!((resized("jobs", Medium, 1), resized("jobs", Large, 1), resized("jobs", Small, -1)), (Some(Large), None, None));
+    }
+
+    #[test]
+    fn a_drag_lands_by_the_half_it_is_over_and_holds_still_over_its_placeholder() {
+        use gpui::{bounds, point, px, size};
+        // Four Small cards in a row, 100 px each: a, b (dragged, at place 1), c, d.
+        let rects: Vec<(&str, gpui::Bounds<gpui::Pixels>)> = ["a", "b", "c", "d"].iter().enumerate().map(|(i, k)| (*k, bounds(point(px(i as f32 * 100.), px(0.)), size(px(100.), px(100.))))).collect();
+        let at = |x: f32| slot_at(&rects, point(px(x), px(50.)), "b", 1);
+        assert_eq!(at(10.), 0, "a's leading half: before a");
+        assert_eq!(at(90.), 1, "a's trailing half: after a, where it is");
+        assert_eq!(at(150.), 1, "over its placeholder: unchanged");
+        assert_eq!(at(210.), 1, "c's leading half: before c, where it is");
+        assert_eq!(at(290.), 2, "c's trailing half: after c");
+        assert_eq!(at(390.), 3, "d's trailing half: last");
+        assert_eq!(slot_at(&rects, point(px(50.), px(500.)), "b", 2), 2, "over no card: unchanged");
+        assert_eq!(moved(&["a", "b", "c", "d"], "b", at(290.)), ["a", "c", "b", "d"]);
+        // A new one from the catalog, its placeholder last: over b's leading half, before b.
+        assert_eq!(slot_at(&rects, point(px(110.), px(50.)), "new", 4), 1);
     }
 
     #[test]
