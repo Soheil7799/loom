@@ -32,9 +32,10 @@ mod edit;
 pub(crate) use edit::{DraggedNew, DraggedWidget, Edit};
 use super::{Open, Overview, overlap_pairs, status_color, todo_line};
 
-/// A widget's least height a grid row high (it grows with what it holds, up to `FIT` rows; the
-/// others in its grid row stretch to it), and the gap between widgets (and grid rows).
-const ROW: f32 = 96.;
+/// A widget's least height a grid row high: a card holding `FIT[0]` one-line rows (tested), so
+/// a row or a job coming grows nothing; the others in its grid row stretch to it. And the gap
+/// between widgets (and grid rows).
+const ROW: f32 = 132.;
 pub(super) const GAP: f32 = scale::SPACE_LG;
 /// From this width, four columns; narrower, two.
 pub(super) const FOUR_FROM: f32 = 720.;
@@ -771,6 +772,17 @@ impl Overview {
                 .hover_listener_mode(gpui::HoverListenerMode::InputModalityIndependent)
                 .on_hover(cx.listener(|o, hovered: &bool, _, cx| {
                     o.needs_hovered = *hovered;
+                    // (the pointer gone: its height kept a moment more, so the card it went to
+                    // doesn't jump up under it)
+                    if !*hovered {
+                        let until = Instant::now() + HOLD;
+                        o.needs_held_until = Some(o.needs_held_until.map_or(until, |was| was.max(until)));
+                        cx.spawn(async move |this, cx| {
+                            cx.background_executor().timer(HOLD).await;
+                            this.update(cx, |_, cx| cx.notify()).ok();
+                        })
+                        .detach();
+                    }
                     cx.notify();
                 }))
                 .child(measure)
@@ -1426,6 +1438,16 @@ fn weekday_of(day: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_row_holds_what_fits_in_it() {
+        // A card holding `rows` one-line rows: its padding, its header line (an icon 16, a 12 px
+        // line), the gap under it, each row (18 px line, 2 px above and below) and the 2 px
+        // between rows.
+        let card = |rows: usize| 2. * scale::SPACE_LG + 20. + scale::SPACE_SM + rows as f32 * 22. + (rows as f32 - 1.) * 2.;
+        assert!(card(FIT[0]) <= ROW, "{} > {ROW}", card(FIT[0]));
+        assert!(card(FIT[1]) <= 2. * ROW + GAP, "{} > {}", card(FIT[1]), 2. * ROW + GAP);
+    }
 
     #[test]
     fn four_columns_from_a_wide_view_two_below() {

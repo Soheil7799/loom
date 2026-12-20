@@ -23,6 +23,8 @@ use super::{Drawn, GAP, ROW, card};
 /// said; where each card was placed and laid out, and each widget's focus handle.
 pub(crate) struct Edit {
     pub(crate) cols: u16,
+    /// The frames drawn before the columns froze.
+    frames: u8,
     pub(super) order: Vec<String>,
     pub(super) hidden: Vec<String>,
     pub(super) sizes: Map<String, Value>,
@@ -199,7 +201,7 @@ impl Overview {
         }
         let (order, hidden) = self.deck_settings();
         let sizes = self.deck_sizes().as_object().cloned().unwrap_or_default();
-        self.edit = Some(Edit { cols: 0, order, hidden, sizes, drag: None, said: String::new(), cells: RefCell::default(), folded: RefCell::default(), rects: Rc::default(), handles: RefCell::default() });
+        self.edit = Some(Edit { cols: 0, frames: 0, order, hidden, sizes, drag: None, said: String::new(), cells: RefCell::default(), folded: RefCell::default(), rects: Rc::default(), handles: RefCell::default() });
         if let Some(first) = self.shown_keys().into_iter().find(|k| *k != grid::PINNED).or(self.shown_keys().first().copied()) {
             self.focus_widget(first, window, cx);
         }
@@ -216,13 +218,17 @@ impl Overview {
         }
     }
 
-    /// Before a frame while editing: the columns frozen once the deck is measured, and a drag
-    /// that ended off any drop target forgotten (the cards back where they were).
+    /// Before a frame while editing: the columns frozen once the deck is measured beside the
+    /// catalog (the first frames' width is from before it took its room; until then they follow
+    /// the width), and a drag that ended off any drop target forgotten (the cards back).
     pub(in crate::overview) fn edit_frame(&mut self, cx: &mut Context<Self>) {
         let width = self.width.get();
         let Some(edit) = self.edit.as_mut() else { return };
         if edit.cols == 0 && width > 0. {
-            edit.cols = super::columns(width);
+            edit.frames = edit.frames.saturating_add(1);
+            if edit.frames > 2 {
+                edit.cols = super::columns(width);
+            }
         }
         if edit.drag.is_some() && !cx.has_active_drag() {
             edit.drag = None;
@@ -499,6 +505,12 @@ impl Overview {
                 card.2 = None;
             }
             order = grid::moved(&order, d.key, d.slot.now);
+        }
+        // (every widget removed: a place to drop one back, the deck's full width)
+        if cards.is_empty() {
+            edit.rects.borrow_mut().clear();
+            let zone = div().flex_1().min_h(px(ROW)).flex().items_center().justify_center().rounded(px(scale::RADIUS_MD)).bg(theme.pane).text_size(px(scale::TEXT_SM)).text_color(theme.quiet).child("Drag a widget here");
+            return vec![super::cell(grid::Cell { col: 0, row: 0, w: cols.max(1), h: 1 }).child(zone).into_any_element()];
         }
         cards.sort_by_key(|(k, ..)| order.iter().position(|o| o == k).unwrap_or(usize::MAX));
         let spans: Vec<(&str, (u16, u16))> = cards.iter().map(|(k, size, _)| (*k, *size)).collect();
