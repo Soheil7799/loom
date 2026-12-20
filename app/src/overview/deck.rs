@@ -25,6 +25,9 @@ use loom_core::window::conn;
 use serde_json::{Value, json};
 
 use super::grid::{self, Size};
+
+mod edit;
+pub(crate) use edit::Edit;
 use super::{Open, Overview, overlap_pairs, status_color, todo_line};
 
 /// A widget's least height a grid row high (it grows with what it holds, up to `FIT` rows; the
@@ -67,11 +70,11 @@ fn shell(id: &str, label: SharedString, (_, h): (u16, u16), theme: &Theme) -> gp
         .overflow_hidden()
 }
 
-/// A card in its place on the grid: `at`'s columns and rows, the card filling it (the others in
+/// A card's place on the grid: `at`'s columns and rows, the card in it filling it (the others in
 /// its grid row stretch to the tallest).
-fn cell(at: grid::Cell, card: AnyElement) -> AnyElement {
+fn cell(at: grid::Cell) -> gpui::Div {
     // (a span first: it sets both ends, the start then overrides the first)
-    div().col_span(at.w).col_start(at.col as i16 + 1).row_span(at.h).row_start(at.row as i16 + 1).min_w_0().flex().flex_col().child(card).into_any_element()
+    div().col_span(at.w).col_start(at.col as i16 + 1).row_span(at.h).row_start(at.row as i16 + 1).min_w_0().flex().flex_col()
 }
 
 /// A widget with its name (and icon) at the top, `aside` at the right of it.
@@ -338,7 +341,8 @@ impl Overview {
 
     /// The focus handle of row `id` (made the first time it is drawn), a tab stop or not.
     fn handle(&self, id: &SharedString, stop: bool, cx: &mut Context<Self>) -> FocusHandle {
-        self.handles.borrow_mut().entry(id.clone()).or_insert_with(|| cx.focus_handle()).clone().tab_stop(stop)
+        // (editing Home, Tab goes from widget to widget, never into one)
+        self.handles.borrow_mut().entry(id.clone()).or_insert_with(|| cx.focus_handle()).clone().tab_stop(stop && self.edit.is_none())
     }
 
     /// A widget's rows, as many as fit (`fit`; the last then "and N more"): one Tab stop for
@@ -443,6 +447,10 @@ impl Overview {
     /// from an earlier frame), unless it isn't settled (`Settle`); `by_key`: from Alt+Y / Alt+N.
     /// True when sent.
     fn answer(&mut self, agent: u32, allow: bool, by_key: bool, cx: &mut Context<Self>) -> bool {
+        // (editing Home, the cards take no input: a drag or a click never answers)
+        if self.edit.is_some() {
+            return false;
+        }
         let id = agent.to_string();
         let question = self.overview.as_ref().and_then(|f| f.items().iter().find(|c| c["id"].as_str() == Some(id.as_str())).map(|c| c["questions"][0].clone()));
         let Some((entry, yes, no)) = question.as_ref().and_then(|q| crate::pill::permission(q).filter(|(_, yes, _)| crate::pill::readable(q, yes, READABLE))) else { return false };
@@ -1045,6 +1053,9 @@ impl Overview {
             self.settle.borrow_mut().moved(Instant::now());
             self.notify_settled(cx);
         }
+        if self.edit.is_some() {
+            return self.edit_deck(drawn, cols, theme, cx);
+        }
         let mut cards: Vec<(&str, (u16, u16), AnyElement)> = Vec::new();
         let mut quiet = Vec::new();
         for (key, d) in drawn {
@@ -1057,11 +1068,14 @@ impl Overview {
             cards.push(("quiet", Size::Wide.cells(), quiet_line(quiet, theme)));
         }
         let cells = grid::place(&cards.iter().map(|(key, size, _)| (*key, *size)).collect::<Vec<_>>(), cols);
-        cards.into_iter().zip(cells).map(|((.., card), at)| cell(at, card)).collect()
+        cards.into_iter().zip(cells).map(|((.., card), at)| cell(at).child(card).into_any_element()).collect()
     }
 
     /// The size the user gave widget `key` (Settings, or Arrange…), if it can take it.
     fn chosen(&self, key: &str) -> Option<Size> {
+        if let Some(edit) = &self.edit {
+            return grid::chosen(key, edit.sizes.get(key).and_then(Value::as_str));
+        }
         let saved = self.settings.as_ref().and_then(|f| f.items().first().and_then(|i| i["deck_sizes"][key].as_str().map(str::to_owned)));
         grid::chosen(key, saved.as_deref())
     }
@@ -1073,6 +1087,10 @@ impl Overview {
 
     /// The deck's order and the widgets hidden, as loomd's settings say.
     fn deck_settings(&self) -> (Vec<String>, Vec<String>) {
+        // (while editing, as the user is making it)
+        if let Some(edit) = &self.edit {
+            return (edit.order.clone(), edit.hidden.clone());
+        }
         let item = self.settings.as_ref().and_then(|f| f.items().first().cloned()).unwrap_or_default();
         let strings = |key: &str| item[key].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>();
         (strings("deck_order"), strings("deck_hidden"))
@@ -1083,33 +1101,16 @@ impl Overview {
         self.settings.as_ref().and_then(|f| f.items().first().map(|i| i["deck_sizes"].clone())).unwrap_or_default()
     }
 
-    /// Under the deck: Arrange…, or, open, each widget with Earlier, Later and Hide (or Show).
-    pub(super) fn arrange(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let this = cx.entity().downgrade();
-        let toggle = move |_: &mut gpui::Window, cx: &mut gpui::App| {
-            this.update(cx, |o, cx| {
-                o.arranging = !o.arranging;
-                cx.notify();
-            })
-            .ok();
-        };
-        if !self.arranging {
-            return div().flex().justify_center().child(loom_ui::button::small("deck-arrange", "Arrange…", theme, toggle).aria_label("Arrange Home: move or hide its widgets")).into_any_element();
+    /// Under the deck: Edit Home (none while editing: the bar above the deck has Done).
+    pub(super) fn arrange(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.edit.is_some() {
+            return None;
         }
-        let (order, hidden) = self.deck_settings();
-        div()
-            .id("deck-arranging")
-            .role(Role::Group)
-            .aria_label("Arrange Home")
-            .flex()
-            .flex_col()
-            .gap(px(4.))
-            .p(px(14.))
-            .rounded(px(scale::RADIUS_LG))
-            .bg(theme.bubble)
-            .child(div().flex().items_center().gap(px(8.)).child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child("Arrange Home")).child(loom_ui::button::small("deck-arrange-done", "Done", theme, toggle)))
-            .child(arrange_rows(&order, &hidden, &self.deck_sizes(), theme))
-            .into_any_element()
+        let this = cx.entity().downgrade();
+        let edit = move |window: &mut gpui::Window, cx: &mut gpui::App| {
+            this.update(cx, |o, cx| o.start_editing(window, cx)).ok();
+        };
+        Some(div().flex().justify_center().child(loom_ui::button::small("deck-arrange", "Edit Home", theme, edit).aria_label("Edit Home: move, size, add or remove its widgets")).into_any_element())
     }
 }
 

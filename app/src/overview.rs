@@ -30,9 +30,32 @@ actions!(
         /// The row before, in a widget of Home's.
         DeckUp,
         /// The row after, in a widget of Home's.
-        DeckDown
+        DeckDown,
+        /// Edit Home: move, size, add and remove its widgets.
+        EditHome,
+        /// Editing Home: the widget one place earlier.
+        DeckEarlier,
+        /// Editing Home: the widget one place later.
+        DeckLater,
+        /// Editing Home: the widget to the place of the one above it.
+        DeckAbove,
+        /// Editing Home: the widget to the place of the one below it.
+        DeckBelow,
+        /// Editing Home: the widget one size smaller.
+        DeckSmaller,
+        /// Editing Home: the widget one size larger.
+        DeckLarger,
+        /// Editing Home: the widget removed, into the catalog.
+        DeckRemove,
+        /// Editing Home: a drag cancelled, else editing ended.
+        DeckEscape
     ]
 );
+
+/// Edit Home began or ended (the window shows or hides the catalog).
+pub struct EditingChanged;
+
+impl EventEmitter<EditingChanged> for Overview {}
 
 /// A card was picked: go to its agent.
 pub struct Open(pub u32);
@@ -84,8 +107,10 @@ pub struct Overview {
     widgets: Option<Feed>,
     /// loomd's settings (the deck's order and the widgets hidden).
     settings: Option<Feed>,
-    /// Arrange… open under the deck: each widget moved or hidden there.
-    arranging: bool,
+    /// Edit Home, while on (deck/edit.rs).
+    edit: Option<deck::Edit>,
+    /// A widget's menu in edit mode, and where.
+    menu: loom_ui::menu::Open,
     /// The last days' usage (`usage_history`'s days, today first; None: not answered yet).
     days: Option<Vec<Value>>,
     /// What got done since midnight (`digest`'s projects; None: not answered yet).
@@ -271,7 +296,7 @@ impl Overview {
                 }
             }
         });
-        let mut o = Overview { agents, overview, schedules, usage, projects, moves, jobs, widgets, settings, arranging: false, days: None, done: None, shown_at: None, handles: RefCell::default(), bounds: Rc::default(), cursor: HashMap::new(), asks: HashMap::new(), settle: RefCell::default(), needs_order: RefCell::default(), needs_hovered: false, needs_held_until: None, needs_height: Rc::default(), focused: None, width: Rc::new(Cell::new(0.)), branches: Default::default(), loomd_older: false, shown: false, todos: HashMap::new(), edits: Value::Null, wake, asking: None, outside: None, outside_at: None, digest, _follow: follow, _edits: edits, _repos: repos, _tick: tick, _outside: outside };
+        let mut o = Overview { agents, overview, schedules, usage, projects, moves, jobs, widgets, settings, edit: None, menu: None, days: None, done: None, shown_at: None, handles: RefCell::default(), bounds: Rc::default(), cursor: HashMap::new(), asks: HashMap::new(), settle: RefCell::default(), needs_order: RefCell::default(), needs_hovered: false, needs_held_until: None, needs_height: Rc::default(), focused: None, width: Rc::new(Cell::new(0.)), branches: Default::default(), loomd_older: false, shown: false, todos: HashMap::new(), edits: Value::Null, wake, asking: None, outside: None, outside_at: None, digest, _follow: follow, _edits: edits, _repos: repos, _tick: tick, _outside: outside };
         o.follow_todos();
         o
     }
@@ -861,8 +886,12 @@ impl Render for Overview {
         // No project yet (as loomd says, not before it has): the welcome, centred, in place
         // of the deck.
         let first_run = self.projects.as_ref().is_some_and(|f| f.synced() && f.items().is_empty());
-        let cols = deck::columns(self.width.get());
+        self.edit_frame(cx);
+        // (editing, the columns frozen as it began)
+        let cols = self.edit.as_ref().map(|e| e.cols).filter(|c| *c > 0).unwrap_or_else(|| deck::columns(self.width.get()));
         let deck = (!first_run).then(|| self.deck(&agents, cols, &theme, cx));
+        let editing = self.edit.is_some();
+        let edit_bar = self.edit_bar(&theme, cx);
         // The deck's width, measured as it is laid out: other columns, drawn again.
         let (width, this) = (self.width.clone(), cx.entity().downgrade());
         let measure = gpui::canvas(
@@ -898,10 +927,25 @@ impl Render for Overview {
                     .children(asking)
                     .children(left_off)
                     .children(digest)
-                    .when_some(deck, |d, deck| d.child(div().relative().w_full().grid().grid_cols(cols).gap(px(deck::GAP)).child(measure).children(deck)))
-                    .when(!first_run, |d| d.child(self.arrange(&theme, cx))),
+                    .children(edit_bar)
+                    .when_some(deck, |d, deck| {
+                        d.child(
+                            div()
+                                .id("deck")
+                                .relative()
+                                .w_full()
+                                .grid()
+                                .grid_cols(cols)
+                                .gap(px(deck::GAP))
+                                .child(measure)
+                                .children(deck),
+                        )
+                    })
+                    .when(!first_run, |d| d.children(self.arrange(&theme, cx))),
             )
             .when(first_run, |d| d.child(welcome(&theme)))
+            .when(editing, |d| d.key_context("DeckEditing").on_action(cx.listener(|o, _: &DeckEscape, window, cx| o.escape(window, cx))))
+            .children(self.menu.as_ref().map(|(menu, at)| loom_ui::popover::place(*at, menu.clone())))
     }
 }
 

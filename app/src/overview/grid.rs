@@ -133,6 +133,47 @@ pub fn place(cards: &[(&str, (u16, u16))], cols: u16) -> Vec<Cell> {
     cells
 }
 
+/// `order` with widget `key` at `slot` among the others (its place in `order` without it; a
+/// key not in `order` comes in there), `PINNED` kept first.
+pub fn moved<'a>(order: &[&'a str], key: &'a str, slot: usize) -> Vec<&'a str> {
+    let mut moved: Vec<&str> = order.iter().copied().filter(|k| *k != key).collect();
+    moved.insert(slot.min(moved.len()), key);
+    moved.sort_by_key(|k| *k != PINNED);
+    moved
+}
+
+/// `order` with widget `key` one place earlier (`by` -1) or later (1); None at either end, and
+/// for `PINNED` or a place before it.
+pub fn stepped<'a>(order: &[&'a str], key: &'a str, by: isize) -> Option<Vec<&'a str>> {
+    let at = order.iter().position(|k| *k == key).filter(|_| key != PINNED)? as isize;
+    let first = isize::from(order.first() == Some(&PINNED));
+    let to = at + by;
+    (first..order.len() as isize).contains(&to).then(|| moved(order, key, to as usize))
+}
+
+/// `order` with widget `key` in `other`'s place: before it (going up), after it (going down).
+pub fn moved_to<'a>(order: &[&'a str], key: &'a str, other: &str, after: bool) -> Vec<&'a str> {
+    let others: Vec<&str> = order.iter().copied().filter(|k| *k != key).collect();
+    let at = others.iter().position(|k| *k == other).map_or(others.len(), |at| at + usize::from(after));
+    moved(order, key, at)
+}
+
+/// The widget over (`down` false) or under widget `key`'s first card, at its first column, as
+/// `cells` (each card's key and cell, from `place`) lay them out.
+pub fn neighbour<'a>(cells: &[(&'a str, Cell)], key: &str, down: bool) -> Option<&'a str> {
+    let at = cells.iter().find(|(k, _)| *k == key)?.1;
+    let row = if down { at.row + at.h } else { at.row.checked_sub(1)? };
+    cells.iter().find(|(k, c)| *k != key && (c.col..c.col + c.w).contains(&at.col) && (c.row..c.row + c.h).contains(&row)).map(|(k, _)| *k)
+}
+
+/// The size one step smaller (`by` -1) or larger (1) than `now` among those widget `key` can
+/// take; None past either end.
+pub fn resized(key: &str, now: Size, by: isize) -> Option<Size> {
+    let sizes = allowed(key);
+    let at = sizes.iter().position(|s| *s == now)? as isize + by;
+    usize::try_from(at).ok().and_then(|at| sizes.get(at)).copied()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -177,6 +218,33 @@ mod tests {
         let all = [("agents", (2, 1)), ("today", (2, 1)), ("jobs", (2, 1))];
         let without_today = [all[0], all[2]];
         assert_eq!(at(&place(&without_today, 4)), [(0, 0), (2, 0)], "jobs moves up into today's place");
+    }
+
+    #[test]
+    fn moving_keeps_needs_you_first() {
+        let order = ["needs", "clock", "agents", "jobs"];
+        assert_eq!(moved(&order, "jobs", 0), ["needs", "jobs", "clock", "agents"], "nothing goes before Needs you");
+        assert_eq!(moved(&order, "repos", 2), ["needs", "clock", "repos", "agents", "jobs"], "a new one comes in at its place");
+        assert_eq!(stepped(&order, "agents", -1), Some(vec!["needs", "agents", "clock", "jobs"]));
+        assert_eq!(stepped(&order, "clock", -1), None, "not before Needs you");
+        assert_eq!(stepped(&order, "jobs", 1), None, "the last stays last");
+        assert_eq!(stepped(&order, "needs", 1), None, "Needs you never moves");
+        assert_eq!(stepped(&["clock", "jobs"], "jobs", -1), Some(vec!["jobs", "clock"]), "without Needs you, anything can be first");
+        assert_eq!(moved_to(&order, "clock", "jobs", true), ["needs", "agents", "jobs", "clock"]);
+        assert_eq!(moved_to(&order, "jobs", "clock", false), ["needs", "jobs", "clock", "agents"]);
+    }
+
+    #[test]
+    fn up_and_down_go_to_the_widget_over_or_under() {
+        let cards = [("clock", (4, 1)), ("agents", (2, 2)), ("jobs", (2, 1)), ("done", (2, 1)), ("repos", (2, 1))];
+        let cells: Vec<(&str, Cell)> = cards.iter().map(|(k, _)| *k).zip(place(&cards, 4)).collect();
+        assert_eq!(neighbour(&cells, "done", false), Some("jobs"));
+        assert_eq!(neighbour(&cells, "jobs", true), Some("done"));
+        assert_eq!(neighbour(&cells, "agents", true), Some("repos"), "under a two-row card: the row after both");
+        assert_eq!(neighbour(&cells, "agents", false), Some("clock"));
+        assert_eq!(neighbour(&cells, "clock", false), None);
+        assert_eq!(neighbour(&cells, "repos", true), None);
+        assert_eq!((resized("jobs", Medium, 1), resized("jobs", Large, 1), resized("jobs", Small, -1)), (Some(Large), None, None));
     }
 
     #[test]

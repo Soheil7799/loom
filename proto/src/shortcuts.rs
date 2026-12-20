@@ -34,6 +34,19 @@ pub const SECTIONS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "Editing Home (Edit Home under the deck, or the palette)",
+        &[
+            ("Tab", "The next widget, then the catalog"),
+            ("Enter / Space", "The widget's menu: move, size, remove"),
+            ("← / →", "Move the widget one place earlier / later"),
+            ("↑ / ↓", "Move it to the place of the widget above / below"),
+            ("Shift+← / Shift+→", "Make it one size smaller / larger"),
+            ("Delete", "Remove it from Home (it waits in the catalog)"),
+            ("Enter (in the catalog)", "Add the widget to Home"),
+            ("Esc", "Cancel a drag, else stop editing"),
+        ],
+    ),
+    (
         "Notes (while Notes is on)",
         &[
             ("Ctrl+Shift+M", "The Notes view, and back to the agents"),

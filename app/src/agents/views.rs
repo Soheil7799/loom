@@ -110,6 +110,8 @@ impl Agents {
             cx.subscribe_in(&overview, window, |a, _, Open(id), window, cx| a.focus(*id, window, cx)).detach();
             cx.subscribe_in(&overview, window, |a, _, crate::overview::Peek(id, below), window, cx| a.peek_at(*id, loom_ui::popover::Place::Below(*below), window, cx)).detach();
             cx.subscribe_in(&overview, window, |a, _, crate::overview::RestartLoomd, window, cx| a.loomd_clicked(true, window, cx)).detach();
+            // (editing Home or not: the window drawn again)
+            cx.subscribe(&overview, |_, _, _: &crate::overview::EditingChanged, cx| cx.notify()).detach();
             self.overview = Some(overview);
         }
     }

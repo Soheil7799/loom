@@ -1,0 +1,392 @@
+//! Edit Home: the deck's widgets moved, sized, added and removed. By pointer: a card dragged to
+//! its new place (a filled placeholder where it would land), a catalog row dragged onto the
+//! deck, a card dropped on the catalog. Every drag has a key and a menu item too (WCAG 2.5.7).
+//! Each change is saved at once and said in one polite live region. While editing, the cards'
+//! content takes no input: a drag or a click never answers a permission, never opens an agent.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use gpui::{AnyElement, Bounds, Context, FocusHandle, FontWeight, Pixels, Role, SharedString, Window, div, prelude::*, px};
+use loom_ui::scale;
+use loom_ui::theme::Theme;
+use serde_json::{Map, Value, json};
+
+use super::super::grid::{self, Size};
+use super::super::{DeckAbove, DeckBelow, DeckEarlier, DeckLarger, DeckLater, DeckRemove, DeckSmaller, EditingChanged, Overview};
+use super::{Drawn, GAP, ROW, card};
+
+/// Edit Home, while on: the columns frozen as it began (0 until the deck is measured); the deck
+/// as the user is making it (saved at each change, and drawn from here until done, so a key
+/// pressed again before loomd answers builds on the last); a drag in progress; the last change
+/// said; where each card was placed and laid out, and each widget's focus handle.
+pub(crate) struct Edit {
+    pub(crate) cols: u16,
+    pub(super) order: Vec<String>,
+    pub(super) hidden: Vec<String>,
+    pub(super) sizes: Map<String, Value>,
+    said: String,
+    cells: RefCell<Vec<(&'static str, grid::Cell)>>,
+    rects: Rc<RefCell<Vec<(&'static str, Bounds<Pixels>)>>>,
+    handles: RefCell<HashMap<&'static str, FocusHandle>>,
+}
+
+/// Each widget's icon and what it shows, for the catalog (a widget not here: the widgets' icon,
+/// nothing said).
+const ABOUT: &[(&str, &str, &str)] = &[
+    ("clock", crate::icons::CLOCK, "The time, and how many agents work, wait or rest"),
+    ("limits", crate::icons::GAUGE, "How much of your plan's limits is used, and when they reset"),
+    ("needs", crate::icons::BELL, "Questions, permissions and failures waiting for you"),
+    ("agents", crate::icons::WORKSHOP, "Every agent and what it does now"),
+    ("today", crate::icons::CLOCK, "The prompts scheduled for today"),
+    ("jobs", crate::icons::JOBS, "Commands running in the tray, and the last finished"),
+    ("done", crate::icons::CIRCLE_CHECK, "Turns, files, commits and steps done today"),
+    ("tokens", crate::icons::CHART, "The tokens used on each of the last 7 days"),
+    ("repos", crate::icons::GRAPH, "Repos with changes or commits not pushed"),
+    ("who", crate::icons::CHANGES, "The files each agent edited lately"),
+    ("outside", crate::icons::TAIL, "Claude Code's sessions running outside loom"),
+    ("yours", crate::icons::WIDGETS, "Your own commands' output (set in Settings)"),
+    ("cards", crate::icons::WIDGETS, "Cards your agents keep (loom_widget)"),
+];
+
+fn icon_of(key: &str) -> &'static str {
+    ABOUT.iter().find(|(k, ..)| *k == key).map_or(crate::icons::WIDGETS, |(_, icon, _)| *icon)
+}
+
+/// A widget's name, as Settings lists it.
+fn name_of(key: &str) -> &'static str {
+    loom_core::settings::DECK.iter().find(|(k, _)| *k == key).map_or("Widget", |(_, name)| *name)
+}
+
+/// What a widget drawing nothing at all says in edit mode, where it still has its frame.
+fn nothing(key: &str) -> &'static str {
+    match key {
+        "needs" => "Nothing needs you",
+        "agents" => "No agents open",
+        "outside" => "Claude Code can't list its sessions here",
+        "yours" => "None yet: add commands in Settings",
+        "cards" => "None yet: agents add them with loom_widget",
+        _ => "Nothing to show now",
+    }
+}
+
+/// A widget with nothing to show, in edit mode: its frame at its size, its words in the middle.
+fn folded(key: &'static str, icon: &'static str, said: &str, size: (u16, u16), theme: &Theme) -> AnyElement {
+    // (wrapped, never cut: a Small card is narrow)
+    card(key, name_of(key), icon, size, None, theme).child(div().flex_1().flex().flex_col().justify_center().child(div().w_full().text_center().text_size(px(scale::TEXT_SM)).text_color(theme.quiet).child(said.to_owned()))).into_any_element()
+}
+
+/// Where a dragged widget would land: its size, filled with the accent, no outline.
+fn placeholder((_, h): (u16, u16), theme: &Theme) -> AnyElement {
+    div().flex_1().min_h(px(ROW * h as f32 + GAP * (h as f32 - 1.))).rounded(px(scale::RADIUS_MD)).bg(theme.accent.opacity(0.12)).into_any_element()
+}
+
+impl Overview {
+    /// Edit Home is on.
+    pub(crate) fn editing(&self) -> bool {
+        self.edit.is_some()
+    }
+
+    /// Edit Home begun: the deck as saved, the keys on its first widget after Needs you.
+    pub(crate) fn start_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.edit.is_some() {
+            return;
+        }
+        let (order, hidden) = self.deck_settings();
+        let sizes = self.deck_sizes().as_object().cloned().unwrap_or_default();
+        self.edit = Some(Edit { cols: 0, order, hidden, sizes, said: String::new(), cells: RefCell::default(), rects: Rc::default(), handles: RefCell::default() });
+        if let Some(first) = self.shown_keys().into_iter().find(|k| *k != grid::PINNED).or(self.shown_keys().first().copied()) {
+            self.focus_widget(first, window, cx);
+        }
+        cx.emit(EditingChanged);
+        cx.notify();
+    }
+
+    /// Edit Home done (Done, Esc, or Home left).
+    pub(crate) fn stop_editing(&mut self, cx: &mut Context<Self>) {
+        if self.edit.take().is_some() {
+            self.menu = None;
+            cx.emit(EditingChanged);
+            cx.notify();
+        }
+    }
+
+    /// Before a frame while editing: the columns frozen once the deck is measured.
+    pub(in crate::overview) fn edit_frame(&mut self, _: &mut Context<Self>) {
+        let width = self.width.get();
+        let Some(edit) = self.edit.as_mut() else { return };
+        if edit.cols == 0 && width > 0. {
+            edit.cols = super::columns(width);
+        }
+    }
+
+    /// The widgets shown, in order, Needs you first.
+    fn shown_keys(&self) -> Vec<&'static str> {
+        let (order, hidden) = self.deck_settings();
+        let mut keys: Vec<&'static str> = loom_core::settings::deck(&order, &hidden).into_iter().filter(|(_, off)| !off).map(|(k, _)| k).collect();
+        keys.sort_by_key(|k| *k != grid::PINNED);
+        keys
+    }
+
+    /// The widgets hidden (the catalog's), in loom's order.
+    fn hidden_keys(&self) -> Vec<&'static str> {
+        let (order, hidden) = self.deck_settings();
+        loom_core::settings::deck(&order, &hidden).into_iter().filter(|(_, off)| *off).map(|(k, _)| k).collect()
+    }
+
+    /// Widget `key`'s focus handle in edit mode (made the first time it is asked for).
+    fn edit_handle(&self, key: &'static str, cx: &mut Context<Self>) -> Option<FocusHandle> {
+        let edit = self.edit.as_ref()?;
+        Some(edit.handles.borrow_mut().entry(key).or_insert_with(|| cx.focus_handle().tab_stop(true)).clone())
+    }
+
+    fn focus_widget(&self, key: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(handle) = self.edit_handle(key, cx) {
+            handle.focus(window, cx);
+        }
+    }
+
+    /// Widget `key`'s size now: the user's, else its own.
+    fn size_now(&self, key: &str) -> Size {
+        self.chosen(key).unwrap_or_else(|| grid::size(key, None))
+    }
+
+    /// The deck saved as `shown` (in that order) and `hidden`, `said` in the live region.
+    fn save_deck(&mut self, shown: &[&str], hidden: &[&str], said: String, cx: &mut Context<Self>) {
+        let Some(edit) = self.edit.as_mut() else { return };
+        edit.order = shown.iter().chain(hidden).map(|k| (*k).to_owned()).collect();
+        edit.hidden = hidden.iter().map(|k| (*k).to_owned()).collect();
+        edit.said = said;
+        loom_core::window::conn::command("loom window", "set_settings", json!({ "changes": { "deck_order": edit.order, "deck_hidden": edit.hidden } }));
+        cx.notify();
+    }
+
+    /// The place widget `key` has in `shown`, said ("place 4 of 9").
+    fn place_said(shown: &[&str], key: &str) -> String {
+        format!("place {} of {}", shown.iter().position(|k| *k == key).map_or(0, |p| p + 1), shown.len())
+    }
+
+    /// ←/→ (and the menu's Move earlier/later): widget `key` one place earlier or later.
+    fn move_widget(&mut self, key: &'static str, by: isize, cx: &mut Context<Self>) {
+        let shown = self.shown_keys();
+        match grid::stepped(&shown, key, by) {
+            Some(moved) => {
+                let said = format!("{} moved to {}", name_of(key), Self::place_said(&moved, key));
+                self.save_deck(&moved, &self.hidden_keys(), said, cx);
+            }
+            None => self.say_edit(format!("{} stays at {}", name_of(key), Self::place_said(&shown, key)), cx),
+        }
+    }
+
+    /// ↑/↓: widget `key` to the place of the widget over or under it.
+    fn move_vertical(&mut self, key: &'static str, down: bool, cx: &mut Context<Self>) {
+        let shown = self.shown_keys();
+        let other = self.edit.as_ref().and_then(|e| grid::neighbour(&e.cells.borrow(), key, down));
+        match other.filter(|_| key != grid::PINNED).filter(|o| *o != grid::PINNED) {
+            Some(other) => {
+                let moved = grid::moved_to(&shown, key, other, down);
+                let said = format!("{} moved to {}", name_of(key), Self::place_said(&moved, key));
+                self.save_deck(&moved, &self.hidden_keys(), said, cx);
+            }
+            None => self.say_edit(format!("{} stays at {}", name_of(key), Self::place_said(&shown, key)), cx),
+        }
+    }
+
+    /// Shift+←/→: widget `key` one size smaller or larger, among those it can take.
+    fn resize_widget(&mut self, key: &'static str, by: isize, cx: &mut Context<Self>) {
+        let now = self.size_now(key);
+        match grid::resized(key, now, by) {
+            Some(size) => self.set_size(key, size, cx),
+            None => self.say_edit(format!("{} stays {}", name_of(key), now.name()), cx),
+        }
+    }
+
+    /// Widget `key` made `size`, saved at once.
+    fn set_size(&mut self, key: &'static str, size: Size, cx: &mut Context<Self>) {
+        let Some(edit) = self.edit.as_mut() else { return };
+        edit.sizes.insert(key.to_owned(), Value::from(size.key()));
+        edit.said = format!("{} is now {}", name_of(key), size.name());
+        loom_core::window::conn::command("loom window", "set_settings", json!({ "changes": { "deck_sizes": edit.sizes } }));
+        cx.notify();
+    }
+
+    /// Delete (the menu's Remove, a card dropped on the catalog): widget `key` hidden, in the
+    /// catalog; the keys on the widget after it.
+    fn remove_widget(&mut self, key: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = self.shown_keys();
+        let Some(at) = shown.iter().position(|k| *k == key) else { return };
+        let left: Vec<&str> = shown.iter().copied().filter(|k| *k != key).collect();
+        let mut hidden = self.hidden_keys();
+        hidden.push(key);
+        self.save_deck(&left, &hidden, format!("{} removed, in the catalog", name_of(key)), cx);
+        if let Some(next) = left.get(at).or(left.last()).copied() {
+            self.focus_widget(next, window, cx);
+        }
+    }
+
+    /// `said` in the live region (nothing changed).
+    fn say_edit(&mut self, said: String, cx: &mut Context<Self>) {
+        if let Some(edit) = self.edit.as_mut() {
+            edit.said = said;
+            cx.notify();
+        }
+    }
+
+    /// Esc: edit mode left.
+    pub(in crate::overview) fn escape(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.stop_editing(cx);
+    }
+
+    /// Widget `key`'s menu (Enter or Space on it, a click, a right click): move it, size it,
+    /// remove it; under its card.
+    fn widget_menu(&mut self, key: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = self.shown_keys();
+        let (now, sizes) = (self.size_now(key), grid::allowed(key));
+        let below = self.edit.as_ref().and_then(|e| e.rects.borrow().iter().find(|(k, _)| *k == key).map(|(_, b)| *b));
+        let this = cx.entity().downgrade();
+        let menu = cx.new(|cx| {
+            let pinned = "Needs you stays first";
+            let mut menu = loom_ui::menu::Menu::new(format!("{}'s menu", name_of(key)), window, cx)
+                .item("Move earlier", loom_ui::menu::on(&this, move |o, _, cx| o.move_widget(key, -1, cx)))
+                .hint("←")
+                .enabled_because(grid::stepped(&shown, key, -1).is_some(), if key == grid::PINNED { pinned } else { "It is first" })
+                .item("Move later", loom_ui::menu::on(&this, move |o, _, cx| o.move_widget(key, 1, cx)))
+                .hint("→")
+                .enabled_because(grid::stepped(&shown, key, 1).is_some(), if key == grid::PINNED { pinned } else { "It is last" });
+            if sizes.len() > 1 {
+                menu = menu.section();
+                for &size in sizes {
+                    menu = menu.item(size.name(), loom_ui::menu::on(&this, move |o, _, cx| o.set_size(key, size, cx))).chosen(size == now);
+                }
+            }
+            menu.section().item("Remove from Home", loom_ui::menu::on(&this, move |o, window, cx| o.remove_widget(key, window, cx))).hint("Delete").danger()
+        });
+        let place = below.map_or(loom_ui::popover::Place::At(window.mouse_position()), loom_ui::popover::Place::Below);
+        loom_ui::menu::show(self, |o| &mut o.menu, menu, place, window, cx, move |o, window, cx| o.focus_widget(key, window, cx));
+    }
+
+    /// The deck in edit mode: every widget shown as a card (one with nothing to show, its frame),
+    /// the one dragged as a filled placeholder where it would land, each with a handle over it
+    /// taking the pointer and the keys for the whole card.
+    pub(super) fn edit_deck(&self, drawn: Vec<(&'static str, Drawn)>, cols: u16, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some(edit) = &self.edit else { return Vec::new() };
+        let mut cards: Vec<(&'static str, (u16, u16), Option<AnyElement>)> = Vec::new();
+        for (key, d) in drawn {
+            match d {
+                Drawn::Card(size, card) | Drawn::Loading(size, card) => cards.push((key, size, Some(card))),
+                Drawn::Quiet(icon, said) => cards.push((key, self.cells(key), Some(folded(key, icon, &said, self.cells(key), theme)))),
+            }
+        }
+        let order = self.shown_keys();
+        // (Needs you with nothing, no agents, no cards of yours: still there to move or remove)
+        for &key in &order {
+            if !cards.iter().any(|(k, ..)| *k == key) {
+                cards.push((key, self.cells(key), Some(folded(key, icon_of(key), nothing(key), self.cells(key), theme))));
+            }
+        }
+        cards.sort_by_key(|(k, ..)| order.iter().position(|o| o == k).unwrap_or(usize::MAX));
+        let spans: Vec<(&str, (u16, u16))> = cards.iter().map(|(k, size, _)| (*k, *size)).collect();
+        let cells = grid::place(&spans, cols);
+        *edit.cells.borrow_mut() = cards.iter().map(|(k, ..)| *k).zip(cells.iter().copied()).collect();
+        edit.rects.borrow_mut().clear();
+        let mut seen: Vec<&str> = Vec::new();
+        cards
+            .into_iter()
+            .zip(cells)
+            .enumerate()
+            .map(|(i, ((key, size, card), at))| {
+                let first = !seen.contains(&key);
+                seen.push(key);
+                let body = card.unwrap_or_else(|| placeholder(size, theme));
+                super::cell(at).relative().child(body).child(self.handle_over(key, i, first, &order, theme, cx)).into_any_element()
+            })
+            .collect()
+    }
+
+    /// Over card `i` of widget `key` in edit mode: what takes the pointer (a click or a right
+    /// click opens its menu, a drag moves it, drops land here) and, on its `first` card, the
+    /// keys; its bounds kept for the drag.
+    fn handle_over(&self, key: &'static str, i: usize, first: bool, order: &[&str], theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let Some(edit) = &self.edit else { return div().into_any_element() };
+        let rects = edit.rects.clone();
+        let measure = gpui::canvas(move |bounds, _, _| rects.borrow_mut().push((key, bounds)), |_, _, _, _| {}).absolute().inset_0();
+        let overlay = loom_ui::focus::ring(div(), theme)
+            .id(SharedString::from(format!("deck-edit-{i}")))
+            .absolute()
+            .inset_0()
+            .rounded(px(scale::RADIUS_MD))
+            // (the card under it takes no click: no Allow, no row opening its agent)
+            .occlude()
+            .cursor_grab()
+            .child(measure)
+            .on_click(cx.listener(move |o, _, window, cx| o.widget_menu(key, window, cx)))
+            .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |o, _, window, cx| o.widget_menu(key, window, cx)));
+        if !first {
+            return overlay.into_any_element();
+        }
+        let Some(handle) = self.edit_handle(key, cx) else { return overlay.into_any_element() };
+        let label = format!("{}, {}, {}. Enter: its menu", name_of(key), self.size_now(key).name(), Self::place_said(order, key));
+        overlay
+            .track_focus(&handle)
+            .key_context("DeckEdit")
+            .role(Role::Button)
+            .aria_label(label)
+            .aria_keyshortcuts("Enter ArrowLeft ArrowRight ArrowUp ArrowDown Shift+ArrowLeft Shift+ArrowRight Delete")
+            .on_action(cx.listener(move |o, _: &DeckEarlier, _, cx| o.move_widget(key, -1, cx)))
+            .on_action(cx.listener(move |o, _: &DeckLater, _, cx| o.move_widget(key, 1, cx)))
+            .on_action(cx.listener(move |o, _: &DeckAbove, _, cx| o.move_vertical(key, false, cx)))
+            .on_action(cx.listener(move |o, _: &DeckBelow, _, cx| o.move_vertical(key, true, cx)))
+            .on_action(cx.listener(move |o, _: &DeckSmaller, _, cx| o.resize_widget(key, -1, cx)))
+            .on_action(cx.listener(move |o, _: &DeckLarger, _, cx| o.resize_widget(key, 1, cx)))
+            .on_action(cx.listener(move |o, _: &DeckRemove, window, cx| o.remove_widget(key, window, cx)))
+            .into_any_element()
+    }
+
+    /// Above the deck in edit mode: "Editing Home", what the keys do or the last change (said
+    /// by a screen reader as it changes), and Done.
+    pub(in crate::overview) fn edit_bar(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let edit = self.edit.as_ref()?;
+        let said = edit.said.clone();
+        let shown = if said.is_empty() { "Drag a card, or: arrows move it, Shift+arrows resize, Enter its menu, Delete removes".to_owned() } else { said.clone() };
+        let this = cx.entity().downgrade();
+        Some(
+            div()
+                .id("deck-edit-bar")
+                .role(Role::Toolbar)
+                .aria_label("Editing Home")
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .px(px(scale::SPACE_LG))
+                .py(px(scale::SPACE_SM))
+                .rounded(px(scale::RADIUS_MD))
+                .bg(theme.bubble)
+                .child(div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD).child("Editing Home"))
+                .child(
+                    div()
+                        .id("deck-edit-said")
+                        .role(Role::Status)
+                        .aria_label(SharedString::from(said.clone()))
+                        .a11y_synthetic_children(move |b| {
+                            let node = b.parent_node();
+                            node.set_live(gpui::accesskit::Live::Polite);
+                            node.set_value(said.clone());
+                        })
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(scale::TEXT_SM))
+                        .text_color(theme.quiet)
+                        .child(shown),
+                )
+                .child(
+                    loom_ui::button::small("deck-edit-done", "Done", theme, move |_, cx| {
+                        this.update(cx, |o, cx| o.stop_editing(cx)).ok();
+                    })
+                    .aria_keyshortcuts("Escape"),
+                )
+                .into_any_element(),
+        )
+    }
+}

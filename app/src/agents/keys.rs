@@ -22,6 +22,15 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("space", PeekAgent, Some("DeckWidget")),
         KeyBinding::new("alt-y", crate::chat::Allow, Some("DeckWidget")),
         KeyBinding::new("alt-n", crate::chat::Deny, Some("DeckWidget")),
+        // Editing Home: the focused widget moved, sized, removed; Esc ends a drag, then editing.
+        KeyBinding::new("left", crate::overview::DeckEarlier, Some("DeckEdit")),
+        KeyBinding::new("right", crate::overview::DeckLater, Some("DeckEdit")),
+        KeyBinding::new("up", crate::overview::DeckAbove, Some("DeckEdit")),
+        KeyBinding::new("down", crate::overview::DeckBelow, Some("DeckEdit")),
+        KeyBinding::new("shift-left", crate::overview::DeckSmaller, Some("DeckEdit")),
+        KeyBinding::new("shift-right", crate::overview::DeckLarger, Some("DeckEdit")),
+        KeyBinding::new("delete", crate::overview::DeckRemove, Some("DeckEdit")),
+        KeyBinding::new("escape", crate::overview::DeckEscape, Some("DeckEditing")),
         KeyBinding::new("alt-shift-down", MoveDown, Some("Agents")),
         KeyBinding::new("ctrl-tab", NextAgent, Some("Agents")),
         KeyBinding::new("alt-down", NextAgent, Some("Agents")),
@@ -148,4 +157,5 @@ pub(super) const PALETTE: &[(&str, Make)] = &[
     ("Key hints at the foot, shown or hidden", || Box::new(ToggleHints)),
     ("Rest the agent: suspended, out of Open, still in its project (Ctrl+W)", || Box::new(RestAgent)),
     ("Hold notices for…: nothing pops until then, then one summary", || Box::new(HoldNotices)),
+    ("Edit Home: move, size, add and remove its widgets", || Box::new(crate::overview::EditHome)),
 ];

@@ -32,6 +32,11 @@ impl Render for Agents {
         // The right panel of the shown view: the Notes' tools, or the workshop's files panel.
         // Home has neither strip nor panel: the deck takes the width.
         let home = self.view == View::Overview;
+        // Home left, editing it ends.
+        let editing = self.overview.as_ref().is_some_and(|o| o.read(cx).editing());
+        if editing && !home && let Some(overview) = self.overview.clone() {
+            cx.defer(move |cx| overview.update(cx, |o, cx| o.stop_editing(cx)));
+        }
         let files_shown = !calm_mode && !home && !self.zoomed && (self.jobs_open || match self.view {
             View::Notes => self.notes_panel_open && self.notes.is_some(),
             _ => self.files_open,
@@ -194,6 +199,14 @@ impl Render for Agents {
             .on_action(cx.listener(|a, _: &Inbox, w, cx| a.inbox(w, cx)))
             .on_action(cx.listener(|a, _: &Palette, w, cx| a.palette(w, cx)))
             .on_action(cx.listener(|a, _: &ShowOverview, w, cx| a.open_overview(w, cx)))
+            .on_action(cx.listener(|a, _: &crate::overview::EditHome, w, cx| {
+                if a.view != View::Overview {
+                    a.open_overview(w, cx);
+                }
+                if let Some(overview) = a.overview.clone() {
+                    overview.update(cx, |o, cx| o.start_editing(w, cx));
+                }
+            }))
             .on_action(cx.listener(|a, _: &ToggleSplit, w, cx| if !a.calm() { a.toggle_split(w, cx) }))
             .on_action(cx.listener(|a, _: &FindFile, w, cx| a.find_file(w, cx)))
             .on_action(cx.listener(|a, _: &ToggleNotes, w, cx| {
