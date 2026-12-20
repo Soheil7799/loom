@@ -1227,8 +1227,9 @@ impl Overview {
     }
 
     /// The deck, `cols` columns, in the user's order (Settings, or Arrange… below it), the
-    /// widgets they hid left out, each card in its place on the grid (`grid::place`).
-    pub(super) fn deck(&self, agents: &[SideAgent], cols: u16, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// widgets they hid left out, each card in its place on the grid (`grid::place`); `left_off`
+    /// (Where you left off) the full width under Needs you, not while editing.
+    pub(super) fn deck(&self, agents: &[SideAgent], cols: u16, left_off: Option<AnyElement>, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let moves: Vec<Value> = self.moves.as_ref().map(|f| f.items().iter().rev().filter(|m| m["done"] != true).cloned().collect()).unwrap_or_default();
         let (order, hidden) = self.deck_settings();
         let mut drawn: Vec<(&'static str, Drawn)> = Vec::new();
@@ -1293,6 +1294,10 @@ impl Overview {
                 Drawn::Quiet(icon, said) => quiet.push((icon, said)),
                 Drawn::Empty(..) => {}
             }
+        }
+        if let Some(left_off) = left_off {
+            // (first of the rest: `place` puts it right under Needs you, wherever that is in the order)
+            cards.insert(0, ("leftoff", Size::Wide.cells(), left_off));
         }
         if !quiet.is_empty() {
             cards.push(("quiet", Size::Wide.cells(), quiet_line(quiet, theme)));

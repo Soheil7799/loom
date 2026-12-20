@@ -756,10 +756,10 @@ impl Overview {
                 .flex()
                 .flex_col()
                 .gap(px(12.))
-                .p(px(14.))
-                .rounded(px(loom_ui::scale::RADIUS_LG))
-                .border_1()
-                .border_color(theme.line)
+                // (a card, as the deck's: fills, not outlines)
+                .p(px(loom_ui::scale::SPACE_LG))
+                .rounded(px(loom_ui::scale::RADIUS_MD))
+                .bg(theme.bubble)
                 .child(
                     div().flex().items_center().gap(px(8.)).child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child("Where you left off")).child(small("left-off-dismiss", "Dismiss", theme, move |_, cx| {
                         dismiss.update(cx, |d, cx| d.dismiss_left_off(cx)).ok();
@@ -888,6 +888,7 @@ impl Render for Overview {
         let asking = self.asking_form(&theme, cx);
         // (on the deck, While you were away is its widget)
         let digest = if self.on_deck("digest") { None } else { self.away_digest(&agents, &theme, cx) };
+        // (on the deck, under Needs you: what needs the user comes first)
         let left_off = self.left_off(&agents, &theme, cx);
         // No project yet (as loomd says, not before it has): the welcome, centred, in place
         // of the deck.
@@ -895,7 +896,7 @@ impl Render for Overview {
         self.edit_frame(cx);
         // (editing, the columns frozen as it began)
         let cols = self.edit.as_ref().map(|e| e.cols).filter(|c| *c > 0).unwrap_or_else(|| deck::columns(self.width.get()));
-        let deck = (!first_run).then(|| self.deck(&agents, cols, &theme, cx));
+        let (deck, left_off) = if first_run { (None, left_off) } else { (Some(self.deck(&agents, cols, left_off, &theme, cx)), None) };
         let editing = self.edit.is_some();
         let edit_bar = self.edit_bar(&theme, cx);
         // The deck's width, measured as it is laid out: other columns, drawn again.
