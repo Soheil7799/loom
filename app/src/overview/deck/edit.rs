@@ -33,12 +33,12 @@ pub(crate) struct Edit {
     handles: RefCell<HashMap<&'static str, FocusHandle>>,
 }
 
-/// A widget being dragged over the deck: which, its place among the others there
-/// (`grid::moved`'s slot), and whether it comes from the catalog.
+/// A widget being dragged over the deck: which, its place among the others there (`grid::moved`'s
+/// slot, kept from flipping back), and whether it comes from the catalog.
 #[derive(Clone, Copy, PartialEq)]
 struct Dragging {
     key: &'static str,
-    slot: usize,
+    slot: grid::Slot,
     new: bool,
 }
 
@@ -346,10 +346,13 @@ impl Overview {
         }
         let current = match edit.drag {
             Some(d) if d.key == key => d.slot,
-            _ if new => shown.len(),
-            _ => shown.iter().position(|k| *k == key).unwrap_or(0),
+            _ if new => grid::Slot::new(shown.len(), pointer),
+            _ => grid::Slot::new(shown.iter().position(|k| *k == key).unwrap_or(0), pointer),
         };
-        let slot = grid::slot_at(&edit.rects.borrow(), pointer, key, current);
+        // (a column's width: going back to the slot before needs that much of a move)
+        let cols = edit.cols.max(1) as f32;
+        let column = (self.width.get() - GAP * (cols - 1.)) / cols;
+        let slot = grid::next_slot(&edit.rects.borrow(), pointer, key, current, column);
         let dragging = Some(Dragging { key, slot, new });
         if edit.drag != dragging {
             edit.drag = dragging;
@@ -361,10 +364,10 @@ impl Overview {
     pub(in crate::overview) fn drop_dragged(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(d) = self.edit.as_mut().and_then(|e| e.drag.take()) else { return };
         if d.new {
-            return self.add_widget(d.key, Some(d.slot), window, cx);
+            return self.add_widget(d.key, Some(d.slot.now), window, cx);
         }
         let shown = self.shown_keys();
-        let moved = grid::moved(&shown, d.key, d.slot);
+        let moved = grid::moved(&shown, d.key, d.slot.now);
         if moved != shown {
             let said = format!("{} moved to {}", name_of(d.key), Self::place_said(&moved, d.key));
             self.save_deck(&moved, &self.hidden_keys(), said, cx);
@@ -431,7 +434,7 @@ impl Overview {
             let size = if d.new { grid::size(d.key, None).cells() } else { cards.iter().find(|(k, ..)| *k == d.key).map_or((1, 1), |(_, size, _)| *size) };
             cards.retain(|(k, ..)| *k != d.key);
             cards.push((d.key, size, None));
-            order = grid::moved(&order, d.key, d.slot);
+            order = grid::moved(&order, d.key, d.slot.now);
         }
         cards.sort_by_key(|(k, ..)| order.iter().position(|o| o == k).unwrap_or(usize::MAX));
         let spans: Vec<(&str, (u16, u16))> = cards.iter().map(|(k, size, _)| (*k, *size)).collect();

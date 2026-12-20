@@ -201,6 +201,38 @@ pub fn slot_at(rects: &[(&str, gpui::Bounds<gpui::Pixels>)], pointer: gpui::Poin
     slot
 }
 
+/// A drag's landing place as it goes: the slot now (`moved`'s), the one before it, and where
+/// the pointer was when it last changed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Slot {
+    pub now: usize,
+    pub before: Option<usize>,
+    pub at: gpui::Point<gpui::Pixels>,
+}
+
+impl Slot {
+    /// A drag starting at `now`, the pointer at `at`.
+    pub fn new(now: usize, at: gpui::Point<gpui::Pixels>) -> Slot {
+        Slot { now, before: None, at }
+    }
+}
+
+/// `slot` with the pointer at `pointer`: `slot_at`'s answer, except going back to the slot
+/// before, refused until the pointer is `column` px (a column's width) from where the last change
+/// happened. (First-fit can put a third card under a still pointer, whose half gives the old
+/// slot back: without this, the placeholder flips between two places at every pixel.)
+pub fn next_slot(rects: &[(&str, gpui::Bounds<gpui::Pixels>)], pointer: gpui::Point<gpui::Pixels>, dragged: &str, slot: Slot, column: f32) -> Slot {
+    let to = slot_at(rects, pointer, dragged, slot.now);
+    if to == slot.now {
+        return slot;
+    }
+    let (dx, dy) = (f32::from(pointer.x - slot.at.x), f32::from(pointer.y - slot.at.y));
+    if Some(to) == slot.before && dx.hypot(dy) < column {
+        return slot;
+    }
+    Slot { now: to, before: Some(slot.now), at: pointer }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -272,6 +304,85 @@ mod tests {
         assert_eq!(neighbour(&cells, "clock", false), None);
         assert_eq!(neighbour(&cells, "repos", true), None);
         assert_eq!((resized("jobs", Medium, 1), resized("jobs", Large, 1), resized("jobs", Small, -1)), (Some(Large), None, None));
+    }
+
+    /// The cards of `order` (with `sizes`) as `place` lays them on `cols` columns of `cell` px
+    /// squares, no gaps: each key and bounds, in order.
+    fn laid_out<'a>(order: &[&'a str], sizes: &[(&str, (u16, u16))], cols: u16, cell: f32) -> Vec<(&'a str, gpui::Bounds<gpui::Pixels>)> {
+        use gpui::{bounds, point, px, size};
+        let cards: Vec<(&str, (u16, u16))> = order.iter().map(|k| (*k, sizes.iter().find(|(s, _)| s == k).map_or((1, 1), |(_, c)| *c))).collect();
+        order.iter().zip(place(&cards, cols)).map(|(k, c)| (*k, bounds(point(px(c.col as f32 * cell), px(c.row as f32 * cell)), size(px(c.w as f32 * cell), px(c.h as f32 * cell))))).collect()
+    }
+
+    /// The slots a drag of `dragged` goes through as the pointer takes `path`, the deck laid out
+    /// again after each change (`guard`: with `next_slot`, else plain `slot_at`).
+    fn drag_through(order: &[&str], sizes: &[(&str, (u16, u16))], dragged: &str, path: &[(f32, f32)], guard: bool) -> Vec<usize> {
+        use gpui::{point, px};
+        let start = order.iter().position(|k| *k == dragged).unwrap_or(0);
+        let mut slot = Slot::new(start, point(px(path[0].0), px(path[0].1)));
+        let mut slots = vec![start];
+        for &(x, y) in path {
+            // (each pointer move sees the layout its last change made, and may change it again)
+            for _ in 0..3 {
+                let shown = moved(order, dragged, slot.now);
+                let rects = laid_out(&shown, sizes, 4, 100.);
+                let pointer = point(px(x), px(y));
+                slot = if guard { next_slot(&rects, pointer, dragged, slot, 100.) } else { Slot { now: slot_at(&rects, pointer, dragged, slot.now), ..slot } };
+                if slots.last() != Some(&slot.now) {
+                    slots.push(slot.now);
+                }
+            }
+        }
+        slots
+    }
+
+    /// How many times `slots` goes back to the slot it left the change before (A, B, A).
+    fn flips(slots: &[usize]) -> usize {
+        slots.windows(3).filter(|w| w[0] == w[2]).count()
+    }
+
+    #[test]
+    fn a_still_pointer_never_flips_the_slot_back_and_forth() {
+        // The critic's case: 100 px cells, 4 columns; two Wide, then four Small; the second Small
+        // dragged to (108, 163).
+        let order = ["w1", "w2", "s1", "s2", "s3", "s4"];
+        let sizes = [("w1", (4, 1)), ("w2", (4, 1))];
+        let path: Vec<(f32, f32)> = (0..6).map(|i| (108. + i as f32, 163.)).collect();
+        assert!(flips(&drag_through(&order, &sizes, "s2", &path, false)) > 1, "plain slot_at flips here");
+        let guarded = drag_through(&order, &sizes, "s2", &path, true);
+        assert!(flips(&guarded) == 0, "guarded: {guarded:?}");
+    }
+
+    #[test]
+    fn one_pixel_moves_never_flip_more_than_once() {
+        // Random decks and pointer walks of 1 px steps, from a fixed seed (xorshift, no crate).
+        let mut seed: u64 = 0x5eed_dec4;
+        let mut next = move |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        const KEYS: [&str; 10] = ["k0", "k1", "k2", "k3", "k4", "k5", "k6", "k7", "k8", "k9"];
+        let spans = [(1, 1), (2, 1), (2, 2), (4, 1)];
+        let mut unguarded = 0;
+        for _ in 0..2000 {
+            let n = 5 + next(6) as usize;
+            let order: Vec<&str> = KEYS[..n].to_vec();
+            let sizes: Vec<(&str, (u16, u16))> = order.iter().map(|k| (*k, spans[next(4) as usize])).collect();
+            let dragged = order[next(n as u64) as usize];
+            let (mut x, mut y) = (next(400) as f32, next(500) as f32);
+            let path: Vec<(f32, f32)> = (0..60)
+                .map(|_| {
+                    x += next(3) as f32 - 1.;
+                    y += next(3) as f32 - 1.;
+                    (x, y)
+                })
+                .collect();
+            assert!(flips(&drag_through(&order, &sizes, dragged, &path, true)) <= 1, "{order:?} {sizes:?} {dragged} from {:?}", path[0]);
+            unguarded += flips(&drag_through(&order, &sizes, dragged, &path, false));
+        }
+        assert!(unguarded > 0, "the walks do meet the flip without the guard");
     }
 
     #[test]
