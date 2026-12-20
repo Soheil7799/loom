@@ -352,6 +352,7 @@ pub const COMMANDS: &[Command] = &[
     },
     Command { name: "board_archive", who: PEOPLE, params: &[("project", "string", true, "")], result: "{archived}", later: false, about: "Done's cards moved to .loom/board-archive.md (a board of its own, newest first); new cards never take their ids." },
     Command { name: "board_remove", who: PEOPLE, params: &[("project", "string", true, ""), ("card", "integer", true, "")], result: "{}", later: false, about: "A card taken off the board." },
+    Command { name: "run_widget", who: PEOPLE, params: &[("title", "string", true, "one of the user's own widgets (`widgets` with `yours`)")], result: "{}", later: false, about: "Runs one of the user's own widgets' commands again now (a failed card's Retry), unless it still runs." },
     Command { name: "decision_confirm", who: PEOPLE, params: &[("id", "string", true, "a `decisions` item")], result: "{}", later: false, about: "The user confirms a decision an agent proposed: kept, and handed to Scribe for the project's notes." },
     Command { name: "decision_remove", who: PEOPLE, params: &[("id", "string", true, "a `decisions` item")], result: "{}", later: false, about: "A decision dropped (proposed) or taken away (confirmed)." },
     Command { name: "your_move_done", who: PEOPLE, params: &[("id", "string", true, "a `your_move` item")], result: "{}", later: false, about: "The user did what an agent asked of them: the item goes, and the agent is told with its next message." },

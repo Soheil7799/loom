@@ -10,7 +10,7 @@
 //! them); then the user's own (commands in Settings) and the agents' own cards
 //! (`loom_widget`).
 //! A row about an agent goes to it on a click. A bigger size shows more, never bigger text
-//! (Small: one figure or one line).
+//! (Small: one figure or one line). A failed command says why on its card, with Retry.
 
 use std::f32::consts::{FRAC_PI_2, TAU};
 use std::time::Instant;
@@ -108,6 +108,11 @@ enum Drawn {
     /// Its frame while its source hasn't answered.
     Loading((u16, u16), AnyElement),
     Quiet(&'static str, String),
+    /// Nothing to show, and nothing said under the deck either (another line says it, or it is
+    /// rarely anything): its icon and words, for its card while Home is edited.
+    // shortcut: unread until edit mode draws empty cards (branch deck-grid), then drop the allow
+    #[allow(dead_code)]
+    Empty(&'static str, String),
 }
 
 /// The quiet line under the deck: each widget with nothing to show, an icon and a few words.
@@ -229,6 +234,19 @@ fn figure(value: String, words: &str, theme: &Theme) -> gpui::Div {
 /// A line under a widget's rows or figure, small, in `color`.
 fn small_line(text: String, color: Hsla) -> gpui::Div {
     div().min_w_0().truncate().text_size(px(scale::TEXT_SM)).text_color(color).child(text)
+}
+
+/// A widget's state as a dot, for its header (an error: `theme.err`).
+fn dot(color: Hsla) -> AnyElement {
+    div().size(px(7.)).flex_shrink_0().rounded_full().bg(color).into_any_element()
+}
+
+/// Why a command failed, as its card says it: "Couldn't run: exit 3" (`how`: loomd's first
+/// line of the failure).
+fn couldnt_run(how: Option<&str>) -> String {
+    let mut how = how.unwrap_or("it failed").chars();
+    let first = how.next().map(|c| c.to_lowercase().chain(how).collect::<String>()).unwrap_or_default();
+    format!("Couldn't run: {first}")
 }
 
 /// The lines a user's or an agent's card shows under its value (`valued`: it has one) at
@@ -747,14 +765,14 @@ impl Overview {
         (card, order)
     }
 
-    /// Every agent: its state, what it does now or how far its todo is, going to it. None
-    /// without any (the clock's line says so, and how to start one).
-    fn agents_widget(&self, agents: &[SideAgent], theme: &Theme, cx: &mut Context<Self>) -> Option<Drawn> {
+    /// Every agent: its state, what it does now or how far its todo is, going to it. Without
+    /// any, nothing under the deck (the clock's line says so, and how to start one).
+    fn agents_widget(&self, agents: &[SideAgent], theme: &Theme, cx: &mut Context<Self>) -> Drawn {
         if !synced(&self.agents) {
-            return Some(Drawn::Loading(self.cells("agents"), self.loading("agents", "Agents", crate::icons::WORKSHOP, self.cells("agents"), theme)));
+            return Drawn::Loading(self.cells("agents"), self.loading("agents", "Agents", crate::icons::WORKSHOP, self.cells("agents"), theme));
         }
         if agents.is_empty() {
-            return None;
+            return Drawn::Empty(crate::icons::WORKSHOP, "No agents open".to_owned());
         }
         // (Medium: what each does; Large and Wide: its project too)
         let projects = self.size("agents") != Size::Medium;
@@ -774,7 +792,7 @@ impl Overview {
         // (two rows high once it holds more than three, at any size)
         let (w, h) = self.cells("agents");
         let size = (w, if n > FIT[0] { 2 } else { h });
-        Some(Drawn::Card(size, card("agents", "Agents", crate::icons::WORKSHOP, size, Some(count(n, theme.quiet)), theme).child(self.rows("agents", rows, fit(size), theme, cx)).into_any_element()))
+        Drawn::Card(size, card("agents", "Agents", crate::icons::WORKSHOP, size, Some(count(n, theme.quiet)), theme).child(self.rows("agents", rows, fit(size), theme, cx)).into_any_element())
     }
 
     /// Today's scheduled prompts, time first; how many come later.
@@ -959,7 +977,10 @@ impl Overview {
     /// The agents' own cards (`loom_widget`): a big value, a bar, a few lines; whose, at the
     /// top right, going to it. Medium when it has lines, Small without, unless the user sized them.
     fn agent_cards(&self, agents: &[SideAgent], theme: &Theme, cx: &mut Context<Self>) -> Vec<Drawn> {
-        let mut cards: Vec<Value> = self.widgets.as_ref().map(|f| f.items().clone()).unwrap_or_default();
+        let mut cards: Vec<Value> = self.widgets.as_ref().map(|f| f.items().iter().filter(|w| agents.iter().any(|a| w["agent"].as_str() == Some(a.id.to_string().as_str()))).cloned().collect()).unwrap_or_default();
+        if cards.is_empty() {
+            return vec![Drawn::Empty(crate::icons::WIDGETS, "Cards your agents keep for you show here".to_owned())];
+        }
         let lines = |w: &Value| w["lines"].as_array().map_or(0, Vec::len);
         // (wide ones first: the narrow ones then pair up)
         cards.sort_by_key(|w| lines(w) == 0);
@@ -990,9 +1011,10 @@ impl Overview {
     }
 
     /// Claude Code's own sessions, outside loom (its background ones, those in a terminal), read
-    /// only: each one's state, name and folder. None when its CLI can't list them.
-    fn outside(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Drawn> {
-        let all = self.outside.as_ref()?;
+    /// only: each one's state, name and folder. Nothing under the deck when its CLI can't list
+    /// them (or before it was asked).
+    fn outside(&self, theme: &Theme, cx: &mut Context<Self>) -> Drawn {
+        let Some(all) = self.outside.as_ref() else { return Drawn::Empty(crate::icons::TAIL, "This Claude Code can't list its sessions".to_owned()) };
         // (one loom resumed is loom's)
         let ours: Vec<String> = self.overview.as_ref().map(|f| f.items().iter().filter_map(|c| c["session"].as_str().map(str::to_owned)).collect()).unwrap_or_default();
         let now = loom_core::state::now() as i64;
@@ -1016,7 +1038,7 @@ impl Overview {
             .collect();
         let n = rows.len();
         if n == 0 {
-            return Some(Drawn::Quiet(crate::icons::TAIL, "No Claude Code sessions outside loom".to_owned()));
+            return Drawn::Quiet(crate::icons::TAIL, "No Claude Code sessions outside loom".to_owned());
         }
         let size = self.size("outside");
         let cells = size.cells();
@@ -1025,28 +1047,44 @@ impl Overview {
             let working = rows.iter().filter(|r| r.dot == theme.accent).count();
             let line = (working > 0).then(|| format!("{working} working"));
             let label = [Some(format!("Outside loom: {n} {}", word(n, "session", "sessions"))), line.clone()].into_iter().flatten().collect::<Vec<_>>().join(", ");
-            return Some(Drawn::Card(cells, card("outside", "Outside loom", crate::icons::TAIL, cells, None, theme).aria_label(label).child(figure(n.to_string(), word(n, "session", "sessions"), theme)).children(line.map(|l| small_line(l, theme.accent))).into_any_element()));
+            return Drawn::Card(cells, card("outside", "Outside loom", crate::icons::TAIL, cells, None, theme).aria_label(label).child(figure(n.to_string(), word(n, "session", "sessions"), theme)).children(line.map(|l| small_line(l, theme.accent))).into_any_element());
         }
-        Some(Drawn::Card(cells, card("outside", "Outside loom", crate::icons::TAIL, cells, Some(count(n, theme.quiet)), theme).child(self.rows("outside", rows, fit(cells), theme, cx)).into_any_element()))
+        Drawn::Card(cells, card("outside", "Outside loom", crate::icons::TAIL, cells, Some(count(n, theme.quiet)), theme).child(self.rows("outside", rows, fit(cells), theme, cx)).into_any_element())
     }
 
-    /// The user's own cards (commands in Settings, run by loomd): a big value and a few lines,
-    /// a failure in the error colour. Medium when it has lines, Small without, unless the user
-    /// sized them.
+    /// The user's own cards (commands in Settings, run by loomd): a big value and a few lines.
+    /// Medium when it has lines, Small without, unless the user sized them. A failed one says
+    /// why in the error colour, a dot in its header, and has Retry (its command run again now).
     fn yours(&self, theme: &Theme) -> Vec<Drawn> {
         let cards: Vec<Value> = self.widgets.as_ref().map(|f| f.items().iter().filter(|w| w["yours"] == true).cloned().collect()).unwrap_or_default();
+        if cards.is_empty() {
+            return vec![Drawn::Empty(crate::icons::WIDGETS, "Your commands show here: add one in Settings".to_owned())];
+        }
         cards
             .iter()
             .map(|w| {
                 let title = w["title"].as_str().unwrap_or_default();
                 let lines: Vec<String> = w["lines"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
-                let failed = w["failed"] == true;
-                let label = [Some(title.to_owned()), w["value"].as_str().map(str::to_owned)].into_iter().flatten().chain(lines.iter().cloned()).collect::<Vec<_>>().join(", ");
                 let kind = self.chosen("yours").unwrap_or(if lines.is_empty() { Size::Small } else { Size::Medium });
                 let size = kind.cells();
-                let card = card(&format!("yours-{title}"), title, crate::icons::WIDGETS, size, None, theme)
+                let card = card(&format!("yours-{title}"), title, crate::icons::WIDGETS, size, (w["failed"] == true).then(|| dot(theme.err)), theme);
+                if w["failed"] == true {
+                    // (loomd's first line says how it ended, the rest its last words)
+                    let why = couldnt_run(lines.first().map(String::as_str));
+                    let said: Vec<String> = lines.into_iter().skip(1).take(card_lines(kind, true) - 1).collect();
+                    let title_ = title.to_owned();
+                    let retry = loom_ui::button::small(SharedString::from(format!("deck-retry-{title}")), "Retry", theme, move |_, _| {
+                        conn::command("loom window", "run_widget", json!({ "title": title_ }));
+                    })
+                    .aria_label(format!("Run {title} again"));
+                    let label = [title.to_owned(), why.clone()].into_iter().chain(said.iter().cloned()).collect::<Vec<_>>().join(", ");
+                    let body = div().flex().flex_col().gap(px(2.)).child(small_line(why, theme.err)).children(said.into_iter().map(|l| small_line(l, theme.quiet)));
+                    return Drawn::Card(size, card.aria_label(label).child(body).child(div().flex().child(retry)).into_any_element());
+                }
+                let label = [Some(title.to_owned()), w["value"].as_str().map(str::to_owned)].into_iter().flatten().chain(lines.iter().cloned()).collect::<Vec<_>>().join(", ");
+                let card = card
                     .aria_label(label)
-                    .when_some(w["value"].as_str(), |d, v| d.child(div().text_size(px(scale::TEXT_BIG)).line_height(px(32.)).font_weight(FontWeight::LIGHT).truncate().when(failed, |d| d.text_color(theme.err)).child(v.to_owned())))
+                    .when_some(w["value"].as_str(), |d, v| d.child(div().text_size(px(scale::TEXT_BIG)).line_height(px(32.)).font_weight(FontWeight::LIGHT).truncate().child(v.to_owned())))
                     .children(lines.into_iter().take(card_lines(kind, w["value"].is_string())).map(|l| div().truncate().text_size(px(scale::TEXT_SM)).text_color(theme.quiet).child(l)))
                     .into_any_element();
                 Drawn::Card(size, card)
@@ -1080,14 +1118,14 @@ impl Overview {
                         add(Drawn::Card(size, card));
                     }
                 }
-                "agents" => self.agents_widget(agents, theme, cx).into_iter().for_each(add),
+                "agents" => add(self.agents_widget(agents, theme, cx)),
                 "today" => add(self.today(theme, cx)),
                 "jobs" => add(self.jobs_widget(agents, theme, cx)),
                 "done" => add(self.done_today(theme)),
                 "tokens" => add(self.tokens_widget(theme)),
                 "repos" => add(self.repos(theme)),
                 "who" => add(self.who(theme)),
-                "outside" => self.outside(theme, cx).into_iter().for_each(add),
+                "outside" => add(self.outside(theme, cx)),
                 "yours" => self.yours(theme).into_iter().for_each(add),
                 "cards" => self.agent_cards(agents, theme, cx).into_iter().for_each(add),
                 _ => {}
@@ -1113,6 +1151,7 @@ impl Overview {
             match d {
                 Drawn::Card(size, card) | Drawn::Loading(size, card) => cards.push((key, size, card)),
                 Drawn::Quiet(icon, said) => quiet.push((icon, said)),
+                Drawn::Empty(..) => {}
             }
         }
         if !quiet.is_empty() {
