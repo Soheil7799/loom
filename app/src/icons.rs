@@ -45,7 +45,6 @@ icons! {
     RELOAD = "rotate-cw",
     EXTERNAL = "external-link",
     PALETTE = "palette",
-    TAIL = "tail",
     CLAUDE = "bot",
     OUTSIDE = "app-window",
     SLIDERS = "sliders-horizontal",

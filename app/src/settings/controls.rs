@@ -269,7 +269,7 @@ impl Settings {
                 s.open_menu(name, label, &choices, &current, bounds.get(), window, cx);
             }))
             .child(div().flex_1().min_w_0().truncate().child(shown))
-            .child(crate::icons::icon(crate::icons::CHEVRON_DOWN, theme.quiet, 16.))
+            .child(crate::icons::icon(crate::icons::CHEVRON_DOWN, theme.quiet, loom_ui::scale::ICON))
             // Where it is drawn, for its menu to open under it.
             .child(gpui::canvas(move |b, _, _| placed.set(b), |_, _, _, _| {}).absolute().inset_0());
         self.mark(name, focus::ring(button, theme))

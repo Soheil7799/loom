@@ -49,7 +49,7 @@ pub fn bind_keys(cx: &mut App) {
 /// The pages: loom's options, then the add-ons' own.
 const PAGES: &[&str] = &["General", "Appearance", "Agents", "Claude", "Advanced", "Notes", "Telegram", "Remote", "Speech to text"];
 /// Each page's icon, in `PAGES`' order.
-const PAGE_ICONS: &[&str] = &[crate::icons::GEAR, crate::icons::PALETTE, crate::icons::WORKSHOP, crate::icons::TAIL, crate::icons::SLIDERS, crate::icons::NOTES, crate::icons::SEND, crate::icons::PHONE, crate::icons::MIC];
+const PAGE_ICONS: &[&str] = &[crate::icons::GEAR, crate::icons::PALETTE, crate::icons::WORKSHOP, crate::icons::CLAUDE, crate::icons::SLIDERS, crate::icons::NOTES, crate::icons::SEND, crate::icons::PHONE, crate::icons::MIC];
 /// Where the add-ons' own pages start in `PAGES` (under a heading of their own, as
 /// Obsidian's plugins).
 const ADDON_PAGES: usize = 5;
@@ -82,8 +82,8 @@ type Switch = (&'static str, &'static str);
 
 const GENERAL: &[(&str, &[Switch])] = &[
     ("Notifications", &[("notify_questions", "When an agent asks for permission"), ("notify_done", "When an agent finishes a turn"), ("needs_you_pill", "A pill on top of other windows while an agent waits on you")]),
-    ("Sidebar", &[("sort_by_urgency", "Waiting agents first"), ("show_running", "Open section shown"), ("cycle_running", "Ctrl+Tab skips suspended agents")]),
-    ("Starting and closing", &[("start_on_overview", "Start on the overview"), ("keep_working", "Keep agents working when the window closes"), ("confirm_quit", "Ask before quitting while agents work")]),
+    ("Sidebar", &[("sort_by_urgency", "Waiting agents first"), ("show_running", "Open section shown"), ("cycle_running", "Ctrl+Tab skips resting agents")]),
+    ("Starting and closing", &[("start_on_overview", "Start on Home"), ("keep_working", "Keep agents working when the window closes"), ("confirm_quit", "Ask before quitting while agents work")]),
     ("Editor and terminal", &[("scratch_autohide", "Hide the scratch terminal when it loses focus")]),
     ("Keys", &[("hint_bar", "Show the keys for where you are, at the window's foot")]),
     ("Calm mode", &[("calm", "One agent in view; the others show only when they need you (Ctrl+B .)")]),
@@ -92,7 +92,7 @@ const GENERAL: &[(&str, &[Switch])] = &[
 const AGENTS: &[(&str, &[Switch])] = &[
     ("Defaults", &[("mcp_on_demand", "Your tool servers on demand"), ("agent_messages", "Agents of a project can message each other")]),
     ("Conversation", &[("show_thinking", "Show thinking"), ("suggest_prompts", "Suggest your next message"), ("compact_alert", "Remind me to compact")]),
-    ("Background", &[("rest_compact", "Compact before suspending"), ("continue_after_limit", "Continue when the usage limit resets")]),
+    ("Background", &[("rest_compact", "Compact before resting"), ("continue_after_limit", "Continue when the usage limit resets")]),
 ];
 
 /// Each add-on off until switched on at the top of its own page: (page, setting, what it says).
@@ -113,7 +113,7 @@ const EMBED_MODELS: &[(&str, &str, &str)] = &[
 ];
 /// Context sizes offered for the compact thresholds, in tokens.
 const TOKENS: &[u64] = &[50_000, 100_000, 150_000, 200_000, 300_000, 500_000];
-/// Minutes offered before an idle agent is suspended (0: never).
+/// Minutes offered before an idle agent rests (0: never).
 const IDLE: &[u64] = &[0, 15, 30, 45, 60, 120, 240];
 
 fn tokens(n: u64) -> String {
@@ -138,6 +138,9 @@ const ADVANCED: &[(&str, &[Switch])] = &[
 
 /// A line under a switch whose label alone doesn't say what it does: (setting, the line).
 const SWITCH_NOTES: &[(&str, &str)] = &[
+    ("sort_by_urgency", "One that needs you moves up in its project, and its project moves up, until you answer. Open keeps its order."),
+    ("mcp_on_demand", "The tool servers (MCP) you set up for every project start off. An agent switches one on when it needs it, so the rest cost no tokens."),
+    ("compact_alert", "Compacting replaces a long conversation with a summary of it: each message then re-reads less, and uses less of your plan."),
     ("browser_devtools", "Agents drive their browser with Chrome's DevTools MCP, run by npx. Off, they use agent-browser, which costs fewer tokens."),
     ("strict_sandbox", "Agents and their jobs reach only loom's, SSH's and GPG's sockets: no sudo, systemctl --user, notify-send or podman for them."),
 ];
@@ -208,7 +211,7 @@ impl Settings {
             })
         };
         let (feed, bridges, pairing) = (follow_feed("settings"), follow_feed("bridges"), follow_feed("pairing"));
-        let telegram_user = crate::field::kept("Your Telegram account", "Its user ID: linked with the code above, or typed here, then Enter", cx);
+        let telegram_user = crate::field::kept("Your Telegram account", "Your user ID, a number", cx);
         cx.subscribe(&telegram_user, |_, _, e: &InputEvent, _| {
             let InputEvent::Submit(text) = e else { return };
             match text.trim().parse::<i64>() {
@@ -255,13 +258,14 @@ impl Settings {
             field("stt_language", "Speech to text: language", "fa, en…", window, cx),
             field("remote_relay", "Remote: relay", "empty: n0's public relays", window, cx),
             field("editor", "Program that opens files", "empty: the system's default app", window, cx),
+            field("browser", "Browser for agents", "empty: the first one found", window, cx),
             field("embed_url", "Meaning search: Ollama's address", "http://127.0.0.1:11434", window, cx),
         ];
         let new_names = Kind::ALL
             .iter()
             .map(|kind| {
                 let kind = *kind;
-                let input = crate::field::new(format!("New {}: its name", kind.one()), "name, then Enter", cx);
+                let input = crate::field::new(format!("New {}: its name", kind.one()), "Its name", cx);
                 cx.subscribe(&input, move |s, _, e: &InputEvent, cx| {
                     if let InputEvent::Submit(name) = e {
                         s.create(kind, name.trim(), cx);
@@ -340,7 +344,8 @@ impl Settings {
         // The theme follows the settings live.
         let s = self.values();
         let theme = crate::themes::theme(s["theme"].as_str().unwrap_or("nocturne"), crate::themes::is_dark(s["theme_mode"].as_str().unwrap_or(""), cx));
-        if theme != Theme::of(cx) {
+        // Nothing from loomd yet: the theme read at start stays.
+        if s.is_object() && theme != Theme::of(cx) {
             cx.set_global(theme);
             cx.refresh_windows();
         }
@@ -379,9 +384,10 @@ impl Settings {
             ("General", "command_widgets", "Your widgets on Home: commands"),
             ("Agents", "default_mode", "Permission mode for agents with none of their own"),
             ("Agents", "compact_tokens", "Remind me to compact at"),
-            ("Agents", "idle_minutes", "Suspend idle agents after"),
-            ("Agents", "rest_compact_tokens", "Compact before suspending at"),
+            ("Agents", "idle_minutes", "Rest idle agents after"),
+            ("Agents", "rest_compact_tokens", "Compact before resting at"),
             ("Advanced", "not_indexed", "Folders code search leaves out"),
+            ("Advanced", "browser", "Browser for agents"),
             ("Advanced", "embed_model", "Meaning search: model"),
             ("Advanced", "embed_url", "Meaning search: Ollama's address"),
             ("Notes", "scribe_model", "Scribe's model"),
@@ -474,9 +480,8 @@ impl Render for Settings {
             }
             "Appearance" => {
                 let dark = crate::themes::is_dark(values["theme_mode"].as_str().unwrap_or(""), cx);
-                // "system" is no palette of loom's: drawn as Nocturne until loom reads the desktop's colours.
-                let mut themes: Vec<(String, String, Theme)> = vec![("system".to_owned(), "System".to_owned(), Theme::named("system", dark))];
-                themes.extend(THEMES.iter().map(|(id, name, ..)| ((*id).to_owned(), (*name).to_owned(), Theme::named(id, dark))));
+                // A saved theme that is none of these ("system", offered once) is drawn, and marked, as Nocturne: the first.
+                let mut themes: Vec<(String, String, Theme)> = THEMES.iter().map(|(id, name, ..)| ((*id).to_owned(), (*name).to_owned(), Theme::named(id, dark))).collect();
                 // The user's own (<config>/loom/themes/*.toml).
                 themes.extend(self.user_themes.iter().map(|t| (t.id.clone(), format!("{} (yours)", t.name), t.theme(dark))));
                 let scale = values["text_scale"].as_f64().unwrap_or(1.0);
@@ -501,7 +506,7 @@ impl Render for Settings {
                         self.mark("text_scale", Slider::new("text_scale", "Conversation text size", self.control("text_scale"), SCALES.len(), stop, |i, _, _| Settings::set("text_scale", json!(SCALES[i]))).value(scale, format!("{:.0}%", scale * 100.)).range(SCALES[0], SCALES[SCALES.len() - 1])),
                         &theme,
                     ))
-                    .child(control_row("Terminal font", "The scratch terminal and the tray's terminals.", self.dropdown("terminal_font", "Terminal font", fonts, &font, Some(first), &theme, cx), &theme));
+                    .child(control_row("Terminal font", "The scratch terminal and the Jobs panel's terminals.", self.dropdown("terminal_font", "Terminal font", fonts, &font, Some(first), &theme, cx), &theme));
             }
             "Agents" => {
                 let modes: Vec<Choice> = MODES.iter().map(|(v, l, d)| ((*v).to_owned(), (*l).to_owned(), *d)).collect();
@@ -511,15 +516,16 @@ impl Render for Settings {
                 for (name, label) in AGENTS[0].1 {
                     body = body.child(switch_row(name, label, on(name), &theme));
                 }
-                let mut extra = vec![("Background", control_row("Suspend idle agents after", "Agents you haven't looked at, done with their turn.", number(self, "idle_minutes", "Suspend idle agents after", IDLE, minutes, cx), &theme).into_any_element())];
+                let mut extra = vec![("Background", control_row("Rest idle agents after", "Agents you haven't looked at, done with their turn.", number(self, "idle_minutes", "Rest idle agents after", IDLE, minutes, cx), &theme).into_any_element())];
                 if on("compact_alert") {
                     extra.push(("Conversation", control_row("Remind me at", "The Compact button shows by the context meter from this size.", number(self, "compact_tokens", "Remind me to compact at", TOKENS, tokens, cx), &theme).into_any_element()));
                 }
                 if on("rest_compact") {
-                    extra.push(("Background", control_row("Compact from", "Only a conversation this big is compacted before it is suspended.", number(self, "rest_compact_tokens", "Compact before suspending at", TOKENS, tokens, cx), &theme).into_any_element()));
+                    extra.push(("Background", control_row("Compact from", "Only a conversation this big is compacted before the agent rests.", number(self, "rest_compact_tokens", "Compact before resting at", TOKENS, tokens, cx), &theme).into_any_element()));
                 }
                 body = switches_and(body, &AGENTS[1..], &mut extra)
                     .section("Usage brake")
+                    .child(div().px(px(10.)).py(px(6.)).text_size(px(12.)).text_color(theme.quiet).child("Unattended runs and scheduled prompts wait while this much of your plan is used. What you start yourself is never held."))
                     .child(brake_row("brake_five_hour", "5-hour window", values["brake_five_hour"].as_u64().unwrap_or(80), &theme))
                     .child(brake_row("brake_weekly", "Weekly window", values["brake_weekly"].as_u64().unwrap_or(90), &theme));
             }
@@ -567,6 +573,7 @@ impl Render for Settings {
                 let mut extra = vec![
                     ("Meaning search", control_row("Model", "Changing it reads all code and notes again once; loom downloads it if it is missing.", self.dropdown("embed_model", "Meaning search model", models, &model, None, &theme, cx), &theme).into_any_element()),
                     ("Meaning search", div().flex().flex_col().gap(px(4.)).px(px(10.)).py(px(6.)).child("Ollama's address").child(div().text_size(px(12.)).text_color(theme.quiet).child("Where Ollama answers on this computer. Enter saves it.")).child(self.field("embed_url")).into_any_element()),
+                    ("Agent tools", div().flex().flex_col().gap(px(4.)).px(px(10.)).py(px(6.)).child("Browser for agents").child(div().text_size(px(12.)).text_color(theme.quiet).child("A Chromium-based browser: its command or its full path. Empty: the first one found on this computer. Enter saves it.")).child(self.field("browser")).into_any_element()),
                 ];
                 // The folders code search leaves out, each with its Remove, under the Choose button.
                 let skipped: Vec<String> = values["not_indexed"].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(str::to_owned)).collect();
@@ -646,7 +653,7 @@ impl Render for Settings {
                 .when(selected, |d| d.bg(theme.selected()).font_weight(FontWeight::MEDIUM))
                 .when(!selected, |d| d.hover(|d| d.bg(theme.hover()).text_color(theme.fg)))
                 .on_click(cx.listener(move |s, _, _, cx| s.show_page(i, cx)))
-                .child(crate::icons::icon(PAGE_ICONS[i], if selected { theme.fg } else { theme.quiet }, 16.))
+                .child(crate::icons::icon(PAGE_ICONS[i], if selected { theme.fg } else { theme.quiet }, loom_ui::scale::ICON))
                 .child(name);
             focus::ring(row, &theme)
         };
@@ -664,7 +671,7 @@ impl Render for Settings {
                 .cursor_pointer()
                 .hover(|d| d.bg(theme.hover()))
                 .on_click(cx.listener(|s, _, _, cx| s.close(cx)))
-                .child(crate::icons::icon(crate::icons::CLOSE, theme.quiet, 16.)),
+                .child(crate::icons::icon(crate::icons::CLOSE, theme.quiet, loom_ui::scale::ICON)),
             &theme,
         );
         // The key that closes it, as a keycap beside the cross: loom is run from the keyboard.

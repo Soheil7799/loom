@@ -265,7 +265,7 @@ fn with_loomd(command: &mut Command) {
 }
 
 fn start(project: &Path) -> Result<Running, String> {
-    let program = chosen().ok_or("no Chromium-based browser was found: install Chromium (or Chrome, Brave), then pick it in loom's Settings → Browser")?;
+    let program = chosen().ok_or("no Chromium-based browser was found: install Chromium (or Chrome, Brave), or name it in loom's Settings, on the Advanced page (Browser for agents)")?;
     let name = found().into_iter().find(|(_, p)| *p == program).map(|(n, _)| n).unwrap_or_else(|| program.file_name().unwrap_or_default().to_string_lossy().into_owned());
     let port = port_of(project);
     if CLOSING.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|c| c.contains(&port)) {
