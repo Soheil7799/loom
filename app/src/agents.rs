@@ -542,7 +542,6 @@ impl Agents {
             }),
             unfocused_tab(window, cx),
             cx.observe_window_appearance(window, |a, window, cx| {
-                cx.set_global(crate::themes::SystemDark(appearance_dark(window)));
                 a.apply_settings(cx);
             }),
             // Left and back: the digest's clock.
@@ -553,7 +552,6 @@ impl Agents {
         ],
         digest,
         feeds, focused: None, running: Vec::new(), awake_seen: Vec::new(), open_sessions: HashMap::new(), open_restored: false, open_saved: None, open_kept: Value::Null, resume: None, chats: HashMap::new(), shown: None, renaming: None, _follow: follow };
-        cx.set_global(crate::themes::SystemDark(appearance_dark(window)));
         // The tooltips in the theme's colours, as it changes.
         cx.observe_global::<Theme>(|_, cx| crate::tips::restyle(cx)).detach();
         // The feeds took their first snapshots when made: settings applied from them now.

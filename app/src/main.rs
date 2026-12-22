@@ -347,7 +347,8 @@ fn main() {
         loom_ui::fonts::load(cx);
         let settings = loom_core::settings::get();
         // "System" from the desktop's scheme from the first frame (the window follows it after).
-        cx.set_global(themes::SystemDark(matches!(cx.window_appearance(), gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark)));
+        let dark = settings.theme_mode.is_empty().then(|| loom_ui::theme::desktop_dark(cx)).flatten();
+        cx.set_global(themes::SystemDark(dark.unwrap_or_else(|| matches!(cx.window_appearance(), gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark))));
         cx.set_global(themes::theme(&settings.theme, themes::is_dark(&settings.theme_mode, cx)));
 
         // libnevis's keys first (its text box's): of two bindings matching as deep, the later

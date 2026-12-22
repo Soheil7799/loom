@@ -106,6 +106,15 @@ impl Theme {
     }
 }
 
+/// Whether the desktop asks for dark, from its portal; None when it doesn't answer in 300 ms.
+/// GPUI says light until the portal's answer reaches it: the first frame can't go by that.
+pub fn desktop_dark(cx: &App) -> Option<bool> {
+    use ashpd::desktop::settings::{ColorScheme, Settings};
+    let asked = cx.background_executor().spawn(async { Settings::new().await.ok()?.color_scheme().await.ok() });
+    let scheme = cx.foreground_executor().block_with_timeout(std::time::Duration::from_millis(300), asked).ok().flatten()?;
+    Some(matches!(scheme, ColorScheme::PreferDark))
+}
+
 /// `#rrggbb` as a colour (black when it isn't one: the palettes are fixed data, tested below).
 fn hex(text: &str) -> Hsla {
     let n = text.strip_prefix('#').and_then(|h| u32::from_str_radix(h, 16).ok()).unwrap_or(0);
