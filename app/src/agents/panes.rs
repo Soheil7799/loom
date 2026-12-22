@@ -11,6 +11,12 @@ impl Agents {
         let chat = cx.new(|cx| Chat::follow(agent, window, cx));
         // Edit from here, under one of the user's messages: how, asked.
         cx.subscribe_in(&chat, window, |a, _, crate::chat::Rewind(agent, entry): &crate::chat::Rewind, window, cx| a.ask_rewind(*agent, entry.clone(), window, cx)).detach();
+        cx.subscribe_in(&chat, window, |a, _, crate::chat::AskTrust(agent): &crate::chat::AskTrust, window, cx| {
+            if let Some(cwd) = a.agent_item(*agent)["cwd"].as_str().map(PathBuf::from) {
+                a.trust_project(&cwd, window, cx);
+            }
+        })
+        .detach();
         // A press in a pane of split view: its agent in front. The keyboard follows (its
         // composer) unless the press put it in the pane already (a form's box, the find box).
         cx.subscribe_in(&chat, window, move |a, chat, _: &crate::chat::Pressed, window, cx| {

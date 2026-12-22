@@ -511,6 +511,8 @@ pub enum Act {
     Reveal(usize),
     /// Press notice `entry`'s button.
     Press(String),
+    /// Ask whether to trust the agent's project.
+    Trust,
     /// Open a link (a file's `path:line`, as a chat link).
     Link(String),
     /// Send findings card `entry`'s checked findings to the agent.
@@ -624,7 +626,7 @@ fn tool_row(m: &Message, part: &Part, segs: &mut Segs, act: &Do) -> AnyElement {
 fn notice_row(m: &Message, line: gpui::Div, act: &Do) -> AnyElement {
     let Some(label) = m.button.clone() else { return line.into_any_element() };
     let entry = m.id.clone();
-    let button = card_button(format!("press-{entry}").into(), label, false, act, move || Act::Press(entry.clone()));
+    let button = card_button(format!("press-{entry}").into(), label, false, act, move || if entry.is_empty() { Act::Trust } else { Act::Press(entry.clone()) });
     div().flex().items_center().gap(px(8.0)).child(line.min_w_0()).child(div().flex_shrink_0().child(button)).into_any_element()
 }
 

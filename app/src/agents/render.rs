@@ -204,11 +204,6 @@ impl Render for Agents {
             }))
             .on_action(cx.listener(|a, _: &GoToAgent, w, cx| a.go_to_agent(w, cx)))
             .on_action(cx.listener(|a, _: &NewAgent, w, cx| a.new_agent_here(w, cx)))
-            .on_action(cx.listener(|a, _: &TrustProject, w, cx| {
-                if let Some(cwd) = a.focused().and_then(|id| a.agent_item(id)["cwd"].as_str().map(PathBuf::from)) {
-                    a.trust_project(&cwd, w, cx);
-                }
-            }))
             .on_action(cx.listener(|a, _: &PickNewAgent, w, cx| a.new_agent(w, cx)))
             .on_action(cx.listener(|a, _: &Inbox, w, cx| a.inbox(w, cx)))
             .on_action(cx.listener(|a, _: &Palette, w, cx| a.palette(w, cx)))

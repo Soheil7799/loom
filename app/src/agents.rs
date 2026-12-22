@@ -72,9 +72,6 @@ actions!(
         RestAgent,
         ReopenClosed,
         RowMenu,
-        /// Asks to trust the Claude settings of the project of the agent in view (what a
-        /// notice in its chat offers).
-        TrustProject,
         Rename,
         CancelRename,
         MoveUp,

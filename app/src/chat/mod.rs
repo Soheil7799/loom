@@ -146,6 +146,11 @@ pub struct Rewind(pub u32, pub String);
 
 impl gpui::EventEmitter<Rewind> for Chat {}
 
+/// Whether to trust this agent's project, to ask (a notice's button).
+pub struct AskTrust(pub u32);
+
+impl gpui::EventEmitter<AskTrust> for Chat {}
+
 /// A file asked to be shown (a call worked on it, a link): its path, and the line to show.
 pub struct OpenFile(pub std::path::PathBuf, pub Option<usize>);
 

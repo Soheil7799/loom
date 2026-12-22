@@ -87,7 +87,8 @@ pub struct Message {
     pub question: Option<Question>,
     /// Still being written (a streaming reply): its diagrams wait until it is whole.
     pub streaming: bool,
-    /// A notice's button ("Undo its changes to files"): pressed by its entry, `id`.
+    /// A notice's button ("Undo its changes to files"): pressed by its entry, `id` (none: it
+    /// opens whether to trust the project).
     pub button: Option<String>,
     /// The pictures a message of the user's was sent with (their blob ids in loomd).
     pub images: Vec<String>,
@@ -138,6 +139,9 @@ const OUTPUT_LINES: usize = 60;
 /// whole, so one minified file or base64 blob would stall every frame that shows it.
 const LINE_CHARS: usize = 2_000;
 
+/// The button of a notice about a project not trusted yet: it opens the question.
+const TRUST: &str = "Trust…";
+
 /// What a message is drawn from: an item changes its message only when one of these does.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Source {
@@ -148,6 +152,8 @@ pub struct Source {
     pub streaming: bool,
     /// A notice's button, until it is pressed.
     pub button: Option<String>,
+    /// That button is the window's own (`TRUST`), not loomd's to press.
+    pub trust: bool,
     /// The pictures sent with it (blob ids).
     pub images: Vec<String>,
     /// A group's finished turn, folded to one line (see `Fold`).
@@ -253,7 +259,9 @@ impl Source {
     /// A drawn item's source (see `drawn`).
     pub fn of(item: &Value) -> Source {
         let (id, kind, text) = parts(item);
-        Source { id: id.to_owned(), kind: kind.to_owned(), text: text.to_owned(), streaming: item["status"] == "streaming", button: item["button"].as_str().map(str::to_owned), images: item["images"].as_array().into_iter().flatten().filter_map(|i| i.as_str().map(str::to_owned)).collect(), fold: None }
+        let trust = item["opens"] == "trust";
+        let button = if trust { Some(TRUST.to_owned()) } else { item["button"].as_str().map(str::to_owned) };
+        Source { id: id.to_owned(), kind: kind.to_owned(), text: text.to_owned(), streaming: item["status"] == "streaming", button, trust, images: item["images"].as_array().into_iter().flatten().filter_map(|i| i.as_str().map(str::to_owned)).collect(), fold: None }
     }
 
     /// Its message: the user's text keeps its lines, the agent's is markdown, a group its tool
@@ -278,7 +286,8 @@ impl Source {
             return thought(&self.id, &self.text, self.streaming, toggled);
         }
         let button = self.button.clone();
-        let id = if button.is_some() { self.id.clone() } else { String::new() };
+        // (the window's own: no entry to press)
+        let id = if button.is_some() && !self.trust { self.id.clone() } else { String::new() };
         Message { streaming: self.streaming, button, id, images: self.images.clone(), ..message_with(&self.kind, &self.text, colour) }
     }
 }
@@ -982,6 +991,8 @@ mod tests {
         let pressed = Source::of(&json!({"id": "e7", "kind": "notice", "text": "This turn changed files.", "button": null}));
         assert_ne!(offered, pressed, "drawn again without it");
         assert_eq!(pressed.message([0, 0, 0], &HashSet::new()).button, None);
+        let own = Source::of(&json!({"id": "e8", "kind": "notice", "text": "Not started until you trust this project.", "opens": "trust"})).message([0, 0, 0], &HashSet::new());
+        assert_eq!((own.button.as_deref(), own.id.as_str()), (Some(TRUST), ""), "the window's own, no entry to press");
     }
 
     fn call(id: &str, status: &str) -> Value {

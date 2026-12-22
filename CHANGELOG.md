@@ -22,6 +22,7 @@ on-device speech recognition first. Releases up to 0.8.2 stay MIT.
 - **Search past conversations** as you type, and resume one at the message found.
 - **Ask a side question** (Ctrl+;) without adding it to the conversation.
 - **Select an element** in the agents' browser and send it to the agent.
+- **Attach pictures** with a button beside the microphone.
 - **Hold notices** for a while and get one summary after.
 - **Usage history** over 30 and 90 days.
 - A switch that turns off Claude Code's telemetry for loom's agents.
@@ -29,7 +30,7 @@ on-device speech recognition first. Releases up to 0.8.2 stay MIT.
 ### Your work is safer
 
 - Leaving a file you edited, for another agent or page, asks before the changes go.
-- Text and pictures typed but not sent survive closing loom.
+- Text typed but not sent survives closing loom (pictures don't yet).
 - A damaged settings file is kept beside the new one and you are told, instead of being
   replaced with the defaults.
 - Lines you wrote by hand on a project's board stay there.
@@ -47,6 +48,7 @@ on-device speech recognition first. Releases up to 0.8.2 stay MIT.
 ### Fixed
 
 - The chat keeps your place when a turn ends while you read further up.
+- Taking back a queued message takes that one, with its pictures.
 - The palette's selected row stays in view.
 - Home fills in at once after a start.
 - "Open a project folder" says what is missing when the desktop has no folder picker.

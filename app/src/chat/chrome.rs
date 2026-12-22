@@ -168,13 +168,11 @@ impl Chat {
         let me = self.mine(&self.agents)?;
         let (project, place, title) = (me["project"].as_str().unwrap_or_default().to_owned(), me["place"].as_str().unwrap_or_default().to_owned(), me["title"].as_str().unwrap_or_default().to_owned());
         let crumb = if place.is_empty() { project } else { format!("{project} / {place}") };
-        let colour = match me["status"].as_str().unwrap_or_default() {
-            "working" | "starting" => theme.accent,
-            "asking" | "blocked" => theme.wait,
-            "failed" => theme.err,
-            "suspended" => theme.fg.opacity(0.35),
-            _ => theme.ok,
-        };
+        // The sidebar's own mark (still: one pulse for an agent is enough), its name spoken.
+        let state = loom_core::window::feed::SideAgent::from(&me).map(|a| {
+            let name = crate::agents::Mark::of(&a).name();
+            div().id("header-state").role(A11yRole::Status).aria_label(name).child(crate::agents::status_mark(&a, theme, true))
+        });
         Some(
             div()
                 .flex()
@@ -188,7 +186,7 @@ impl Chat {
                 .border_color(theme.line)
                 .child(div().min_w_0().max_w(relative(0.4)).truncate().text_size(px(13.)).text_color(theme.quiet).child(crumb))
                 .child(div().text_size(px(13.)).text_color(theme.quiet).child("›"))
-                .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(colour))
+                .children(state)
                 .child(div().flex_1().min_w_0().truncate().text_size(px(15.)).font_weight(gpui::FontWeight::MEDIUM).child(title))
                 .children(self.usage_chip(theme).map(|c| div().text_size(px(13.)).child(c))),
         )

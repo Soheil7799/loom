@@ -698,15 +698,10 @@ impl Chat {
     /// Files picked in the desktop's picker, taken as if dropped.
     fn pick_pictures(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("Attach".into()) });
-        cx.spawn_in(window, async move |this, cx| match paths.await {
-            Ok(Ok(Some(paths))) => {
+        cx.spawn_in(window, async move |this, cx| {
+            let missing = "No file picker found. Install xdg-desktop-portal and a backend for your desktop, or paste or drop the picture.";
+            if let Some(paths) = crate::picker::chosen(paths, missing).await {
                 this.update_in(cx, |c, window, cx| c.dropped(&paths, window, cx)).ok();
-            }
-            // (closed without a choice)
-            Ok(Ok(None)) | Err(_) => {}
-            Ok(Err(err)) => {
-                loom_core::log::write("loom window", &format!("no file picker: {err:#}"));
-                conn::tell_error("No file picker opened: xdg-desktop-portal and one for your desktop are needed. Paste or drop the picture instead.");
             }
         })
         .detach();

@@ -121,6 +121,11 @@ impl Chat {
                     None => println!("PRESS {entry}"),
                 }
             }
+            Act::Trust => {
+                if let Some(agent) = self.agent {
+                    cx.emit(AskTrust(agent));
+                }
+            }
             Act::Pick { entry, field, option } => {
                 if let Some(model) = self.forms.borrow_mut().get_mut(&entry) {
                     let on = match &model.fields.get(field).map(|f| &f.kind) {

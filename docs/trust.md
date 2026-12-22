@@ -28,6 +28,8 @@ its own (`loom-<pid>-a<agent>-<n>.scope`, through `systemd-run --user --scope`).
 can't leave its cgroup by itself, so whatever an agent starts stays known as that agent's,
 wherever it moves in the process tree. Without a user systemd, loom goes by the process tree
 alone (a debug build started with `LOOM_NO_SCOPES=1` does too; a release build ignores it).
+By the tree alone, a loom window that an agent's command started counts as that agent, not as
+you: start loom from your desktop or your own terminal.
 
 An agent's loom tools (its MCP server) speak the same API, through one command, `tool`, which
 acts as the agent loom found, never as one the caller names.

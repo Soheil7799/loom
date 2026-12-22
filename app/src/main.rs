@@ -218,7 +218,7 @@ fn closing(app_id: &str) {
     }
     let path = socket::socket_path(app_id);
     if let Err(err) = keep_drafts(&path) {
-        loom_core::log::write("loomd", &err);
+        loom_core::log::error("loomd", &err);
         eprintln!("loom: a draft was not kept: {err}");
     }
     let done = if stops_loomd() {
@@ -227,7 +227,7 @@ fn closing(app_id: &str) {
         connect(&path).and_then(|mut c| c.command(&loom_core::rt::uuid(), "set_looking", serde_json::json!({ "active": false, "agents": [] })).map(|_| ()).map_err(|e| e.message))
     };
     if let Err(err) = done {
-        loom_core::log::write("loomd", &err);
+        loom_core::log::error("loomd", &err);
         eprintln!("loom: {err}");
     }
 }

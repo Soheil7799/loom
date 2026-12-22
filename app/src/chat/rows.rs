@@ -300,7 +300,7 @@ mod tests {
     use super::*;
 
     fn source(id: &str) -> Source {
-        Source { id: id.into(), kind: String::new(), text: String::new(), streaming: false, button: None, images: Vec::new(), fold: None }
+        Source { id: id.into(), kind: String::new(), text: String::new(), streaming: false, button: None, trust: false, images: Vec::new(), fold: None }
     }
 
     fn calls(ids: &[&str]) -> Message {
