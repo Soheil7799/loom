@@ -31,7 +31,7 @@ pub fn breathing(path: &'static str, colour: Hsla, size: f32, reduce: bool) -> S
 
 /// Follows the desktop's wish for less motion, live: the desktop portal's reduced-motion
 /// setting read and then watched (as gpui-base's `reduce_motion` does), any desktop with a
-/// portal. Without a portal answer, GNOME's enable-animations, asked once in the background.
+/// portal. Without a portal answer, GNOME's enable-animations, read and watched the same way.
 pub fn follow_desktop(cx: &mut gpui::App) {
     cx.spawn(async move |cx| {
         use ashpd::desktop::settings::{ReducedMotion, Settings};
@@ -44,8 +44,14 @@ pub fn follow_desktop(cx: &mut gpui::App) {
         };
         let Some((settings, now)) = portal.await else {
             eprintln!("loom: no desktop portal answer for reduced motion; GNOME's setting is read instead");
-            let reduce = cx.background_executor().spawn(gnome_reduces()).await;
-            cx.update(|cx| cx.set_reduce_motion(reduce));
+            let (said, mut heard) = futures::channel::mpsc::unbounded();
+            std::thread::spawn(move || watch_gnome(&said));
+            while let Some(reduce) = heard.next().await {
+                cx.update(|cx| {
+                    cx.set_reduce_motion(reduce);
+                    cx.refresh_windows();
+                });
+            }
             return;
         };
         cx.update(|cx| cx.set_reduce_motion(reduces(now)));
@@ -60,12 +66,40 @@ pub fn follow_desktop(cx: &mut gpui::App) {
     .detach();
 }
 
-/// GNOME's enable-animations is off.
-async fn gnome_reduces() -> bool {
-    std::process::Command::new("gsettings")
-        .args(["get", "org.gnome.desktop.interface", "enable-animations"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .is_some_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "false")
+/// Says whether GNOME's enable-animations is off, now and at each change (a thread's work: it
+/// ends with `gsettings`, or with whoever listens).
+fn watch_gnome(said: &futures::channel::mpsc::UnboundedSender<bool>) {
+    use std::io::BufRead as _;
+    use std::process::{Command, Stdio};
+    const KEY: [&str; 2] = ["org.gnome.desktop.interface", "enable-animations"];
+    // Watched before it is read: a change in between is not missed. (setpriv: it ends with loom)
+    let monitor = Command::new("setpriv").args(["--pdeathsig", "TERM", "gsettings", "monitor"]).args(KEY).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
+    let now = Command::new("gsettings").arg("get").args(KEY).output();
+    let off = now.is_ok_and(|o| o.status.success() && animations_off(&String::from_utf8_lossy(&o.stdout)));
+    let mut listening = said.unbounded_send(off).is_ok();
+    let Ok(mut monitor) = monitor else { return };
+    if let Some(out) = monitor.stdout.take() {
+        for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+            listening = listening && said.unbounded_send(animations_off(&line)).is_ok();
+            if !listening {
+                break;
+            }
+        }
+    }
+    let _ = monitor.kill();
+    let _ = monitor.wait();
+}
+
+/// `gsettings`' line on enable-animations ("false", or "enable-animations: false") says off.
+fn animations_off(line: &str) -> bool {
+    line.trim().rsplit(' ').next() == Some("false")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn gsettings_is_read_and_watched() {
+        assert!(super::animations_off("false\n") && super::animations_off("enable-animations: false"));
+        assert!(!super::animations_off("true\n") && !super::animations_off("enable-animations: true") && !super::animations_off(""));
+    }
 }
