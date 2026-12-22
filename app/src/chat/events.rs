@@ -15,6 +15,11 @@ impl Chat {
         if !self.toggled.remove(id) {
             self.toggled.insert(id.to_owned());
         }
+        // At the conversation's end the list would follow it, the row clicked moving away: the
+        // view stays where it is instead.
+        if self.list.logical_scroll_top().item_ix >= self.list.item_count() {
+            self.list.scroll_by(-self.list.viewport_bounds().size.height);
+        }
         // A finished turn's line (Enter or a click), or every turn (Alt+O): their groups.
         if id.starts_with("turn-") || id == model::ALL_TOOLS {
             return self.refold(|f| id == model::ALL_TOOLS || f.key == id, cx);
@@ -32,13 +37,7 @@ impl Chat {
         let Some(at) = found else { return };
         let fg = Theme::of(cx).fg.to_rgb();
         let fg = [fg.r, fg.g, fg.b].map(|c| (c * 255.0).round() as u8);
-        let mut messages = self.messages.borrow_mut();
-        messages[at] = self.sources[at].message(fg, &self.toggled);
-        let mut index = self.index.borrow_mut();
-        // Only its rows: the later ones keep their measured heights, so nothing jumps.
-        let old = index.rows_of(at);
-        *index = RowIndex::new(&messages);
-        self.list.splice(old, index.rows_of(at).len());
+        self.remake(&[at], fg);
         cx.notify();
     }
 
@@ -46,21 +45,31 @@ impl Chat {
     /// their rows laid out again.
     fn refold(&mut self, which: impl Fn(&model::Fold) -> bool, cx: &mut Context<Self>) {
         let groups: Vec<usize> = self.sources.iter().enumerate().filter(|(_, s)| s.fold.as_ref().is_some_and(&which)).map(|(at, _)| at).collect();
-        let (Some(&first), Some(&last)) = (groups.first(), groups.last()) else { return cx.notify() };
+        if groups.is_empty() {
+            return cx.notify();
+        }
         let fg = Theme::of(cx).fg.to_rgb();
         let fg = [fg.r, fg.g, fg.b].map(|c| (c * 255.0).round() as u8);
-        let mut messages = self.messages.borrow_mut();
-        for at in groups {
-            messages[at] = self.sources[at].message(fg, &self.toggled);
-        }
-        let mut index = self.index.borrow_mut();
-        let old = index.first[first]..index.rows_of(last).end;
-        *index = RowIndex::new(&messages);
-        // Only those rows: the ones before and after keep their measured heights.
-        self.list.splice(old, index.rows_of(last).end - index.first[first]);
-        drop((messages, index));
+        self.remake(&groups, fg);
         self.sel.borrow_mut().set_selection(None);
         cx.notify();
+    }
+
+    /// Messages `which` (in order) made again from their sources, the reader kept in place.
+    fn remake(&self, which: &[usize], fg: [u8; 3]) {
+        let (Some(&first), Some(&last)) = (which.first(), which.last()) else { return };
+        let (mut messages, mut index) = (self.messages.borrow_mut(), self.index.borrow_mut());
+        // Only those rows: the ones before and after keep their measured heights.
+        let old = index.first[first]..index.rows_of(last).end;
+        let place = rows::Place::of(&self.list, old.start, &index, &messages, &self.sources).filter(|_| self.list.logical_scroll_top().item_ix < old.end);
+        for &at in which {
+            messages[at] = self.sources[at].message(fg, &self.toggled);
+        }
+        *index = RowIndex::new(&messages);
+        self.list.splice(old.clone(), index.rows_of(last).end - old.start);
+        if let Some(place) = place {
+            place.keep(&self.list, &index, &messages, &self.sources.iter().map(|s| s.id.as_str()).collect::<Vec<_>>());
+        }
     }
 
     /// A sent picture fetched from loomd (`blob`), once; its row drawn again when it comes.

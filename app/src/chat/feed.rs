@@ -312,12 +312,20 @@ impl Chat {
         let mut index = self.index.borrow_mut();
         let old_rows = index.len();
         let streamed = same + 1 == old_count && new_count == old_count;
+        // Scrolled up into what changes: the reader stays where they are.
+        let first_row = index.first.get(same).copied().unwrap_or(old_rows);
+        let place = rows::Place::of(&self.list, first_row, &index, &messages, &self.sources);
         if streamed {
             // The last message changed (a reply streaming): its rows from the first change.
             let new = sources[0].message_cached(fg, &self.toggled, &mut self.stream_cache);
             let (rows, added) = index.replace_last(&messages[same], &new);
             messages[same] = new;
+            // (reading before the rows replaced: the list keeps its place itself)
+            let place = place.filter(|_| rows.contains(&self.list.logical_scroll_top().item_ix));
             self.list.splice(rows, added);
+            if let Some(place) = place {
+                place.keep(&self.list, &index, &messages, &self.sources.iter().map(|s| s.id.as_str()).collect::<Vec<_>>());
+            }
         } else if same == old_count {
             // Messages added at the end; the old last row loses its bottom padding.
             for source in &sources {
@@ -330,13 +338,18 @@ impl Chat {
                 self.list.remeasure_items(old_rows - 1..old_rows);
             }
         } else {
-            // Anything else: made again from the first change (and the row before it, whose
-            // bottom gap may change).
+            // Anything else: made again from the first change; the row before it measured again
+            // (its bottom gap may change).
             messages.truncate(same);
             messages.extend(sources.iter().map(|s| s.message(fg, &self.toggled)));
-            let from = if same == 0 { 0 } else { index.first.get(same - 1).copied().unwrap_or(old_rows) };
             *index = RowIndex::new(&messages);
-            self.list.splice(from..old_rows, index.len() - from);
+            self.list.splice(first_row..old_rows, index.len() - first_row);
+            if first_row > 0 {
+                self.list.remeasure_items(first_row - 1..first_row);
+            }
+            if let Some(place) = place {
+                place.keep(&self.list, &index, &messages, &self.sources[..same].iter().chain(&sources).map(|s| s.id.as_str()).collect::<Vec<_>>());
+            }
         }
         // A form question waiting: its form, to fill in (kept while it waits), and a box for
         // each answer in words.
@@ -417,7 +430,7 @@ impl Chat {
         }
         // A search open: its matches follow the conversation (one may be gone).
         if self.finding.is_some() && !self.found_query.is_empty() {
-            self.search(false, cx);
+            self.find_again(cx);
         }
         self.sources.truncate(same);
         self.sources.extend(sources);

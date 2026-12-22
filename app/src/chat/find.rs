@@ -84,13 +84,7 @@ impl Chat {
     /// The matches of the query found again; `restart`: the one nearest the end shown (where
     /// the conversation is read from), else the current one kept where it can be.
     pub(super) fn search(&mut self, restart: bool, cx: &mut Context<Self>) {
-        let (found, landing) = {
-            let messages = self.messages.borrow();
-            let texts = |m: usize| messages.get(m).map(render::segment_texts).unwrap_or_default();
-            let found = find::matches(messages.len(), texts, &self.found_query);
-            let landing = (!self.found_target.is_empty()).then(|| find::landing(&found, texts, &self.found_target)).flatten();
-            (found, landing)
-        };
+        let (found, landing) = self.matches_now();
         self.found = found;
         self.found_at = match landing {
             Some(at) => at,
@@ -98,6 +92,28 @@ impl Chat {
             None => self.found_at.min(self.found.len().saturating_sub(1)),
         };
         self.show_found(cx);
+    }
+
+    fn matches_now(&self) -> (Vec<Selection>, Option<usize>) {
+        let messages = self.messages.borrow();
+        let texts = |m: usize| messages.get(m).map(render::segment_texts).unwrap_or_default();
+        let found = matches(messages.len(), texts, &self.found_query);
+        let landing = (!self.found_target.is_empty()).then(|| landing(&found, texts, &self.found_target)).flatten();
+        (found, landing)
+    }
+
+    /// The conversation changed: the matches found again, the current one kept, the view and
+    /// what is selected left as they are (the user may read, or select, elsewhere). Only the
+    /// message a search of past conversations wants, come at last, is shown.
+    pub(super) fn find_again(&mut self, cx: &mut Context<Self>) {
+        let current = self.found.get(self.found_at).copied();
+        let (found, landing) = self.matches_now();
+        let landed = landing.filter(|at| found.get(*at).copied() != current);
+        self.found_at = landed.or_else(|| found.iter().position(|s| Some(*s) == current)).unwrap_or(self.found_at.min(found.len().saturating_sub(1)));
+        self.found = found;
+        if landed.is_some() {
+            self.show_found(cx);
+        }
     }
 
     pub(super) fn find_step(&mut self, by: isize, cx: &mut Context<Self>) {
@@ -114,10 +130,10 @@ impl Chat {
         let found = self.found.get(self.found_at).copied();
         self.sel.borrow_mut().set_selection(found);
         if let Some(found) = found {
-            // (following the end would snap back there on the next layout; it follows again
-            // once the user scrolls down to it)
-            self.list.pause_following_tail();
-            self.reveal(found.anchor.seg.0);
+            let row = self.index.borrow().row_showing(found.anchor.seg.0, found.anchor.seg.1);
+            if let Some(row) = row {
+                self.reveal_row(row);
+            }
         }
         cx.notify();
     }
