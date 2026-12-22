@@ -62,7 +62,7 @@ pub fn user_themes() -> Vec<UserTheme> {
         .filter_map(|p| {
             let id = p.file_stem()?.to_string_lossy().into_owned();
             let text = std::fs::read_to_string(&p).ok()?;
-            parse(&id, &text).map_err(|why| loom_core::log::write("themes", &format!("{}: {why}", p.display()))).ok()
+            parse(&id, &text).map_err(|why| loom_core::log::error("themes", &format!("{}: {why}", p.display()))).ok()
         })
         .collect();
     out.sort_by(|a, b| a.name.cmp(&b.name));

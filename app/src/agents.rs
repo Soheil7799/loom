@@ -552,7 +552,7 @@ impl Agents {
             cx.on_app_quit(|a, cx| {
                 a._save_widths = None;
                 if let Err(why) = Agents::write_widths(&a.saved_widths(cx)) {
-                    loom_core::log::write("window", &format!("Open not saved to {}: {why}", Agents::widths_path().display()));
+                    loom_core::log::error("window", &format!("Open not saved to {}: {why}", Agents::widths_path().display()));
                 }
                 async {}
             }),

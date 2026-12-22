@@ -86,7 +86,7 @@ impl Agents {
         self._save_widths = Some(cx.background_executor().spawn(async move {
             executor.timer(std::time::Duration::from_millis(300)).await;
             if let Err(why) = Agents::write_widths(&saved) {
-                loom_core::log::write("window", &format!("the sides' widths not saved to {}: {why}", Agents::widths_path().display()));
+                loom_core::log::error("window", &format!("the sides' widths not saved to {}: {why}", Agents::widths_path().display()));
             }
         }));
     }
@@ -247,7 +247,7 @@ pub(super) fn strip_button(id: SharedString, icon: &'static str, label: String, 
         .when(!on, |d| d.hover(|d| d.bg(theme.hover())))
         .active(|d| d.bg(theme.pressed()))
         .map(|d| crate::tips::tip_focus_label(d, &crate::tips::handle(id, cx), label.clone(), Some(keys)))
-        .child(crate::icons::icon(icon, if on { theme.fg } else { theme.quiet }, 18.))
+        .child(crate::icons::icon(icon, if on { theme.fg } else { theme.quiet }, loom_ui::scale::ICON_STRIP))
         .when(on, |d| {
             let bar = div().absolute().top(px(8.)).bottom(px(8.)).w(px(2.)).rounded_full().bg(accent);
             d.child(if bar_left { bar.left(px(-4.)) } else { bar.right(px(-4.)) })

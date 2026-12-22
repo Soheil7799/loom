@@ -291,7 +291,7 @@ pub async fn chosen<T, E: std::fmt::Display>(answer: impl Future<Output = Result
     match answer.await {
         Ok(Ok(chosen)) => chosen,
         Ok(Err(why)) => {
-            loom_core::log::write("window", &format!("no file dialog: {why}"));
+            loom_core::log::error("window", &format!("no file dialog: {why}"));
             loom_core::window::conn::tell_error(missing);
             None
         }
