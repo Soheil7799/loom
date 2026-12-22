@@ -24,7 +24,6 @@ on-device speech recognition first. Releases up to 0.8.2 stay MIT.
 - **Select an element** in the agents' browser and send it to the agent.
 - **Hold notices** for a while and get one summary after.
 - **Usage history** over 30 and 90 days.
-- **Text size** scales the whole window, not only the conversation.
 - A switch that turns off Claude Code's telemetry for loom's agents.
 
 ### Your work is safer
