@@ -4,6 +4,9 @@ version = "0.8.3-rc.13"
 edition = "2024"
 description = "loom's look in GPUI: theme, fonts and widgets, knowing nothing of loomd"
 license = "GPL-3.0-or-later"
+repository = "https://github.com/Soheil7799/loom"
+homepage = "https://loom.shirvani.dev"
+rust-version = "1.100"
 
 [lints]
 workspace = true
