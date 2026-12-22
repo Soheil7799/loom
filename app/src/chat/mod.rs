@@ -460,9 +460,10 @@ impl Render for Chat {
             })
             .detach();
         }
-        // Gone quiet: what breathes stops (it is not at work).
+        // The rail's ring alone breathes in a chat; not once the agent went quiet (it is not at
+        // work), nor behind other windows (each frame would be drawn for nobody).
         let stalled = line.as_ref().is_some_and(|l| l.stalled);
-        let reduce = cx.reduce_motion() || stalled;
+        let reduce = cx.reduce_motion() || stalled || !window.is_window_active();
         let cwd = self.agent_cwd();
         let rows = list(self.list.clone(), move |ix, _window, _cx| {
             render::drawing(chat_id);
@@ -494,8 +495,8 @@ impl Render for Chat {
                 let failed_here = if m.folded { first && m.tools.iter().any(failed) } else { m.tools.get(part.block).is_some_and(failed) };
                 let mark = if first && m.role == model::Role::User {
                     Some(Mark::Turn)
-                } else if first && m.question.is_some() {
-                    Some(Mark::Wait)
+                } else if let Some(q) = m.question.as_ref().filter(|_| first) {
+                    Some(if q.options.is_empty() { Mark::Ask } else { Mark::Allow })
                 } else if failed_here {
                     Some(Mark::Failed)
                 } else {
@@ -632,7 +633,7 @@ impl Render for Chat {
             .text_size(px(render::font_px()))
             .line_height(relative(LINE_HEIGHT))
             .text_color(theme.fg)
-            .children(self.header(&theme, reduce))
+            .children(self.header(&theme))
             .children(self.finding.clone().map(|input| {
                 let count = if self.found.is_empty() { "No matches".to_owned() } else { format!("{} of {}", self.found_at + 1, self.found.len()) };
                 div()
@@ -691,7 +692,7 @@ impl Render for Chat {
                                 let note = div()
                                     .id("empty-chat")
                                     .role(A11yRole::Note)
-                                    .aria_label("A new conversation: @ mentions a file (@card, @note and @todo the rest), / runs a command, ! runs a shell line in the tray")
+                                    .aria_label("A new conversation: @ mentions a file, / runs a command")
                                     .flex()
                                     .flex_col()
                                     .gap(px(6.))
@@ -708,9 +709,7 @@ impl Render for Chat {
                                             .children((!place.is_empty()).then(|| div().text_color(theme.quiet).child(place)))
                                     }))
                                     .child(hint("@ file", "mention a file"))
-                                    .child(hint("@card @note @todo", "mention a card, a note, a todo"))
-                                    .child(hint("/ command", "Claude's commands"))
-                                    .child(hint("! line", "run it in the tray"));
+                                    .child(hint("/ command", "Claude's commands"));
                                 if self.empty_keyed == Some(true) { note.into_any_element() } else { loom_ui::motion::enter(note, "empty-chat-in", 220, 6.).into_any_element() }
                             },
                         ),
@@ -725,7 +724,7 @@ impl Render for Chat {
             .children(self.composer.clone().map(|composer| {
                 let completing = self.completion.is_some();
                 let focused = composer.read(cx).is_focused(window);
-                let controls = self.agent.map(|_| self.composer_controls(&theme, window, stalled, cx));
+                let controls = self.agent.map(|_| self.composer_controls(&theme, window, cx));
                 let pictures = self.pictures(&theme, cx);
                 div()
                     .w_full()
@@ -744,7 +743,7 @@ impl Render for Chat {
                             .children(self.completion_list(&theme).map(|list| div().absolute().bottom_full().left_0().right_0().child(list)))
                             .rounded(px(12.))
                             .border_1()
-                            .border_color(if focused { theme.accent.opacity(0.55) } else { theme.fg.opacity(0.18) })
+                            .border_color(if focused { theme.ring() } else { theme.fg.opacity(0.18) })
                             .bg(theme.fg.opacity(0.07))
                             .children(pictures)
                             .child(div().min_h(px(52.)).pt(px(4.)).when(completing, |d| d.key_context("Completing")).child(composer))

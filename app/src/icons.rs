@@ -50,6 +50,7 @@ icons! {
     SEND = "send",
     PHONE = "smartphone",
     MIC = "mic",
+    PAPERCLIP = "paperclip",
     CHEVRON_DOWN = "chevron-down",
     CHEVRON_RIGHT = "chevron-right",
     UP = "arrow-up",

@@ -42,22 +42,6 @@ impl Dictation {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn typing_while_dictating_is_kept() {
-        let mut d = Dictation { how: Listening::Recording(None), before: "Note:".into(), shown: "Note:".into(), said: String::new(), typed_at: 0, stopping: false, _heard: None };
-        assert_eq!(d.with("fix".into(), "Note:"), "Note: fix");
-        assert_eq!(d.with("fix the".into(), "Note: fix"), "Note: fix the");
-        // The user corrects and adds to it: what is said next goes after.
-        assert_eq!(d.with("fix the".into(), "Note: mend the, "), "Note: mend the, ");
-        assert_eq!(d.with("fix the test".into(), "Note: mend the, "), "Note: mend the, test");
-        assert_eq!(d.with("fix the tests now".into(), "Note: mend the, test"), "Note: mend the, tests now");
-    }
-}
-
 impl Chat {
     pub(super) fn dictating(&self) -> bool {
         self.dictation.is_some()
@@ -220,5 +204,21 @@ impl Chat {
                     crate::icons::icon(crate::icons::MIC, theme.quiet, 16.).into_any_element()
                 }),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typing_while_dictating_is_kept() {
+        let mut d = Dictation { how: Listening::Recording(None), before: "Note:".into(), shown: "Note:".into(), said: String::new(), typed_at: 0, stopping: false, _heard: None };
+        assert_eq!(d.with("fix".into(), "Note:"), "Note: fix");
+        assert_eq!(d.with("fix the".into(), "Note: fix"), "Note: fix the");
+        // The user corrects and adds to it: what is said next goes after.
+        assert_eq!(d.with("fix the".into(), "Note: mend the, "), "Note: mend the, ");
+        assert_eq!(d.with("fix the test".into(), "Note: mend the, "), "Note: mend the, test");
+        assert_eq!(d.with("fix the tests now".into(), "Note: mend the, test"), "Note: mend the, tests now");
     }
 }

@@ -275,7 +275,7 @@ impl Chat {
                                     .on_click(move |_, _, cx| {
                                         this.update(cx, |c, _| c.unqueue(i, &sent)).ok();
                                     })
-                                    .child("×"),
+                                    .child(crate::icons::icon(crate::icons::CLOSE, theme.quiet, 12.)),
                             )
                     })),
             ),
@@ -389,7 +389,7 @@ impl Chat {
 
     /// The composer's own controls: the permission mode (a click: the
     /// next one), the session's settings (each a menu of its values), and Send.
-    pub(super) fn composer_controls(&self, theme: &Theme, window: &Window, stalled: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn composer_controls(&self, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let me = self.mine(&self.agents);
         let mode = me.as_ref().and_then(|m| m["mode"].as_str().map(str::to_owned));
         let busy = me.as_ref().is_some_and(|m| m["busy"].as_bool().unwrap_or(false));
@@ -464,6 +464,7 @@ impl Chat {
                     })
                     .child(gpui::canvas(move |b, _, _| placed.set(b), |_, _, _, _| {}).absolute().inset_0())
             })))
+            .child(self.attach_button(theme, cx))
             .children(self.mic_button(theme, cx))
             .child(
                 loom_ui::focus::ring(div(), theme)
@@ -479,7 +480,7 @@ impl Chat {
                     .bg(if busy || empty { theme.fg.opacity(0.08) } else { theme.accent })
                     .when(!empty || busy, |d| d.cursor_pointer())
                     .when(empty && !busy, |d| d.aria_description("nothing to send yet"))
-                    .when(!empty && !busy, |d| d.hover(|d| d.bg(theme.accent.opacity(0.85))).active(|d| d.bg(theme.accent.opacity(0.7))))
+                    .when(!empty && !busy, |d| d.hover(|d| d.bg(Theme::filled_hover(theme.accent, theme.on_accent))).active(|d| d.bg(theme.accent.opacity(0.7))))
                     .when(busy, |d| d.hover(|d| d.bg(theme.fg.opacity(0.14))).active(|d| d.bg(theme.fg.opacity(0.2))))
                     .map(|d| if busy { crate::tips::tip_focus_label(d, &send_focus, "Stop the turn", Some(&stop_key)) } else { crate::tips::tip_focus_label(d, &send_focus, "Send", Some("Enter")) })
                     .on_click(move |_, window, cx| {
@@ -494,7 +495,7 @@ impl Chat {
                             .ok();
                     })
                     .child(if busy {
-                        loom_ui::motion::breathing(crate::icons::MARK_SQUARE, theme.fg, 10., cx.reduce_motion() || stalled).into_any_element()
+                        crate::icons::icon(crate::icons::MARK_SQUARE, theme.fg, 10.).into_any_element()
                     } else {
                         crate::icons::icon(crate::icons::UP, if empty { theme.quiet } else { theme.on_accent }, 16.).into_any_element()
                     }),
@@ -637,7 +638,7 @@ impl Chat {
                 })
             })
             .detach();
-        } else {
+        } else if !others.is_empty() {
             let mentions: String = others.iter().map(|p| format!("@{} ", p.display())).collect();
             composer.update(cx, |input, cx| {
                 let at = input.selection();
@@ -670,6 +671,43 @@ impl Chat {
                 c.attach(taken, cx);
             })
             .ok();
+        })
+        .detach();
+    }
+
+    /// The paperclip beside the microphone: the desktop's file picker, for pictures to send with
+    /// the next message.
+    fn attach_button(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        loom_ui::focus::ring(div(), theme)
+            .id("attach")
+            .role(A11yRole::Button)
+            .tab_index(0)
+            .map(|d| crate::tips::tip_label(d, "Attach pictures".to_owned(), None))
+            .size(px(32.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .cursor_pointer()
+            .hover(|d| d.bg(theme.hover()))
+            .on_click(cx.listener(|c, _, window, cx| c.pick_pictures(window, cx)))
+            .child(crate::icons::icon(crate::icons::PAPERCLIP, theme.quiet, 16.))
+    }
+
+    /// Files picked in the desktop's picker, taken as if dropped.
+    fn pick_pictures(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("Attach".into()) });
+        cx.spawn_in(window, async move |this, cx| match paths.await {
+            Ok(Ok(Some(paths))) => {
+                this.update_in(cx, |c, window, cx| c.dropped(&paths, window, cx)).ok();
+            }
+            // (closed without a choice)
+            Ok(Ok(None)) | Err(_) => {}
+            Ok(Err(err)) => {
+                loom_core::log::write("loom window", &format!("no file picker: {err:#}"));
+                conn::tell_error("No file picker opened: xdg-desktop-portal and one for your desktop are needed. Paste or drop the picture instead.");
+            }
         })
         .detach();
     }
@@ -716,7 +754,7 @@ impl Chat {
                             .text_color(theme.fg)
                             .cursor_pointer()
                             .hover(|s| s.bg(theme.bubble))
-                            .child("×")
+                            .child(crate::icons::icon(crate::icons::CLOSE, theme.fg, 12.))
                             .on_click(cx.listener(move |c, _, _, cx| {
                                 if i < c.images.len() {
                                     c.images.remove(i);

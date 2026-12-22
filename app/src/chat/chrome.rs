@@ -148,7 +148,7 @@ impl Chat {
                             .child(div().size(px(7.)).rounded_full().flex_shrink_0().bg(if queued { theme.wait } else { theme.accent }))
                             .child(div().flex_shrink_0().font(fonts::font(fonts::MONO, gpui::FontWeight::NORMAL)).child(name.clone()))
                             .child(div().flex_1().min_w_0().truncate().text_color(theme.quiet).child(if queued { loom_core::jobs::QUEUED.to_owned() } else { j["command"].as_str().unwrap_or_default().to_owned() }))
-                            .children(loom_core::api::seconds(&j["started"]).map(|at| div().flex_shrink_0().text_color(theme.quiet).child(loom_core::window::status::minutes(now - at))))
+                            .children(loom_core::api::seconds(&j["started"]).map(|at| div().flex_shrink_0().font(loom_ui::fonts::digits(gpui::FontWeight::NORMAL)).text_color(theme.quiet).child(loom_core::window::status::minutes(now - at))))
                             // The tray's own Stop.
                             .child(loom_ui::button::small(gpui::SharedString::from(format!("stop-job-{i}")), "Stop", theme, move |_, cx| {
                                 if this.upgrade().is_some_and(|c| c.read(cx).strips_settled()) {
@@ -164,11 +164,10 @@ impl Chat {
     /// near where it compacts); what fills it, its cost and the account's limits in its tip.
     /// The chat's header: project / where it works › title, and its
     /// context and cost on the right.
-    pub(super) fn header(&self, theme: &Theme, reduce: bool) -> Option<impl IntoElement + use<>> {
+    pub(super) fn header(&self, theme: &Theme) -> Option<impl IntoElement + use<>> {
         let me = self.mine(&self.agents)?;
         let (project, place, title) = (me["project"].as_str().unwrap_or_default().to_owned(), me["place"].as_str().unwrap_or_default().to_owned(), me["title"].as_str().unwrap_or_default().to_owned());
         let crumb = if place.is_empty() { project } else { format!("{project} / {place}") };
-        let working = matches!(me["status"].as_str().unwrap_or_default(), "working" | "starting");
         let colour = match me["status"].as_str().unwrap_or_default() {
             "working" | "starting" => theme.accent,
             "asking" | "blocked" => theme.wait,
@@ -189,13 +188,7 @@ impl Chat {
                 .border_color(theme.line)
                 .child(div().min_w_0().max_w(relative(0.4)).truncate().text_size(px(13.)).text_color(theme.quiet).child(crumb))
                 .child(div().text_size(px(13.)).text_color(theme.quiet).child("›"))
-                .child({
-                    if working {
-                        loom_ui::motion::breathing(crate::icons::MARK_DOT, colour, 7., reduce).into_any_element()
-                    } else {
-                        div().size(px(7.)).flex_shrink_0().rounded_full().bg(colour).into_any_element()
-                    }
-                })
+                .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(colour))
                 .child(div().flex_1().min_w_0().truncate().text_size(px(15.)).font_weight(gpui::FontWeight::MEDIUM).child(title))
                 .children(self.usage_chip(theme).map(|c| div().text_size(px(13.)).child(c))),
         )
@@ -271,25 +264,30 @@ impl Chat {
                     .child(div().text_color(theme.quiet).child(format!("Plan · {done}/{}", steps.len())))
                     .children(steps.into_iter().enumerate().map(|(i, (step, status))| {
                         let (mark, color) = match status.as_str() {
-                            "completed" => ("☑", theme.quiet),
-                            "in_progress" => ("◐", theme.accent),
-                            _ => ("☐", theme.fg),
+                            "completed" => (crate::icons::MARK_CHECK, theme.quiet),
+                            "in_progress" => (crate::icons::MARK_DOT, theme.accent),
+                            _ => (crate::icons::MARK_RING, theme.fg),
                         };
-                        div().id(("step", i)).role(A11yRole::ListItem).aria_label(format!("{step}, {status}")).flex().gap(px(8.)).text_color(color).child(mark).child(step)
+                        div().id(("step", i)).role(A11yRole::ListItem).aria_label(format!("{step}, {status}")).flex().gap(px(8.)).text_color(color)
+                            // (its mark at the middle of its first line)
+                            .child(div().flex_shrink_0().h(px(20.)).flex().items_center().child(crate::icons::icon(mark, color, 10.)))
+                            .child(div().flex_1().min_w_0().child(step))
                     })),
             ),
         )
     }
 }
 
-/// A mark on the rail, at the first row of a message.
+/// A mark on the rail, at the first row of a message: the sidebar's shape for the same thing.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Mark {
     /// One of the user's messages: a dot.
     Turn,
-    /// A question waiting for the user: a diamond.
-    Wait,
-    /// A tool call that failed: a square.
+    /// A permission asked: a diamond.
+    Allow,
+    /// A question asked: a question mark.
+    Ask,
+    /// A tool call that failed: a cross.
     Failed,
 }
 
@@ -325,11 +323,14 @@ pub(super) fn rail(ix: usize, msg: usize, mark: Option<Mark>, first: bool, worki
         rail = rail.child(div().absolute().bottom(px(below - 10.)).left(px(WIDTH / 2. - 5.)).size(px(10.)).child(ring));
     }
     if let Some(mark) = mark {
+        // (its ground covers the line behind it)
+        let on_line = |shape, colour| div().size(px(12.)).flex().items_center().justify_center().bg(theme.pane).child(crate::icons::icon(shape, colour, 10.)).into_any_element();
         let shape = match mark {
             // Your turns on the rail: neutral (gold is kept for what waits for you).
             Mark::Turn => div().size(px(12.)).flex().items_center().justify_center().rounded_full().bg(theme.pane).child(div().size(px(8.)).rounded_full().bg(theme.fg.opacity(0.6))).into_any_element(),
-            Mark::Wait => div().size(px(12.)).flex().items_center().justify_center().rounded(px(2.)).bg(theme.pane).child(gpui::svg().path(crate::icons::MARK_SQUARE).size(px(8.)).text_color(theme.wait).with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::FRAC_PI_4)))).into_any_element(),
-            Mark::Failed => div().size(px(11.)).flex().items_center().justify_center().bg(theme.pane).child(div().size(px(7.)).rounded(px(1.)).bg(theme.err)).into_any_element(),
+            Mark::Allow => on_line(crate::icons::MARK_DIAMOND, theme.wait),
+            Mark::Ask => on_line(crate::icons::MARK_ASK, theme.wait),
+            Mark::Failed => on_line(crate::icons::MARK_CROSS, theme.err),
         };
         let key = if mark == Mark::Turn { "Ctrl+↑/↓" } else { "F8" };
         let words: String = label.chars().take(70).collect();

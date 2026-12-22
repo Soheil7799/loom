@@ -600,14 +600,18 @@ fn tool_row(m: &Message, part: &Part, segs: &mut Segs, act: &Do) -> AnyElement {
             .hover(|s| s.text_color(fg(1.0)).bg(fg(0.06)))
             .focus_visible(|s| s.text_color(fg(1.0)))
             .on_click(move |_, window, cx| on_open(Act::OpenFile(path.clone()), window, cx))
-            .child("Open ↗")
+            .flex()
+            .items_center()
+            .gap(px(3.0))
+            .child("Open")
+            .child(crate::icons::icon(crate::icons::EXTERNAL, quiet(), 12.))
     });
     // (a finished turn's line opens the turn's calls, not a detail of its own)
     let tool = call.filter(|t| t.open && (t.command.is_some() || !t.detail.is_empty()));
     // A call under way a while: how long so far (beside its line, not in its text: selections
     // and the reader keep the line as it is; the chat redraws it each second, mod.rs).
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
-    let so_far = super::model::running_for(m, part.block, now).map(|ms| div().flex_shrink_0().text_size(px(font_px() * 0.8)).text_color(quiet()).child(super::model::running_label(ms)));
+    let so_far = super::model::running_for(m, part.block, now).map(|ms| div().flex_shrink_0().font(loom_ui::fonts::digits(FontWeight::NORMAL)).text_size(px(font_px() * 0.8)).text_color(quiet()).child(super::model::running_label(ms)));
     div()
         .flex()
         .flex_col()
@@ -716,7 +720,7 @@ fn card_button(id: SharedString, label: String, primary: bool, act: &Do, what: i
         .px(px(9.0))
         .py(px(2.0))
         .rounded(px(6.0))
-        .when(primary, |d| d.bg(theme.accent).text_color(theme.on_accent).hover(|s| s.bg(theme.accent.opacity(0.85))))
+        .when(primary, |d| d.bg(theme.accent).text_color(theme.on_accent).hover(|s| s.bg(Theme::filled_hover(theme.accent, theme.on_accent))))
         .when(!primary, |d| d.border_color(fg(0.3)).text_color(fg(1.0)).hover(|s| s.bg(theme.hover())))
         .cursor_pointer()
         .on_click(move |_, window, cx| on_click(what(), window, cx))
