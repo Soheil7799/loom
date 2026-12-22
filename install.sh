@@ -8,7 +8,7 @@ cd "$(dirname "$0")"
 
 bindir="$HOME/.local/bin"
 apps="$HOME/.local/share/applications"
-icons="$HOME/.local/share/icons/hicolor/scalable/apps"
+icons="$HOME/.local/share/icons/hicolor"
 
 if [[ -x bin/loom ]]; then
     built=bin
@@ -23,11 +23,15 @@ install -Dm755 "$built/loomd" "$bindir/loomd"
 # The GPUI window's name while it was being ported: it is `loom` now.
 rm -f "$bindir/loom-gpui" "$apps/dev.shirvani.LoomGpui.desktop"
 install -Dm644 data/loomd.service "$HOME/.config/systemd/user/loomd.service"
-install -Dm644 data/dev.shirvani.Loom.svg "$icons/dev.shirvani.Loom.svg"
+install -Dm644 data/dev.shirvani.Loom.svg "$icons/scalable/apps/dev.shirvani.Loom.svg"
+# Small sizes of their own: the big one's thin lines fade there.
+for size in 16 24 32; do
+    install -Dm644 "data/icons/app/$size.png" "$icons/${size}x$size/apps/dev.shirvani.Loom.png"
+done
 mkdir -p "$apps"
 sed "s|@BINDIR@|$bindir|" data/dev.shirvani.Loom.desktop.in > "$apps/dev.shirvani.Loom.desktop"
 update-desktop-database -q "$apps" || true
-gtk-update-icon-cache -q -t "$HOME/.local/share/icons/hicolor" 2>/dev/null || true
+gtk-update-icon-cache -q -t "$icons" 2>/dev/null || true
 
 # Older versions put the loom skill in ~/.claude/skills; loom now brings its own.
 if [[ -f "$HOME/.claude/skills/loom/SKILL.md" ]]; then
