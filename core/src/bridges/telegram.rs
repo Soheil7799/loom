@@ -896,7 +896,7 @@ impl Bot {
         // The question's message, answered: its buttons go.
         let done = |agent: &View, answered: &str, asking: &Asking| {
             if let Some(message) = message {
-                self.edit(message, &format!("{}\n\n{answered}", question_text(&agent.title(), asking)), None);
+                self.edit(message, &format!("{}\n\n{answered}", question_text(&agent.title(), asking).0), None);
             }
         };
         match (parts.first().copied(), &agent) {
@@ -908,7 +908,7 @@ impl Bot {
                 let asking = agent.asking(serial);
                 let picked = asking.as_ref().and_then(|a| a.options.get(option)).cloned();
                 match (asking, picked) {
-                    (Some(asking), Some((name, kind))) if kind != "allow_always" => {
+                    (Some(asking), Some((name, kind))) if offered(&kind, question_text(&agent.title(), &asking).1) => {
                         if self.answer_here(agent, serial, || self.answer(agent.id, serial, option)) {
                             done(agent, &format!("→ {name}"), &asking);
                             answer = name;
@@ -917,7 +917,7 @@ impl Bot {
                         }
                     }
                     (None, _) => answer = "Already answered.".to_owned(),
-                    _ => answer = "Not from Telegram.".to_owned(),
+                    _ => answer = "Not from Telegram: answer it in loom.".to_owned(),
                 }
             }
             (Some("f"), Some(agent)) => {
@@ -930,7 +930,7 @@ impl Bot {
                     if one && self.answer_here(agent, serial, || self.form(agent.id, serial, json!({ "do": "send" })).0) {
                         done(agent, &asking.summary, &asking);
                     } else if let Some(message) = message {
-                        self.edit(message, &question_text(&agent.title(), &asking), Some(keyboard(agent, serial, &asking)));
+                        self.edit(message, &question_text(&agent.title(), &asking).0, Some(keyboard(agent, serial, &asking)));
                     }
                 }
             }
@@ -967,7 +967,7 @@ impl Bot {
             return;
         }
         let Some(asking) = agent.asking(serial) else { return };
-        let text = question_text(&agent.title(), &asking);
+        let text = question_text(&agent.title(), &asking).0;
         self.told.borrow_mut().insert((agent.id, serial), (None, text.clone()));
         self.ask(&text, keyboard(agent, serial, &asking), About::Question(agent.id, serial));
     }
@@ -1103,10 +1103,27 @@ fn guarded_text(agent: &View, why: &str) -> String {
     format!("🛑 {} · {}: {why}.", agent.project, agent.title())
 }
 
-fn question_text(agent: &str, asking: &Asking) -> String {
+/// A question as one message, and whether some of it had to be left out (then said in it).
+fn question_text(agent: &str, asking: &Asking) -> (String, bool) {
+    let detail = asking.detail.as_deref().map(str::trim).filter(|d| !d.is_empty() && *d != asking.title.trim());
+    let whole = question_with(agent, asking, detail);
+    let over = whole.chars().count().saturating_sub(PART);
+    if over == 0 {
+        return (whole, false);
+    }
+    // The detail gives way first (a form's questions come after it); the note always fits.
+    const NOTE: usize = 200;
+    let kept = detail.map(|d| clip(d, d.chars().count().saturating_sub(over + NOTE).max(200)));
+    let text = clip(&question_with(agent, asking, kept.as_deref()), PART - NOTE);
+    let left_out = whole.chars().count() - text.chars().count() + 1;
+    let so = if asking.is_form { "Read it in loom." } else { "So it can't be allowed from here: read it and answer in loom." };
+    (format!("{text}\n\n✂️ {left_out} characters are not shown. {so}"), true)
+}
+
+fn question_with(agent: &str, asking: &Asking, detail: Option<&str>) -> String {
     let mut text = if asking.is_form { format!("❓ {agent} asks:\n{}", asking.title) } else { format!("🟠 {agent} wants to: {}", asking.title) };
-    if let Some(detail) = asking.detail.as_deref().filter(|d| !d.trim().is_empty() && d.trim() != asking.title.trim()) {
-        text.push_str(&format!("\n\n{}", clip(detail.trim(), 2500)));
+    if let Some(detail) = detail {
+        text.push_str(&format!("\n\n{detail}"));
     }
     for (question, options, multi, _) in &asking.fields {
         let options = options.iter().enumerate().map(|(i, o)| format!("{}. {o}", i + 1)).collect::<Vec<_>>().join("\n");
@@ -1116,6 +1133,12 @@ fn question_text(agent: &str, asking: &Asking) -> String {
         text.push_str("\n\nOr reply to this message with your own answer.");
     }
     text
+}
+
+/// Whether an option of this kind may be picked from here: "Always" stays a decision made at
+/// the desk, and so does any Allow of what the message doesn't show whole (`cut`).
+fn offered(kind: &str, cut: bool) -> bool {
+    kind != "allow_always" && !(cut && kind.starts_with("allow"))
 }
 
 fn keyboard(agent: &View, serial: u64, asking: &Asking) -> Value {
@@ -1135,12 +1158,12 @@ fn keyboard(agent: &View, serial: u64, asking: &Asking) -> Value {
             { "text": "Skip", "callback_data": format!("k:{id}:{serial}") },
         ]));
     } else {
-        // "Always" stays a decision made at the desk.
+        let cut = question_text(&agent.title(), asking).1;
         let buttons: Vec<Value> = asking
             .options
             .iter()
             .enumerate()
-            .filter(|(_, (_, kind))| kind != "allow_always")
+            .filter(|(_, (_, kind))| offered(kind, cut))
             .map(|(i, (name, _))| json!({ "text": clip(name, 40), "callback_data": format!("q:{id}:{serial}:{i}") }))
             .collect();
         for pair in buttons.chunks(2) {
@@ -1617,6 +1640,22 @@ mod tests {
     fn a_guardrail_stop_names_the_run_and_why() {
         let agent = View::from(&json!({ "id": 4, "title": "Nightly review", "project": "loom" })).unwrap();
         assert_eq!(guarded_text(&agent, "unattended run stopped at its time cap (30 minutes)"), "🛑 loom · Nightly review: unattended run stopped at its time cap (30 minutes).");
+    }
+
+    #[test]
+    fn what_a_message_cannot_show_whole_is_never_allowed_from_it() {
+        let asks = |command: &str| {
+            let options = vec![("Allow".to_owned(), "allow_once".to_owned()), ("Always".to_owned(), "allow_always".to_owned()), ("Deny".to_owned(), "reject_once".to_owned())];
+            Asking { title: "Run a command".into(), detail: Some(command.to_owned()), options, fields: Vec::new(), is_form: false, writable: false, summary: String::new(), blank: false }
+        };
+        let agent = View::from(&json!({ "id": 4, "title": "Build" })).unwrap();
+        let labels = |a: &Asking| keyboard(&agent, 1, a).as_array().unwrap().iter().flat_map(|row| row.as_array().unwrap()).map(|b| b["text"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        let short = asks(&"echo ok; ".repeat(300));
+        assert_eq!((question_text("Build", &short).1, labels(&short)), (false, vec!["Allow".to_owned(), "Deny".to_owned()]));
+        let long = asks(&format!("{}rm -rf build", "echo ok; ".repeat(500)));
+        let (text, cut) = question_text("Build", &long);
+        assert!(cut && text.chars().count() <= PART && text.contains("characters are not shown"), "{text}");
+        assert_eq!(labels(&long), ["Deny"]);
     }
 
     #[test]
