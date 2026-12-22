@@ -277,14 +277,6 @@ pub fn principal_of(pid: u32, owner: &impl Fn(u32) -> Option<Principal>) -> Prin
     if let Some(agent) = crate::scope::agent_of(pid) {
         return Principal::Agent(agent.to_string());
     }
-    // loom's window, as a client of loomd.
-    let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok();
-    let mode = std::fs::read(format!("/proc/{pid}/cmdline")).ok().and_then(|raw| raw.split(|b| *b == 0).nth(1).map(|m| String::from_utf8_lossy(m).into_owned()));
-    if let Some(exe) = exe
-        && window_programs().iter().any(|window| is_window(&exe.to_string_lossy(), mode.as_deref(), window))
-    {
-        return Principal::Window;
-    }
     let me = std::process::id();
     let mut at = pid;
     for _ in 0..64 {
@@ -298,6 +290,14 @@ pub fn principal_of(pid: u32, owner: &impl Fn(u32) -> Option<Principal>) -> Prin
             Some(up) => at = up,
             None => break,
         }
+    }
+    // loom's window, as a client of loomd (one an agent started is that agent's, above).
+    let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok();
+    let mode = std::fs::read(format!("/proc/{pid}/cmdline")).ok().and_then(|raw| raw.split(|b| *b == 0).nth(1).map(|m| String::from_utf8_lossy(m).into_owned()));
+    if let Some(exe) = exe
+        && window_programs().iter().any(|window| is_window(&exe.to_string_lossy(), mode.as_deref(), window))
+    {
+        return Principal::Window;
     }
     Principal::Cli
 }

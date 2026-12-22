@@ -30,6 +30,8 @@ const CONFIRM: Duration = Duration::from_secs(300);
 
 /// The most a device not paired may send in a request (a pairing request is small).
 const STRANGER_LIMIT: usize = 4096;
+/// The most connections of devices not paired at a time, while a pairing code shows.
+const STRANGERS: usize = 8;
 
 #[derive(Default)]
 struct Shared {
@@ -261,9 +263,11 @@ impl Bridge {
         let id = connection.remote_id();
         {
             let mut shared = self.shared.lock().unwrap();
-            if !shared.devices.iter().any(|(d, _)| *d == id) && shared.pairing.is_none() {
+            let stranger = |id: &EndpointId| !shared.devices.iter().any(|(d, _)| d == id);
+            let full = || shared.connections.iter().filter(|c| stranger(&c.remote_id())).count() >= STRANGERS;
+            if stranger(&id) && (shared.pairing.is_none() || full()) {
                 drop(shared);
-                self.log(&format!("{} is not paired: dropped", id.fmt_short()));
+                self.log(&format!("{} is not paired (or too many like it): dropped", id.fmt_short()));
                 connection.close(wire::NOT_PAIRED_CODE.into(), b"not paired");
                 return;
             }

@@ -216,6 +216,11 @@ impl Host for Daemon {
 /// Agents whose desktop notice was clicked, for loomd's loop (`asks::show`).
 static CLICKED: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<u32>> = std::sync::OnceLock::new();
 
+/// `text` as a notice's body shows it as written (its markup is that of HTML).
+fn plain(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
 /// A word on the desktop (`notify-send`, where there is one), and in loomd's output; with the
 /// icon of the project it is about. One about an agent opens it in loom's window when clicked,
 /// and takes the place of the agent's notice before (notices.rs). While notices are held, only
@@ -235,15 +240,19 @@ fn desktop(title: &str, body: &str, agent: Option<&Agent>, kind: Kind) {
     send.arg("--app-name=loom");
     // Notifications come in the app icon's colours: the dark fox (none the first time, while
     // its logo is looked for: never a wait on loomd's loop).
-    if let Some(icon) = agent.and_then(|a| loom_core::project_icon::ready(&a.project, &loom_core::project_files::projects(), true)) {
-        send.arg("--icon").arg(icon);
-    }
+    match agent.and_then(|a| loom_core::project_icon::ready(&a.project, &loom_core::project_files::projects(), true)) {
+        Some(icon) => send.arg("--icon").arg(icon),
+        None => send.arg("--icon=dev.shirvani.Loom"),
+    };
+    // Which app it is from, by its desktop entry (its name and icon in the notices' list).
+    send.arg("--hint=string:desktop-entry:dev.shirvani.Loom");
     // Clicked, notify-send prints the action's name (it waits until the notice closes).
     if agent.is_some() {
         send.args(["--action=default=Open", "--wait"]);
     }
     let spawned = send
-        .args([title, body])
+        // `--`: an agent's text is never an option; its body is text, not the markup notices take.
+        .args(["--", title, &plain(body)])
         .stdin(std::process::Stdio::null())
         .stdout(if agent.is_some() { std::process::Stdio::piped() } else { std::process::Stdio::null() })
         .stderr(std::process::Stdio::null())
@@ -1053,6 +1062,11 @@ mod tests {
         assert_eq!(super::try_of(Path::new("/w/app.worktrees/card-12-try-3")), Some((12, 3)));
         assert_eq!(super::try_of(Path::new("/w/app.worktrees/fix-tooltip")), None);
         assert_eq!(super::try_of(Path::new("/w/app.worktrees/card-x-try-1")), None);
+    }
+
+    #[test]
+    fn a_notices_body_is_shown_as_written() {
+        assert_eq!(super::plain("a < b && <b>c</b>"), "a &lt; b &amp;&amp; &lt;b&gt;c&lt;/b&gt;");
     }
 
     #[test]

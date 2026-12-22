@@ -13,6 +13,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
 use std::net::TcpStream;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -253,6 +254,17 @@ fn free_display() -> Option<u32> {
     (90..190).find(|n| !ours.contains(n) && !Path::new(&format!("/tmp/.X11-unix/X{n}")).exists() && !Path::new(&format!("/tmp/.X{n}-lock")).exists())
 }
 
+/// A new cookie for a browser's screen in `file` (for the user alone), as X's own Xauthority
+/// files have it: any host, any display, then the protocol's name and 16 random bytes.
+fn keep_cookie(file: &Path) -> bool {
+    let kept = crate::bridges::random_bytes(16).ok_or_else(|| "no random bytes".to_owned()).and_then(|secret| {
+        let field = |bytes: &[u8]| [&(bytes.len() as u16).to_be_bytes(), bytes].concat();
+        let any = 0xffff_u16.to_be_bytes().to_vec();
+        crate::state::write_private(file, &[any, field(b""), field(b""), field(b"MIT-MAGIC-COOKIE-1"), field(&secret)].concat())
+    });
+    kept.map_err(|why| crate::log::error("browser", &format!("no cookie for its screen ({why}): headless"))).is_ok()
+}
+
 /// Dies with loomd (the signal it gets when loomd ends).
 fn with_loomd(command: &mut Command) {
     // SAFETY: prctl only, between fork and exec.
@@ -278,13 +290,18 @@ fn start(project: &Path) -> Result<Running, String> {
         return Err(format!("port {port}, this project's browser port, is taken by another program"));
     }
     let profile = crate::state::dir().join("browser").join(format!("{:016x}", crate::embed::hash(&project.to_string_lossy())));
-    std::fs::create_dir_all(&profile).map_err(|e| format!("can't make the browser's profile folder: {e}"))?;
-    let log = std::fs::OpenOptions::new().create(true).append(true).open(crate::state::dir().join("browser.log")).map_err(|e| e.to_string())?;
+    // The user's alone, both: the profile holds logins, the log what pages say.
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&profile).map_err(|e| format!("can't make the browser's profile folder: {e}"))?;
+    let log = std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(crate::state::dir().join("browser.log")).map_err(|e| e.to_string())?;
+    let _ = log.set_permissions(std::fs::Permissions::from_mode(0o600));
     // Its own screen: headed (as sites expect a browser to be), and nowhere on the desktop.
     let mut screen = None;
+    let cookie = crate::paths::runtime_dir().join("loom").join(format!("screen-{port}"));
     let display = match (crate::paths::find_program("Xvfb"), free_display()) {
-        (Some(xvfb), Some(n)) => {
+        (Some(xvfb), Some(n)) if keep_cookie(&cookie) => {
             let mut command = Command::new(xvfb);
+            // Only who has its cookie connects: else any user of this machine could watch and type.
+            command.arg("-auth").arg(&cookie);
             command.args([format!(":{n}"), "-screen".into(), "0".into(), format!("{}x{}x24", SCREEN.0, SCREEN.1), "-nolisten".into(), "tcp".into(), "-terminate".into()]);
             command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(log.try_clone().map_err(|e| e.to_string())?);
             // Not ended with loomd (the browser is, and closes its windows first): it ends by
@@ -309,7 +326,7 @@ fn start(project: &Path) -> Result<Running, String> {
     command.arg(&program).args(arguments(&profile, port, display));
     match display {
         Some(n) => {
-            command.env("DISPLAY", format!(":{n}")).env_remove("WAYLAND_DISPLAY");
+            command.env("DISPLAY", format!(":{n}")).env("XAUTHORITY", &cookie).env_remove("WAYLAND_DISPLAY");
         }
         None => {
             command.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY");
