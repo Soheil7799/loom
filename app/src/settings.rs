@@ -882,7 +882,7 @@ impl Settings {
 fn choose_not_indexed(kept: Vec<String>, cx: &mut App) {
     let paths = cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Leave it out".into()) });
     cx.spawn(async move |_| {
-        if let Ok(Ok(Some(paths))) = paths.await
+        if let Some(paths) = crate::picker::chosen(paths, crate::picker::NO_FILE_PICKER).await
             && let Some(folder) = paths.into_iter().next()
         {
             let folder = folder.to_string_lossy().into_owned();
@@ -899,7 +899,7 @@ fn choose_not_indexed(kept: Vec<String>, cx: &mut App) {
 fn choose_vault(cx: &mut App) {
     let paths = cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Use it".into()) });
     cx.spawn(async move |_| {
-        if let Ok(Ok(Some(paths))) = paths.await
+        if let Some(paths) = crate::picker::chosen(paths, crate::picker::NO_FILE_PICKER).await
             && let Some(folder) = paths.into_iter().next()
         {
             Settings::set("notes_vault", json!(folder));
