@@ -555,7 +555,7 @@ impl Files {
                                     })
                                 })
                                 .child(div().w(px(12.)).flex_shrink_0().when(is_dir, |d| d.child(crate::icons::icon(if open { crate::icons::CHEVRON_DOWN } else { crate::icons::CHEVRON_RIGHT }, theme.quiet, 12.))))
-                                .child(crate::icons::file_icon(&path, is_dir, 14.))
+                                .child(crate::icons::file_icon(&path, is_dir, 14., &theme))
                                 .child(div().min_w_0().truncate().child(name))
                         })
                         .collect()

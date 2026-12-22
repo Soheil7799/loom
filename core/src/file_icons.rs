@@ -1,5 +1,5 @@
 //! Icons for files by their kind: Catppuccin's file icons (MIT, data/icons/LICENSE-catppuccin),
-//! in its Mocha colours, for both windows. A file's icon comes from its whole name
+//! in its Mocha colours on dark and its Latte ones on light. A file's icon comes from its whole name
 //! (Cargo.toml, Dockerfile), else its extension, else the plain file icon; every folder has the
 //! plain folder icon (its name says what it is).
 
@@ -9,27 +9,28 @@ use std::sync::OnceLock;
 
 use serde_json::Value;
 
-/// The set as Catppuccin ships it (its Macchiato colours; `MOCHA` swaps them).
+/// The set as Catppuccin ships it (its Macchiato colours; `COLOURS` swaps them).
 static SET: &str = include_str!("../../data/icons/catppuccin.json");
 
-/// Macchiato's colours and Mocha's in their place (catppuccin.com/palette).
-const MOCHA: &[(&str, &str)] = &[
-    ("#cad3f5", "#cdd6f4"), // text
-    ("#8aadf4", "#89b4fa"), // blue
-    ("#eed49f", "#f9e2af"), // yellow
-    ("#a6da95", "#a6e3a1"), // green
-    ("#f5a97f", "#fab387"), // peach
-    ("#8087a2", "#7f849c"), // overlay 1
-    ("#ed8796", "#f38ba8"), // red
-    ("#c6a0f6", "#cba6f7"), // mauve
-    ("#91d7e3", "#89dceb"), // sky
-    ("#7dc4e4", "#74c7ec"), // sapphire
-    ("#f5bde6", "#f5c2e7"), // pink
-    ("#8bd5ca", "#94e2d5"), // teal
-    ("#ee99a0", "#eba0ac"), // maroon
-    ("#b7bdf8", "#b4befe"), // lavender
-    ("#f4dbd6", "#f5e0dc"), // rosewater
-    ("#f0c6c6", "#f2cdcd"), // flamingo
+/// Macchiato's colours, and those in their place on dark (Mocha's) and on light (Latte's, the
+/// ones under 3:1 on loom's light themes darkened until they reach it: tested below).
+const COLOURS: &[(&str, &str, &str)] = &[
+    ("#cad3f5", "#cdd6f4", "#4c4f69"), // text
+    ("#8aadf4", "#89b4fa", "#1e66f5"), // blue
+    ("#eed49f", "#f9e2af", "#b67418"), // yellow
+    ("#a6da95", "#a6e3a1", "#3c9528"), // green
+    ("#f5a97f", "#fab387", "#e45401"), // peach
+    ("#8087a2", "#7f849c", "#7f8296"), // overlay 1
+    ("#ed8796", "#f38ba8", "#d20f39"), // red
+    ("#c6a0f6", "#cba6f7", "#8839ef"), // mauve
+    ("#91d7e3", "#89dceb", "#038cc2"), // sky
+    ("#7dc4e4", "#74c7ec", "#1d90a4"), // sapphire
+    ("#f5bde6", "#f5c2e7", "#e13eb6"), // pink
+    ("#8bd5ca", "#94e2d5", "#179198"), // teal
+    ("#ee99a0", "#eba0ac", "#e64553"), // maroon
+    ("#b7bdf8", "#b4befe", "#5f77fd"), // lavender
+    ("#f4dbd6", "#f5e0dc", "#d0634b"), // rosewater
+    ("#f0c6c6", "#f2cdcd", "#d65d5d"), // flamingo
 ];
 
 /// Whole names (lowercase) with an icon of their own.
@@ -241,10 +242,10 @@ pub fn name_for(path: &Path, is_dir: bool) -> String {
     "file".to_owned()
 }
 
-/// Icon `name`'s whole SVG, in Mocha's colours (None: not in the set).
-pub fn svg(name: &str) -> Option<String> {
+/// Icon `name`'s whole SVG, in the colours for a dark or a light window (None: not in the set).
+pub fn svg(name: &str, dark: bool) -> Option<String> {
     let (body, w, h) = icons().get(name)?;
-    let body = MOCHA.iter().fold(body.clone(), |b, (from, to)| b.replace(from, to));
+    let body = COLOURS.iter().fold(body.clone(), |b, (from, night, day)| b.replace(from, if dark { night } else { day }));
     Some(format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}">{body}</svg>"#))
 }
 
@@ -279,8 +280,24 @@ mod tests {
         for (_, name) in NAMES.iter().chain(EXTENSIONS) {
             assert!(icons().contains_key(*name), "{name}");
         }
-        // Mocha's colours only: no Macchiato one left in an icon.
-        let rust = svg("rust").unwrap();
-        assert!(MOCHA.iter().all(|(from, _)| !rust.contains(from)) && rust.contains("#fab387"), "{rust}");
+        // Mocha's or Latte's colours only: no Macchiato one left in an icon.
+        for (dark, peach) in [(true, "#fab387"), (false, "#e45401")] {
+            let rust = svg("rust", dark).unwrap();
+            assert!(COLOURS.iter().all(|(from, ..)| !rust.contains(from)) && rust.contains(peach), "{rust}");
+        }
+    }
+
+    #[test]
+    fn icons_show_on_every_theme() {
+        let rgb = |c: &str| [1, 3, 5].map(|i| u8::from_str_radix(&c[i..i + 2], 16).unwrap());
+        for (id, _, night, day) in loom_proto::palette::THEMES {
+            for (_, on_dark, on_light) in COLOURS {
+                // window, sidebar, pane: what a file's row sits on.
+                for (icon, surface) in night[..3].iter().map(|s| (on_dark, s)).chain(day[..3].iter().map(|s| (on_light, s))) {
+                    let ratio = loom_proto::palette::contrast(rgb(icon), rgb(surface));
+                    assert!(ratio >= 3.0, "{id}: {icon} on {surface} is {ratio:.2}:1");
+                }
+            }
+        }
     }
 }
