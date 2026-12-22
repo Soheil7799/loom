@@ -109,7 +109,7 @@ impl Chat {
         use render::Act;
         match act {
             Act::Toggle(id) => self.toggle(&id, cx),
-            Act::Answer { entry, option } => self.answer(&entry, json!({ "option": option })),
+            Act::Answer { entry, option } => self.answer(&entry, json!({ "option": option }), cx),
             // A double click presses once ("Log in" twice would start two logins); pressed
             // again later (a retry), it runs again.
             Act::Press(entry) => {
@@ -138,7 +138,7 @@ impl Chat {
                 }
                 self.redraw_question(&entry, cx);
             }
-            Act::Send { entry, skip } => self.send_form(&entry, skip),
+            Act::Send { entry, skip } => self.send_form(&entry, skip, cx),
             Act::OpenFile(path) => cx.emit(OpenFile(path.into(), None)),
             Act::Link(link) => self.open_link(&link, cx),
             Act::FixFindings(entry) => self.fix_findings(&entry, cx),

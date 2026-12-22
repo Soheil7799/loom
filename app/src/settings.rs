@@ -68,7 +68,7 @@ pub(crate) const MODES: &[(&str, &str, &str)] = &[
     ("acceptEdits", "Accept edits", "Edits files without asking; commands still ask."),
     ("plan", "Plan first", "Reads and plans; asks before changing anything."),
     ("auto", "Auto", "Runs what looks safe; asks about the rest."),
-    ("bypassPermissions", "Don't ask", "Runs everything without asking."),
+    ("bypassPermissions", "Run everything", "Runs everything without asking."),
 ];
 
 /// The theme cards' columns.

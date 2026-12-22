@@ -286,6 +286,12 @@ pub struct Chat {
     /// them back (a key still held from an answer, an answer just sent).
     waiting_since: Option<(String, std::time::Instant)>,
     settle: crate::pill::Settle,
+    /// Where what sits over the message box is scrolled to (`strips`).
+    strips_scroll: gpui::ScrollHandle,
+    /// The questions answered here, until loomd says so: what the answer was ("Allowed").
+    given: Shared<std::collections::HashMap<String, &'static str>>,
+    /// When the turn was last told to stop here (the status line says so until it did).
+    stopping: Option<std::time::Instant>,
     /// The rows with a button over the message box (queued messages, subagents, jobs) as last
     /// drawn, and when they last changed (`strips_settled`).
     strips: (Vec<String>, Option<std::time::Instant>),
@@ -426,6 +432,7 @@ impl Render for Chat {
         let pictures = self.pictures.clone();
         let form_boxes = self.form_boxes.clone();
         let toggled = self.toggled.clone();
+        let given = self.given.clone();
         let editable = self.agent.is_some();
         let chat_id = cx.entity_id();
         // The rail down the left: from the user's first message to the end.
@@ -514,7 +521,7 @@ impl Render for Chat {
                         .children(rail)
                         .w_full()
                         .max_w(px(COLUMN_MAX))
-                        .child(render::row_body(&messages[*msg], part, ix == mine.start, message_end, &mut segs, &render::Ctx { act: &act, forms: &forms, diagrams: &diagrams, pictures: &pictures, form_boxes: &form_boxes, msg: *msg, toggled: &toggled, cwd: cwd.as_deref() }))
+                        .child(render::row_body(&messages[*msg], part, ix == mine.start, message_end, &mut segs, &render::Ctx { act: &act, forms: &forms, diagrams: &diagrams, pictures: &pictures, form_boxes: &form_boxes, msg: *msg, toggled: &toggled, cwd: cwd.as_deref(), given: &given }))
                         // A finished reply: its text copied whole (as markdown).
                         .when(message_end && messages[*msg].role == model::Role::Agent && !messages[*msg].streaming, |d| d.child(render::copy_button(*msg, &act)))
                         // One of the user's messages, of an agent (not a read-only one): edit from there.
@@ -540,13 +547,13 @@ impl Render for Chat {
             .on_drop(cx.listener(|c, paths: &gpui::ExternalPaths, window, cx| c.dropped(paths.paths(), window, cx)))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(|c, _: &libnevis::input::InputCopy, w, cx| c.copy(&CopySelection, w, cx)))
-            .on_action(cx.listener(|c, _: &Allow, _, _| c.allow(true)))
-            .on_action(cx.listener(|c, _: &Deny, _, _| c.allow(false)))
+            .on_action(cx.listener(|c, _: &Allow, _, cx| c.allow(true, cx)))
+            .on_action(cx.listener(|c, _: &Deny, _, cx| c.allow(false, cx)))
             .on_action(cx.listener(|c, _: &DenyWhy, window, cx| c.deny_why(None, window, cx)))
             .on_action(cx.listener(|c, _: &CloseWhy, window, cx| c.close_why(window, cx)))
-            .on_action(cx.listener(|c, _: &SendForm, _, _| {
+            .on_action(cx.listener(|c, _: &SendForm, _, cx| {
                 if let Some(q) = c.waiting() {
-                    c.send_form(&q.entry, false);
+                    c.send_form(&q.entry, false, cx);
                 }
             }))
             .on_action(cx.listener(|c, Pick(n): &Pick, window, cx| {
@@ -710,9 +717,7 @@ impl Render for Chat {
                     )
                 })
             })
-            .children(self.plan_card(&theme))
-            .children(self.crew_strip(&theme, cx))
-            .children(self.jobs_strip(&theme, cx))
+            .children(self.strips(&theme, cx))
             .children(self.side_card(&theme, cx))
             .children(self.why_card(&theme, cx))
             .children(self.input_bar(&theme, window, line.as_ref(), cx))

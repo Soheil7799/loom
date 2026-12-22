@@ -26,10 +26,32 @@ impl Chat {
     pub(super) fn stop(&mut self, _: &Stop, _: &mut Window, cx: &mut Context<Self>) {
         match (self.agent, self.mine(&self.agents)) {
             (Some(agent), Some(me)) if me["busy"].as_bool().unwrap_or(false) => {
-                conn::command("loom window", "stop", json!({ "agent": agent.to_string() }));
+                self.stop_turn(agent, cx);
             }
             _ => cx.propagate(),
         }
+    }
+
+    /// Its turn told to stop, the status line saying so at once.
+    fn stop_turn(&mut self, agent: u32, cx: &mut Context<Self>) {
+        self.stopping = Some(std::time::Instant::now());
+        cx.notify();
+        let (refused, back) = async_channel::bounded::<()>(1);
+        conn::command_then("loom window", "stop", json!({ "agent": agent.to_string() }), move |result| {
+            if result.is_none() {
+                let _ = refused.try_send(());
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            if back.recv().await.is_ok() {
+                this.update(cx, |chat, cx| {
+                    chat.stopping = None;
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
     }
 
     /// Ctrl+Enter: what is typed goes too, and the queue goes into the running turn now.
@@ -150,6 +172,10 @@ impl Chat {
                     move |_, _| conn::command("loom window", "set_mode", json!({ "agent": agent.to_string(), "mode": id }))
                 });
                 let menu = menu.chosen(id == now);
+                let menu = match crate::settings::MODES.iter().find(|(mode, ..)| *mode == id) {
+                    Some((_, _, what)) => menu.detail(*what),
+                    None => menu,
+                };
                 if id == "bypassPermissions" { menu.danger() } else { menu }
             })
         });
@@ -190,90 +216,26 @@ impl Chat {
         });
     }
 
-    /// Above the composer: the messages queued for when the turn ends (× takes one back), and
-    /// the status line: what the agent does, how long, a stall (Stop, Keep waiting), its
-    /// subagents' strip shown or not.
-    pub(super) fn input_bar(&self, theme: &Theme, window: &Window, line: Option<&loom_core::window::status::Line>, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let agent = self.agent?;
-        let me = self.mine(&self.agents);
-        let busy = me.as_ref().is_some_and(|m| m["busy"].as_bool().unwrap_or(false));
-        // The hint bar says the keys already: then only the state.
-        // (calm mode hides the hint bar: the keys are said here then)
-        let settings = loom_core::settings::get();
-        // Asking: the turn waits on a question, not on the model.
-        let asking = me.as_ref().is_some_and(|m| m["status"] == "blocked" || m["questions"].as_u64().unwrap_or(0) > 0);
-        let said = line.map_or_else(|| if asking { "Waiting for your answer".to_owned() } else { "Working…".to_owned() }, |l| l.text.clone());
-        let keys = (!asking && !(settings.hint_bar && !settings.calm)).then(|| format!("{} stops · {} sends now", self.key_of(&Stop, "Esc", window), self.key_of(&SendNow, "Ctrl+Enter", window)));
-        let stalled = line.is_some_and(|l| l.stalled);
-        // The strip's toggle, while it has subagents to show.
-        let crew = self.crew.as_ref().is_some_and(|c| c.items().iter().any(|c| c["ended"].is_null()));
-        let stall_key = line.and_then(|l| l.stall_key.clone());
-        // What a screen reader hears: the line's words when worth saying, else what it heard last.
-        if let Some(l) = line.filter(|l| l.announce) {
-            *self.said_aloud.borrow_mut() = l.spoken.clone().into();
+    /// The messages queued for when the turn ends, each with × to take it back.
+    pub(super) fn queue_strip(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let queued = self.queued();
+        if queued.is_empty() {
+            return None;
         }
-        let spoken = line.map(|_| self.said_aloud.borrow().clone()).filter(|s| !s.is_empty());
         let this = cx.entity().downgrade();
-        let crew_hidden = self.crew_hidden;
-        let working = div()
-            .flex()
-            .flex_wrap()
-            .gap(px(8.))
-            .items_center()
-            .min_w_0()
-            .child(div().min_w_0().truncate().when(stalled, |d| d.text_color(theme.wait)).child(said))
-            // The phase's time in figures of one width, in a box of its own: the line beside it
-            // doesn't shift as it ticks.
-            .children(line.and_then(|l| l.elapsed.clone()).map(|t| div().flex_shrink_0().min_w(px(40.)).font(loom_ui::fonts::digits(gpui::FontWeight::NORMAL)).child(t)))
-            // Its subagents: the strip, folded or not.
-            .when(crew && !stalled, |d| {
-                let this = this.clone();
-                d.child(loom_ui::button::small("crew-toggle", if crew_hidden { "Show" } else { "Hide" }, theme, move |_, cx| {
-                    this.update(cx, |c, cx| {
-                        c.crew_hidden = !c.crew_hidden;
-                        cx.notify();
-                    })
-                    .ok();
-                })
-                .flex()
-                .items_center()
-                .gap(px(4.))
-                .child(crate::icons::icon(if crew_hidden { crate::icons::CHEVRON_RIGHT } else { crate::icons::CHEVRON_DOWN }, theme.quiet, 12.))
-                .aria_label(if crew_hidden { "Show the subagents" } else { "Hide the subagents" }))
-            })
-            .when(stalled, |d| {
-                let key = stall_key.clone().unwrap_or_default();
-                d.child(loom_ui::button::small("stall-stop", "Stop", theme, move |_, _| {
-                    conn::command("loom window", "stop", json!({ "agent": agent.to_string() }));
-                }).aria_label("Stop the turn"))
-                .child(loom_ui::button::small("stall-keep", "Keep waiting", theme, move |window, _| {
-                    loom_core::window::status::keep_waiting(&agent.to_string(), &key);
-                    // (the whole window: the sidebar says the stall too)
-                    window.refresh();
-                }).aria_label("Keep waiting"))
-            })
-            .children(keys.filter(|_| !stalled).map(|k| div().child(k)))
-            // The phase for a screen reader, said as it changes (no seconds: once per change).
-            .children(spoken.map(|spoken| {
-                div()
-                    .id("status-line")
-                    .role(A11yRole::Status)
-                    .aria_label(spoken)
-                    .a11y_synthetic_children(|b| b.parent_node().set_live(gpui::accesskit::Live::Polite))
-                    .absolute()
-                    .size_0()
-                    .overflow_hidden()
-            }));
         Some(
             div().w_full().flex().justify_center().px(px(CHAT_PADDING[1])).pb(px(6.)).child(
                 div()
+                    .id("queue")
+                    .role(A11yRole::List)
+                    .aria_label(format!("Queued, {}", queued.len()))
                     .w_full()
                     .max_w(px(COLUMN_MAX))
                     .flex()
                     .flex_col()
                     .gap(px(4.))
                     .text_size(px(12.))
-                    .children(self.queued().into_iter().enumerate().map(|(i, sent)| {
+                    .children(queued.into_iter().enumerate().map(|(i, sent)| {
                         let text = match loom_core::aware::told(&sent) {
                             Some((from, said)) => format!("{}: {said}", loom_core::aware::told_label(from)),
                             None => sent.clone(),
@@ -315,11 +277,106 @@ impl Chat {
                                     })
                                     .child("×"),
                             )
-                    }))
+                    })),
+            ),
+        )
+    }
+
+    /// Above the composer, the status line: what the agent does, how long, a stall (Stop, Keep waiting), its
+    /// subagents' strip shown or not.
+    pub(super) fn input_bar(&self, theme: &Theme, window: &Window, line: Option<&loom_core::window::status::Line>, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let agent = self.agent?;
+        let me = self.mine(&self.agents);
+        let busy = me.as_ref().is_some_and(|m| m["busy"].as_bool().unwrap_or(false));
+        // The hint bar says the keys already: then only the state.
+        // (calm mode hides the hint bar: the keys are said here then)
+        let settings = loom_core::settings::get();
+        // Asking: the turn waits on a question, not on the model.
+        let asking = me.as_ref().is_some_and(|m| m["status"] == "blocked" || m["questions"].as_u64().unwrap_or(0) > 0);
+        // (5 s: a turn that goes on after all is not said to be stopping for good)
+        let stopping = self.stopping.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(5));
+        let said = match line {
+            _ if stopping => "Stopping…".to_owned(),
+            Some(l) => l.text.clone(),
+            None if asking => "Waiting for your answer".to_owned(),
+            None => "Working…".to_owned(),
+        };
+        let keys = (!asking && !(settings.hint_bar && !settings.calm)).then(|| format!("{} stops · {} sends now", self.key_of(&Stop, "Esc", window), self.key_of(&SendNow, "Ctrl+Enter", window)));
+        let stalled = line.is_some_and(|l| l.stalled);
+        // The strip's toggle, while it has subagents to show.
+        let crew = self.crew.as_ref().is_some_and(|c| c.items().iter().any(|c| c["ended"].is_null()));
+        let stall_key = line.and_then(|l| l.stall_key.clone());
+        // What a screen reader hears: the line's words when worth saying, else what it heard last.
+        if let Some(l) = line.filter(|l| l.announce) {
+            *self.said_aloud.borrow_mut() = l.spoken.clone().into();
+        }
+        let spoken = line.map(|_| self.said_aloud.borrow().clone()).filter(|s| !s.is_empty());
+        let this = cx.entity().downgrade();
+        let crew_hidden = self.crew_hidden;
+        // One line, however narrow the chat (a second one would lift the message box): what is
+        // said gives way first, then the keys.
+        let working = div()
+            .flex()
+            .flex_1()
+            .gap(px(8.))
+            .items_center()
+            .min_w_0()
+            .child(div().min_w_0().truncate().when(stalled, |d| d.text_color(theme.wait)).child(said))
+            // The phase's time in figures of one width, in a box of its own: the line beside it
+            // doesn't shift as it ticks.
+            .children(line.and_then(|l| l.elapsed.clone()).map(|t| div().flex_shrink_0().min_w(px(40.)).font(loom_ui::fonts::digits(gpui::FontWeight::NORMAL)).child(t)))
+            // Its subagents: the strip, folded or not.
+            .when(crew && !stalled, |d| {
+                let this = this.clone();
+                d.child(loom_ui::button::small("crew-toggle", if crew_hidden { "Show" } else { "Hide" }, theme, move |_, cx| {
+                    this.update(cx, |c, cx| {
+                        c.crew_hidden = !c.crew_hidden;
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .child(crate::icons::icon(if crew_hidden { crate::icons::CHEVRON_RIGHT } else { crate::icons::CHEVRON_DOWN }, theme.quiet, 12.))
+                .aria_label(if crew_hidden { "Show the subagents" } else { "Hide the subagents" }))
+            })
+            .when(stalled, |d| {
+                let key = stall_key.clone().unwrap_or_default();
+                let stop_this = this.clone();
+                d.child(loom_ui::button::small("stall-stop", "Stop", theme, move |_, cx| {
+                    stop_this.update(cx, |c, cx| c.stop_turn(agent, cx)).ok();
+                }).aria_label("Stop the turn"))
+                .child(loom_ui::button::small("stall-keep", "Keep waiting", theme, move |window, _| {
+                    loom_core::window::status::keep_waiting(&agent.to_string(), &key);
+                    // (the whole window: the sidebar says the stall too)
+                    window.refresh();
+                }).aria_label("Keep waiting"))
+            })
+            .children(keys.filter(|_| !stalled).map(|k| div().min_w_0().truncate().child(k)))
+            // The phase for a screen reader, said as it changes (no seconds: once per change).
+            .children(spoken.map(|spoken| {
+                div()
+                    .id("status-line")
+                    .role(A11yRole::Status)
+                    .aria_label(spoken)
+                    .a11y_synthetic_children(|b| b.parent_node().set_live(gpui::accesskit::Live::Polite))
+                    .absolute()
+                    .size_0()
+                    .overflow_hidden()
+            }));
+        Some(
+            div().w_full().flex().justify_center().px(px(CHAT_PADDING[1])).pb(px(6.)).child(
+                div()
+                    .w_full()
+                    .max_w(px(COLUMN_MAX))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .text_size(px(12.))
                     .child(
                         div()
                             .flex()
-                            .flex_wrap()
                             .gap(px(8.))
                             .items_center()
                             .relative()

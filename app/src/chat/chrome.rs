@@ -60,6 +60,26 @@ impl Chat {
         )
     }
 
+    /// What sits over the message box while the agent works: the queued messages, its subagents,
+    /// its jobs and its plan (last: it can be long, and asks nothing). At most three tenths of
+    /// the chat, scrolling inside: the conversation keeps the rest.
+    pub(super) fn strips(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let (queue, crew, jobs, plan) = (self.queue_strip(theme, cx), self.crew_strip(theme, cx), self.jobs_strip(theme, cx), self.plan_card(theme));
+        if queue.is_none() && crew.is_none() && jobs.is_none() && plan.is_none() {
+            return None;
+        }
+        Some(
+            div()
+                .relative()
+                .flex_shrink_0()
+                .max_h(relative(0.3))
+                .flex()
+                .flex_col()
+                .child(div().id("strips").min_h_0().overflow_y_scroll().track_scroll(&self.strips_scroll).child(div().children(queue).children(crew).children(jobs).children(plan)))
+                .child(libnevis::scrollbar::vertical("strips-bar", &self.strips_scroll).color(theme.fg)),
+        )
+    }
+
     /// What the rows with a button over the message box stand for: the queued messages, the
     /// subagents and the jobs.
     pub(super) fn strip_rows(&self) -> Vec<String> {
