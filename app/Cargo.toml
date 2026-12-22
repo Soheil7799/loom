@@ -6,7 +6,7 @@ description = "A light, keyboard-first home for coding agents (GPUI + Claude Cod
 license = "GPL-3.0-or-later"
 repository = "https://github.com/Soheil7799/loom"
 homepage = "https://loom.shirvani.dev"
-rust-version = "1.100"
+rust-version = "1.99"
 
 [lints]
 workspace = true

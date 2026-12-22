@@ -89,7 +89,7 @@ Arch…).
 
 ### From source
 
-You need Rust 1.100 or newer, a C compiler, `pkg-config`, Zig 0.17 (it builds the terminal's
+You need Rust 1.99 or newer, a C compiler, `pkg-config`, Zig 0.17 (it builds the terminal's
 engine, Ghostty's libghostty-vt; Arch: `pacman -S zig`, elsewhere `ci/install-zig.sh`), and on
 Ubuntu or Debian these headers:
 

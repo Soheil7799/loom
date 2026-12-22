@@ -6,7 +6,7 @@ description = "A device's side of loom's remote bridge: pair with loom, then tal
 license = "GPL-3.0-or-later"
 repository = "https://github.com/Soheil7799/loom"
 homepage = "https://loom.shirvani.dev"
-rust-version = "1.100"
+rust-version = "1.99"
 
 [lints]
 workspace = true
