@@ -188,9 +188,10 @@ impl Agents {
     /// An agent of the Running list: its project's icon (its state on it), its title and
     /// project, what it does, and its number (Ctrl+n).
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn running_row(&self, a: &SideAgent, number: Option<usize>, nests: bool, focused: bool, icon: Option<PathBuf>, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn running_row(&self, a: &SideAgent, number: Option<usize>, nests: bool, focused: bool, still: bool, icon: Option<PathBuf>, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let id = a.id;
         let doing = Self::doing(a);
+        let muted = self.agent_item(id)["quiet"] == true;
         let agents = self.agents();
         // (read once, by the row: its mark has no name of its own)
         let state = match Mark::of(a) {
@@ -203,7 +204,7 @@ impl Agents {
         loom_ui::focus::ring(div(), theme)
             .id(("running", a.id as usize))
             .role(Role::ListItem)
-            .aria_label(format!("{}, {}, {state}{}{}{}{}", a.title, a.project_name, started_by(a, nests, &agents), if a.awake { ", kept awake" } else { "" }, overlap_said(a, &agents), number.map(|n| format!(", Ctrl+{n}")).unwrap_or_default()))
+            .aria_label(format!("{}, {}, {state}{}{}{}{}", a.title, a.project_name, started_by(a, nests, &agents), kept_said(a, muted), overlap_said(a, &agents), number.map(|n| format!(", Ctrl+{n}")).unwrap_or_default()))
             .aria_selected(focused)
             .track_focus(&self.side_handle(format!("side-run-{id}"), cx))
             .flex()
@@ -224,7 +225,7 @@ impl Agents {
                 cx.stop_propagation();
                 agents.agent_menu(id, e.position, window, cx);
             }))
-            .child(Self::project_icon(&a.project_name, icon, 28., Some(status_mark(a, theme, cx.reduce_motion())), theme))
+            .child(Self::project_icon(&a.project_name, icon, 28., Some(status_mark(a, theme, still)), theme))
             .child(
                 div()
                     .flex_1()
@@ -238,7 +239,7 @@ impl Agents {
                             .gap(px(6.))
                             .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).when(calm, |t| t.text_color(theme.quiet)).child(a.title.clone()))
                             .children(overlap_badge(a, &agents, theme))
-                            .child(div().flex_shrink_0().px(px(6.)).rounded(px(4.)).bg(theme.fg.opacity(0.08)).text_size(px(12.)).text_color(theme.fg.opacity(0.75)).child(a.project_name.clone())),
+                            .child(div().flex_shrink_0().max_w(gpui::relative(0.4)).truncate().px(px(6.)).rounded(px(4.)).bg(theme.fg.opacity(0.08)).text_size(px(12.)).text_color(theme.fg.opacity(0.75)).child(a.project_name.clone())),
                     )
                     .child(
                         div()
@@ -251,11 +252,13 @@ impl Agents {
                             .children(number.map(|n| div().font(fonts::font(fonts::MONO, FontWeight::NORMAL)).text_color(if focused { theme.on_selected_quiet() } else { theme.quiet }).child(n.to_string()))),
                     ),
             )
-            .when(a.awake, |row| row.child(crate::icons::icon(crate::icons::CUP, theme.wait, 14.)))
+            .children(setting_marks(a, muted, "run", theme))
     }
 
-    /// A project's card: its icon and name over its agents' cards.
-    pub(super) fn project_card(&self, p: &SideProject, mine: &[&SideAgent], focused: Option<u32>, icon: Option<PathBuf>, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// A project's card: its icon and name over its agents' cards (`still`: whose mark holds
+    /// still).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn project_card(&self, p: &SideProject, mine: &[&SideAgent], focused: Option<u32>, still: &dyn Fn(u32) -> bool, icon: Option<PathBuf>, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (path, collapsed) = (p.path.clone(), p.collapsed);
         let project = path.to_string_lossy().into_owned();
         let (menu_path, board_of, new_in) = (path.clone(), path, project.clone());
@@ -309,7 +312,7 @@ impl Agents {
                         cx.stop_propagation();
                         a.open_board(board_of.clone(), window, cx);
                     }))
-                    .child(crate::icons::icon(crate::icons::GRID, theme.quiet, 14.)),
+                    .child(crate::icons::icon(crate::icons::BOARD, theme.quiet, 14.)),
             )
             .child(
                 loom_ui::focus::ring(div(), theme)
@@ -349,7 +352,7 @@ impl Agents {
                         .gap(px(2.))
                         .children(nested(&mine.iter().map(|a| (a.id, a.parent)).collect::<Vec<_>>()).into_iter().enumerate().filter_map(|(at, (id, nests))| {
                             let a = mine.iter().find(|a| a.id == id)?;
-                            Some(self.row(a, at, nests, many, focused == Some(a.id), theme, cx))
+                            Some(self.row(a, at, nests, many, focused == Some(a.id), still(a.id), theme, cx))
                         })),
                 )
             })
@@ -358,10 +361,11 @@ impl Agents {
     /// Agent `a`'s row, `at` its place among its project's agents as drawn; `nests`: under the
     /// agent that started it.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn row(&self, a: &SideAgent, at: usize, nests: bool, show_used: bool, focused: bool, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn row(&self, a: &SideAgent, at: usize, nests: bool, show_used: bool, focused: bool, still: bool, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let id = a.id;
         let agents = self.agents();
-        let label: SharedString = format!("{}, {}, {}{}{}{}{}", a.title, a.project_name, Mark::of(a).name(), started_by(a, nests, &agents), if a.unseen && Mark::of(a) != Mark::Done { ", new" } else { "" }, if a.awake { ", kept awake" } else { "" }, overlap_said(a, &agents)).into();
+        let muted = self.agent_item(id)["quiet"] == true;
+        let label: SharedString = format!("{}, {}, {}{}{}{}{}", a.title, a.project_name, Mark::of(a).name(), started_by(a, nests, &agents), if a.unseen && Mark::of(a) != Mark::Done { ", new" } else { "" }, kept_said(a, muted), overlap_said(a, &agents)).into();
         let renaming = self.renaming.as_ref().filter(|(r, _)| *r == id).map(|(_, input)| input.clone());
         let resting = a.status == Status::Suspended;
         // Quiet: only the status mark takes the wait colour; on the focused row's tint (and a
@@ -375,10 +379,14 @@ impl Agents {
             .child(div().min_w_0().truncate().text_size(px(13.)).font_weight(if a.unseen { FontWeight::SEMIBOLD } else { FontWeight::NORMAL }).when(resting && !focused, |t| t.text_color(theme.quiet)).child(a.title.clone()))
             .children(overlap_badge(a, &agents, theme))
             .when(show_used && a.used > 0, |t| t.child(div().flex_shrink_0().text_size(px(12.)).text_color(meta).child(format!("· {}", loom_core::vault::ago(a.used)))));
-        // (the usual branch alone says nothing: shown when it is another, or has changes)
-        // shortcut: "main"/"master" by name; compare with the repo's default branch if a
-        // project on trunk or develop shows it on every row.
-        let title = div().flex_1().min_w_0().flex().flex_col().child(title).when(!matches!(a.place.as_str(), "" | "main" | "master"), |d| d.child(div().truncate().text_size(px(12.)).text_color(meta).child(a.place.clone())));
+        // (what changed goes on the title's line: on one of its own it pushed every row below as
+        // an agent's first change came)
+        let (branch, marks) = place_parts(&a.place);
+        let title = title.when(!marks.is_empty(), |t| {
+            let marks = div().id(("changed", id as usize)).flex_shrink_0().text_size(px(12.)).text_color(meta).child(marks);
+            t.child(crate::tips::tip(marks, "± files changed, ↑ commits to push, ↓ commits to pull", None))
+        });
+        let title = div().flex_1().min_w_0().flex().flex_col().child(title).when_some(branch, |d, branch| d.child(div().truncate().text_size(px(12.)).text_color(meta).child(branch)));
         let placed = self.row_bounds.clone();
         let row_id = a.id;
         loom_ui::focus::ring(div(), theme)
@@ -425,12 +433,12 @@ impl Agents {
                 }
             })
             .on_drop(cx.listener(move |agents, dragged: &DraggedAgent, _, _| agents.drop_agent(dragged, id)))
-            .child(status_mark(a, theme, cx.reduce_motion()))
+            .child(status_mark(a, theme, still))
             .child(match renaming {
                 Some(input) => div().flex_1().key_context("Rename").child(input).into_any_element(),
                 None => title.into_any_element(),
             })
-            .when(a.awake, |row| row.child(crate::icons::icon(crate::icons::CUP, theme.wait, 14.)))
+            .children(setting_marks(a, muted, "row", theme))
     }
 
     /// The focused agent's row scrolled into the sidebar's view once, after it became focused
@@ -527,11 +535,16 @@ impl Agents {
         let numbers = self.open_ids(&agents);
         let running: Vec<&SideAgent> = open_rows.iter().map(|(a, _)| *a).collect();
         // The rows ↑/↓ go through, in the order they are drawn (one tab stop among them).
-        let mut order: Vec<SharedString> = vec!["side-overview".into(), "side-running".into()];
+        let mut order: Vec<SharedString> = vec!["side-overview".into()];
+        if !self.bare() {
+            order.push("side-running".into());
+        }
         if !self.running_folded {
             order.extend(running.iter().map(|a| SharedString::from(format!("side-run-{}", a.id))));
         }
-        order.push("side-projects".into());
+        if !self.bare() {
+            order.push("side-projects".into());
+        }
         if !self.projects_folded {
             for p in all_projects.iter() {
                 order.push(format!("side-project-{}", p.path.display()).into());
@@ -560,48 +573,52 @@ impl Agents {
         if agents.is_empty() && !synced {
             list = list.child(div().p(px(16.)).text_color(theme.quiet).child("Starting loom's background service…"));
         }
+        // One pulse per working agent: its row in Open breathes, its row under its project only
+        // while Open doesn't show it; none while the window isn't in front.
+        let still = cx.reduce_motion() || !window.is_window_active();
         // Home on top (the new agent and project rows sit at the foot).
         list = list.child(side_row("overview-row", "Home", "Ctrl+Alt+3", self.view == View::Overview, &theme).track_focus(&self.side_handle("side-overview", cx)).on_click(|_, window, cx| window.dispatch_action(Box::new(ShowOverview), cx)));
-        // Open is always there (the working set); its count says how many work or wait.
-        list = list.child(self.section_head("running", "Open", open_count(&running), self.running_folded, &theme, cx));
+        // (no project yet: one thing to do, open one, which Home says)
+        let bare = self.bare();
+        // Open is always there else (the working set); its count says how many work or wait.
+        list = list.when(!bare, |d| d.child(self.section_head("running", "Open", open_count(&running), self.running_folded, &theme, cx)));
         if !self.running_folded {
             for (a, nests) in &open_rows {
                 let icon = icons.get(&a.project).cloned().flatten();
                 let number = numbers.iter().position(|id| *id == a.id).filter(|i| *i < 9).map(|i| i + 1);
-                list = list.child(self.running_row(a, number, *nests, focused == Some(a.id), icon, &theme, cx));
+                list = list.child(self.running_row(a, number, *nests, focused == Some(a.id), still, icon, &theme, cx));
             }
         }
+        let shown_in_open: Vec<u32> = if self.running_folded { Vec::new() } else { running.iter().map(|a| a.id).collect() };
+        let holds = move |id: u32| still || shown_in_open.contains(&id);
         let in_open = !self.running_folded && running.iter().any(|a| Some(a.id) == focused);
         let focused = focused.filter(|_| !in_open);
-        list = list.child(self.section_head("projects", "Projects", all_projects.len().to_string(), self.projects_folded, &theme, cx));
+        list = list.when(!bare, |d| d.child(self.section_head("projects", "Projects", all_projects.len().to_string(), self.projects_folded, &theme, cx)));
         if !self.projects_folded {
-            if all_projects.is_empty() && synced {
-                list = list.child(div().px(px(24.)).py(px(8.)).text_color(theme.quiet).child("No projects yet: Ctrl+Shift+N opens a folder"));
-            }
             for p in all_projects.iter() {
                 let mine: Vec<&SideAgent> = agents.iter().filter(|a| a.project == p.path).collect();
                 let icon = icons.get(&p.path).cloned().flatten();
-                list = list.child(self.project_card(p, &mine, focused, icon, &theme, cx));
+                list = list.child(self.project_card(p, &mine, focused, &holds, icon, &theme, cx));
             }
         }
-        // Away mode on: said at the top of the sidebar, a click ends it.
+        // Away mode on: said at the top of the sidebar, with the button that ends it.
         let away_until = self.settings()["away_until"].as_u64().unwrap_or(0);
         let away_banner = (away_until > loom_core::state::now()).then(|| {
             div()
                 .id("away")
-                .role(Role::Button)
-                .aria_label("Away: Claude decides its own questions and notes them on the board; permissions still wait for you. Click to end.")
-                .tab_index(0)
+                .role(Role::Group)
+                .aria_label("Away: Claude decides its own questions and notes them on the board; permissions still wait for you.")
+                .flex()
+                .items_center()
+                .gap(px(8.))
                 .mb(px(6.))
                 .px(px(10.))
                 .py(px(6.))
                 .rounded(px(6.))
                 .bg(theme.wait.opacity(0.18))
                 .text_size(px(12.))
-                .cursor_pointer()
-                .focus_visible(|d| d.border_1().border_color(theme.ring()))
-                .on_click(|_, _, _| conn::command("loom window", "set_settings", json!({ "changes": { "away_until": 0 } })))
-                .child(format!("Away until {}: agents decide · End", loom_core::settings::clock(away_until)))
+                .child(div().flex_1().min_w_0().child(format!("Away until {}: agents decide", loom_core::settings::clock(away_until))))
+                .child(loom_ui::button::small("away-end", "End", &theme, |_, _| conn::command("loom window", "set_settings", json!({ "changes": { "away_until": 0 } }))).flex_shrink_0().text_size(px(12.)).aria_label("End away mode"))
         });
         self.reveal_focused();
         // Drawn again below: a row not drawn this frame (a folded project) has no place.
@@ -631,9 +648,50 @@ impl Agents {
     }
 }
 
+/// A place ("main · 3 changed ↑1", core's `Repo::summary`, after its repository's name in a
+/// project with several) as its row shows it: the branch, unless it is the usual one, and
+/// what changed ("±3 ↑1").
+// shortcut: "main"/"master" by name; compare with the repo's default branch if a project on
+// trunk or develop shows it on every row.
+fn place_parts(place: &str) -> (Option<String>, String) {
+    let (at, arrows) = place.find(" ↑").or_else(|| place.find(" ↓")).map_or((place, ""), |i| place.split_at(i));
+    let (branch, changed) = at.strip_suffix(" changed").and_then(|p| p.rsplit_once(" · ")).map_or((at, None), |(branch, n)| (branch, Some(format!("±{n}"))));
+    let marks = changed.into_iter().chain((!arrows.is_empty()).then(|| arrows.trim().to_owned())).collect::<Vec<_>>().join(" ");
+    (Some(branch.to_owned()).filter(|b| !matches!(b.as_str(), "" | "main" | "master")), marks)
+}
+
+/// What the user set on an agent, for its row's label.
+fn kept_said(a: &SideAgent, muted: bool) -> String {
+    format!("{}{}", if a.awake { ", kept awake" } else { "" }, if muted { ", desktop notices muted" } else { "" })
+}
+
+/// The same as marks at the row's end: quiet (the gold is for what needs the user), each with
+/// its tooltip. `list`: Open's or the projects', an agent is in both.
+fn setting_marks(a: &SideAgent, muted: bool, list: &str, theme: &Theme) -> Vec<gpui::AnyElement> {
+    let mark = |on: bool, name: &str, icon: &'static str, says: &'static str| {
+        on.then(|| crate::tips::tip(div().id(SharedString::from(format!("{name}-{list}-{}", a.id))).flex_shrink_0().child(crate::icons::icon(icon, theme.quiet, 14.)), says, None).into_any_element())
+    };
+    [mark(muted, "muted", crate::icons::BELL_OFF, "Its desktop notices are muted"), mark(a.awake, "awake", crate::icons::CUP, "Kept awake: it doesn't rest when idle")].into_iter().flatten().collect()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::in_held_order;
+    use super::{in_held_order, place_parts};
+
+    #[test]
+    fn a_place_gives_its_changes_to_the_title_and_the_usual_branch_no_line() {
+        let parts = |place: &str| {
+            let (branch, marks) = place_parts(place);
+            (branch.unwrap_or_default(), marks)
+        };
+        let pair = |branch: &str, marks: &str| (branch.to_owned(), marks.to_owned());
+        assert_eq!(parts(""), pair("", ""));
+        assert_eq!(parts("main"), pair("", ""));
+        assert_eq!(parts("main · 3 changed"), pair("", "±3"));
+        assert_eq!(parts("main ↓2"), pair("", "↓2"));
+        assert_eq!(parts("fix-login · 12 changed ↑1 ↓2"), pair("fix-login", "±12 ↑1 ↓2"));
+        assert_eq!(parts("api · main · 1 changed"), pair("api · main", "±1"));
+    }
 
     #[test]
     fn held_rows_keep_their_order_and_new_ones_go_last() {

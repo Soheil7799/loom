@@ -152,7 +152,6 @@ impl Agents {
                         self.worktree_git(agent, "worktree_remove", window, cx);
                         return false;
                     }
-                    "suspend" => say("suspend", json!({})),
                     "restart" => say("restart", json!({})),
                     "copy" => cx.write_to_clipboard(gpui::ClipboardItem::new_string(folder)),
                     "files" => cx.open_with_system(std::path::Path::new(&folder)),

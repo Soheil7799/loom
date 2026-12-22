@@ -424,7 +424,7 @@ impl BrowserView {
             .child(button("browser-back", crate::icons::BACK, "Back (Alt+Left)", self.can_go.0.is_some(), |b, _, _| b.go(b.can_go.0), theme))
             .child(button("browser-forward", crate::icons::FORWARD, "Forward (Alt+Right)", self.can_go.1.is_some(), |b, _, _| b.go(b.can_go.1), theme))
             .child(if self.loading {
-                button("browser-stop", crate::icons::MAXIMIZE, "Stop loading", true, |b, _, _| b.reload_or_stop(), theme)
+                button("browser-stop", crate::icons::MARK_SQUARE, "Stop loading", true, |b, _, _| b.reload_or_stop(), theme)
             } else {
                 button("browser-reload", crate::icons::RELOAD, "Reload (F5)", true, |b, _, _| b.reload_or_stop(), theme)
             })

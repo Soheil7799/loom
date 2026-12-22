@@ -234,7 +234,8 @@ impl Render for EditorPage {
                     .border_color(theme.line)
                     // The file's name first, its folder after it (cut first when room is short); the
                     // keys are in the buttons' tooltips.
-                    .child(div().flex_shrink_0().max_w(relative(0.6)).truncate().font_weight(FontWeight::SEMIBOLD).child(format!("{}{file}", if dirty { "● " } else { "" })))
+                    .when(dirty, |d| d.child(crate::icons::icon(crate::icons::MARK_DOT, theme.fg, 9.)))
+                    .child(div().flex_shrink_0().max_w(relative(0.6)).truncate().font_weight(FontWeight::SEMIBOLD).child(file))
                     .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(theme.quiet).child(folder))
                     // A note opens rendered: this goes to its source and back.
                     .when(markdown, |d| {

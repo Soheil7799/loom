@@ -155,7 +155,7 @@ pub(super) const PALETTE: &[(&str, Make)] = &[
     ("Close the focused pane (Ctrl+B Q)", || Box::new(ClosePane)),
     ("Calm mode: one agent, the rest only when they need you, and back (Ctrl+B .)", || Box::new(ToggleCalm)),
     ("Key hints at the foot, shown or hidden", || Box::new(ToggleHints)),
-    ("Rest the agent: suspended, out of Open, still in its project (Ctrl+W)", || Box::new(RestAgent)),
+    ("Rest the agent: its memory freed, out of Open, still in its project (Ctrl+W)", || Box::new(RestAgent)),
     ("Hold notices for…: nothing pops until then, then one summary", || Box::new(HoldNotices)),
     ("Edit Home: move, size, add and remove its widgets", || Box::new(crate::overview::EditHome)),
 ];

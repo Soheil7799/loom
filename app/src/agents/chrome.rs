@@ -122,12 +122,12 @@ impl Agents {
     /// Calm mode's rail, in place of the left strip and the sidebar: a mark for each agent
     /// that needs the user (calm.rs), its project's icon with its state on it; a click goes
     /// to it.
-    pub(super) fn calm_rail(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn calm_rail(&self, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let dark = theme.window.l < 0.5;
         let agents = self.agents();
         // (the agent in the middle, if one is: a page or the home hides it, and then it counts)
         let marks = crate::calm::marks(&agents, self.shown_agent());
-        let reduce = cx.reduce_motion();
+        let still = cx.reduce_motion() || !window.is_window_active();
         div()
             .id("calm-rail")
             .role(Role::List)
@@ -153,7 +153,7 @@ impl Agents {
                     .cursor_pointer()
                     .hover(|d| d.bg(theme.hover()))
                     .on_click(cx.listener(move |agents, _, window, cx| agents.focus(id, window, cx)))
-                    .child(Self::project_icon(&a.project_name, icon, 28., Some(status_mark(a, theme, reduce)), theme))
+                    .child(Self::project_icon(&a.project_name, icon, 28., Some(status_mark(a, theme, still)), theme))
             }))
     }
 
@@ -407,13 +407,13 @@ impl Mark {
 /// Agent `a`'s mark as the sidebar draws it (Mark; its row says the state's name, so the mark
 /// itself is not read twice); what works breathes (every working agent in step, on the GPU),
 /// the rest stays still.
-pub(super) fn status_mark(a: &SideAgent, theme: &Theme, reduce: bool) -> gpui::AnyElement {
+pub(super) fn status_mark(a: &SideAgent, theme: &Theme, still: bool) -> gpui::AnyElement {
     let mark = Mark::of(a);
     let (path, colour) = (mark.icon(), mark.colour(theme));
     let base = div().flex_shrink_0().size(px(9.)).flex().items_center().justify_center();
     if mark == Mark::Working {
         // Gone quiet: still (what breathes is at work).
-        return base.child(loom_ui::motion::breathing(path, colour, 9., reduce || a.stalled)).into_any_element();
+        return base.child(loom_ui::motion::breathing(path, colour, 9., still || a.stalled)).into_any_element();
     }
     // (the dot drawn smaller: a full 9 px disc would read as louder than the rest)
     base.child(crate::icons::icon(path, colour, if mark == Mark::Idle { 6. } else { 9. })).into_any_element()

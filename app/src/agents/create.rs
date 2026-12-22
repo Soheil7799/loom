@@ -26,6 +26,10 @@ impl Agents {
     /// A new agent in a project picked (the one in front first, then the most recently used),
     /// or a past conversation picked up again (they come in as loomd finds them).
     pub(super) fn new_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // No project to start it in: one is opened first (an empty list offered nothing).
+        if self.bare() {
+            return self.open_folder_dialog(window, cx);
+        }
         let agents = self.agents();
         let focused_project = self.project_in_front(cx).or_else(|| self.focused.and_then(|id| agents.iter().find(|a| a.id == id)).map(|a| a.project.clone()));
         let mut projects = (*self.projects()).clone();
