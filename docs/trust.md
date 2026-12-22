@@ -18,12 +18,10 @@ loom decides, when a connection is made; a client never says who it is.
 
 | Principal | Who | How loom knows |
 |---|---|---|
-| window | loom's own window | in-process, no socket |
+| window | loom's own window | the program behind the connection is `loom`, run as the window from the folder loomd runs from |
 | agent | an agent's tools, its commands, the jobs it ran in the tray | the connecting process is in that agent's systemd scope, or descends from its process or job |
 | bridge | Telegram, a paired phone | started by loom, on a connection loom made and handed to it |
 | CLI | anything else of yours (`loom api` in a terminal, a script) | none of the above |
-
-As loomd's client, the window is `loom` run as the window from the folder loomd runs from.
 
 Each agent's process, and each job an agent runs in the tray, starts in a systemd scope of
 its own (`loom-<pid>-a<agent>-<n>.scope`, through `systemd-run --user --scope`). A process
@@ -43,15 +41,39 @@ connects, so a process id reused afterwards can't be taken for it.
 - **Bridges:** read and answer agents, without "Allow for this session" and without `!` commands
   (Telegram reads less: no notes and no Notes chat). They read only what `docs/bridges.md`
   lists: no settings, projects or job screens.
-- **The CLI:** read everything and do most things (send messages, start and close agents,
-  run jobs, change most settings). It may **not**:
+- **The CLI:** read everything but the codes that link a device or a Telegram account, and do
+  most things (send messages, start and close agents, run jobs, change most settings). It may
+  **not**:
   - answer agents' questions, permission questions above all (only a person does that, in
     the window or through a paired bridge);
-  - change what may leave this machine, what agents may do or a program loom runs: the
-    bridges and pairing, speech to text, meaning search (where code and notes are sent), the
-    agent program, the default permission mode, the editor, the notes vault;
-  - decide for Scribe (its OKs, answers and rules write your notes).
-- **Agents:** the agent list and their own conversation; nothing else.
+  - change what may leave this machine: the bridges and pairing, speech to text, meaning
+    search (where code and notes are sent), Claude Code's telemetry;
+  - change what agents may do: the default permission mode, the strict sandbox, the projects
+    you trust, messages between agents, away mode;
+  - change a program or command loom runs: the editor, the agents' browser, a worktree's setup
+    commands, your Home widgets' commands;
+  - keep you from hearing of agents: held or switched off notices, Home's layout;
+  - confirm a decision, or decide for Scribe (its OKs, answers and rules write your notes).
+
+  The list itself is `WINDOW_ONLY` in `core/src/settings.rs`.
+- **Agents** read the agent list and their own conversation, and no other resource. Through
+  loom's tools they do more, always as themselves: run jobs in the tray and read their output,
+  read each other's todos, search and read the notes vault (Notes on), send another agent a
+  message, schedule a prompt to themselves, drive the project's browser, start a new agent, open
+  a file for you, pin a card on Home. Claude Code asks you before each of those that runs or
+  starts something, in the modes that ask.
+
+## A project you haven't trusted
+
+A repository can bring its own Claude Code settings that run commands: hooks, an `env` block,
+`.mcp.json` servers. Claude Code's terminal asks before using them. loom asks too: until you
+trust the project (Trust… on the notice, or in the agent's menu), its agents start with those
+turned off. Its `CLAUDE.md` and skills are still read. A project you accepted in Claude Code's
+own dialog counts as trusted.
+
+git can run commands from a repository as well. The git that loom runs starts no hook or
+fsmonitor of the repository, and refuses to work where the repository's own config names a filter
+or a merge driver other than git-crypt's and git-lfs's.
 
 ## `!` commands
 
@@ -128,10 +150,23 @@ Release builds ignore the test switches `LOOM_NO_SCOPES`, `LOOM_IDLE_MINUTES` an
 another instance (`docs/loomd.md`). It chooses which loom (its settings, agents and socket),
 not what that loom lets anyone do.
 
+## The agents' browser
+
+Each project's browser is driven through a debugging port on 127.0.0.1. Chromium puts no password
+on such a port: **any program on this machine, of any user, that connects to it can drive that
+browser** and see what it is logged in to. It has a profile of its own, never yours. On a machine
+you share with people you don't trust, don't log in to anything there.
+
+## Meaning search
+
+Off until you switch it on. It sends pieces of your code and notes to the Ollama address in
+Settings to be turned into vectors. By default that is this machine. If you set another machine's
+address, your code and notes go there, as plain HTTP unless the address says https.
+
 ## loomd
 
-The core with no window (`docs/loomd.md`). One core per app id: loomd and loom's window
-never run together for the same agents.
+The core with no window (`docs/loomd.md`), which the window and every other client connect to. One
+core per app id: a second loomd for the same agents doesn't start.
 
 ## The audit log
 
