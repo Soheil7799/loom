@@ -4,6 +4,33 @@
 jobs, the bridges (Telegram, your paired devices) and the core API, with nothing drawn. Every
 face of loom is a client of it: loom's window, the phone, the Telegram bot, `loom api` in a terminal.
 
+```mermaid
+flowchart LR
+    window["loom<br>the window (app, ui)"]
+    cli["loom api<br>a terminal"]
+    subgraph loomd["loomd (daemon, core)"]
+        api["core API<br>(proto)"] --- agents["agents, jobs, notes,<br>schedules, settings"]
+    end
+    claude["claude<br>one process an agent"]
+    mcp["loom mcp<br>an agent's loom tools"]
+    telegram["loom bridge telegram"]
+    remote["loom-remote (remote, link)"]
+    window <-->|socket| api
+    cli <-->|socket| api
+    agents <-->|stream-json| claude
+    claude --> mcp
+    mcp -->|socket| api
+    api <-->|handed connection| telegram
+    api <-->|handed connection| remote
+    telegram <--> bot["Telegram"]
+    remote <-->|"iroh, encrypted"| device["a paired device"]
+```
+
+Seven crates make three programs. `core` holds everything that isn't drawn; `daemon` wraps it as
+`loomd`. `app` is the window, on the controls of `ui`. `proto` is what they say to each other,
+with the parsing of Markdown, diffs and shortcuts. `remote` is the bridge for paired devices, and
+`link` the part of it a device uses.
+
 loom's window starts it (the `loomd` installed beside `loom`) when none runs, and stops it
 when it closes, unless Settings → General keeps agents working. Its footer says loomd's
 state; an older or newer loomd is restarted from there as the window's version. The

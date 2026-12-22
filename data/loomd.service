@@ -12,7 +12,7 @@ StartLimitBurst=5
 ExecStart=%h/.local/bin/loomd
 Restart=on-failure
 RestartSec=5
-# 3: loom's window (or another loomd) runs for these agents: not restarted for that.
+# 3: another loomd runs for these agents: not restarted for that.
 RestartPreventExitStatus=3
 
 [Install]
