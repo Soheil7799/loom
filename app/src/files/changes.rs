@@ -306,7 +306,7 @@ impl Files {
             .role(Role::List)
             .aria_label("Changed files")
             .aria_description("Arrows move, Enter shows the diff")
-            .key_context("FileTree")
+            .key_context("FileList")
             .track_focus(&self.changes_walk.focus)
             .tab_index(0)
             .on_action(cx.listener(|f, _: &TreeUp, _, cx| f.step_changes(-1, cx)))

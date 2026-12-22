@@ -119,7 +119,7 @@ impl Files {
             .role(Role::List)
             .aria_label("Commits, newest first")
             .aria_description("Arrows move, Enter opens")
-            .key_context("FileTree")
+            .key_context("FileList")
             .track_focus(&self.graph_walk.focus)
             .tab_index(0)
             .on_action(cx.listener(|f, _: &TreeUp, _, cx| f.step_graph(-1, cx)))

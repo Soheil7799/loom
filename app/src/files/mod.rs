@@ -32,6 +32,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", TreeOpen, c),
         KeyBinding::new("f2", TreeRename, c),
         KeyBinding::new("delete", TreeTrash, c),
+        // (the changed files and the commits: walked as the tree, but nothing to rename there)
+        KeyBinding::new("up", TreeUp, Some("FileList")),
+        KeyBinding::new("down", TreeDown, Some("FileList")),
+        KeyBinding::new("enter", TreeOpen, Some("FileList")),
         KeyBinding::new("escape", TreeCancel, Some("TreeName")),
     ]);
 }
