@@ -8,18 +8,44 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, Context, DismissEvent, EventEmitter, FocusHandle, Focusable, KeyBinding, Role, SharedString,
-    WeakFocusHandle, Window, actions, anchored, deferred, div, point, prelude::*, px,
+    App, Context, DismissEvent, EventEmitter, FocusHandle, Focusable, KeyBinding, PromptButton,
+    PromptHandle, PromptLevel, PromptResponse, RenderablePromptHandle, Role, SharedString, WeakFocusHandle, Window, actions, anchored, deferred, div, point, prelude::*, px,
 };
 
 use crate::button::Button;
 use crate::focus;
+use crate::fonts;
 use crate::theme::Theme;
 
 actions!(dialog, [Close]);
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([KeyBinding::new("escape", Close, Some("Dialog"))]);
+    cx.set_prompt_builder(prompt);
+}
+
+/// What `window.prompt` draws (libnevis's editor asks with it): this dialog, not GPUI's bare box.
+/// Esc answers with its Cancel, or its last button when it has none.
+fn prompt(_: PromptLevel, message: &str, detail: Option<&str>, answers: &[PromptButton], handle: PromptHandle, window: &mut Window, cx: &mut App) -> RenderablePromptHandle {
+    let escape = escape_answer(answers);
+    let dialog = cx.new(|cx| {
+        let this = cx.entity().downgrade();
+        let mut dialog = Dialog::new(message.to_owned(), detail.unwrap_or_default().to_owned(), cx);
+        dialog.prompt = true;
+        answers.iter().enumerate().fold(dialog, |dialog, (i, answer)| {
+            let this = this.clone();
+            dialog.button(answer.label().clone(), move |_, cx| { this.update(cx, |_, cx| cx.emit(PromptResponse(i))).ok(); }, cx)
+        })
+    });
+    // (after a button's own answer this one is not heard: a prompt is answered once)
+    cx.subscribe(&dialog, move |dialog, _: &DismissEvent, cx| dialog.update(cx, |_, cx| cx.emit(PromptResponse(escape)))).detach();
+    let shown = handle.with_view(dialog.clone(), window, cx);
+    dialog.update(cx, |d, cx| d.focus_first(window, cx));
+    shown
+}
+
+fn escape_answer(answers: &[PromptButton]) -> usize {
+    answers.iter().position(PromptButton::is_cancel).unwrap_or(answers.len().saturating_sub(1))
 }
 
 type Command = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -40,9 +66,12 @@ pub struct Dialog {
     scrim: bool,
     /// Its last button destroys something: drawn as `Button::danger`, not primary.
     destructive: bool,
+    /// Drawn by the window itself, over its root (`prompt`).
+    prompt: bool,
 }
 
 impl EventEmitter<DismissEvent> for Dialog {}
+impl EventEmitter<PromptResponse> for Dialog {}
 
 impl Focusable for Dialog {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -52,7 +81,7 @@ impl Focusable for Dialog {
 
 impl Dialog {
     pub fn new(title: impl Into<SharedString>, text: impl Into<SharedString>, cx: &mut Context<Self>) -> Dialog {
-        Dialog { title: title.into(), text: text.into(), buttons: Vec::new(), body: None, focus_handle: cx.focus_handle(), restore: None, keyed: false, scrim: true, destructive: false }
+        Dialog { title: title.into(), text: text.into(), buttons: Vec::new(), body: None, focus_handle: cx.focus_handle(), restore: None, keyed: false, scrim: true, destructive: false, prompt: false }
     }
 
     /// Shown over an overlay that already dims the window: no second scrim, which would make
@@ -188,7 +217,25 @@ impl Render for Dialog {
                         }
                     }))),
             );
+        // The window draws a prompt after everything deferred, and outside its root's text style.
+        if self.prompt {
+            return scrim.font(fonts::font(fonts::SANS, gpui::FontWeight::NORMAL)).text_size(px(14.)).text_color(theme.fg).into_any_element();
+        }
         deferred(anchored().position(point(px(0.), px(0.))).child(if self.keyed { scrim.into_any_element() } else { crate::motion::fade_in(scrim, "dialog-in", 180).into_any_element() }))
         .with_priority(10)
+        .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn esc_cancels_and_with_no_cancel_is_the_last_button() {
+        let answers = |labels: &[&str]| labels.iter().map(|l| PromptButton::from(*l)).collect::<Vec<_>>();
+        assert_eq!(escape_answer(&answers(&["Don't Save", "Cancel", "Save"])), 1);
+        assert_eq!(escape_answer(&answers(&["OK"])), 0);
+        assert_eq!(escape_answer(&[]), 0);
     }
 }

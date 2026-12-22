@@ -72,8 +72,8 @@ fn watch_gnome(said: &futures::channel::mpsc::UnboundedSender<bool>) {
     use std::io::BufRead as _;
     use std::process::{Command, Stdio};
     const KEY: [&str; 2] = ["org.gnome.desktop.interface", "enable-animations"];
-    // Watched before it is read: a change in between is not missed. (setpriv: it ends with loom)
-    let monitor = Command::new("setpriv").args(["--pdeathsig", "TERM", "gsettings", "monitor"]).args(KEY).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
+    // Watched before it is read: a change in between is not missed. (setpriv: it ends with loom; KILL, as a launcher may have left TERM blocked)
+    let monitor = Command::new("setpriv").args(["--pdeathsig", "KILL", "gsettings", "monitor"]).args(KEY).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
     let now = Command::new("gsettings").arg("get").args(KEY).output();
     let off = now.is_ok_and(|o| o.status.success() && animations_off(&String::from_utf8_lossy(&o.stdout)));
     let mut listening = said.unbounded_send(off).is_ok();

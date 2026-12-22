@@ -236,7 +236,7 @@ pub fn loomd_state(mine: &str) -> Option<(&'static str, String, String)> {
     if hello.is_null() {
         return Some(match remote.refused() {
             Some(why) => ("failed", "Background service: refused".to_owned(), format!("loom's background service refused this window ({why}). Stop it and open loom again: this window starts its own version.")),
-            None => ("suspended", "loomd…".to_owned(), "loom's background service isn't reachable now; the window tries again every second. Click to start it if it stopped. Your agents run in it.".to_owned()),
+            None => ("suspended", "Reconnecting…".to_owned(), "loom's background service isn't reachable now; the window tries again every second. Click to start it if it stopped. Your agents run in it.".to_owned()),
         });
     }
     let version = hello["server"]["version"].as_str().unwrap_or("?");

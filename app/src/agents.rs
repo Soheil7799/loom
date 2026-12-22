@@ -535,7 +535,7 @@ impl Agents {
         _save_widths: None,
         open_next_new: None,
         sidebar_hidden: false,
-        loomd_sign: ("suspended", "loomd…".to_owned(), "Starting loom's background service…".to_owned()),
+        loomd_sign: ("suspended", "Starting…".to_owned(), "Starting loom's background service…".to_owned()),
         restarting: false,
         page: None,
         overlay: None,

@@ -48,7 +48,7 @@ impl Agents {
     /// What loomd is to this window: connected as the same version, older or newer (its
     /// version, or commands this window uses that it lacks), refusing it, or not reachable.
     pub(super) fn loomd_state(&self) -> (&'static str, String, String) {
-        conn::loomd_state(env!("CARGO_PKG_VERSION")).unwrap_or_else(|| ("suspended", "loomd…".to_owned(), "Starting loom's background service…".to_owned()))
+        conn::loomd_state(env!("CARGO_PKG_VERSION")).unwrap_or_else(|| ("suspended", "Starting…".to_owned(), "Starting loom's background service…".to_owned()))
     }
 
     pub(crate) fn app_id() -> String {
@@ -110,7 +110,7 @@ impl Agents {
     /// loomd stopped, then started again as this window's version; the connection follows.
     pub fn restart_loomd(&mut self, cx: &mut Context<Self>) {
         self.restarting = true;
-        self.loomd_sign = ("suspended", "loomd…".to_owned(), "Starting loom's background service as this window's version…".to_owned());
+        self.loomd_sign = ("suspended", "Starting…".to_owned(), "Starting loom's background service as this window's version…".to_owned());
         cx.notify();
         crate::chat::keep_drafts();
         // Asked to stop; one older than loomd_stop is sent SIGTERM (as `systemctl stop` would).
