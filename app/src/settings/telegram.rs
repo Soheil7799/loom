@@ -101,7 +101,7 @@ impl Settings {
             .child(
                 stacked()
                     .child("Your Telegram account")
-                    .child(div().text_size(px(12.)).text_color(theme.quiet).child("Its user ID, linked with the code above or typed here (Enter saves it). The bot ignores everyone else."))
+                    .child(div().text_size(px(12.)).text_color(theme.quiet).child("The bot answers this account only. Once it is connected, a code to link yours shows at the top; or type your user ID here (Enter saves it)."))
                     .child(div().w_full().child(self.mark("telegram_user", self.telegram_user.clone()))),
             )
             .child(div().px(px(10.)).pt(px(8.)).text_size(px(12.)).text_color(theme.quiet).child("Messages pass through Telegram's servers. “Allow for this session” and ! commands stay in loom."))

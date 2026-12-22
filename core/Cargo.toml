@@ -29,6 +29,7 @@ notify = "8.2"
 schemars = "1"
 tinyasr = "0.1"
 flate2 = "1"
+image = { version = "0.25.10", default-features = false, features = ["png"] }
 sha2 = "0.10"
 tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
 unicode-properties = "0.1.3"

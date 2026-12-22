@@ -78,6 +78,8 @@ impl Render for Cheatsheet {
                     .role(Role::List)
                     .aria_label(*title)
                     .w(px(390.))
+                    // (a window narrower than a column)
+                    .max_w_full()
                     .overflow_hidden()
                     .flex()
                     .flex_col()
@@ -109,7 +111,7 @@ impl Render for Cheatsheet {
             .relative()
             // As tall as its sections, not the overlay.
             .self_start()
-            .w(px(860.))
+            .w((window.viewport_size().width - px(64.)).min(px(860.)))
             .overflow_hidden()
             .rounded(px(12.))
             .bg(theme.window)

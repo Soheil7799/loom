@@ -264,7 +264,7 @@ impl ScribePanel {
     fn topics_tab(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
         let mut body = div().flex().flex_col().gap(px(2.));
         if self.topics.is_empty() {
-            body = body.child(div().text_size(px(13.)).text_color(theme.quiet).child("No topics yet: Settings → Add-ons → Notes makes them."));
+            body = body.child(div().text_size(px(13.)).text_color(theme.quiet).child("No topics yet: the Notes page of Settings makes them."));
         }
         for (i, t) in self.topics.iter().enumerate() {
             let name = t["name"].as_str().unwrap_or_default().to_owned();

@@ -18,7 +18,7 @@ pub const SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("Ctrl+Shift+T", "Reopen the last closed agent"),
             ("F2", "Rename the agent (or the project, on its page)"),
             ("Space", "Peek at the agent of the sidebar row: its last reply, and a reply to it"),
-            ("Ctrl+W", "Rest the agent: suspended, out of Open, still in its project"),
+            ("Ctrl+W", "Rest the agent: no process, out of Open, still in its project"),
             ("Ctrl+Shift+W", "Remove the agent: stopped, out of its project, reopenable from its page"),
             ("Alt+Shift+↑ / Alt+Shift+↓", "Move the agent up or down"),
         ],
@@ -128,10 +128,10 @@ pub const SECTIONS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
-        "Tray and terminals",
+        "Jobs and terminals",
         &[
             ("Ctrl+`", "Scratch terminal"),
-            ("Ctrl+J", "Run a command in the tray"),
+            ("Ctrl+J", "Run a command, in the Jobs panel"),
             ("Ctrl+Shift+J", "Peek at the newest job"),
             ("Ctrl+Shift+X", "Clear finished jobs"),
             ("Ctrl+Shift+C / Ctrl+Shift+V", "Copy / paste in a terminal"),
@@ -146,7 +146,7 @@ pub const SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("Ctrl+S", "Save (in the editor)"),
             ("Ctrl+F (in the editor)", "Find in the file"),
             ("Ctrl+C / Ctrl+A (in a file read)", "Copy / select all its text"),
-            ("Ctrl+Shift+O", "Open the file in another editor (Settings → Advanced)"),
+            ("Ctrl+Shift+O", "Open the file in another editor (Settings → General)"),
         ],
     ),
     (

@@ -469,11 +469,11 @@ impl Todos {
             Kind::Others(_) => {
                 let rows = self.model.others.iter().filter_map(|(a, t)| Some(self.other_row(a, t.as_ref()?, theme, cx))).collect();
                 body.push(list("others".into(), "Other agents".to_owned(), rows));
-                let idle: Vec<&str> = self.model.others.iter().filter(|(_, t)| t.is_none()).map(|(a, _)| a.title.as_str()).collect();
-                if !idle.is_empty() {
-                    let names = idle.join(", ");
+                let rest: Vec<&str> = self.model.others.iter().filter(|(_, t)| t.is_none()).map(|(a, _)| a.title.as_str()).collect();
+                if !rest.is_empty() {
+                    let names = rest.join(", ");
                     let rtl = rows::rtl(&names);
-                    body.push(div().text_size(px(12.)).text_color(theme.quiet).when(rtl, |d| d.text_right()).child(format!("Idle: {names}")).into_any_element());
+                    body.push(div().text_size(px(12.)).text_color(theme.quiet).when(rtl, |d| d.text_right()).child(format!("Without a todo: {names}")).into_any_element());
                 }
             }
         }
@@ -508,7 +508,7 @@ impl Todos {
                     .cursor_pointer()
                     .hover(|d| d.bg(theme.hover()))
                     .on_click(cx.listener(move |t, _, _, cx| t.toggle(kind, cx)))
-                    .child(crate::icons::icon(if folded { crate::icons::CHEVRON_RIGHT } else { crate::icons::CHEVRON_DOWN }, theme.quiet, 12.))
+                    .child(crate::icons::icon(if folded { crate::icons::CHEVRON_RIGHT } else { crate::icons::CHEVRON_DOWN }, theme.quiet, loom_ui::scale::ICON_SM))
             })
             .when(!kind.folds(), |d| d.role(Role::Heading))
             .child(div().flex_shrink_0().text_color(theme.fg).child(head.title))
@@ -542,7 +542,7 @@ impl Todos {
         loom_ui::focus::ring(div(), theme)
             .id(SharedString::from(format!("other-{id}")))
             .role(Role::Button)
-            .aria_label(format!("Go to {}, {count} steps done{}", a.title, if now.is_empty() { String::new() } else { format!(", {now}") }))
+            .aria_label(format!("Go to {}, {}, {count} steps done{}", a.title, crate::agents::Mark::of(a).name(), if now.is_empty() { String::new() } else { format!(", {now}") }))
             .tab_index(0)
             .h(px(24.))
             .flex()
@@ -554,7 +554,7 @@ impl Todos {
             .cursor_pointer()
             .hover(|d| d.bg(theme.hover()))
             .on_click(cx.listener(move |_, _, _, cx| cx.emit(GoTo(id))))
-            .child(div().size(px(8.)).flex_shrink_0().rounded_full().bg(todo::status_colour(a.status, theme)))
+            .child(crate::agents::status_mark(a, theme, true))
             .child(div().min_w_0().max_w(gpui::relative(0.5)).truncate().text_color(theme.fg).child(a.title.clone()))
             .child(div().flex_shrink_0().text_color(theme.quiet).child(count))
             .child(div().flex_1().min_w_0().truncate().when(rtl, |d| d.text_right()).text_color(theme.accent).child(doing))

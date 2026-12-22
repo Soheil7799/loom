@@ -54,8 +54,10 @@ mod views;
 mod working;
 
 pub use keys::bind_keys;
-use chrome::{DraggedAgent, Mark, Resize, appearance_dark, open_count, overlap_badge, overlap_words, side_row, status_mark, unfocused_tab};
+use chrome::{DraggedAgent, Resize, appearance_dark, open_count, overlap_badge, overlap_words, side_row, unfocused_tab};
+pub(crate) use chrome::{Mark, status_mark, still_mark};
 use inbox::keep_snoozed;
+pub(crate) use overlays::go_to_labels;
 pub(crate) use render::{TAGLINE, mark};
 use render::{full, wordmark};
 
@@ -553,7 +555,6 @@ impl Agents {
         ],
         digest,
         feeds, focused: None, running: Vec::new(), awake_seen: Vec::new(), open_sessions: HashMap::new(), open_restored: false, open_saved: None, open_kept: Value::Null, resume: None, chats: HashMap::new(), shown: None, renaming: None, _follow: follow };
-        cx.set_global(crate::themes::SystemDark(appearance_dark(window)));
         // The tooltips in the theme's colours, as it changes.
         cx.observe_global::<Theme>(|_, cx| crate::tips::restyle(cx)).detach();
         // The feeds took their first snapshots when made: settings applied from them now.

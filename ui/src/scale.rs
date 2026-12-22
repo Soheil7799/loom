@@ -30,3 +30,9 @@ pub const SPACE_LG: f32 = 16.;
 
 /// An icon beside a name or label.
 pub const ICON: f32 = 16.;
+/// A chevron, or an icon in a badge or beside small text.
+pub const ICON_SM: f32 = 12.;
+/// An icon alone in the strip at the window's side.
+pub const ICON_STRIP: f32 = 18.;
+/// An agent's or a step's state mark.
+pub const MARK: f32 = 9.;

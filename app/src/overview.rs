@@ -208,15 +208,15 @@ fn todo_line(todo: &Value) -> Option<String> {
     }
 }
 
-/// An agent's status as a colour (its dot).
-fn status_color(status: Status, theme: &Theme) -> Hsla {
-    match status {
-        Status::Working | Status::Starting => theme.accent,
-        Status::Blocked => theme.wait,
-        Status::Failed => theme.err,
-        Status::Idle => theme.ok,
-        Status::Suspended => theme.quiet,
+/// Agents of one name in one project numbered, as Go to agent does ("New agent (2)").
+fn numbered(mut agents: Vec<SideAgent>) -> Vec<SideAgent> {
+    let labels = crate::agents::go_to_labels(agents.iter().map(|a| (a.title.as_str(), a.project_name.as_str())));
+    for (a, label) in agents.iter_mut().zip(labels) {
+        if let Some(title) = label.strip_suffix(&format!(" · {}", a.project_name)) {
+            a.title = title.to_owned();
+        }
     }
+    agents
 }
 
 impl Overview {
@@ -594,7 +594,7 @@ impl Overview {
                 .child(a.when.clone())
                 .child(a.verify.clone())
                 .child(div().flex().gap(px(6.)).child(div().flex_1().child(a.turns.clone())).child(div().flex_1().child(a.minutes.clone())))
-                .child(small("schedule-quiet", if a.quiet { "Quiet when nothing changed and the check passed ✓" } else { "Tell me after every run" }, theme, move |_, cx| {
+                .child(small("schedule-quiet", if a.quiet { "Quiet when nothing changed and the check passed" } else { "Tell me after every run" }, theme, move |_, cx| {
                     hush.update(cx, |o, cx| {
                         if let Some(a) = &mut o.asking {
                             a.quiet = !a.quiet;
@@ -602,9 +602,9 @@ impl Overview {
                         cx.notify();
                     })
                     .ok();
-                }))
+                }).when(a.quiet, |b| ticked(b, theme)))
                 .when(self.has_conversation(a.agent), |d| {
-                    d.child(small("schedule-same", if a.same { "In its conversation ✓" } else { "In a new conversation each time" }, theme, move |_, cx| {
+                    d.child(small("schedule-same", if a.same { "In its conversation" } else { "In a new conversation each time" }, theme, move |_, cx| {
                         switch
                             .update(cx, |o, cx| {
                                 if let Some(a) = &mut o.asking {
@@ -613,7 +613,7 @@ impl Overview {
                                 cx.notify();
                             })
                             .ok();
-                    }))
+                    }).when(a.same, |b| ticked(b, theme)))
                 })
                 .child(
                     div()
@@ -634,7 +634,7 @@ impl Overview {
         )
     }
 
-    /// An agent's line: its status dot, title and project, going to it on a click; `detail`
+    /// An agent's line: its state's mark, title and project, going to it on a click; `detail`
     /// under it.
     fn agent_line(&self, agent: &SideAgent, detail: Option<String>, detail_color: Hsla, theme: &Theme, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let id = agent.id;
@@ -648,7 +648,7 @@ impl Overview {
                 loom_ui::focus::ring(div(), theme)
                     .id(("open", id as usize))
                     .role(Role::Button)
-                    .aria_label(format!("Go to {}, {}, {}", agent.title, agent.project_name, agent.status.css()))
+                    .aria_label(format!("Go to {}, {}, {}", agent.title, agent.project_name, crate::agents::Mark::of(agent).name()))
                     .tab_index(0)
                     .flex()
                     .items_center()
@@ -656,7 +656,7 @@ impl Overview {
                     .rounded(px(loom_ui::scale::RADIUS_SM))
                     .cursor_pointer()
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(Open(id))))
-                    .child(div().size(px(8.)).flex_shrink_0().rounded_full().bg(status_color(agent.status, theme)))
+                    .child(crate::agents::status_mark(agent, theme, true))
                     .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(agent.title.clone()))
                     .child(div().min_w_0().max_w(px(180.)).truncate().text_size(px(loom_ui::scale::TEXT_SM)).text_color(theme.quiet).child(agent.project_name.clone())),
             )
@@ -777,8 +777,8 @@ impl Overview {
         let (state, _, _) = conn::loomd_state(env!("CARGO_PKG_VERSION"))?;
         let (said, button) = match state {
             "blocked" if conn::update_installed() => ("A newer loom is installed: restart loom to use it.", "Restart loom…"),
-            "blocked" => ("loomd runs another version than this window: restart it.", "Restart loomd…"),
-            "done" if self.loomd_older => ("loomd runs an older build: restart it.", "Restart loomd…"),
+            "blocked" => ("loom's background service runs another version than this window: restart it.", "Restart it…"),
+            "done" if self.loomd_older => ("loom's background service runs an older build: restart it.", "Restart it…"),
             _ => return None,
         };
         let this = cx.entity().downgrade();
@@ -835,6 +835,11 @@ fn overlap_pairs(agents: &[SideAgent]) -> Vec<((u32, u32), String, String)> {
     pairs.into_iter().map(|((a, b), files)| ((a, b), format!("{} and {}", title(a), title(b)), loom_core::aware::named_few(&files, ", "))).collect()
 }
 
+/// `button`, on: a check after its label.
+fn ticked(button: gpui::Stateful<gpui::Div>, theme: &Theme) -> gpui::Stateful<gpui::Div> {
+    button.flex().items_center().gap(px(6.)).child(crate::icons::icon(crate::icons::MARK_CHECK, theme.fg, loom_ui::scale::MARK))
+}
+
 /// First run, no project yet: who loom is and the three ways in, the first one the way to
 /// start (GNOME's placeholder page; Zed's welcome).
 fn welcome(theme: &Theme) -> gpui::AnyElement {
@@ -852,7 +857,7 @@ fn welcome(theme: &Theme) -> gpui::AnyElement {
             .py(px(6.))
             .rounded(px(loom_ui::scale::RADIUS_MD))
             .cursor_pointer()
-            .map(|d| if primary { d.bg(theme.accent).text_color(theme.on_accent).hover(|d| d.bg(theme.accent.opacity(0.85))) } else { d.hover(|d| d.bg(theme.hover())).active(|d| d.bg(theme.pressed())) })
+            .map(|d| if primary { d.bg(theme.accent).text_color(theme.on_accent).hover(|d| d.bg(Theme::filled_hover(theme.accent, theme.on_accent))) } else { d.hover(|d| d.bg(theme.hover())).active(|d| d.bg(theme.pressed())) })
             .on_click(move |_, window, cx| window.dispatch_action(action(), cx))
             .child(div().flex_1().child(label))
             .child(div().text_size(px(loom_ui::scale::TEXT_SM)).text_color(if primary { theme.on_accent.opacity(0.8) } else { theme.quiet }).child(keys))
@@ -882,7 +887,7 @@ impl Render for Overview {
         let agents: Vec<SideAgent> = {
             let cards = self.overview.as_ref().map(|f| f.items());
             let cards = cards.as_deref().map(Vec::as_slice).unwrap_or_default();
-            self.agents.as_ref().map(|f| f.items().iter().filter_map(SideAgent::from).map(|a| a.with_overlaps(cards)).collect()).unwrap_or_default()
+            self.agents.as_ref().map(|f| f.items().iter().filter_map(SideAgent::from).map(|a| a.with_overlaps(cards)).collect()).map(numbered).unwrap_or_default()
         };
         let notice = self.loomd_notice(&theme, cx);
         let asking = self.asking_form(&theme, cx);
@@ -956,8 +961,8 @@ impl Render for Overview {
                                         let (key, at) = (e.drag(cx).key(), e.event.position);
                                         o.drag_to(key, true, at, e.bounds.contains(&at), cx)
                                     }))
-                                    .on_drop(cx.listener(|o, _: &deck::DraggedWidget, window, cx| o.drop_dragged(window, cx)))
-                                    .on_drop(cx.listener(|o, _: &deck::DraggedNew, window, cx| o.drop_dragged(window, cx)))
+                                    .on_drop(cx.listener(|o, card: &deck::DraggedWidget, window, cx| o.drop_dragged(Some(card), window, cx)))
+                                    .on_drop(cx.listener(|o, _: &deck::DraggedNew, window, cx| o.drop_dragged(None, window, cx)))
                                 })
                                 .child(measure)
                                 .children(deck),
@@ -982,6 +987,13 @@ mod tests {
         assert_eq!(todo_line(&json!({ "goal": "Ship", "now": " ", "steps": [] })).as_deref(), Some("Ship"));
         assert_eq!(todo_line(&json!({ "goal": "", "now": "", "steps": steps })).as_deref(), Some("1/3 done"));
         assert_eq!(todo_line(&json!({ "goal": "", "now": "", "steps": [] })), None);
+    }
+
+    #[test]
+    fn agents_of_one_name_are_numbered_in_their_project() {
+        let agent = |id: &str, project: &str| SideAgent::from(&json!({ "id": id, "title": "New agent", "project_id": "/p", "project": project, "status": "idle" })).unwrap();
+        let titles: Vec<String> = numbered(vec![agent("1", "a"), agent("2", "a"), agent("3", "b")]).into_iter().map(|a| a.title).collect();
+        assert_eq!(titles, ["New agent", "New agent (2)", "New agent"]);
     }
 
     #[test]

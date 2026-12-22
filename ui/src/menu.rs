@@ -26,6 +26,9 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
+/// The check of the choice made: an asset of the app's (`mark-check`), as loom's fonts have none.
+pub const CHECK: &str = "icons/mark-check.svg";
+
 type Command = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// Where a view keeps its open menu: the menu, and where it shows.
@@ -290,7 +293,7 @@ impl Render for Menu {
                             .child(div().opacity(dim).when(item.chosen == Some(true), |d| d.font_weight(gpui::FontWeight::MEDIUM)).child(item.label.clone()))
                             .children(item.detail.clone().map(|text| div().text_size(px(12.)).text_color(aside(lit)).child(text))),
                     )
-                    .when(item.chosen == Some(true), |d| d.child(div().child("✓")))
+                    .when(item.chosen == Some(true), |d| d.child(gpui::svg().path(CHECK).size(px(crate::scale::MARK)).flex_shrink_0().text_color(theme.fg)))
                     .children(item.hint.clone().map(|k| div().opacity(dim).text_size(px(12.)).text_color(aside(lit)).child(k)));
                 let row = if item.enabled {
                     // As gpui-kit's popup menu: the pointer moves the selection, so one row

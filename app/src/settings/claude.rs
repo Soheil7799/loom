@@ -84,7 +84,7 @@ impl Settings {
             .section("Folder")
             .child(row("claude-folder".into(), folder.display().to_string(), "Skills, agents, commands and hooks only loom's agents use; claude in a terminal doesn't load them.".into()).child(small("open-claude-folder", "Open folder", theme, move |_, cx| cx.open_with_system(&folder))))
             .child(row("claude-hooks".into(), "Hooks".into(), "Commands run on Claude Code's events (a tool used, a turn ended).".into()).child(small("edit-hooks", "Edit", theme, |_, cx| cx.open_with_system(&loom_core::plugin::hooks_file()))))
-            .child(div().px(px(10.)).child(note("Changes reach agents started or woken from now on.".into())));
+            .child(div().px(px(10.)).child(note("Changes reach agents started or woken from now on. For a new one, type its name and press Enter: its file opens to write it.".into())));
         for (kind, items) in &page.items {
             body = body.section(kind.title());
             for item in items {
@@ -133,7 +133,6 @@ impl Settings {
                         .px(px(10.))
                         .py(px(6.))
                         .child(format!("New {}", kind.one()))
-                        .child(note("Its name, then Enter: its file opens to write it.".into()))
                         .child(input.clone())
                         .children(problem.map(|why| div().text_size(px(12.)).text_color(theme.err).child(why))),
                 );

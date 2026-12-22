@@ -1,5 +1,5 @@
-//! loom's icons: Lucide's (ISC licence, assets/icons/LICENSE-lucide), and a few drawn for
-//! loom in Lucide's style (GPL-3.0-or-later, loom's own: fox, tail, the mark-* marks), built into the
+//! loom's icons: Lucide's (ISC licence, data/licenses/ISC-lucide.txt), and a few drawn for
+//! loom in Lucide's style (GPL-3.0-or-later, loom's own: fox, the mark-* marks), built into the
 //! binary and drawn as vectors (`svg()`), tinted by the colour they're given, sharp at any size.
 
 use gpui::{AssetSource, Hsla, SharedString, Svg, prelude::*, px, svg};
@@ -45,7 +45,8 @@ icons! {
     RELOAD = "rotate-cw",
     EXTERNAL = "external-link",
     PALETTE = "palette",
-    TAIL = "tail",
+    CLAUDE = "bot",
+    OUTSIDE = "app-window",
     SLIDERS = "sliders-horizontal",
     SEND = "send",
     PHONE = "smartphone",
@@ -77,10 +78,12 @@ icons! {
 
 const FILE_ICONS: &str = "file-icons/";
 
-/// The icon of a file's kind (or a folder's), in its own colours, `size` px square.
-pub fn file_icon(path: &std::path::Path, is_dir: bool, size: f32) -> gpui::Img {
+/// The icon of a file's kind (or a folder's), in its own colours for `theme` (dark or light:
+/// in its asset path, as GPUI keeps a picture by its path), `size` px square.
+pub fn file_icon(path: &std::path::Path, is_dir: bool, size: f32, theme: &loom_ui::theme::Theme) -> gpui::Img {
     let name = loom_core::file_icons::name_for(path, is_dir);
-    gpui::img(gpui::ImageSource::Resource(gpui::Resource::Embedded(format!("{FILE_ICONS}{name}.svg").into()))).size(px(size)).flex_shrink_0()
+    let side = if theme.window.l < 0.5 { "dark" } else { "light" };
+    gpui::img(gpui::ImageSource::Resource(gpui::Resource::Embedded(format!("{FILE_ICONS}{side}/{name}.svg").into()))).size(px(size)).flex_shrink_0()
 }
 
 /// The app's assets: the icons above.
@@ -89,8 +92,8 @@ pub struct Assets;
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui::Result<Option<std::borrow::Cow<'static, [u8]>>> {
         // A file's kind: Catppuccin's icon, made from the set (loom-core's file_icons).
-        if let Some(name) = path.strip_prefix(FILE_ICONS).and_then(|p| p.strip_suffix(".svg")) {
-            return Ok(loom_core::file_icons::svg(name).map(|svg| std::borrow::Cow::Owned(svg.into_bytes())));
+        if let Some((side, name)) = path.strip_prefix(FILE_ICONS).and_then(|p| p.strip_suffix(".svg")?.split_once('/')) {
+            return Ok(loom_core::file_icons::svg(name, side == "dark").map(|svg| std::borrow::Cow::Owned(svg.into_bytes())));
         }
         Ok(ALL.iter().find(|(p, _)| *p == path).map(|(_, bytes)| std::borrow::Cow::Borrowed(*bytes)))
     }
@@ -110,7 +113,15 @@ mod tests {
     #[test]
     fn every_icon_is_a_built_in_svg() {
         for (path, bytes) in super::ALL {
-            assert!(path.starts_with("icons/") && std::str::from_utf8(bytes).unwrap().contains("<svg"), "{path}");
+            let svg = std::str::from_utf8(bytes).unwrap();
+            assert!(path.starts_with("icons/") && svg.contains("<svg"), "{path}");
+            // One set to the eye: Lucide's grid and loom's stroke, tinted by the text colour (the marks are filled shapes on a grid of their own).
+            if !path.contains("/mark-") {
+                for part in [r#"viewBox="0 0 24 24""#, r#"stroke-width="1.75""#, r#"stroke="currentColor""#] {
+                    assert!(svg.contains(part), "{path}: no {part}");
+                }
+            }
         }
+        assert!(super::ALL.iter().any(|(path, _)| *path == loom_ui::menu::CHECK), "a menu's check is one of them");
     }
 }

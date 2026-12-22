@@ -1,11 +1,15 @@
 //! A project's icon, for the sidebar and its notifications: a picture the user chose
 //! (`.loom/icon.svg` or `.png`), else the repository's own logo, else loom's fox in the
 //! project's own colour (`.loom/fox`: a hue the first time it is asked for, or a colour the
-//! user picked), with the project's first letter on it.
+//! user picked).
 
 use std::path::{Path, PathBuf};
 
-const APP_ICON: &str = include_str!("../../data/dev.shirvani.Loom.svg");
+/// loom's mark with the thick lines made for small sizes.
+const MARK: &str = include_str!("../../data/logo/agile-l-small-dark.svg");
+/// The size the sidebar draws an icon at, in px. GPUI draws an SVG at twice its own size and
+/// shrinks any picture unfiltered: a file much larger than this comes out as broken dots.
+const SHOWN: u32 = 28;
 /// The hues a fox gets on its own: teal to pink. The warm half reads as loom's signals
 /// (red: failed, gold: waits, green: done), a fox in it as one more of them.
 const HUES: std::ops::RangeInclusive<u16> = 185..=340;
@@ -17,20 +21,93 @@ const SKIP: [&str; 12] = ["node_modules", "target", "build", "dist", "vendor", "
 /// projects: a project without a colour yet takes the hue farthest from theirs.
 pub fn ready(project: &Path, others: &[PathBuf], dark: bool) -> Option<PathBuf> {
     if let Some(own) = chosen(project) {
-        return Some(own);
+        return Some(small(&own));
     }
     if let Some(logo) = logo(project)? {
         return Some(logo);
     }
     let colour = colour(project, others);
-    let letter = project.file_name().and_then(|n| n.to_str()).and_then(|n| n.chars().find(|c| c.is_alphanumeric()));
-    let svg = fox(colour, letter, dark);
-    let path = crate::state::dir().join("icons").join(format!("{:016x}-{}.svg", hash(project), if dark { "dark" } else { "light" }));
+    let svg = fox(colour, dark);
+    let path = icons_dir().join(format!("{:016x}-{}.svg", hash(project), if dark { "dark" } else { "light" }));
     if std::fs::read_to_string(&path).ok().as_deref() != Some(&svg) {
         let _ = std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")));
         let _ = std::fs::write(&path, svg);
     }
     Some(path)
+}
+
+fn icons_dir() -> PathBuf {
+    crate::state::dir().join("icons")
+}
+
+/// A copy of `picture` at the size it is shown, kept in loom's state and made again when the
+/// picture changes; the picture itself when no copy can be made.
+fn small(picture: &Path) -> PathBuf {
+    let Ok(changed) = std::fs::metadata(picture).and_then(|m| m.modified()) else { return picture.to_owned() };
+    let svg = picture.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg"));
+    let copy = icons_dir().join(format!("{:016x}-small.{}", hash(picture), if svg { "svg" } else { "png" }));
+    if std::fs::metadata(&copy).and_then(|m| m.modified()).is_ok_and(|made| made >= changed) {
+        return copy;
+    }
+    let made = std::fs::create_dir_all(icons_dir()).is_ok() && if svg { small_svg(picture, &copy) } else { small_png(picture, &copy) }.is_some();
+    if made { copy } else { picture.to_owned() }
+}
+
+/// The SVG saying the shown size as its own: drawn sharp, whatever size it said before.
+fn small_svg(picture: &Path, copy: &Path) -> Option<()> {
+    std::fs::write(copy, resized(&std::fs::read_to_string(picture).ok()?)?).ok()
+}
+
+/// `svg` with the shown size on its root element; `None` when what it covers can't be told
+/// (no viewBox, and no size in plain pixels either).
+fn resized(svg: &str) -> Option<String> {
+    let start = svg.match_indices("<svg").map(|(i, m)| i + m.len()).find(|&i| svg[i..].starts_with(|c: char| c.is_whitespace()))?;
+    let mut rest = &svg[start..];
+    let (mut kept, mut size, mut view) = (String::new(), [None, None], false);
+    // Its attributes one by one, up to the tag's end.
+    while !rest.trim_start().starts_with(['>', '/']) {
+        let (name, after) = rest.split_once('=')?;
+        let quote = after.trim_start().chars().next().filter(|c| matches!(c, '"' | '\''))?;
+        let (value, next) = after.trim_start()[1..].split_once(quote)?;
+        match name.trim() {
+            "width" => size[0] = value.trim().trim_end_matches("px").parse::<f32>().ok(),
+            "height" => size[1] = value.trim().trim_end_matches("px").parse::<f32>().ok(),
+            name => {
+                view |= name == "viewBox";
+                kept.push_str(&format!(" {name}={quote}{value}{quote}"));
+            }
+        }
+        rest = next;
+    }
+    if !view {
+        let [Some(w), Some(h)] = size else { return None };
+        kept.push_str(&format!(r#" viewBox="0 0 {w} {h}""#));
+    }
+    Some(format!(r#"{} width="{SHOWN}" height="{SHOWN}"{kept}{rest}"#, &svg[..start]))
+}
+
+/// The PNG at twice the shown size (sharp on a 2x screen), every pixel of it counted.
+fn small_png(picture: &Path, copy: &Path) -> Option<()> {
+    let mut whole = image::open(picture).ok()?.into_rgba8();
+    let side = SHOWN * 2;
+    if whole.width().max(whole.height()) <= side {
+        return None;
+    }
+    // Weighed by alpha, else the colour hidden in transparent pixels bleeds into the edges.
+    for p in whole.pixels_mut() {
+        let a = u16::from(p[3]);
+        for c in &mut p.0[..3] {
+            *c = (u16::from(*c) * a / 255) as u8;
+        }
+    }
+    let mut small = image::DynamicImage::ImageRgba8(whole).resize(side, side, image::imageops::FilterType::Triangle).into_rgba8();
+    for p in small.pixels_mut() {
+        let a = u16::from(p[3]).max(1);
+        for c in &mut p.0[..3] {
+            *c = (u16::from(*c) * 255 / a).min(255) as u8;
+        }
+    }
+    small.save(copy).ok()
 }
 
 /// The picture the user chose for it, if any.
@@ -41,7 +118,7 @@ fn chosen(project: &Path) -> Option<PathBuf> {
 /// The project's own logo, looked for once per run (a folder above several repos too): the best
 /// of the SVG and PNG files named `*logo*`, `icon` or `favicon`, or a desktop app's icon (named
 /// by its app id, as `dev.example.App.svg`), up to 6 folders deep.
-/// `None`: still looking, in a thread of its own.
+/// Its `small` copy; `None`: still looking, in a thread of its own.
 fn logo(project: &Path) -> Option<Option<PathBuf>> {
     use std::collections::HashMap;
     use std::sync::{Mutex, PoisonError};
@@ -55,7 +132,7 @@ fn logo(project: &Path) -> Option<Option<PathBuf>> {
     found.insert(project.to_owned(), None);
     let project = project.to_owned();
     std::thread::spawn(move || {
-        let logo = search(&project);
+        let logo = search(&project).map(|l| small(&l));
         FOUND.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_default().insert(project, Some(logo));
     });
     None
@@ -199,7 +276,7 @@ fn read(project: &Path) -> Option<Colour> {
 /// The hues loom gave on its own, "hue path" a line: in loom's state, not the project (looking
 /// at a repo leaves nothing in it).
 fn hues_file() -> PathBuf {
-    crate::state::dir().join("icons").join("hues")
+    icons_dir().join("hues")
 }
 
 fn hues() -> Vec<(u16, PathBuf)> {
@@ -246,8 +323,8 @@ fn hash(path: &Path) -> u64 {
     h.finish()
 }
 
-/// The fox on its tile, as the app icon is drawn (`data/dev.shirvani.Loom.svg`).
-fn fox(colour: Colour, letter: Option<char>, dark: bool) -> String {
+/// The fox on its tile, as the app icon's small sizes are drawn (`data/logo/README.md`).
+fn fox(colour: Colour, dark: bool) -> String {
     let (tile, fox) = match colour {
         Colour::Hue(h) => {
             let h = f64::from(h);
@@ -259,19 +336,9 @@ fn fox(colour: Colour, letter: Option<char>, dark: bool) -> String {
         }
         Colour::Picked(rgb) => picked(rgb),
     };
-    let start = APP_ICON.find("<svg x=").unwrap_or(0);
-    let end = APP_ICON.rfind("</svg>").unwrap_or(APP_ICON.len());
-    let mark = APP_ICON[start..end].replace("url(#agile-l-dark-blue)", "url(#f)");
-    let badge = letter.map_or(String::new(), |l| {
-        let back = if dark { "#051122" } else { "#ffffff" };
-        format!(
-            r##"<rect x="68" y="68" width="56" height="56" rx="14" fill="{back}"/><text x="96" y="110" text-anchor="middle" font-family="Onest, sans-serif" font-size="40" font-weight="500" fill="{}">{}</text>"##,
-            hex(fox[1]),
-            l.to_uppercase()
-        )
-    });
+    let mark = MARK.replacen("<svg ", r#"<svg x="16" y="16" width="96" height="96" "#, 1).replace("url(#agile-l-small-dark-blue)", "url(#f)");
     format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><defs><linearGradient id="t" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="{}"/><stop offset="1" stop-color="{}"/></linearGradient><linearGradient id="f" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="{}"/><stop offset="1" stop-color="{}"/></linearGradient></defs><rect x="6" y="6" width="116" height="116" rx="28" fill="url(#t)"/>{mark}{badge}</svg>
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{SHOWN}" height="{SHOWN}" viewBox="0 0 128 128"><defs><linearGradient id="t" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="{}"/><stop offset="1" stop-color="{}"/></linearGradient><linearGradient id="f" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="{}"/><stop offset="1" stop-color="{}"/></linearGradient></defs><rect x="6" y="6" width="116" height="116" rx="28" fill="url(#t)"/>{mark}</svg>
 "##,
         hex(tile[0]),
         hex(tile[1]),
@@ -392,7 +459,7 @@ mod tests {
         let picture = project.join("mine.png");
         std::fs::write(&picture, "png").unwrap();
         choose(&project, Some(&picture)).unwrap();
-        assert_eq!(ready(&project, &[], true), Some(project.join(".loom/icon.png")));
+        assert_eq!(ready(&project, &[], true), Some(project.join(".loom/icon.png")), "not a real PNG: shown as it is");
         assert!(custom(&project));
         // picking the current icon again keeps it
         choose(&project, Some(&project.join(".loom/icon.png"))).unwrap();
@@ -416,9 +483,36 @@ mod tests {
 
     #[test]
     fn the_fox_is_recoloured() {
-        let svg = fox(Colour::Hue(290), Some('l'), true);
+        let svg = fox(Colour::Hue(290), true);
         assert!(svg.contains("fill=\"url(#f)\""));
-        assert!(svg.contains(">L</text>"));
         assert_eq!(svg.matches("<svg").count(), 2);
+        // GPUI shrinks an image unfiltered: without its shown size the lines break up.
+        assert!(svg.starts_with(r#"<svg xmlns="http://www.w3.org/2000/svg" width="28" height="28""#));
+    }
+
+    #[test]
+    fn an_svg_logo_takes_the_shown_size() {
+        let inside = r#"<rect width="9" height="9"/></svg>"#;
+        let with = |tag: &str| resized(&format!("<?xml version=\"1.0\"?><!-- <svg> --><svg {tag}>{inside}"));
+        let small = |rest: &str| Some(format!("<?xml version=\"1.0\"?><!-- <svg> --><svg width=\"28\" height=\"28\"{rest}>{inside}"));
+        assert_eq!(with("width='512' viewBox=\"0 0 8 4\"\n height = \"256mm\" fill=\"a>b\""), small(" viewBox=\"0 0 8 4\" fill=\"a>b\""));
+        assert_eq!(with("width=\"512px\" height=\"256\""), small(" viewBox=\"0 0 512 256\""));
+        assert_eq!(with("width=\"100%\" height=\"100%\""), None);
+        assert_eq!(resized("<svg/>"), None);
+        assert_eq!(resized("<svg width"), None);
+    }
+
+    #[test]
+    fn a_large_png_is_made_small_without_dark_edges() {
+        let dir = std::env::temp_dir().join(format!("loom-small-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // White on the left, transparent black on the right.
+        image::RgbaImage::from_fn(300, 150, |x, _| image::Rgba(if x < 145 { [255; 4] } else { [0; 4] })).save(dir.join("logo.png")).unwrap();
+        assert!(small_png(&dir.join("logo.png"), &dir.join("small.png")).is_some());
+        let small = image::open(dir.join("small.png")).unwrap().into_rgba8();
+        assert_eq!(small.dimensions(), (56, 28));
+        assert!(small.pixels().all(|p| p[3] < 16 || p[0] > 240));
+        assert!(small_png(&dir.join("small.png"), &dir.join("again.png")).is_none(), "small already");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -123,7 +123,7 @@ impl Agents {
 
 /// Go to an agent's rows, "title · project"; one that repeats an earlier row gets its count
 /// ("New agent (2) · lg-ta"): two agents of one name in one project read as one row twice.
-pub(super) fn go_to_labels<'a>(agents: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<String> {
+pub(crate) fn go_to_labels<'a>(agents: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<String> {
     let mut seen: std::collections::HashMap<(&str, &str), usize> = std::collections::HashMap::new();
     agents
         .map(|(title, project)| {

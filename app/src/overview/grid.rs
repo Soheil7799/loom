@@ -219,6 +219,11 @@ impl Slot {
     pub fn new(now: usize, at: gpui::Point<gpui::Pixels>) -> Slot {
         Slot { now, before: None, at }
     }
+
+    /// Let go at `pointer`, never having left its place: a click whose hand shook, not a drag.
+    pub fn clicked(&self, pointer: gpui::Point<gpui::Pixels>) -> bool {
+        self.before.is_none() && f32::from(pointer.x - self.at.x).hypot(f32::from(pointer.y - self.at.y)) < 8.
+    }
 }
 
 /// `slot` with the pointer at `pointer`: `slot_at`'s answer, except going back to the slot
@@ -240,6 +245,15 @@ pub fn next_slot(rects: &[(&str, gpui::Bounds<gpui::Pixels>)], pointer: gpui::Po
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shaky_click_is_no_drag() {
+        let at = |x: f32, y: f32| gpui::point(gpui::px(x), gpui::px(y));
+        let slot = Slot::new(2, at(100., 100.));
+        assert!(slot.clicked(at(104., 97.)));
+        assert!(!slot.clicked(at(140., 100.)), "carried off and brought back near");
+        assert!(!Slot { before: Some(1), ..slot }.clicked(at(100., 100.)), "it went to another place first");
+    }
 
     fn at(cells: &[Cell]) -> Vec<(u16, u16)> {
         cells.iter().map(|c| (c.col, c.row)).collect()

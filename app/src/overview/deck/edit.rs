@@ -31,7 +31,7 @@ pub(crate) struct Edit {
     drag: Option<Dragging>,
     said: String,
     cells: RefCell<Vec<(&'static str, grid::Cell)>>,
-    /// The widgets with nothing to show (folded under the deck after Done), as last drawn: Small,
+    /// The widgets with nothing to show (gone from Home after Done), as last drawn: Small,
     /// after the others, so entering edit mode moves no card that shows something.
     folded: RefCell<Vec<&'static str>>,
     rects: Rc<RefCell<Vec<(&'static str, Bounds<Pixels>)>>>,
@@ -120,12 +120,12 @@ const ABOUT: &[(&str, &str, &str)] = &[
     ("needs", crate::icons::BELL, "Questions, permissions and failures waiting for you"),
     ("agents", crate::icons::WORKSHOP, "Every agent and what it does now"),
     ("today", crate::icons::CLOCK, "The prompts scheduled for today"),
-    ("jobs", crate::icons::JOBS, "Commands running in the tray, and the last finished"),
+    ("jobs", crate::icons::JOBS, "Commands running in the Jobs panel, and the last finished"),
     ("done", crate::icons::CIRCLE_CHECK, "Turns, files, commits and steps done today"),
     ("tokens", crate::icons::CHART, "The tokens used on each of the last 7 days"),
     ("repos", crate::icons::GRAPH, "Repos with changes or commits not pushed"),
     ("who", crate::icons::CHANGES, "The files each agent edited lately"),
-    ("outside", crate::icons::TAIL, "Claude Code's sessions running outside loom"),
+    ("outside", crate::icons::OUTSIDE, "Claude Code's sessions running outside loom"),
     ("yours", crate::icons::WIDGETS, "Your own commands' output (set in Settings)"),
     ("cards", crate::icons::WIDGETS, "Cards your agents pin here"),
     ("digest", crate::icons::HISTORY, "What happened while you were away"),
@@ -418,9 +418,16 @@ impl Overview {
         }
     }
 
-    /// A drag dropped on the deck: its widget where its placeholder is.
-    pub(in crate::overview) fn drop_dragged(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(d) = self.edit.as_mut().and_then(|e| e.drag.take()) else { return };
+    /// A drag dropped on the deck: its widget where its placeholder is. A card (`lifted`) let go
+    /// where it was, the pointer a few pixels on, was clicked: its menu.
+    pub(in crate::overview) fn drop_dragged(&mut self, lifted: Option<&DraggedWidget>, window: &mut Window, cx: &mut Context<Self>) {
+        let drag = self.edit.as_mut().and_then(|e| e.drag.take());
+        if let Some(card) = lifted
+            && drag.is_none_or(|d| d.slot.clicked(window.mouse_position()))
+        {
+            return self.widget_menu(card.key, window, cx);
+        }
+        let Some(d) = drag else { return };
         if d.new {
             return self.add_widget(d.key, Some(d.slot.now), window, cx);
         }
@@ -483,7 +490,7 @@ impl Overview {
         for (key, d) in drawn {
             match d {
                 Drawn::Card(size, card) | Drawn::Loading(size, card) => cards.push((key, size, Some(card))),
-                Drawn::Quiet(icon, said) | Drawn::Empty(icon, said) => {
+                Drawn::Empty(icon, said) => {
                     folds.push(key);
                     cards.push((key, Size::Small.cells(), Some(folded(key, icon, &said, theme))));
                 }
@@ -567,8 +574,8 @@ impl Overview {
             .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |o, _, window, cx| o.widget_menu(key, window, cx)))
             // (Needs you is locked: never lifted)
             .when(key != grid::PINNED, |d| d.cursor_grab().on_drag(DraggedWidget { key, size }, |dragged, _, _, cx| cx.new(|_| dragged.clone())))
-            .on_drop(cx.listener(|o, _: &DraggedWidget, window, cx| o.drop_dragged(window, cx)))
-            .on_drop(cx.listener(|o, _: &DraggedNew, window, cx| o.drop_dragged(window, cx)));
+            .on_drop(cx.listener(|o, card: &DraggedWidget, window, cx| o.drop_dragged(Some(card), window, cx)))
+            .on_drop(cx.listener(|o, _: &DraggedNew, window, cx| o.drop_dragged(None, window, cx)));
         if n > 1 {
             return overlay.role(Role::Button).aria_label(format!("{}, card {n} of {of}", name_of(key))).into_any_element();
         }
