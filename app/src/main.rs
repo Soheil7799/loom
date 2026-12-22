@@ -63,11 +63,15 @@ fn windowless(args: &[String]) -> Option<i32> {
         "capture" => loom_core::capture::run(&rest()),
         // A bridge, started by loomd (core/src/bridges).
         "bridge" => bridge(args.get(1).map(String::as_str)),
-        // How well the note agent does on a test set (with that vault's topics, else the defaults).
-        "scribe-eval" => {
-            let cases = args.get(1).cloned().unwrap_or_else(|| "data/scribe-cases.jsonl".to_owned());
-            loom_core::scribe::eval(std::path::Path::new(&cases), args.get(2).map(std::path::Path::new))
-        }
+        // How well the note agent does on a test set of your own, a case a line (with that
+        // vault's topics, else the defaults).
+        "scribe-eval" => match args.get(1) {
+            Some(cases) => loom_core::scribe::eval(std::path::Path::new(cases), args.get(2).map(std::path::Path::new)),
+            None => {
+                eprintln!("usage: loom scribe-eval <cases.jsonl> [vault]");
+                2
+            }
+        },
         _ => return None,
     })
 }
