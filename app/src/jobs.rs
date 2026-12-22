@@ -72,6 +72,9 @@ pub struct Tray {
     wake: async_channel::Sender<()>,
     /// The job whose whole output shows under the chat (its card clicked).
     pinned: Option<String>,
+    /// Its output's scroll, kept at the last row written until the user scrolls up.
+    pin_scroll: gpui::UniformListScrollHandle,
+    pin_follows: bool,
     /// A job chip's right-click menu, and where.
     menu: loom_ui::menu::Open,
     /// While a job of the project runs: the panel redrawn each second (its running time).
@@ -101,7 +104,7 @@ impl Tray {
                 }
             }
         });
-        let mut tray = Tray { jobs, browsers, shown: HashMap::new(), project: None, project_name: String::new(), screens: HashMap::new(), seen: HashMap::new(), command: None, return_focus: None, wake, pinned: None, menu: None, mine: Vec::new(), ticking: None, panel_view: None, arrived: HashMap::new(), _follow: follow };
+        let mut tray = Tray { jobs, browsers, shown: HashMap::new(), project: None, project_name: String::new(), screens: HashMap::new(), seen: HashMap::new(), command: None, return_focus: None, wake, pinned: None, pin_scroll: gpui::UniformListScrollHandle::new(), pin_follows: true, menu: None, mine: Vec::new(), ticking: None, panel_view: None, arrived: HashMap::new(), _follow: follow };
         tray.refresh(true, cx);
         tray
     }
@@ -249,6 +252,7 @@ impl Tray {
     /// Job `id`'s whole output shown under the chat, or hidden when it is the one shown.
     pub fn toggle_pin(&mut self, id: &str, cx: &mut Context<Self>) {
         self.pinned = if self.pinned.as_deref() == Some(id) { None } else { Some(id.to_owned()) };
+        self.pin_follows = true;
         cx.notify();
     }
 
@@ -330,7 +334,7 @@ impl Tray {
                 continue;
             }
             peek.drawn += 1;
-            let tail = tail(peek.parser.screen(), 4);
+            let tail = tail(peek.parser.screen(), TAIL);
             changed |= tail != peek.tail || self.pinned.as_ref() == Some(id);
             peek.tail = tail;
         }
@@ -391,6 +395,17 @@ fn status_color(job: &Value, theme: &Theme) -> Hsla {
         (Some("exited"), _) => theme.err,
         _ => theme.accent,
     }
+}
+
+/// How many of its output's last lines a job's card shows.
+const TAIL: usize = 4;
+
+/// The height of a row of the pinned job's output.
+const PIN_ROW: f32 = 18.;
+
+/// The last row of `lines` with something on it.
+fn last_written(lines: &[String]) -> usize {
+    lines.iter().rposition(|l| !l.trim_end().is_empty()).unwrap_or(0)
 }
 
 /// The last `n` rows of `screen` with something on them (a job card's glimpse of its output).
@@ -489,7 +504,11 @@ impl Tray {
             let name: SharedString = job["name"].as_str().unwrap_or("job").to_owned().into();
             let status = timing(job, now);
             let shown = self.pinned.as_deref() == Some(id.as_str());
-            let lines = self.screens.get(&id).map(|s| s.tail.clone()).unwrap_or_default();
+            let mut lines = self.screens.get(&id).map(|s| s.tail.clone()).unwrap_or_default();
+            // While it runs, room for all of them: the cards below don't move as they come.
+            if job["status"] == "running" && lines.len() < TAIL {
+                lines.resize(TAIL, "\u{a0}".to_owned());
+            }
             let (click, for_menu) = (id.clone(), job.clone());
             // (on the shown card's selected tint, quiet falls under 4.5:1 in light themes)
             let aside = if shown { theme.on_selected_quiet() } else { theme.quiet };
@@ -521,7 +540,7 @@ impl Tray {
                         .gap(px(8.))
                         .child(div().size(px(7.)).rounded_full().bg(status_color(job, &theme)))
                         .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(name))
-                        .child(div().text_size(px(12.)).text_color(aside).child(status)),
+                        .child(div().text_size(px(12.)).font(fonts::digits(FontWeight::NORMAL)).text_color(aside).child(status)),
                 )
                 .child(div().font(mono.clone()).text_size(px(12.)).truncate().text_color(theme.fg.opacity(0.85)).child(format!("$ {}", job["command"].as_str().unwrap_or_default().replace('\n', " "))))
                 .when(!lines.is_empty(), |d| {
@@ -567,6 +586,12 @@ impl Render for Tray {
             screen.lines = std::rc::Rc::new(screen.parser.screen().rows(0, cols).collect());
             screen.lines_at = screen.drawn;
         }
+        // At the end of what is written, not of the screen (its rows below are blank).
+        if self.pin_follows
+            && let Some(screen) = self.pinned.as_ref().and_then(|id| self.screens.get(id))
+        {
+            self.pin_scroll.scroll_to_item_strict(last_written(&screen.lines), gpui::ScrollStrategy::Bottom);
+        }
         let jobs = &self.mine;
         let shown = self.pinned.as_ref().and_then(|id| Some((jobs.iter().find(|j| j["id"].as_str() == Some(id.as_str()))?.clone(), self.screens.get(id)?)));
         let dock = shown.map(|(job, screen)| {
@@ -604,10 +629,17 @@ impl Render for Tray {
                         .py(px(8.))
                         .font(fonts::font(fonts::MONO, FontWeight::NORMAL))
                         .text_size(px(13.))
+                        // Scrolled up, it stays there; back at the end, it follows again.
+                        .on_scroll(cx.listener(|t, _, _, _| {
+                            let base = t.pin_scroll.0.borrow().base_handle.clone();
+                            let bottom = base.bounds().size.height - base.offset().y;
+                            let last = t.pinned.as_ref().and_then(|id| t.screens.get(id)).map_or(0, |s| last_written(&s.lines));
+                            t.pin_follows = bottom >= px(PIN_ROW * (last + 1) as f32 - 1.);
+                        }))
                         // Only the rows in view are drawn (a screen is up to 500).
                         .child({
                             let lines = screen.lines.clone();
-                            gpui::uniform_list("job-lines", lines.len(), move |range, _, _| range.map(|i| div().h(px(18.)).whitespace_nowrap().child(lines[i].clone())).collect()).size_full()
+                            gpui::uniform_list("job-lines", lines.len(), move |range, _, _| range.map(|i| div().h(px(PIN_ROW)).whitespace_nowrap().child(lines[i].clone())).collect()).track_scroll(&self.pin_scroll).size_full()
                         }),
                 )
         });
@@ -642,6 +674,13 @@ mod tests {
         let failed = serde_json::json!({ "status": "exited", "exit_code": 1, "started": t(1000), "ended": t(1005) });
         assert!(timing(&failed, 2000).starts_with("failed (exit 1) "));
         assert_eq!(timing(&serde_json::json!({ "status": "running" }), 5), "running", "a run older than loomd's start");
+    }
+
+    #[test]
+    fn the_output_ends_at_its_last_written_row() {
+        let lines = |l: &[&str]| l.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(super::last_written(&lines(&["$ make", "", "done ", "   ", ""])), 2);
+        assert_eq!((super::last_written(&lines(&["", ""])), super::last_written(&[])), (0, 0));
     }
 
     #[test]
