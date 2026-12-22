@@ -386,11 +386,10 @@ mod tests {
         project
     }
 
-    /// What the user asks git to do (a worktree made, Review's commit) runs no hook and no
-    /// fsmonitor an agent may have put in the repo, but the repo's filters still run: git-crypt
-    /// must encrypt what is committed and decrypt what is checked out.
+    /// What the user asks git to do (a worktree made, Review's commit) runs no hook, no
+    /// fsmonitor and no filter loom doesn't know: an agent may have put them in the repo.
     #[test]
-    fn acting_runs_the_repos_filters_but_no_hook() {
+    fn acting_runs_no_hook_and_no_unknown_filter() {
         use std::os::unix::fs::PermissionsExt;
         let project = repo("hooks");
         let root = project.parent().unwrap().to_owned();
@@ -401,18 +400,29 @@ mod tests {
         for hook in ["post-checkout", "pre-commit", "reference-transaction"] {
             script(project.join(".git/hooks").join(hook), hook);
         }
-        script(root.join("fsmonitor"), "fsmonitor");
-        let monitor = root.join("fsmonitor").to_string_lossy().into_owned();
-        for (key, value) in [("core.fsmonitor", monitor.as_str()), ("filter.up.clean", "tr a-z A-Z"), ("filter.up.smudge", "tr A-Z a-z"), ("filter.up.required", "true"), ("user.name", "t"), ("user.email", "t@t")] {
+        for program in ["fsmonitor", "git-crypt", "driver"] {
+            script(root.join(program), program);
+        }
+        let at = |program: &str| root.join(program).to_string_lossy().into_owned();
+        for (key, value) in [("core.fsmonitor", at("fsmonitor").as_str()), ("user.name", "t"), ("user.email", "t@t")] {
             git(&project, &["config", key, value]).unwrap();
         }
-        std::fs::write(project.join(".gitattributes"), "*.txt filter=up\n").unwrap();
+        std::fs::write(project.join(".gitattributes"), "*.txt filter=up merge=up\n").unwrap();
         std::fs::write(project.join("a.txt"), "secret\n").unwrap();
         git_acting(&project, &["add", "a.txt", ".gitattributes"]).unwrap();
         git_acting(&project, &["commit", "-q", "-m", "a"]).unwrap();
-        assert_eq!(git(&project, &["show", "HEAD:a.txt"]).unwrap(), "SECRET\n", "cleaned as committed");
         let dir = add(&project, "hooked").unwrap();
-        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "secret\n", "smudged as checked out");
+        // A script of the agent's named as a filter loom knows; then a merge driver.
+        git(&project, &["config", "filter.up.smudge", &at("git-crypt")]).unwrap();
+        assert!(add(&project, "filtered").is_err_and(|e| e.contains("filter.up.smudge")));
+        assert!(pair(&dir, false).is_err() && paired_from(&project).is_none());
+        git(&project, &["config", "--unset", "filter.up.smudge"]).unwrap();
+        git(&project, &["config", "merge.up.driver", &at("driver")]).unwrap();
+        for (at, text) in [(&dir, "theirs\n"), (&project, "ours\n")] {
+            std::fs::write(at.join("a.txt"), text).unwrap();
+            git_acting(at, &["commit", "-q", "-am", "b"]).unwrap();
+        }
+        assert!(merge(&dir).is_err_and(|e| e.contains("merge.up.driver")));
         let ran = || std::fs::read_dir(&root).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("ran-")).collect::<Vec<_>>();
         assert_eq!(ran(), Vec::<String>::new());
         // the user's own git runs them: the test would see one

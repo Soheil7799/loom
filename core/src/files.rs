@@ -2,67 +2,131 @@
 //! never clash, folders copied whole, the vault's own trash.
 
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// How long git may take to look at a repo, and to change one (a big checkout, a passphrase
+/// asked for a signature): on a network folder that hangs it would never answer.
+const LOOK: Duration = Duration::from_secs(60);
+const ACT: Duration = Duration::from_secs(15 * 60);
 
 /// Runs git in `repo` to look at it (`git_command`): its output, or what it said went wrong.
 pub fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
-    output_of(git_command(repo, args))
+    git_with(repo, args, None)
 }
 
-/// Runs git in `repo` (`acting_command`): only for what the user asked git to do (Review's
-/// stage and commit, a worktree made, merged back or tried in the project).
+/// `git`, with `input` on its stdin.
+pub(crate) fn git_with(repo: &Path, args: &[&str], input: Option<&str>) -> Result<String, String> {
+    run(git_command(repo, args), input, LOOK)
+}
+
+/// Runs git in `repo` to change it: only for what the user asked git to do (Review's stage and
+/// commit, a worktree made, merged back or tried in the project) and Scribe's commits. Its
+/// filters run as in a terminal (git-crypt encrypts on commit, decrypts on checkout), but no
+/// hook, no fsmonitor and no upkeep (a hook of its own): agents write those where they work (a
+/// repo they made, even when Claude Code's sandbox shuts the project's own), and loomd would
+/// run them out of the agent's sandbox. For the same reason, refused when the repo's own
+/// config names another program it would run (`unknown_command`). Settings go in as
+/// `git_command`'s do.
 pub fn git_acting(repo: &Path, args: &[&str]) -> Result<String, String> {
-    let mut command = acting_command(repo);
-    command.args(args);
-    output_of(command)
-}
-
-/// git in `repo` to change it, its filters running as in a terminal (git-crypt encrypts on
-/// commit, decrypts on checkout) but no hook and no fsmonitor: agents write those where they
-/// work (a repo they made, even when Claude Code's sandbox shuts the project's own), and loomd
-/// would run them out of the agent's sandbox. Settings go in as `git_command`'s do.
-pub fn acting_command(repo: &Path) -> std::process::Command {
-    let mut command = std::process::Command::new("git");
-    command.arg("-C").arg(repo);
-    command.env("GIT_CONFIG_COUNT", "2");
-    command.env("GIT_CONFIG_KEY_0", "core.hooksPath").env("GIT_CONFIG_VALUE_0", "/dev/null");
-    command.env("GIT_CONFIG_KEY_1", "core.fsmonitor").env("GIT_CONFIG_VALUE_1", "false");
-    command
-}
-
-/// The first filter the repo's own config names that runs anything but git-crypt or git-lfs as
-/// they set themselves up (`"git-crypt" clean`, `git-lfs filter-process`): Review's stage and
-/// commit run filters, and a repo an agent made inside a project may name any command. Also a
-/// signing program or merge driver its own config names (its key, then).
-pub(crate) fn unknown_filter(repo: &Path) -> Option<String> {
-    let known = |command: &str| {
-        let mut words = command.split_whitespace();
-        let program = words.next().unwrap_or("").trim_matches('"');
-        let name = program.rsplit('/').next().unwrap_or("");
-        matches!(name, "git-crypt" | "git-lfs") && !program.contains(['$', '`', ';']) && words.all(|w| w.chars().all(|c| c.is_ascii_alphanumeric() || "-%._".contains(c)))
-    };
-    // a signing program (run on commit when signing is on) or a merge driver, named by the repo
-    let listed = std::process::Command::new("git").arg("-C").arg(repo).args(["config", "-z", "--show-scope", "--name-only", "--get-regexp", r"^(gpg\.(.*\.)?program|merge\..*\.driver)$"]).output();
-    if let Ok(listed) = listed {
-        let text = String::from_utf8_lossy(&listed.stdout).into_owned();
-        let fields: Vec<&str> = text.split('\0').collect();
-        if let Some([_, key]) = fields.as_chunks::<2>().0.iter().find(|[scope, _]| matches!(*scope, "local" | "worktree")) {
-            return Some(key.trim().to_owned());
-        }
+    if let Some(what) = unknown_command(repo, args) {
+        return Err(format!("this repository's own git config runs a program loom doesn't know ({what}). Do this in a terminal; or, if that setting is yours, move it to your own git config (git config --global) and try again"));
     }
-    own_filters(repo).into_iter().find(|name| {
-        ["clean", "smudge", "process"].iter().any(|key| {
-            let got = std::process::Command::new("git").arg("-C").arg(repo).args(["config", "--get", &format!("filter.{name}.{key}")]).output();
-            got.is_ok_and(|o| o.status.success() && !known(String::from_utf8_lossy(&o.stdout).trim()))
-        })
-    })
+    let mut command = Command::new("git");
+    command.arg("-C").arg(repo).args(args);
+    let config = [("core.hooksPath", "/dev/null"), ("core.fsmonitor", "false"), ("maintenance.auto", "false")];
+    command.env("GIT_CONFIG_COUNT", config.len().to_string());
+    for (i, (key, value)) in config.iter().enumerate() {
+        command.env(format!("GIT_CONFIG_KEY_{i}"), key).env(format!("GIT_CONFIG_VALUE_{i}"), value);
+    }
+    // A partial clone fetches what it lacks, by programs the repo's config may name too.
+    if !own_config(repo, r"^(core\.(sshcommand|gitproxy|askpass)|credential\.(.*\.)?helper|protocol\..*|remote\..*\.uploadpack)$").is_empty() {
+        command.env("GIT_NO_LAZY_FETCH", "1");
+    }
+    run(command, None, ACT)
 }
 
-fn output_of(mut command: std::process::Command) -> Result<String, String> {
-    let output = command.output().map_err(|e| e.to_string())?;
-    if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-    } else {
-        Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
+/// The first program the repo's own config (which an agent can write, where the user's own
+/// is theirs) has git run for `args`, as "key = value": a filter other than git-crypt or
+/// git-lfs as they set themselves up, a program git-lfs would run, and for a commit or a merge
+/// what signs it, or a merge driver.
+fn unknown_command(repo: &Path, args: &[&str]) -> Option<String> {
+    let mut keys = r"filter\..*\.(clean|smudge|process)|lfs\.(customtransfer\..*\.path|extension\..*\.(clean|smudge))".to_owned();
+    let act = args.iter().find(|a| !a.starts_with('-'));
+    if matches!(act, Some(&"commit" | &"merge")) {
+        keys.push_str(r"|gpg\.(.*\.)?(program|defaultkeycommand)");
+    }
+    if act == Some(&"merge") {
+        keys.push_str(r"|merge\..*\.driver");
+    }
+    let known = |key: &str, value: &str| match key.split('.').next() {
+        _ if value.trim().is_empty() => true,
+        Some("filter") => known_filter(value, repo),
+        // (git's own example, keeping the branch's side: `merge.ours.driver true`)
+        Some("merge") => value.trim() == "true",
+        _ => false,
+    };
+    own_config(repo, &format!("^({keys})$")).into_iter().find(|(key, value)| !known(key, value)).map(|(key, value)| format!("{key} = {}", value.trim()))
+}
+
+/// Whether filter `command` is git-crypt's or git-lfs's as they set themselves up
+/// (`"git-crypt" clean`, `git-lfs clean -- %f`), the program by its bare name (found on
+/// $PATH) or from a folder agents don't work in: a script of that name in the project would
+/// be the agent's.
+fn known_filter(command: &str, repo: &Path) -> bool {
+    let plain = |word: &str, more: &str| word.chars().all(|c| c.is_ascii_alphanumeric() || more.contains(c));
+    let mut words = command.split_whitespace();
+    let program = words.next().unwrap_or("").trim_matches('"');
+    if !matches!(program.rsplit('/').next(), Some("git-crypt" | "git-lfs")) || !plain(program, "-_./+@") || !words.all(|w| plain(w, "-_.%=")) {
+        return false;
+    }
+    let mut agents = vec![repo.to_owned(), crate::paths::home(), crate::paths::runtime_dir(), std::env::temp_dir()];
+    agents.extend(["/tmp", "/var/tmp", "/dev", "/proc", "/run/user"].map(PathBuf::from));
+    // (its worktrees, beside it)
+    agents.extend(repo.file_name().map(|n| repo.with_file_name(format!("{}.worktrees", n.to_string_lossy()))));
+    agents.extend(agents.clone().iter().filter_map(|d| d.canonicalize().ok()));
+    let elsewhere = |p: &Path| p.is_absolute() && p.components().all(|c| c != std::path::Component::ParentDir) && !agents.iter().any(|d| p.starts_with(d));
+    !program.contains('/') || elsewhere(Path::new(program)) && Path::new(program).canonicalize().map_or(true, |p| elsewhere(&p))
+}
+
+/// `command` (git) run, at most `limit`: its output, or what it said went wrong.
+pub(crate) fn run(mut command: Command, input: Option<&str>, limit: Duration) -> Result<String, String> {
+    use std::io::{Read, Write};
+    command.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() });
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command.spawn().map_err(|e| format!("git: {e}"))?;
+    // Written from its own thread while the output is read: git may answer as it reads
+    // (check-ignore --stdin), and a full pipe each way would wait forever.
+    let writer = input.map(str::to_owned).zip(child.stdin.take()).map(|(text, mut stdin)| std::thread::spawn(move || stdin.write_all(text.as_bytes())));
+    let (tell, read) = std::sync::mpsc::channel();
+    let pipes: [Option<Box<dyn Read + Send>>; 2] = [child.stdout.take().map(|p| Box::new(p) as _), child.stderr.take().map(|p| Box::new(p) as _)];
+    for (i, mut pipe) in pipes.into_iter().flatten().enumerate() {
+        let tell = tell.clone();
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = tell.send((i, pipe.read_to_end(&mut bytes).map(|_| bytes)));
+        });
+    }
+    let by = Instant::now() + limit;
+    let mut said = [Vec::new(), Vec::new()];
+    for _ in 0..2 {
+        let Ok((i, bytes)) = read.recv_timeout(by.saturating_duration_since(Instant::now())) else {
+            // Asked to stop (it takes its lock files away), and not waited for: one stuck on a
+            // dead network folder can't even be killed.
+            // SAFETY: plain kill(2); `child` isn't waited for yet, so the id is still its own.
+            unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+            std::thread::spawn(move || child.wait());
+            return Err(format!("git didn't answer in {} seconds, so loom stopped it: is the folder on a network drive that is away?", limit.as_secs()));
+        };
+        said[i] = bytes.map_err(|e| format!("git: {e}"))?;
+    }
+    let status = child.wait().map_err(|e| format!("git: {e}"))?;
+    if !status.success() {
+        return Err(String::from_utf8_lossy(&said[1]).trim().to_owned());
+    }
+    match writer.map(|w| w.join().unwrap_or_else(|_| Err(std::io::Error::other("the writer panicked")))) {
+        Some(Err(e)) => Err(format!("git: {e}")),
+        _ => Ok(String::from_utf8_lossy(&said[0]).into_owned()),
     }
 }
 
@@ -72,8 +136,8 @@ fn output_of(mut command: std::process::Command) -> Result<String, String> {
 /// external diffs and textconv, submodules' own work trees, and the filters the repo's own
 /// config defines (the user's global ones, git-lfs's, still run). Settings go in by
 /// `GIT_CONFIG_COUNT`, which beats the repo's config and takes a filter's name as it is.
-pub fn git_command(repo: &Path, args: &[&str]) -> std::process::Command {
-    let mut command = std::process::Command::new("git");
+fn git_command(repo: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new("git");
     command.arg("-C").arg(repo);
     let mut config: Vec<(String, &str)> = [("core.fsmonitor", "false"), ("core.hooksPath", "/dev/null"), ("protocol.allow", "never"), ("log.showSignature", "false")].map(|(key, value)| (key.to_owned(), value)).to_vec();
     for name in own_filters(repo) {
@@ -106,24 +170,24 @@ pub fn git_command(repo: &Path, args: &[&str]) -> std::process::Command {
 
 /// The filters `repo`'s own config defines (not the user's global or system one), by name.
 pub(crate) fn own_filters(repo: &Path) -> Vec<String> {
-    let listed = std::process::Command::new("git").arg("-C").arg(repo).args(["config", "-z", "--show-scope", "--get-regexp", r"^filter\..*\.(clean|smudge|process)$"]).output();
-    let Ok(listed) = listed else { return Vec::new() };
-    // each: "<scope>\0<key>\n<value>\0"
-    let text = String::from_utf8_lossy(&listed.stdout);
-    let fields: Vec<&str> = text.split('\0').collect();
-    let mut names: Vec<String> = fields
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .filter_map(|[scope, entry]| {
-            let key = entry.split_once('\n').map_or(*entry, |(key, _)| key);
-            let name = key.strip_prefix("filter.")?.rsplit_once('.')?.0;
-            matches!(*scope, "local" | "worktree").then(|| name.to_owned())
-        })
-        .collect();
+    let keys = own_config(repo, r"^filter\..*\.(clean|smudge|process)$");
+    let mut names: Vec<String> = keys.iter().filter_map(|(key, _)| Some(key.strip_prefix("filter.")?.rsplit_once('.')?.0.to_owned())).collect();
     names.sort();
     names.dedup();
     names
+}
+
+/// The settings `repo`'s own config has (not the user's global or system one) whose key
+/// matches `keys` (git's: a section and a name in small letters), as (key, value).
+fn own_config(repo: &Path, keys: &str) -> Vec<(String, String)> {
+    let mut command = Command::new("git");
+    command.arg("-C").arg(repo).args(["config", "-z", "--show-scope", "--get-regexp", keys]);
+    // (none is an error to git, saying nothing)
+    let text = run(command, None, LOOK).unwrap_or_default();
+    // each: "<scope>\0<key>\n<value>\0"
+    let fields: Vec<&str> = text.split('\0').collect();
+    let own = fields.as_chunks::<2>().0.iter().filter(|[scope, _]| matches!(*scope, "local" | "worktree"));
+    own.map(|[_, entry]| entry.split_once('\n').unwrap_or((entry, ""))).map(|(key, value)| (key.to_owned(), value.to_owned())).collect()
 }
 
 /// `wanted`, or "name (2).ext", "name (3).ext"… if it is taken.
@@ -252,24 +316,48 @@ pub fn git_status(repo: &Path) -> std::collections::HashMap<PathBuf, char> {
 mod tests {
     #[test]
     fn only_git_crypt_and_git_lfs_filters_are_known() {
-        let dir = std::env::temp_dir().join(format!("loom-filters-{}", crate::rt::uuid()));
+        let root = std::env::temp_dir().join(format!("loom-filters-{}", crate::rt::uuid()));
+        let dir = root.join("app");
         std::fs::create_dir_all(&dir).unwrap();
-        let set = |key: &str, value: &str| assert!(std::process::Command::new("git").arg("-C").arg(&dir).args(["config", key, value]).status().unwrap().success());
-        assert!(std::process::Command::new("git").arg("-C").arg(&dir).args(["init", "-q"]).status().unwrap().success());
-        assert_eq!(unknown_filter(&dir), None);
-        set("filter.git-crypt.smudge", "\"/usr/bin/git-crypt\" smudge");
-        set("filter.git-crypt.clean", "\"git-crypt\" clean");
-        set("filter.lfs.process", "git-lfs filter-process");
-        set("filter.lfs.clean", "git-lfs clean -- %f");
-        assert_eq!(unknown_filter(&dir), None);
-        set("filter.sneaky.clean", "git-crypt clean; touch owned");
-        assert_eq!(unknown_filter(&dir).as_deref(), Some("sneaky"));
-        set("filter.sneaky.clean", "sh -c id");
-        assert_eq!(unknown_filter(&dir).as_deref(), Some("sneaky"));
-        set("filter.sneaky.clean", "git-lfs clean -- %f");
-        set("gpg.ssh.program", "sh");
-        assert_eq!(unknown_filter(&dir).as_deref(), Some("gpg.ssh.program"));
-        let _ = std::fs::remove_dir_all(&dir);
+        let config = |args: &[&str]| assert!(Command::new("git").arg("-C").arg(&dir).arg("config").args(args).status().unwrap().success());
+        assert!(Command::new("git").arg("-C").arg(&dir).args(["init", "-q"]).status().unwrap().success());
+        let named = |args: &[&str]| unknown_command(&dir, args);
+        assert_eq!(named(&["add"]), None);
+        config(&["filter.git-crypt.smudge", "\"/usr/bin/git-crypt\" smudge --key-name=team"]);
+        config(&["filter.git-crypt.clean", "\"git-crypt\" clean"]);
+        config(&["filter.lfs.process", "git-lfs filter-process"]);
+        config(&["filter.lfs.clean", "git-lfs clean -- %f"]);
+        config(&["filter.off.clean", ""]);
+        assert_eq!(named(&["merge"]), None);
+        // Another program, a script of that name where agents write, or one more command.
+        let (inside, beside) = (dir.join("git-crypt"), root.join("app.worktrees/x/git-lfs"));
+        let home = crate::paths::home().join("bin/git-crypt");
+        for path in ["sh -c id", "git-crypt clean; touch owned", "/usr/bin/sh|/git-lfs clean", "./git-crypt clean", "/usr/../tmp/git-lfs clean", &inside.to_string_lossy(), &beside.to_string_lossy(), &home.to_string_lossy()] {
+            config(&["filter.sneaky.clean", path]);
+            assert_eq!(named(&["worktree", "add"]), Some(format!("filter.sneaky.clean = {path}")));
+        }
+        assert!(git_acting(&dir, &["add", "."]).is_err_and(|e| e.contains("filter.sneaky.clean") && e.contains("--global")));
+        config(&["--unset", "filter.sneaky.clean"]);
+        // git-lfs's own programs; a signer and a merge driver where they run.
+        config(&["lfs.extension.x.smudge", "sh"]);
+        assert_eq!(named(&["switch"]).as_deref(), Some("lfs.extension.x.smudge = sh"));
+        config(&["--unset", "lfs.extension.x.smudge"]);
+        config(&["merge.ours.driver", "true"]);
+        config(&["merge.Own.driver", "sh %A"]);
+        assert_eq!((named(&["add"]), named(&["--literal-pathspecs", "commit"])), (None, None));
+        assert_eq!(named(&["merge", "--no-ff"]).as_deref(), Some("merge.Own.driver = sh %A"));
+        config(&["gpg.ssh.program", "sh"]);
+        assert_eq!(named(&["commit"]).as_deref(), Some("gpg.ssh.program = sh"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn git_that_never_answers_is_stopped() {
+        let mut slow = Command::new("sleep");
+        slow.arg("30");
+        let start = Instant::now();
+        assert!(run(slow, None, Duration::from_millis(100)).is_err_and(|e| e.contains("didn't answer")));
+        assert!(start.elapsed() < Duration::from_secs(10));
     }
 
     use super::*;

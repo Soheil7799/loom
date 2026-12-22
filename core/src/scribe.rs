@@ -826,18 +826,16 @@ fn linked_attachments(vault: &Path, files: &[String]) -> Vec<String> {
 /// Commits the notes written, alone (other changes in the vault are the user's to commit),
 /// with the attachments they link.
 pub fn commit(vault: &Path, files: &[String], message: &str) {
-    // (paths as written: a file named `:(glob)…` is no pathspec magic; no hook the Notes chat's
-    // agent may have put in the vault, its filters as they are: `acting_command`)
-    let git = |args: &[&str]| crate::files::acting_command(vault).arg("--literal-pathspecs").args(args).output();
-    let in_repo = git(&["rev-parse", "--is-inside-work-tree"]).is_ok_and(|o| o.status.success());
-    if !in_repo {
+    // (paths as written: a file named `:(glob)…` is no pathspec magic)
+    let git = |args: &[&str]| crate::files::git_acting(vault, &[&["--literal-pathspecs"], args].concat());
+    if crate::files::git(vault, &["rev-parse", "--is-inside-work-tree"]).is_err() {
         return;
     }
     let mut files = files.to_vec();
     // The attachments the notes link go with them (on their own: one the repository ignores
     // must not keep the notes out).
     let linked = linked_attachments(vault, &files);
-    if !linked.is_empty() && git(&[&["add", "--"][..], &linked.iter().map(String::as_str).collect::<Vec<_>>()].concat()).is_ok_and(|o| o.status.success()) {
+    if !linked.is_empty() && git(&[&["add", "--"][..], &linked.iter().map(String::as_str).collect::<Vec<_>>()].concat()).is_ok() {
         files.extend(linked);
     }
     let mut add = vec!["add", "--"];
@@ -845,10 +843,9 @@ pub fn commit(vault: &Path, files: &[String], message: &str) {
     let _ = git(&add);
     let mut commit = vec!["commit", "-q", "-m", message, "--"];
     commit.extend(files.iter().map(String::as_str));
-    if let Ok(out) = git(&commit)
-        && !out.status.success() {
-            crate::log::error("scribe", &format!("commit: {}", String::from_utf8_lossy(&out.stderr).trim()));
-        }
+    if let Err(why) = git(&commit) {
+        crate::log::error("scribe", &format!("the notes are written, but not committed: {why}"));
+    }
 }
 
 /// What was proposed, kept to be reviewed (the user's OK) across restarts.
@@ -1289,16 +1286,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&vault);
     }
 
-    /// Scribe's commits run no hook (the Notes chat's agent works in the vault), but the vault's
-    /// filters do (git-crypt).
+    /// Scribe's commits run no hook and no filter loom doesn't know (the Notes chat's agent
+    /// works in the vault).
     #[test]
-    fn a_commit_runs_the_vaults_filters_but_no_hook() {
+    fn a_commit_runs_no_hook_and_no_unknown_filter() {
         use std::os::unix::fs::PermissionsExt;
         let vault = std::env::temp_dir().join(format!("loom-scribe-hooks-{}", crate::rt::uuid()));
         std::fs::create_dir_all(&vault).unwrap();
         let git = |args: &[&str]| assert!(Command::new("git").arg("-C").arg(&vault).args(args).output().unwrap().status.success(), "{args:?}");
         git(&["init", "-q"]);
-        for (key, value) in [("user.name", "loom test"), ("user.email", "test@invalid"), ("filter.up.clean", "tr a-z A-Z"), ("filter.up.required", "true")] {
+        for (key, value) in [("user.name", "loom test"), ("user.email", "test@invalid"), ("filter.up.clean", "tr a-z A-Z")] {
             git(&["config", key, value]);
         }
         let marker = vault.join(".git/ran-hook");
@@ -1307,9 +1304,12 @@ mod tests {
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::write(vault.join(".gitattributes"), "*.md filter=up\n").unwrap();
         std::fs::write(vault.join("Note.md"), "secret\n").unwrap();
+        let committed = || Command::new("git").arg("-C").arg(&vault).args(["show", "HEAD:Note.md"]).output().unwrap().stdout;
         commit(&vault, &["Note.md".to_owned()], "test");
-        let out = Command::new("git").arg("-C").arg(&vault).args(["show", "HEAD:Note.md"]).output().unwrap();
-        assert_eq!(String::from_utf8_lossy(&out.stdout), "SECRET\n", "committed, through the filter");
+        assert!(committed().is_empty(), "not through a filter loom doesn't know");
+        git(&["config", "--unset", "filter.up.clean"]);
+        commit(&vault, &["Note.md".to_owned()], "test");
+        assert_eq!(committed(), b"secret\n");
         assert!(!marker.exists(), "the hook ran");
         let _ = std::fs::remove_dir_all(&vault);
     }

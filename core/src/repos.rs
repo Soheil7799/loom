@@ -48,11 +48,8 @@ pub fn status(repo: &Path) -> Option<Repo> {
     // No optional locks (an agent's own `git commit` must not find index.lock taken), and
     // file names as they are (Persian ones would come out as octal escapes otherwise).
     // (nothing the repo's config names runs: an agent may have made it)
-    let output = crate::files::git_command(repo, &["--no-optional-locks", "-c", "core.quotePath=false", "status", "--porcelain=v1", "--branch", "--untracked-files=normal"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())?;
-    Some(parse_status(repo, &String::from_utf8_lossy(&output.stdout)))
+    let status = crate::files::git(repo, &["--no-optional-locks", "-c", "core.quotePath=false", "status", "--porcelain=v1", "--branch", "--untracked-files=normal"]).ok()?;
+    Some(parse_status(repo, &status))
 }
 
 fn parse_status(repo: &Path, text: &str) -> Repo {

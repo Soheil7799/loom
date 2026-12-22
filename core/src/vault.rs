@@ -380,7 +380,7 @@ pub fn prepare(path: &Path) -> Result<(), String> {
             // What Obsidian rewrites as the window changes: not worth a commit each time.
             let _ = std::fs::write(&ignore, ".obsidian/workspace*.json\n.trash/\n");
         }
-        let git = |args: &[&str]| crate::files::acting_command(path).args(args).output().is_ok_and(|o| o.status.success());
+        let git = |args: &[&str]| crate::files::git_acting(path, args).is_ok();
         if git(&["init", "-q"]) {
             // Without a git identity the commit fails; the vault still works, uncommitted.
             let own: Vec<&str> = [".gitignore", TOPICS, ".obsidian/app.json"].into_iter().filter(|f| path.join(f).exists()).collect();
