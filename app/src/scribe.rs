@@ -25,6 +25,8 @@ pub struct ScribePanel {
     scribe: Option<Feed>,
     /// The vault's topics (`topics`), as last asked.
     topics: Vec<Value>,
+    /// The topics came (until then, none isn't "no topics").
+    topics_read: bool,
     showing_topics: bool,
     /// Its own Scribe / Topics tabs drawn (off when the window's strip picks them).
     pub tabs: bool,
@@ -62,7 +64,7 @@ impl ScribePanel {
                 }
             }
         });
-        let mut panel = ScribePanel { fill: false, tabs: true, scribe, topics: Vec::new(), showing_topics: false, boxes: HashMap::new(), this: cx.entity().downgrade(), _follow: follow };
+        let mut panel = ScribePanel { fill: false, tabs: true, scribe, topics: Vec::new(), topics_read: false, showing_topics: false, boxes: HashMap::new(), this: cx.entity().downgrade(), _follow: follow };
         panel.read_topics(cx);
         panel
     }
@@ -117,7 +119,7 @@ impl ScribePanel {
         cx.spawn(async move |this, cx| {
             if let Ok(topics) = answer.recv().await {
                 this.update(cx, |p, cx| {
-                    p.topics = topics;
+                    (p.topics, p.topics_read) = (topics, true);
                     cx.notify();
                 })
                 .ok();
@@ -263,7 +265,9 @@ impl ScribePanel {
 
     fn topics_tab(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
         let mut body = div().flex().flex_col().gap(px(2.));
-        if self.topics.is_empty() {
+        if !self.topics_read {
+            body = body.child(crate::files::loading("topics-loading", theme));
+        } else if self.topics.is_empty() {
             body = body.child(div().text_size(px(13.)).text_color(theme.quiet).child("No topics yet: Settings → Add-ons → Notes makes them."));
         }
         for (i, t) in self.topics.iter().enumerate() {

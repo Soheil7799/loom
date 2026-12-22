@@ -330,7 +330,7 @@ impl Notes {
             .gap(px(2.))
             .child(div().mx(px(18.)).pt(px(4.)).pb(px(4.)).text_size(px(12.)).text_color(theme.quiet).child(if past.is_empty() { "Chats".to_owned() } else { format!("Chats · {}", past.len()) }))
             // (none yet: what the list will hold, not a bare zero)
-            .when(past.is_empty(), |d| d.child(div().mx(px(18.)).pt(px(4.)).text_size(px(13.)).text_color(theme.quiet).child("No chats yet. Ask your notes something: each chat is kept here.")))
+            .when(past.is_empty() && self.chats.as_ref().is_none_or(Feed::synced), |d| d.child(div().mx(px(18.)).pt(px(4.)).text_size(px(13.)).text_color(theme.quiet).child("No chats yet. Ask your notes something: each chat is kept here.")))
             .children(past.iter().take(80).enumerate().map(|(i, c)| {
                 let session = c["id"].as_str().map(str::to_owned);
                 let title = c["title"].as_str().unwrap_or("A Notes chat").to_owned();
@@ -350,6 +350,7 @@ impl Notes {
             },
             Tool::Vault => {
                 let vault = self.vault_rows();
+                let answered = self.vault.as_ref().is_none_or(Feed::synced);
                 let reading = self.note.as_ref().map(|(p, _)| p.clone());
                 Self::keys(div().id("vault"), cx)
                     .role(Role::Tree)
@@ -357,7 +358,8 @@ impl Notes {
                     .size_full()
                     .overflow_y_scroll()
                     .py(px(4.))
-                    .when(vault.is_empty(), |d| d.child(div().p(px(12.)).text_color(theme.quiet).child("No vault: Settings → Add-ons → Notes picks one.")))
+                    .when(vault.is_empty() && !answered, |d| d.child(crate::files::loading("vault-loading", &theme)))
+                    .when(vault.is_empty() && answered, |d| d.child(div().p(px(12.)).text_color(theme.quiet).child("No vault: Settings → Add-ons → Notes picks one.")))
                     .children(vault.iter().take(600).enumerate().map(|(i, (depth, e))| {
                         let path = e["path"].as_str().unwrap_or_default().to_owned();
                         let (is_note, is_folder) = (e["kind"] == "note", e["kind"] == "folder");

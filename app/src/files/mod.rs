@@ -50,7 +50,8 @@ mod viewer;
 
 use changes::{Change, PANEL};
 pub use changes::fake_changes;
-use parts::{empty, header_row, icon_button, reader, rgb};
+use parts::{Walk, empty, header_row, icon_button, reader, rgb};
+pub use parts::{failed, loading, new_to_git, trash_dialog};
 use tree::Naming;
 use viewer::Shown;
 pub use viewer::picture_format;
@@ -85,13 +86,11 @@ type TreeRow = (usize, String, PathBuf, bool);
 /// The tree as drawn: its rows, and its open folders.
 type Tree = (std::rc::Rc<Vec<TreeRow>>, std::rc::Rc<std::collections::HashSet<PathBuf>>);
 
-/// The commit graph as read: its commits, and the remotes' names.
-type Graph = (Vec<loom_core::lanes::GraphCommit>, Vec<String>);
+/// The commit graph as read, laid out.
+type Graph = std::rc::Rc<graph::Rows>;
 /// What a coloured diff was made from: the file's path, its diff's length, and the theme's
 /// text colour (its code colours follow the theme).
 type DiffKey = (String, usize, [u8; 3]);
-/// A commit's row clicked: its hash opened.
-type OpenCommit = std::rc::Rc<dyn Fn(String, &mut gpui::App)>;
 
 /// The panel's width at first, and after a double click on its edge.
 pub const PANEL_WIDTH: f32 = 360.;
@@ -143,12 +142,18 @@ pub struct Files {
     /// The open diff as hunks, coloured once: for which file and diff text (its length and
     /// first bytes tell a new one), the hunks.
     diff_hunks: Option<(DiffKey, std::rc::Rc<Vec<loom_proto::diff::Hunk>>)>,
-    /// A commit opened from the graph: its hash, and what `git show` says of it.
-    commit: Option<(String, String)>,
-    /// The agent's changed files (`changes`), as loomd last answered.
+    /// A commit opened from the graph: its hash, and the lines `git show` says of it.
+    commit: Option<(String, std::rc::Rc<Vec<SharedString>>)>,
+    /// The commits' selection and scroll, and the changed files'.
+    graph_walk: Walk,
+    changes_walk: Walk,
+    /// The agent's changed files (`changes`), as loomd last answered; the last agent's until
+    /// `changes_read` says this one's came (or why they couldn't be read).
     changes: std::rc::Rc<Vec<Change>>,
+    changes_read: Option<Result<(), String>>,
     /// What git says changed in the project's repository (the Changes tab).
     repo_changes: std::rc::Rc<Vec<Change>>,
+    repo_read: Option<Result<(), String>>,
     /// Changed files past the cap, not listed (a churned lockfile, an unignored build).
     repo_more: usize,
     /// The git status read under way, and the agent's changes asked for (a newer one drops each).
@@ -176,14 +181,18 @@ impl Files {
         PANEL.with(|p| *p.borrow_mut() = Some(cx.weak_entity()));
         // The theme changed: the file read coloured for the new one.
         cx.observe_global::<Theme>(|f: &mut Files, cx| f.recolour(cx)).detach();
-        Files { width: PANEL_WIDTH, menu: None, tree_focus: cx.focus_handle(), pane_focus: cx.focus_handle(), scope_focus: cx.focus_handle(), tree_sel: None, status: Default::default(), naming: None, agent: None, project: None, open: std::collections::HashMap::new(), tree_cache: Default::default(), tab: Tab::Changes, repo_scope: false, focus: cx.focus_handle(), graph: None, diff_hunks: None, commit: None, changes: std::rc::Rc::default(), repo_changes: std::rc::Rc::default(), repo_more: 0, _status: None, _changes: None, diff_of: None, shown: None, rendered: None, file_list: gpui::ListState::new(0, gpui::ListAlignment::Top, px(400.)), go_to: None, reading: None, confirming: None, tree_scroll: gpui::UniformListScrollHandle::new(), listing: Default::default(), listed: 0, revealing: None, watch: None, read_sel: Default::default() }
+        Files { width: PANEL_WIDTH, menu: None, tree_focus: cx.focus_handle(), pane_focus: cx.focus_handle(), scope_focus: cx.focus_handle(), tree_sel: None, status: Default::default(), naming: None, agent: None, project: None, open: std::collections::HashMap::new(), tree_cache: Default::default(), tab: Tab::Changes, repo_scope: false, focus: cx.focus_handle(), graph: None, diff_hunks: None, commit: None, graph_walk: Walk::new(cx), changes_walk: Walk::new(cx), changes: std::rc::Rc::default(), changes_read: None, repo_changes: std::rc::Rc::default(), repo_read: None, repo_more: 0, _status: None, _changes: None, diff_of: None, shown: None, rendered: None, file_list: gpui::ListState::new(0, gpui::ListAlignment::Top, px(400.)), go_to: None, reading: None, confirming: None, tree_scroll: gpui::UniformListScrollHandle::new(), listing: Default::default(), listed: 0, revealing: None, watch: None, read_sel: Default::default() }
     }
 
     /// The panel follows `agent` from now on (its changes asked for again).
     pub fn set_agent(&mut self, agent: Option<u32>, cx: &mut Context<Self>) {
         if self.agent != agent {
             self.agent = agent;
-            self.changes = std::rc::Rc::default();
+            // (the count stays until the new one comes, or the strip's badge would blink)
+            self.changes_read = None;
+            if agent.is_none() {
+                self.changes = std::rc::Rc::default();
+            }
             self.diff_of = None;
             self.refresh(cx);
         }
@@ -207,6 +216,7 @@ impl Files {
             self.tree_cache.take();
             self.tree_sel = None;
             self.status = Default::default();
+            (self.repo_changes, self.repo_more, self.repo_read) = (std::rc::Rc::default(), 0, None);
             self.read_status(cx);
             // The graph and a commit opened were the old project's.
             self.graph = None;
