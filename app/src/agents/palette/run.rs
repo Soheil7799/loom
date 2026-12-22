@@ -87,8 +87,7 @@ impl Agents {
                     "quiet" => say("set_quiet", json!({ "quiet": item["quiet"] != true })),
                     "rename" => {
                         self.close_overlay(window, cx);
-                        self.focus(agent, window, cx);
-                        self.rename_agent(agent, window, cx);
+                        self.focus_then(agent, move |a, window, cx| a.rename_agent(agent, window, cx), window, cx);
                         return false;
                     }
                     "recipe" => {
@@ -153,7 +152,6 @@ impl Agents {
                         self.worktree_git(agent, "worktree_remove", window, cx);
                         return false;
                     }
-                    "suspend" => say("suspend", json!({})),
                     "restart" => say("restart", json!({})),
                     "copy" => cx.write_to_clipboard(gpui::ClipboardItem::new_string(folder)),
                     "files" => cx.open_with_system(std::path::Path::new(&folder)),

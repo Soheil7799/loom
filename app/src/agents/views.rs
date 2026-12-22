@@ -14,28 +14,47 @@ impl Agents {
             a.run_then_focus("resume", json!({ "session": session, "folder": folder, "title": title }), window, cx);
         })
         .detach();
+        cx.subscribe_in(&board, window, |a, _, _: &crate::board::Close, window, cx| {
+            a.page = None;
+            a.close_overlay(window, cx);
+        })
+        .detach();
         cx.subscribe_in(&board, window, |a, _, KeepTry(agent, method), window, cx| a.worktree_git(*agent, method, window, cx)).detach();
-        self.page = Some(board.into());
-        // (Overview would stay drawn over it; focus left on a chat no longer drawn would swallow
-        // the window's keys)
-        self.view = View::Workshop;
-        window.focus(&self.focus_handle, cx);
-        cx.notify();
+        self.leave_page(
+            move |a, window, cx| {
+                // (focus left on a chat no longer drawn would swallow the window's keys)
+                board.read(cx).focus_handle.clone().focus(window, cx);
+                a.page = Some(board.into());
+                // (Overview would stay drawn over it)
+                a.view = View::Workshop;
+                cx.notify();
+            },
+            window,
+            cx,
+        );
     }
 
     /// Home (the overview: today, usage, who is on what), in place of the chat.
     pub fn open_overview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.overview = None;
+        // (kept from last time, its scroll place too: its data is asked for again as it shows)
         self.ensure_overview(window, cx);
         self.view = View::Overview;
-        if let Some(overview) = self.overview.clone() {
-            overview.update(cx, |o, cx| o.set_shown(true, cx));
-        }
         // A file left open in the workshop isn't the overview's.
         self.files.update(cx, |f, _| f.drop_file());
         // The view's keys work at once (what had the keyboard may have gone with the old view).
         self.focus_handle.focus(window, cx);
         cx.notify();
+    }
+
+    /// Home is in view: its own view, or the workshop's empty state (no page, no chat).
+    pub(super) fn home_shows(&self) -> bool {
+        self.view == View::Overview || self.view == View::Workshop && self.page.is_none() && self.shown.is_none() && self.panes.is_empty()
+    }
+
+    /// loom knows no project yet: the first screen, where one thing is offered.
+    pub(super) fn bare(&self) -> bool {
+        // (known, not just not heard yet: else every start would draw this for a moment)
+        self.feeds.projects.as_ref().is_some_and(Feed::synced) && self.projects().is_empty() && self.agents().is_empty()
     }
 
     /// Where the window keeps its sides' widths (its own file, beside loom's state; a test
@@ -340,7 +359,7 @@ impl Agents {
                 }
             }
         }
-        // At its foot, what runs beside the chat: the scratch terminal, a command (buttons).
+        // At its foot, what runs beside the chat: the browser, the scratch terminal (buttons).
         let foot = |cx: &mut App, id: &'static str, icon: &'static str, label: &str, keys: &'static str, action: fn() -> Box<dyn gpui::Action>| {
             strip_button(id.into(), icon, label.to_owned(), keys, false, false, None, theme, cx).role(Role::Button).on_click(move |_, window, cx| window.dispatch_action(action(), cx))
         };
@@ -352,7 +371,6 @@ impl Agents {
                     .on_click(cx.listener(|a, _, window, cx| a.open_browser(None, None, window, cx))),
             )
             .child(foot(cx, "strip-terminal", crate::icons::TERMINAL, "Scratch terminal", "Ctrl+`", || Box::new(ToggleTerminal)))
-            .child(foot(cx, "strip-run", crate::icons::RUN, "Run a command", "Ctrl+J", || Box::new(jobs::RunCommand)))
             .child({
                 // The project's jobs, their count on it while there are some: a tool, their cards
                 // in the panel.

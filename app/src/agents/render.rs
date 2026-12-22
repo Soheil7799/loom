@@ -27,6 +27,11 @@ impl Render for Agents {
                 });
             }
         }
+        // Home asks git and loomd only while in view.
+        let home_shows = self.home_shows();
+        if let Some(overview) = self.overview.clone().filter(|o| o.read(cx).shown() != home_shows) {
+            cx.defer(move |cx| overview.update(cx, |o, cx| o.set_shown(home_shows, cx)));
+        }
         // A narrow window (half a tiling WM's screen): the chat keeps 400 px, and the files
         // panel, opened on purpose, wins over the sidebar (it comes back as the window widens).
         // The right panel of the shown view: the Notes' tools, or the workshop's files panel.
@@ -40,7 +45,8 @@ impl Render for Agents {
         }
         let files_shown = !calm_mode && !home && !self.zoomed && (self.jobs_open || match self.view {
             View::Notes => self.notes_panel_open && self.notes.is_some(),
-            _ => self.files_open,
+            // (no project yet: nothing for the tools to show)
+            _ => self.files_open && !self.bare(),
         });
         // The Widgets panel told whether it shows: it announces new asks only then.
         let widgets_shown = files_shown && !self.jobs_open && !(self.view == View::Notes && self.notes.is_some()) && self.files.read(cx).tab == crate::files::Tab::Widgets;
@@ -90,9 +96,9 @@ impl Render for Agents {
             .hover(|d| d.bg(theme.hover()))
             .on_click(cx.listener(|a, _, window, cx| a.about(window, cx)))
             .child(gpui::img(mark(dark)).size(px(24.)).object_fit(gpui::ObjectFit::Contain))
-            // Agents at work: a quiet dot breathing on its corner (GPU-faded, still with less
-            // motion; the gold is for what needs you); loomd's own trouble takes the corner instead.
-            .when(state == "done" && working, |d| d.child(div().absolute().right(px(3.)).bottom(px(3.)).child(loom_ui::motion::breathing(crate::icons::MARK_DOT, theme.quiet, 9., cx.reduce_motion()))))
+            // Agents at work: a quiet dot on its corner (still: the sidebar's marks breathe; the
+            // gold is for what needs you); loomd's own trouble takes the corner instead.
+            .when(state == "done" && working, |d| d.child(div().absolute().right(px(3.)).bottom(px(3.)).child(crate::icons::icon(crate::icons::MARK_DOT, theme.quiet, 9.))))
             // (all well: no dot, the tooltip says so)
             .when(state != "done", |d| d.child(div().absolute().right(px(3.)).bottom(px(3.)).size(px(9.)).rounded_full().border_2().border_color(theme.sidebar).bg(sign)));
         let trouble = (!calm).then(|| {
@@ -117,7 +123,7 @@ impl Render for Agents {
         // In calm mode loomd's trouble shows over the island (no sidebar to hold it), and the
         // rail takes the left strip's place.
         let (trouble, calm_trouble) = if calm_mode { (None, trouble) } else { (trouble, None) };
-        let left = if calm_mode { self.calm_rail(&theme, cx).into_any_element() } else { self.left_strip(&theme, logo.into_any_element(), cx).into_any_element() };
+        let left = if calm_mode { self.calm_rail(&theme, window, cx).into_any_element() } else { self.left_strip(&theme, logo.into_any_element(), cx).into_any_element() };
         let root = div()
             .id("loom")
             .relative()
@@ -125,6 +131,7 @@ impl Render for Agents {
             .aria_label("loom")
             .key_context("Agents Window")
             .track_focus(&self.focus_handle)
+            .capture_any_mouse_down(cx.listener(|a, _, _, _| a.touched = true))
             .on_action(loom_ui::focus::next)
             .on_action(loom_ui::focus::previous)
             .on_action(cx.listener(Self::close))
@@ -197,6 +204,11 @@ impl Render for Agents {
             }))
             .on_action(cx.listener(|a, _: &GoToAgent, w, cx| a.go_to_agent(w, cx)))
             .on_action(cx.listener(|a, _: &NewAgent, w, cx| a.new_agent_here(w, cx)))
+            .on_action(cx.listener(|a, _: &TrustProject, w, cx| {
+                if let Some(cwd) = a.focused().and_then(|id| a.agent_item(id)["cwd"].as_str().map(PathBuf::from)) {
+                    a.trust_project(&cwd, w, cx);
+                }
+            }))
             .on_action(cx.listener(|a, _: &PickNewAgent, w, cx| a.new_agent(w, cx)))
             .on_action(cx.listener(|a, _: &Inbox, w, cx| a.inbox(w, cx)))
             .on_action(cx.listener(|a, _: &Palette, w, cx| a.palette(w, cx)))
@@ -336,7 +348,8 @@ impl Render for Agents {
                     .child(div().flex_shrink_0().flex().flex_col().gap(px(2.)).pt(px(6.)).pb(px(10.)).border_t_1().border_color(theme.line).map(|d| match (self.view, self.notes.clone()) {
                         (View::Notes, Some(notes)) => d.child(side_row("new-chat", "New chat", "Ctrl+N", false, &theme).tab_index(0).on_click(move |_, window, cx| notes.update(cx, |n, cx| n.open(None, window, cx)))),
                         _ => d
-                            .child(side_row("new-agent", "New agent", "Ctrl+N", false, &theme).tab_index(0).on_click(|_, window, cx| window.dispatch_action(Box::new(NewAgent), cx)))
+                            // (an agent needs a project: until there is one, that comes first)
+                            .when(!self.bare(), |d| d.child(side_row("new-agent", "New agent", "Ctrl+N", false, &theme).tab_index(0).on_click(|_, window, cx| window.dispatch_action(Box::new(NewAgent), cx))))
                             .child(side_row("new-project", "New project", "Ctrl+Shift+N", false, &theme).tab_index(0).on_click(|_, window, cx| window.dispatch_action(Box::new(OpenFolder), cx))),
                     }))
 
@@ -460,7 +473,7 @@ impl Render for Agents {
                     }))
                     .child(self.dock(window, cx)),
             )
-            .when(!calm_mode && !home, |d| d.child(self.right_strip(&theme, cx)))
+            .when(!calm_mode && !home && !(self.bare() && self.view == View::Workshop), |d| d.child(self.right_strip(&theme, cx)))
             .children(self.overlay.clone().map(|view| {
                 // (no fade: the palette opens by key many times a day)
                 div().id("overlay").absolute().inset_0().flex().justify_center().pt(px(80.)).bg(theme.scrim()).occlude().child(view)

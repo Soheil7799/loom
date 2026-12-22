@@ -5,6 +5,7 @@ use super::*;
 
 /// At most this many of git's changed files are listed (and diffed); the rest are counted.
 const MAX_REPO_CHANGES: usize = 500;
+const NO_REPOSITORY: &str = "Not a git repository: there are no changes to show.";
 
 /// A repository's whole `git diff` cut into each file's own (absolute path → its diff).
 fn split_diff(whole: &str, root: &Path) -> std::collections::HashMap<PathBuf, String> {
@@ -46,6 +47,8 @@ pub(super) struct Change {
     mark: char,
     added: usize,
     removed: usize,
+    /// Git's last commit doesn't have it: it goes to the trash, there is nothing to revert to.
+    new: bool,
     /// Its unified diff (a new file's: all its lines added; empty: none to show).
     diff: String,
 }
@@ -77,7 +80,8 @@ fn changes_of(files: &[Value], project: Option<&Path>) -> Vec<Change> {
             };
             let (added, removed) = loom_proto::diff::counts(&loom_proto::diff::parse_unified(&diff));
             let name = repo.as_deref().or(project).and_then(|base| Path::new(&path).strip_prefix(base).ok()).map_or_else(|| path.clone(), |p| p.display().to_string());
-            Change { path, repo, name, mark, added, removed, diff }
+            let new = mark == 'A' && (repo.is_none() || new_to_git(file["status"].as_str().unwrap_or_default()));
+            Change { path, repo, name, mark, new, added, removed, diff }
         })
         .collect();
     changes.sort_by_key(|c| (c.repo.is_none(), c.repo.clone()));
@@ -109,6 +113,7 @@ pub fn fake_changes(files: Vec<Value>, cx: &mut App) {
         panel
             .update(cx, |f, cx| {
                 f.changes = std::rc::Rc::new(changes_of(&files, f.project.as_deref()));
+                f.changes_read = Some(Ok(()));
                 cx.notify();
             })
             .ok();
@@ -124,6 +129,11 @@ impl Files {
         let read = cx.background_executor().spawn({
             let root = root.clone();
             async move {
+                if loom_core::repos::repo_of(&root).is_none() {
+                    return Err(NO_REPOSITORY.to_owned());
+                }
+                // (asked first: a folder git can't read isn't "no changes")
+                let top = PathBuf::from(loom_core::files::git(&root, &["rev-parse", "--show-toplevel"])?.trim());
                 let mut status = loom_core::files::git_status(&root);
                 let mut files: Vec<PathBuf> = status.keys().cloned().collect();
                 files.sort();
@@ -134,7 +144,6 @@ impl Files {
                 // Names as they are (Persian ones not quoted), joined to the repository's top
                 // (git prints them from there, the project may be a folder inside it).
                 let whole = loom_core::files::git(&root, &["-c", "core.quotePath=false", "diff", "HEAD", "--no-color"]).unwrap_or_default();
-                let top = loom_core::files::git(&root, &["rev-parse", "--show-toplevel"]).map(|t| PathBuf::from(t.trim())).unwrap_or_else(|_| root.clone());
                 let diffs = split_diff(&whole, &top);
                 // As loomd's `changes` gives an agent's ({path, repo, diff}): the Changes tab
                 // lists them as the Agent tab does; a new file's text is its diff.
@@ -146,14 +155,16 @@ impl Files {
                         status.entry(dir.to_owned()).or_insert('M');
                     }
                 }
-                (status, repo_changes, more)
+                Ok::<_, String>((status, repo_changes, more))
             }
         });
         self._status = Some(cx.spawn(async move |this, cx| {
-            let (status, repo_changes, more) = read.await;
+            let read = read.await;
             this.update(cx, |f, cx| {
                 // Read for a project no longer shown: dropped.
                 if f.project.as_ref() == Some(&root) {
+                    f.repo_read = Some(read.as_ref().map(|_| ()).map_err(Clone::clone));
+                    let (status, repo_changes, more) = read.unwrap_or_default();
                     f.status = std::rc::Rc::new(status);
                     f.repo_changes = std::rc::Rc::new(repo_changes);
                     f.repo_more = more;
@@ -176,15 +187,18 @@ impl Files {
         }
         let Some(agent) = self.agent else { return };
         let this = cx.entity().downgrade();
-        let (done, answer) = async_channel::bounded::<Vec<Value>>(1);
-        conn::command_then("loom window", "changes", json!({ "agent": agent.to_string() }), move |result| {
-            let files = result.and_then(|r| r["files"].as_array().cloned()).unwrap_or_default();
-            let _ = done.try_send(files);
+        let (done, answer) = async_channel::bounded::<Result<Vec<Value>, String>>(1);
+        conn::command_result("loom window", "changes", json!({ "agent": agent.to_string() }), move |result| {
+            let _ = done.try_send(result.map(|r| r["files"].as_array().cloned().unwrap_or_default()).map_err(|e| e.to_string()));
         });
         let project = self.project.clone();
         // The newest ask replaces an older one still reading (its slower answer can't land last).
         self._changes = Some(cx.spawn(async move |_, cx| {
-            let Ok(files) = answer.recv().await else { return };
+            let Ok(answer) = answer.recv().await else { return };
+            let (files, read) = match answer {
+                Ok(files) => (files, Ok(())),
+                Err(why) => (Vec::new(), Err(why)),
+            };
             // New files are read (their text is their diff): off the window's thread.
             let changes = cx.background_executor().spawn(async move { changes_of(&files, project.as_deref()) }).await;
             this.update(cx, |f, cx| {
@@ -192,6 +206,7 @@ impl Files {
                 // wrong one).
                 if f.agent == Some(agent) {
                     f.changes = std::rc::Rc::new(changes);
+                    f.changes_read = Some(read);
                     cx.notify();
                 }
             })
@@ -250,6 +265,12 @@ impl Files {
         if git && self.project.is_none() {
             return empty("Open a project: what git sees changed shows here.", theme);
         }
+        match if git { &self.repo_read } else { &self.changes_read } {
+            None => return loading("changes-loading", theme),
+            Some(Err(why)) if why == NO_REPOSITORY => return empty(NO_REPOSITORY, theme),
+            Some(Err(why)) => return failed(format!("The changes couldn't be read: {why}"), theme),
+            Some(Ok(())) => {}
+        }
         // Shared, not copied: a render runs up to 30 times a second while an agent works.
         let changes = if git { self.repo_changes.clone() } else { self.changes.clone() };
         if git && changes.is_empty() {
@@ -276,71 +297,66 @@ impl Files {
                     .text_color(theme.fg),
                 )
             });
-        let grouped = changes.iter().map(|c| &c.repo).collect::<std::collections::HashSet<_>>().len() > 1;
+        let rows = std::rc::Rc::new(change_rows(&changes, more));
         let reading = self.diff_of.is_some();
-        let mut list = div()
+        let (this, count) = (cx.entity().downgrade(), rows.len());
+        let (sel, opened) = (self.changes_walk.sel.clone(), self.diff_of.clone());
+        let list = loom_ui::focus::ring(div(), theme)
             .id("changes")
             .role(Role::List)
             .aria_label("Changed files")
-            .flex()
-            .flex_col()
+            .aria_description("Arrows move, Enter shows the diff")
+            .key_context("FileList")
+            .track_focus(&self.changes_walk.focus)
+            .tab_index(0)
+            .on_action(cx.listener(|f, _: &TreeUp, _, cx| f.step_changes(-1, cx)))
+            .on_action(cx.listener(|f, _: &TreeDown, _, cx| f.step_changes(1, cx)))
+            .on_action(cx.listener(|f, _: &TreeOpen, _, cx| {
+                if let Some(path) = f.changes_walk.sel.clone() {
+                    f.toggle_diff(path, cx);
+                }
+            }))
             .px(px(4.))
-            .overflow_y_scroll()
-            .map(|d| if reading { d.max_h(px(200.)).flex_shrink_0() } else { d.flex_1().min_h_0() });
-        let mut group: Option<&Option<PathBuf>> = None;
-        for c in changes.iter() {
-            if grouped && group != Some(&c.repo) {
-                group = Some(&c.repo);
-                let name = c.repo.as_ref().and_then(|r| r.file_name()).map_or_else(|| "Not in a repository".to_owned(), |n| n.to_string_lossy().into_owned());
-                list = list.child(div().id(SharedString::from(format!("group-{name}"))).role(Role::Heading).aria_level(3).px(px(8.)).pt(px(8.)).pb(px(4.)).text_size(px(12.)).text_color(theme.quiet).child(name));
-            }
-            let open = self.diff_of.as_deref() == Some(c.path.as_str());
-            let (colour, word) = match c.mark {
-                'A' => (theme.ok, "new"),
-                'D' => (theme.err, "deleted"),
-                _ => (theme.wait, "changed"),
-            };
-            let (click, key_click, full) = (c.path.clone(), c.path.clone(), PathBuf::from(&c.path));
-            let toggle = move |f: &mut Files, path: &str, cx: &mut Context<Files>| {
-                f.diff_of = if f.diff_of.as_deref() == Some(path) { None } else { Some(path.to_owned()) };
-                cx.notify();
-            };
-            let hover = theme.fg.opacity(0.06);
-            list = list.child(
-                loom_ui::focus::ring(div(), theme)
-                    .id(SharedString::from(format!("change-{}", c.path)))
-                    .role(Role::ListItem)
-                    .aria_label(format!("{}, {word}, {} added, {} removed", c.name, c.added, c.removed))
-                    .aria_selected(open)
-                    .tab_index(0)
-                    .key_context("Button")
-                    .on_action(cx.listener(move |f, _: &loom_ui::button::Press, _, cx| toggle(f, &key_click, cx)))
-                    .on_click(cx.listener(move |f, e: &gpui::ClickEvent, _, cx| {
-                        // A double click shows the file itself; one shows its diff.
-                        if e.click_count() >= 2 {
-                            f.show(&full, fg, cx);
-                        } else {
-                            toggle(f, &click, cx);
-                        }
-                    }))
-                    .h(px(28.))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .px(px(6.))
-                    .rounded(px(6.))
-                    .text_size(px(13.))
-                    .cursor_pointer()
-                    .when(open, |d| d.bg(theme.selected()))
-                    .when(!open, |d| d.hover(move |d| d.bg(hover)))
-                    .child(div().w(px(12.)).flex_shrink_0().font(fonts::font(fonts::MONO, FontWeight::BOLD)).text_size(px(12.)).text_color(colour).child(c.mark.to_string()))
-                    .child(div().flex_1().min_w_0().truncate().child(c.name.clone()))
-                    .when(!c.diff.is_empty(), |d| d.child(div().flex_shrink_0().font(fonts::font(fonts::MONO, FontWeight::NORMAL)).text_size(px(12.)).child(counts(c.added, c.removed, theme)))),
+            .map(|d| if reading { d.h(px((count as f32 * CHANGE_ROW).min(200.))).flex_shrink_0() } else { d.flex_1().min_h_0() })
+            .child(
+                // Only the rows in view are drawn.
+                uniform_list("change-rows", count, move |range, _, cx| {
+                    let theme = Theme::of(cx);
+                    range
+                        .map(|i| {
+                            let c = match &rows[i] {
+                                ChangeRow::Repo(name) => {
+                                    return div().id(("change-group", i)).role(Role::Heading).aria_level(3).w_full().h(px(CHANGE_ROW)).flex().items_end().pb(px(4.)).px(px(8.)).text_size(px(12.)).text_color(theme.quiet).child(div().truncate().child(name.clone())).into_any_element();
+                                }
+                                ChangeRow::More(n) => {
+                                    return div().w_full().h(px(CHANGE_ROW)).flex().items_center().px(px(8.)).text_size(px(12.)).text_color(theme.quiet).child(format!("and {n} more not listed")).into_any_element();
+                                }
+                                ChangeRow::File(at) => &changes[*at],
+                            };
+                            let (this, path) = (this.clone(), c.path.clone());
+                            let selected = sel.as_deref() == Some(c.path.as_str());
+                            change_row(c, opened.as_deref() == Some(c.path.as_str()), &theme)
+                                .when(selected, |d| d.aria_active_descendant().bg(theme.selected()))
+                                .on_click(move |e: &gpui::ClickEvent, window, cx| {
+                                    this.update(cx, |f, cx| {
+                                        f.changes_walk.sel = Some(path.clone());
+                                        f.changes_walk.focus.focus(window, cx);
+                                        // A double click shows the file itself; one shows its diff.
+                                        if e.click_count() >= 2 {
+                                            f.show(Path::new(&path), fg, cx);
+                                        } else {
+                                            f.toggle_diff(path.clone(), cx);
+                                        }
+                                    })
+                                    .ok();
+                                })
+                                .into_any_element()
+                        })
+                        .collect()
+                })
+                .track_scroll(&self.changes_walk.scroll)
+                .size_full(),
             );
-        }
-        if more > 0 {
-            list = list.child(div().px(px(8.)).py(px(6.)).text_size(px(12.)).text_color(theme.quiet).child(format!("and {more} more not listed")));
-        }
         div()
             .flex_1()
             .min_h_0()
@@ -352,6 +368,20 @@ impl Files {
             .into_any_element()
     }
 
+    /// The arrows on the changed files' list.
+    fn step_changes(&mut self, by: isize, cx: &mut Context<Self>) {
+        let (changes, more) = if self.repo_scope { (self.repo_changes.clone(), self.repo_more) } else { (self.changes.clone(), 0) };
+        let rows = change_rows(&changes, more);
+        self.changes_walk.step(rows.iter().map(|row| if let ChangeRow::File(at) = row { Some(changes[*at].path.as_str()) } else { None }), by);
+        cx.notify();
+    }
+
+    /// The diff of the changed file at `path` opened below the list, or closed.
+    fn toggle_diff(&mut self, path: String, cx: &mut Context<Self>) {
+        self.diff_of = if self.diff_of.as_ref() == Some(&path) { None } else { Some(path) };
+        cx.notify();
+    }
+
     /// The opened change's diff, with Revert.
     fn diff_reader(&mut self, git: bool, theme: &Theme, fg: [u8; 3], cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let path = self.diff_of.clone()?;
@@ -360,31 +390,22 @@ impl Files {
         let mine = !git;
         let list = if git { self.repo_changes.clone() } else { self.changes.clone() };
         let change = list.iter().find(|c| c.path == path)?;
-        let (name, diff) = (change.name.clone(), change.diff.clone());
-        let revert = path.clone();
+        let (name, diff, new) = (change.name.clone(), change.diff.clone(), change.new);
         let err = theme.err;
         // Revert goes through loomd's agent revert: only for the agent's own changes.
-        let header = header_row(theme).child(div().flex_1().min_w_0().truncate().child(name.clone())).when(mine, |d| d.child(
-            loom_ui::focus::ring(div(), theme)
-                .id("revert")
-                .role(Role::Button)
-                .aria_label(format!("Revert {name}"))
-                .tab_index(0)
-                .key_context("Button")
-                .on_action(cx.listener({
-                    let revert = revert.clone();
-                    move |f, _: &loom_ui::button::Press, window, cx| f.confirm_revert(revert.clone(), window, cx)
-                }))
-                .px(px(8.))
-                .py(px(1.))
-                .rounded(px(6.))
+        let header = header_row(theme).child(div().flex_1().min_w_0().truncate().child(name.clone())).when(mine, |d| {
+            let (label, this) = (if new { "Move to trash" } else { "Revert file" }, cx.entity().downgrade());
+            let (path, shown) = (path.clone(), name.clone());
+            d.child(
+                loom_ui::button::small("revert", label, theme, move |window, cx| {
+                    this.update(cx, |f, cx| if new { f.ask_trash(&shown, path.clone().into(), window, cx) } else { f.confirm_revert(path.clone(), window, cx) }).ok();
+                })
+                .aria_label(format!("{label}: {name}"))
                 .text_color(theme.err)
                 .text_size(px(12.))
-                .cursor_pointer()
-                .hover(move |d| d.bg(err.opacity(0.12)))
-                .on_click(cx.listener(move |f, _, window, cx| f.confirm_revert(revert.clone(), window, cx)))
-                .child("Revert file"),
-        ));
+                .hover(move |d| d.bg(err.opacity(0.12))),
+            )
+        });
         // Parsed and coloured when the diff is new, not on every frame.
         let key = (path.clone(), diff.len(), fg);
         if self.diff_hunks.as_ref().map(|(k, _)| k) != Some(&key) {
@@ -417,6 +438,63 @@ impl Files {
         };
         Some(reader(theme).child(header).child(body).into_any_element())
     }
+}
+
+/// A row of the changed files' list, every one as high (the list draws only those in view).
+const CHANGE_ROW: f32 = 28.;
+
+/// What a row of it is: a repository's name (only when there are several), a file (its place
+/// in the changes), or how many more there are.
+#[derive(Debug, PartialEq)]
+enum ChangeRow {
+    Repo(String),
+    File(usize),
+    More(usize),
+}
+
+fn change_rows(changes: &[Change], more: usize) -> Vec<ChangeRow> {
+    let grouped = changes.windows(2).any(|w| w[0].repo != w[1].repo);
+    let mut rows = Vec::with_capacity(changes.len() + 2);
+    for (i, c) in changes.iter().enumerate() {
+        if grouped && (i == 0 || changes[i - 1].repo != c.repo) {
+            rows.push(ChangeRow::Repo(c.repo.as_ref().and_then(|r| r.file_name()).map_or_else(|| "Not in a repository".to_owned(), |n| n.to_string_lossy().into_owned())));
+        }
+        rows.push(ChangeRow::File(i));
+    }
+    if more > 0 {
+        rows.push(ChangeRow::More(more));
+    }
+    rows
+}
+
+/// A changed file's row: its mark, name, and lines added and removed; `open`: its diff is
+/// shown below.
+fn change_row(c: &Change, open: bool, theme: &Theme) -> gpui::Stateful<gpui::Div> {
+    let (colour, word) = match c.mark {
+        'A' => (theme.ok, "new"),
+        'D' => (theme.err, "deleted"),
+        _ => (theme.wait, "changed"),
+    };
+    let hover = theme.fg.opacity(0.06);
+    div()
+        .id(SharedString::from(format!("change-{}", c.path)))
+        .role(Role::ListItem)
+        .aria_label(format!("{}, {word}, {} added, {} removed", c.name, c.added, c.removed))
+        .aria_selected(open)
+        .w_full()
+        .h(px(CHANGE_ROW))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .px(px(6.))
+        .rounded(px(6.))
+        .text_size(px(13.))
+        .cursor_pointer()
+        .when(open, |d| d.bg(theme.selected()))
+        .when(!open, |d| d.hover(move |d| d.bg(hover)))
+        .child(div().w(px(12.)).flex_shrink_0().font(fonts::font(fonts::MONO, FontWeight::BOLD)).text_size(px(12.)).text_color(colour).child(c.mark.to_string()))
+        .child(div().flex_1().min_w_0().truncate().child(c.name.clone()))
+        .when(!c.diff.is_empty(), |d| d.child(div().flex_shrink_0().font(fonts::font(fonts::MONO, FontWeight::NORMAL)).text_size(px(12.)).child(counts(c.added, c.removed, theme))))
 }
 
 /// "+3 −1": lines added (green) and removed (red).
@@ -453,6 +531,15 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(changes.iter().map(|c| (c.name.as_str(), c.mark, c.added, c.removed)).collect::<Vec<_>>(), [("new.txt", 'A', 2, 0), ("staged.txt", 'A', 1, 0)]);
         assert!(changes[0].diff.contains("+a\n+b"), "{}", changes[0].diff);
+    }
+
+    #[test]
+    fn repositories_are_headed_only_when_there_are_several() {
+        let file = |repo: &str| json!({ "path": format!("{repo}/a.rs"), "repo": repo, "diff": "" });
+        let one = changes_of(&[file("/r/x"), file("/r/x")], None);
+        assert_eq!(change_rows(&one, 3), [ChangeRow::File(0), ChangeRow::File(1), ChangeRow::More(3)]);
+        let two = changes_of(&[file("/r/x"), file("/r/y")], None);
+        assert_eq!(change_rows(&two, 0), [ChangeRow::Repo("x".into()), ChangeRow::File(0), ChangeRow::Repo("y".into()), ChangeRow::File(1)]);
     }
 
     #[test]

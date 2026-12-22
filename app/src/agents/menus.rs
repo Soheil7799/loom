@@ -84,12 +84,11 @@ impl Agents {
                 .enabled(self.focused != Some(id))
                 .item("Peek and reply", with(|a, id, w, cx| a.peek(id, w, cx)))
                 .hint("Space")
-                .item(if awake { "Allow suspending when idle" } else { "Keep awake" }, say("set_awake", json!({ "awake": !awake })))
+                .item(if awake { "Let it rest when idle" } else { "Keep awake" }, say("set_awake", json!({ "awake": !awake })))
                 .item(if quiet { "Show its desktop notices" } else { "Mute its desktop notices" }, say("set_quiet", json!({ "quiet": !quiet })))
                 .section()
                 .item("Rename…", with(|a, id, w, cx| {
-                    a.focus(id, w, cx);
-                    a.rename_agent(id, w, cx);
+                    a.focus_then(id, move |a, w, cx| a.rename_agent(id, w, cx), w, cx);
                 }))
                 .hint("F2")
                 .item("Open its folder in the file manager", move |_, cx| cx.open_with_system(&open))
@@ -113,8 +112,6 @@ impl Agents {
             menu.section()
                 .item("Review with a fresh read-only agent", with(|a, id, w, cx| a.review_agent(id, w, cx)))
                 .section()
-                .item("Suspend (free its memory)", say("suspend", json!({})))
-                .enabled_because(item["status"] != "suspended" && !busy, if busy { WORKING } else { "It is suspended already" })
                 // shortcut: no "stop the turn first?" question; Restart waits until it is idle.
                 .item("Restart", say("restart", json!({})))
                 .enabled_because(!busy, WORKING)

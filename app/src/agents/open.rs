@@ -12,7 +12,7 @@ impl Agents {
         let folder = self.focused.and_then(|id| self.agents().iter().find(|&a| a.id == id).cloned()).map(|a| a.project).unwrap_or_else(loom_core::paths::home);
         let path = cx.prompt_for_new_path(&folder, Some("conversation.md"));
         cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(path))) = path.await {
+            if let Some(path) = crate::picker::chosen(path, crate::picker::NO_FILE_PICKER).await {
                 let saved = std::fs::write(&path, text);
                 this.update(cx, |a, cx| match saved {
                     Ok(()) => a.show_toast(format!("Saved {}", path.display()), cx),
@@ -87,6 +87,10 @@ impl Agents {
         let Some(agent) = self.focused else {
             return self.show_toast("Open an agent to review its changes.".into(), cx);
         };
+        self.leave_page(move |a, window, cx| a.show_review(agent, window, cx), window, cx);
+    }
+
+    fn show_review(&mut self, agent: u32, window: &mut Window, cx: &mut Context<Self>) {
         let page = cx.new(|cx| crate::review::ReviewPage::new(agent, window, cx));
         cx.subscribe_in(&page, window, |a, _, _: &crate::review::Close, window, cx| {
             a.page = None;
@@ -110,6 +114,15 @@ impl Agents {
 
     /// `path` opened to edit, in place of the chat (Close, or picking an agent, leaves it).
     pub fn open_editor(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        // Open already, with its unsaved changes: shown, not read again over them.
+        if self.editor_page().is_some_and(|p| p.read(cx).path() == path && p.read(cx).is_modified(cx)) {
+            self.view = View::Workshop;
+            return cx.notify();
+        }
+        self.leave_page(move |a, window, cx| a.show_editor(path, window, cx), window, cx);
+    }
+
+    fn show_editor(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         // The file read beside the chat gives way to its editor.
         self.files.update(cx, |f, _| f.drop_file());
         let this = cx.entity().downgrade();
@@ -129,9 +142,16 @@ impl Agents {
                     }
                 })
                 .detach();
-                a.page = Some(page.into());
-                a.view = View::Workshop;
-                cx.notify();
+                // (typed in the page shown while this file was read: asked about again)
+                a.leave_page(
+                    move |a, _, cx| {
+                        a.page = Some(page.into());
+                        a.view = View::Workshop;
+                        cx.notify();
+                    },
+                    window,
+                    cx,
+                );
             })
             .ok();
         });
@@ -141,7 +161,7 @@ impl Agents {
     pub(super) fn open_file_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Open".into()) });
         cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = paths.await
+            if let Some(paths) = crate::picker::chosen(paths, crate::picker::NO_FILE_PICKER).await
                 && let Some(path) = paths.into_iter().next()
             {
                 this.update(cx, |a, cx| {
@@ -178,6 +198,10 @@ impl Agents {
             self.view = View::Workshop;
             return cx.notify();
         }
+        self.leave_page(move |a, window, cx| a.open_browser_view(port, window, cx), window, cx);
+    }
+
+    fn open_browser_view(&mut self, port: u16, window: &mut Window, cx: &mut Context<Self>) {
         let view = cx.new(|cx| crate::browser::BrowserView::new(port, window, cx));
         cx.subscribe_in(&view, window, |a, _, _: &crate::browser::Close, window, cx| {
             a.page = None;
@@ -221,12 +245,13 @@ impl Agents {
         });
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(true) = answer.recv().await {
-                this.update_in(cx, |a, window, cx| {
+                let show = move |a: &mut Agents, window: &mut Window, cx: &mut Context<Agents>| {
                     a.show_browser(loom_core::browser::port_of(&project), window, cx);
                     if let (Some(url), Some(view)) = (&url, a.page.clone().and_then(|p| p.downcast::<crate::browser::BrowserView>().ok())) {
                         view.read(cx).navigate(url);
                     }
-                })
+                };
+                this.update_in(cx, |a, window, cx| a.leave_page(show, window, cx))
                 .ok();
             }
         })

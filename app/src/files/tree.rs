@@ -400,28 +400,21 @@ impl Files {
     /// The selected entry to the desktop's trash, asked first.
     fn confirm_trash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((_, name, path, _)) = self.selected_row() else { return };
+        self.ask_trash(&name, path, window, cx);
+    }
+
+    /// `path` (shown as `name`) to the desktop's trash, asked first; then all is read again.
+    pub(super) fn ask_trash(&mut self, name: &str, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.entity().downgrade();
-        let dialog = cx.new(|cx| {
-            loom_ui::dialog::Dialog::new(format!("Move {name} to the trash?"), "It can be restored from the trash in your file manager.", cx)
-                .destructive()
-                .button("Keep it", |_, _| {}, cx)
-                .button("Move to the trash", move |_, cx| {
-                    let trash = loom_core::paths::data_dir().join("Trash");
-                    match loom_core::files::to_desktop_trash(&trash, &path) {
-                        Ok(_) => {
-                            this.update(cx, |f, cx| {
-                                if let Some(dir) = path.parent() {
-                                    f.list_dir(dir.to_owned(), cx);
-                                }
-                                f.tree_sel = None;
-                                f.read_status(cx);
-                            })
-                            .ok();
-                        }
-                        Err(err) => conn::tell_error(&format!("Not moved to the trash: {err}")),
-                    }
-                }, cx)
-        });
+        let gone = path.clone();
+        let dialog = trash_dialog(name, path, move |cx| {
+            this.update(cx, |f, cx| {
+                f.open.retain(|folder, _| !folder.starts_with(&gone));
+                (f.tree_sel, f.diff_of) = (None, None);
+                f.refresh(cx);
+            })
+            .ok();
+        }, cx);
         cx.subscribe(&dialog, |f, _, _: &gpui::DismissEvent, cx| {
             f.confirming = None;
             cx.notify();

@@ -26,6 +26,10 @@ impl Agents {
     /// A new agent in a project picked (the one in front first, then the most recently used),
     /// or a past conversation picked up again (they come in as loomd finds them).
     pub(super) fn new_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // No project to start it in: one is opened first (an empty list offered nothing).
+        if self.bare() {
+            return self.open_folder_dialog(window, cx);
+        }
         let agents = self.agents();
         let focused_project = self.project_in_front(cx).or_else(|| self.focused.and_then(|id| agents.iter().find(|a| a.id == id)).map(|a| a.project.clone()));
         let mut projects = (*self.projects()).clone();
@@ -85,7 +89,7 @@ impl Agents {
     pub(super) fn open_folder_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Open".into()) });
         cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = paths.await
+            if let Some(paths) = crate::picker::chosen(paths, crate::picker::NO_FOLDER_PICKER).await
                 && let Some(folder) = paths.into_iter().next()
             {
                 this.update_in(cx, |a, window, cx| a.run_then_focus("new_agent", json!({ "folder": folder }), window, cx)).ok();
@@ -95,7 +99,11 @@ impl Agents {
     }
 
     /// Runs `method` (new_agent, resume), then focuses the agent it answers with.
-    pub(crate) fn run_then_focus(&mut self, method: &str, params: Value, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn run_then_focus(&mut self, method: &'static str, params: Value, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_page(move |a, window, cx| a.run_and_focus(method, params, window, cx), window, cx);
+    }
+
+    fn run_and_focus(&mut self, method: &str, params: Value, window: &mut Window, cx: &mut Context<Self>) {
         let (done, answer) = async_channel::bounded::<Option<u32>>(1);
         conn::command_then("loom window", method, params, move |result| {
             let _ = done.try_send(result.and_then(|r| r["agent"].as_str().and_then(|a| a.parse().ok())));
@@ -358,11 +366,12 @@ impl Agents {
                 Err(said) => {
                     a.show_error(said.clone(), cx);
                     let Some(base) = conflict_base(&said) else { return };
-                    a.focus(id, window, cx);
-                    if let Some(chat) = a.shown.clone() {
-                        let text = format!("Merging your branch back into {base} conflicts (loom undid the merge). Here in your worktree, merge {base} into your branch, resolve the conflicts, check it builds and its tests pass, and commit. Then tell me it is ready to merge back.");
-                        chat.update(cx, |c, cx| c.add_to_composer(&text, window, cx));
-                    }
+                    let text = format!("Merging your branch back into {base} conflicts (loom undid the merge). Here in your worktree, merge {base} into your branch, resolve the conflicts, check it builds and its tests pass, and commit. Then tell me it is ready to merge back.");
+                    a.focus_then(id, move |a, window, cx| {
+                        if let Some(chat) = a.shown.clone() {
+                            chat.update(cx, |c, cx| c.add_to_composer(&text, window, cx));
+                        }
+                    }, window, cx);
                 }
             })
             .ok();

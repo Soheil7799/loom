@@ -32,9 +32,30 @@ pub struct Saved(pub PathBuf);
 
 impl EventEmitter<Saved> for EditorPage {}
 
+/// What to go on with once the page's unsaved changes are saved or let go.
+type Then = Box<dyn FnOnce(&mut Window, &mut App)>;
+
 pub struct EditorPage {
     path: PathBuf,
     editor: Entity<Editor>,
+    then: Option<Then>,
+}
+
+/// `then` on `owner` once `page` may be left: at once with nothing unsaved in it (or no page),
+/// else after its editor asked and the changes were saved or let go (`Close` comes first).
+/// Cancel: never.
+pub fn leave<V: 'static>(page: Option<Entity<EditorPage>>, owner: &mut V, then: impl FnOnce(&mut V, &mut Window, &mut Context<V>) + 'static, window: &mut Window, cx: &mut Context<V>) {
+    let Some(page) = page.filter(|p| p.read(cx).is_modified(cx)) else { return then(owner, window, cx) };
+    let owner = cx.entity().downgrade();
+    page.update(cx, |p, _| {
+        p.then = Some(Box::new(move |window, cx| {
+            owner.update(cx, |v, cx| then(v, window, cx)).ok();
+        }));
+    });
+    // (deferred: a palette or a picker this came from closes first, and the question keeps the keys)
+    window.defer(cx, move |window, cx| {
+        page.update(cx, |p, cx| p.ask_to_close(window, cx));
+    });
 }
 
 /// loom's theme as libnevis's style (its README's mapping).
@@ -61,7 +82,7 @@ impl EditorPage {
                         cx.update(|window, cx| {
                             let page = cx.new(|cx| {
                                 let editor = Self::editor(path.clone(), &text, stamp, window, cx);
-                                EditorPage { path, editor }
+                                EditorPage { path, editor, then: None }
                             });
                             done(page, window, cx);
                         })
@@ -137,7 +158,12 @@ impl EditorPage {
             Event::OpenUrl(url) => cx.open_url(url),
             Event::Link { target, .. } => self.follow(target.clone(), window, cx),
             Event::Open { path, .. } => self.follow(path.to_string_lossy().into_owned(), window, cx),
-            Event::CloseRequested => cx.emit(Close),
+            Event::CloseRequested => {
+                cx.emit(Close);
+                if let Some(then) = self.then.take() {
+                    window.defer(cx, then);
+                }
+            }
             // shortcut: a link's #heading isn't scrolled to; Save as, tags, and the Notes vault's completion and backlinks (NotesVault's listing) are not wired.
             _ => {}
         }
@@ -155,9 +181,18 @@ impl EditorPage {
     }
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // (what a cancelled question would have gone on with is not wanted any more)
+        self.then = None;
+        self.ask_to_close(window, cx);
+    }
+
+    fn ask_to_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Unsaved changes: the editor asks, then sends CloseRequested.
         if self.editor.update(cx, |e, cx| e.may_close(window, cx)) {
             cx.emit(Close);
+            if let Some(then) = self.then.take() {
+                window.defer(cx, then);
+            }
         }
     }
 }
@@ -199,7 +234,8 @@ impl Render for EditorPage {
                     .border_color(theme.line)
                     // The file's name first, its folder after it (cut first when room is short); the
                     // keys are in the buttons' tooltips.
-                    .child(div().flex_shrink_0().max_w(relative(0.6)).truncate().font_weight(FontWeight::SEMIBOLD).child(format!("{}{file}", if dirty { "● " } else { "" })))
+                    .when(dirty, |d| d.child(crate::icons::icon(crate::icons::MARK_DOT, theme.fg, 9.)))
+                    .child(div().flex_shrink_0().max_w(relative(0.6)).truncate().font_weight(FontWeight::SEMIBOLD).child(file))
                     .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(theme.quiet).child(folder))
                     // A note opens rendered: this goes to its source and back.
                     .when(markdown, |d| {

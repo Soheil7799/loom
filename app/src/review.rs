@@ -177,6 +177,10 @@ impl File {
     fn cut(&self) -> bool {
         self.note.is_some()
     }
+
+    fn is_new(&self) -> bool {
+        crate::files::new_to_git(&self.status)
+    }
 }
 
 /// `files` marked as `seen` left them: viewed if the same, changed since the last review.
@@ -217,6 +221,11 @@ enum Row {
 
 pub struct ReviewPage {
     agent: u32,
+    /// Its files, once loomd answered (None: not yet), or why they couldn't be read (the ones
+    /// read before stay).
+    read: Option<Result<(), String>>,
+    /// A new file's trash question, while it is asked.
+    confirming: Option<Entity<loom_ui::dialog::Dialog>>,
     files: Rc<Vec<File>>,
     rows: Rc<Vec<Row>>,
     scroll: UniformListScrollHandle,
@@ -308,7 +317,7 @@ impl ReviewPage {
     pub fn new(agent: u32, window: &mut Window, cx: &mut Context<Self>) -> ReviewPage {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
-        let mut page = ReviewPage { agent, files: Rc::default(), rows: Rc::default(), scroll: UniformListScrollHandle::new(), at: 0, focus_handle, reverted: None, turn: false, comments: Vec::new(), commenting: None, warned: false, since: false, overlaps: Rc::default(), worktree: false, _overlaps_reread: gpui::Task::ready(()), committing: None, commit_error: None, commit_sent: false };
+        let mut page = ReviewPage { agent, read: None, confirming: None, files: Rc::default(), rows: Rc::default(), scroll: UniformListScrollHandle::new(), at: 0, focus_handle, reverted: None, turn: false, comments: Vec::new(), commenting: None, warned: false, since: false, overlaps: Rc::default(), worktree: false, _overlaps_reread: gpui::Task::ready(()), committing: None, commit_error: None, commit_sent: false };
         page.read(cx);
         // The theme changed: the diffs read and coloured again for the new one.
         cx.observe_global::<Theme>(|p: &mut ReviewPage, cx| p.read(cx)).detach();
@@ -349,14 +358,25 @@ impl ReviewPage {
     fn read(&self, cx: &mut Context<Self>) {
         let fg = Theme::of(cx).fg.to_rgb();
         let fg = [fg.r, fg.g, fg.b].map(|c| (c * 255.0).round() as u8);
-        let (done, answer) = async_channel::bounded::<Vec<Value>>(1);
+        let (done, answer) = async_channel::bounded::<Result<Vec<Value>, String>>(1);
         let (agent, scope) = (self.agent, if self.turn { "turn" } else { "all" });
-        conn::command_then("loom window", "changes", json!({ "agent": self.agent.to_string(), "scope": scope }), move |result| {
-            let _ = done.try_send(result.and_then(|r| r["files"].as_array().cloned()).unwrap_or_default());
+        conn::command_result("loom window", "changes", json!({ "agent": self.agent.to_string(), "scope": scope }), move |result| {
+            let _ = done.try_send(result.map(|r| r["files"].as_array().cloned().unwrap_or_default()).map_err(|e| e.to_string()));
         });
         self.read_overlaps(cx);
         cx.spawn(async move |this, cx| {
-            let Ok(changes) = answer.recv().await else { return };
+            let Ok(answer) = answer.recv().await else { return };
+            let changes = match answer {
+                Ok(changes) => changes,
+                Err(why) => {
+                    this.update(cx, |p, cx| {
+                        p.read = Some(Err(why));
+                        cx.notify();
+                    })
+                    .ok();
+                    return;
+                }
+            };
             // (parsed and coloured off the UI's thread: a big diff would stall it)
             let parsed = cx.background_spawn(async move {
                 changes
@@ -383,6 +403,7 @@ impl ReviewPage {
             this.update(cx, |p, cx| {
                 p.rows = Rc::new(rows_of(&files, p.since));
                 p.files = Rc::new(files);
+                p.read = Some(Ok(()));
                 p.at = p.at.min(p.rows.len().saturating_sub(1));
                 cx.notify();
             })
@@ -535,9 +556,9 @@ impl ReviewPage {
     }
 
     /// The hunk last gone to reverted (at once: Undo follows): R, or the palette.
-    pub fn revert_here(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    pub fn revert_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(Row::Head(file, hunk)) = self.rows.get(self.at).cloned() {
-            self.revert(file, hunk, cx);
+            self.revert(file, hunk, window, cx);
         }
     }
 
@@ -663,9 +684,25 @@ impl ReviewPage {
     }
 
     /// Hunk `hunk` of file `file` reverted, then everything read again; a toast says so,
-    /// with Undo (GNOME HIG: undo over a confirmation).
-    fn revert(&mut self, file: usize, hunk: usize, cx: &mut Context<Self>) {
+    /// with Undo (GNOME HIG: undo over a confirmation). A new file has nothing to go back to:
+    /// it is asked about, then goes to the trash.
+    fn revert(&mut self, file: usize, hunk: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(f) = self.files.get(file) else { return };
+        if f.is_new() {
+            let this = cx.entity().downgrade();
+            let dialog = crate::files::trash_dialog(&f.name, f.path.clone().into(), move |cx| {
+                this.update(cx, |p, cx| p.read(cx)).ok();
+            }, cx);
+            cx.subscribe_in(&dialog, window, |p, _, _: &gpui::DismissEvent, window, cx| {
+                p.confirming = None;
+                p.focus_handle.focus(window, cx);
+                cx.notify();
+            })
+            .detach();
+            dialog.update(cx, |d, cx| d.focus_first(window, cx));
+            self.confirming = Some(dialog);
+            return cx.notify();
+        }
         let (path, name, text, agent) = (f.path.clone(), f.name.clone(), f.hunks.get(hunk).map(hunk_text).unwrap_or_default(), self.agent);
         let (done, answer) = async_channel::bounded::<Result<Option<u64>, String>>(1);
         conn::command_result("loom window", "revert", json!({ "agent": agent.to_string(), "path": path, "hunk": hunk, "hunk_text": text }), move |r| {
@@ -849,7 +886,9 @@ impl Render for ReviewPage {
                 )
             })
             .when(self.since && changed == 0 && !files.is_empty(), |d| d.child(div().p(px(16.)).text_color(theme.quiet).child("Nothing changed since your last review: S shows every file.")))
-            .when(files.is_empty(), |d| {
+            .when(self.read.is_none(), |d| d.child(crate::files::loading("review-loading", &theme)))
+            .when_some(self.read.as_ref().and_then(|r| r.clone().err()), |d, why| d.child(crate::files::failed(format!("The changes couldn't be read: {why}"), &theme)))
+            .when(files.is_empty() && self.read == Some(Ok(())), |d| {
                 let empty = if self.turn { "No files from the latest turn: it changed none, or loomd restarted since (it keeps them in memory)." } else { "No changes: the agent's files are as the last commit has them." };
                 d.child(div().p(px(16.)).text_color(theme.quiet).child(empty))
             })
@@ -894,7 +933,7 @@ impl Render for ReviewPage {
                                         .child(div().text_color(theme.ok).child(format!("+{a}")))
                                         .child(div().text_color(theme.err).child(format!("−{r}")))
                                         .when(f.changed, |d| d.child(div().font_weight(FontWeight::NORMAL).text_color(theme.wait).child("changed since your last review")))
-                                        .when(f.viewed, |d| d.child(div().font_weight(FontWeight::NORMAL).text_color(theme.quiet).child("viewed ✓ (V unfolds)")))
+                                        .when(f.viewed, |d| d.child(div().font_weight(FontWeight::NORMAL).text_color(theme.quiet).flex().items_center().gap(px(4.)).child(crate::icons::icon(crate::icons::MARK_CHECK, theme.quiet, 12.)).child("viewed (V unfolds)")))
                                         .when_some(f.note.clone(), |d, note| d.child(div().font_weight(FontWeight::NORMAL).text_color(theme.quiet).truncate().child(note)))
                                         .when(state != Staged::No, |d| d.child(div().font_weight(FontWeight::NORMAL).text_color(theme.ok).child(if state == Staged::Yes { "staged" } else { "partly staged" })))
                                         // (nothing to stage in a file as committed)
@@ -908,14 +947,15 @@ impl Render for ReviewPage {
                                 }
                                 Row::Head(fi, hi) => {
                                     let this = this.clone();
+                                    let label = if files[fi].is_new() { "Move to trash" } else { "Revert" };
                                     div()
                                         .flex()
                                         .items_center()
                                         .gap(px(8.))
                                         .child(div().flex_1().min_w_0().child(crate::diffview::row(&files[fi].hunks[hi], None, &theme, 12.)))
-                                        .child(small(SharedString::from(format!("revert-{fi}-{hi}")), "Revert", &theme, move |_, cx| {
-                                            this.update(cx, |p, cx| p.revert(fi, hi, cx)).ok();
-                                        }).text_size(px(11.)).aria_label(format!("Revert this change to {}", files[fi].name)))
+                                        .child(small(SharedString::from(format!("revert-{fi}-{hi}")), label, &theme, move |window, cx| {
+                                            this.update(cx, |p, cx| p.revert(fi, hi, window, cx)).ok();
+                                        }).text_size(px(11.)).aria_label(if files[fi].is_new() { format!("Move {} to the trash", files[fi].name) } else { format!("Revert this change to {}", files[fi].name) }))
                                         .into_any_element()
                                 }
                                 Row::Line(fi, hi, li) => crate::diffview::row(&files[fi].hunks[hi], Some(li), &theme, 12.),
@@ -977,7 +1017,7 @@ impl Render for ReviewPage {
                 )
                 .when_some(self.commit_error.clone(), |d, why| d.child(div().id("review-commit-error").role(Role::Alert).aria_label(why.clone()).text_size(px(12.)).text_color(theme.err).child(why)))
         });
-        div().size_full().relative().flex().flex_col().child(page).children(commenting).children(committing)
+        div().size_full().relative().flex().flex_col().child(page).children(commenting).children(committing).children(self.confirming.clone())
     }
 }
 

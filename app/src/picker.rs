@@ -285,6 +285,24 @@ pub fn ranked<'a>(items: &'a [Item], query: &str, recent: &HashMap<String, u64>)
     scored.into_iter().map(|(_, _, item, marks)| (item, marks)).collect()
 }
 
+/// What the system's file dialog answered (`cx.prompt_for_paths` and its like): None when the
+/// user cancelled, and when there is no dialog at all, which is said (`missing`), not swallowed.
+pub async fn chosen<T, E: std::fmt::Display>(answer: impl Future<Output = Result<Result<Option<T>, E>, impl Sized>>, missing: &str) -> Option<T> {
+    match answer.await {
+        Ok(Ok(chosen)) => chosen,
+        Ok(Err(why)) => {
+            loom_core::log::write("window", &format!("no file dialog: {why}"));
+            loom_core::window::conn::tell_error(missing);
+            None
+        }
+        Err(_) => None,
+    }
+}
+
+/// Said when a project's folder can't be picked, and when any other file or folder can't.
+pub const NO_FOLDER_PICKER: &str = "No folder picker found. Install xdg-desktop-portal and a backend for your desktop, or run `loom <folder>`.";
+pub const NO_FILE_PICKER: &str = "No file picker found. Install xdg-desktop-portal and a backend for your desktop.";
+
 /// The file the palette's recently used are kept in (a test instance keeps its own).
 fn recent_file(name: &str) -> std::path::PathBuf {
     let app = std::env::var("LOOM_APP_ID").unwrap_or_default();
@@ -355,6 +373,7 @@ impl Picker {
         cx.subscribe(&input, |picker, input, event: &crate::field::InputEvent, cx| {
             if matches!(event, crate::field::InputEvent::Changed) {
                 picker.selected = 0;
+                picker.scroll.scroll_to_item(0);
                 picker.armed = None;
                 // (the first page's: a page pushed over it has its own rows)
                 if let Some(item) = keyed(&picker.items, input.read(cx).text()).filter(|_| picker.below.is_empty()) {
@@ -442,6 +461,7 @@ impl Picker {
         self.below.push(Page { title, items, query });
         self.input.update(cx, |input, cx| input.set_text("", cx));
         self.selected = 0;
+        self.scroll.scroll_to_item(0);
         self.armed = None;
         cx.notify();
     }
@@ -459,6 +479,7 @@ impl Picker {
         self.items = page.items;
         self.input.update(cx, |input, cx| input.set_text(&page.query, cx));
         self.selected = 0;
+        self.scroll.scroll_to_item(0);
         self.armed = None;
         cx.notify();
         true
@@ -527,11 +548,13 @@ impl Picker {
 
     /// ↑/↓ go round the ends; a page stops at them.
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
-        let count = self.shown(cx).len().max(1) as isize;
+        let shown = self.shown(cx);
+        let count = shown.len().max(1) as isize;
         let at = self.selected as isize + by;
         self.selected = if by.abs() == 1 { at.rem_euclid(count) } else { at.clamp(0, count - 1) } as usize;
         self.armed = None;
-        self.scroll.scroll_to_item(self.selected);
+        let headed = headed(shown.iter().map(|(item, _)| item.group.as_ref()), !self.input.read(cx).text().trim().is_empty());
+        self.scroll.scroll_to_item(child_of(&headed, self.selected, by < 0));
         cx.notify();
     }
 
@@ -576,6 +599,7 @@ impl Picker {
     fn show_tab(&mut self, tab: usize, cx: &mut Context<Self>) {
         self.tab = tab;
         self.selected = 0;
+        self.scroll.scroll_to_item(0);
         self.armed = None;
         cx.emit(Tabbed);
         cx.notify();
@@ -611,15 +635,14 @@ impl Render for Picker {
         let none = if self.waiting { "Searching…" } else { "No matches" };
         let status: SharedString = if nothing { none.into() } else { format!("{count} {}", if count == 1 { "result" } else { "results" }).into() };
         let armed = self.armed.clone();
-        let mut last_group: Option<SharedString> = None;
+        let headed = headed(shown.iter().map(|(item, _)| item.group.as_ref()), searching);
         let mut rows = Vec::with_capacity(count * 2);
         for (i, (item, marks)) in shown.into_iter().enumerate() {
             // Headings while browsing (no filter); while filtering, best first with the group
             // at the right.
-            if !searching && !item.group.is_empty() && last_group.as_ref() != Some(&item.group) {
+            if headed[i] {
                 rows.push(div().px(px(10.)).pt(px(8.)).pb(px(2.)).text_size(px(12.)).text_color(theme.quiet).child(item.group.clone()).into_any_element());
             }
-            last_group = Some(item.group.clone());
             let lit = i == self.selected;
             // On the lit row, matches by weight in the text's colour, and secondary text in
             // `on_selected_quiet`: accent and quiet fall under 4.5:1 on its tint in light themes.
@@ -765,6 +788,20 @@ impl Render for Picker {
     }
 }
 
+/// Whether each item (by its group) has its group's heading drawn over it: the first of a run
+/// of one group, while browsing (no filter).
+fn headed<'a>(groups: impl Iterator<Item = &'a str>, searching: bool) -> Vec<bool> {
+    let mut last = None;
+    groups.map(|group| last.replace(group) != Some(group) && !group.is_empty() && !searching).collect()
+}
+
+/// Item `at`'s place among the list's children, where headings count too; its heading's instead
+/// when coming to it from below, or at the first (the heading shows with it).
+fn child_of(headed: &[bool], at: usize, from_below: bool) -> usize {
+    let child = at + headed.iter().take(at + 1).filter(|h| **h).count();
+    if (from_below || at == 0) && headed.get(at) == Some(&true) { child - 1 } else { child }
+}
+
 /// The item whose key is `typed`, a digit from 1 to 9 (typed into the empty filter).
 fn keyed<'a>(items: &'a [Item], typed: &str) -> Option<&'a Item> {
     let digit = matches!(typed.as_bytes(), [b'1'..=b'9']);
@@ -849,6 +886,18 @@ mod tests {
         let items = vec![Item::new("s", "Confirm quit").checked(true), Item::new("f", "Firmware")];
         assert_eq!(ids(&items, "irm"), ["f", "s"], "a short query: the switch matching inside a word waits");
         assert_eq!(ids(&items, "conf")[0], "s", "at its word's start: in its place");
+    }
+
+    #[test]
+    fn the_lit_rows_place_counts_the_headings_above_it() {
+        // drawn: A a0 a1 | B b2 | (no group) c3 | A a4
+        let groups = ["A", "A", "B", "", "A"];
+        let browsing = headed(groups.into_iter(), false);
+        assert_eq!(browsing, [true, false, true, false, true]);
+        assert_eq!((0..5).map(|at| child_of(&browsing, at, false)).collect::<Vec<_>>(), [0, 2, 4, 5, 7]);
+        assert_eq!((child_of(&browsing, 2, true), child_of(&browsing, 1, true)), (3, 2), "from below, its heading comes along");
+        let filtered = headed(groups.into_iter(), true);
+        assert_eq!((0..5).map(|at| child_of(&filtered, at, false)).collect::<Vec<_>>(), [0, 1, 2, 3, 4], "filtered: no headings");
     }
 
     #[test]

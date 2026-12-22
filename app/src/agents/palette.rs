@@ -1,5 +1,5 @@
 //! Ctrl+Shift+P: everything loom does, by name. loom's actions with their keys; the agent in
-//! front (keep awake, suspend, restart, its mode, model and effort, Claude's commands, find,
+//! front (keep awake, rest, restart, its mode, model and effort, Claude's commands, find,
 //! stop); each project and each agent (a page of what can be done with it); the jobs; every
 //! setting (a switch toggled in place, a choice on a page of its own); and, with something
 //! typed that matches nothing, "Ask the agent". Fuzzy, the recently used first (picker.rs).
@@ -216,12 +216,9 @@ impl Agents {
         if !here {
             out.push(Item::new(format!("a:open:{id}"), "Go to it").group(group));
         }
-        out.push(Item::new(format!("a:awake:{id}"), "Keep awake").group(group).keywords("suspend idle").checked(awake));
+        out.push(Item::new(format!("a:awake:{id}"), "Keep awake").group(group).keywords("suspend rest idle").checked(awake));
         out.push(Item::new(format!("a:quiet:{id}"), "Mute its desktop notices").group(group).keywords("notifications silence quiet").checked(item["quiet"] == true));
         out.push(Item::new(format!("a:rename:{id}"), "Rename…").group(group).key(Some("F2".into())));
-        if item["status"] != "suspended" && !busy {
-            out.push(Item::new(format!("a:suspend:{id}"), "Suspend (free its memory)").group(group).keywords("sleep rest"));
-        }
         if !busy {
             out.push(Item::new(format!("a:restart:{id}"), "Restart").group(group).keywords("reload"));
         }
@@ -252,7 +249,7 @@ impl Agents {
         out.push(Item::new(format!("a:copy:{id}"), "Copy its folder's path").group(group));
         out.push(Item::new(format!("a:files:{id}"), "Open its folder in the file manager").group(group));
         if self.running.contains(&id) && super::working::refusal(&item, true).is_none() {
-            out.push(Item::new(format!("a:rest:{id}"), "Rest: suspended, out of Open").group(group).keywords("close suspend sleep").key(Some("Ctrl+W".into())));
+            out.push(Item::new(format!("a:rest:{id}"), "Rest: its memory freed, out of Open").group(group).keywords("close suspend sleep").key(Some("Ctrl+W".into())));
         }
         out.push(Item::new(format!("a:close:{id}"), "Remove: stopped, out of its project").group(group).keywords("close delete").key(Some("Ctrl+Shift+W".into())).danger());
         out

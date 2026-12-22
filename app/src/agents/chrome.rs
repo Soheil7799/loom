@@ -122,12 +122,12 @@ impl Agents {
     /// Calm mode's rail, in place of the left strip and the sidebar: a mark for each agent
     /// that needs the user (calm.rs), its project's icon with its state on it; a click goes
     /// to it.
-    pub(super) fn calm_rail(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn calm_rail(&self, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let dark = theme.window.l < 0.5;
         let agents = self.agents();
         // (the agent in the middle, if one is: a page or the home hides it, and then it counts)
         let marks = crate::calm::marks(&agents, self.shown_agent());
-        let reduce = cx.reduce_motion();
+        let still = cx.reduce_motion() || !window.is_window_active();
         div()
             .id("calm-rail")
             .role(Role::List)
@@ -153,7 +153,7 @@ impl Agents {
                     .cursor_pointer()
                     .hover(|d| d.bg(theme.hover()))
                     .on_click(cx.listener(move |agents, _, window, cx| agents.focus(id, window, cx)))
-                    .child(Self::project_icon(&a.project_name, icon, 28., Some(status_mark(a, theme, reduce)), theme))
+                    .child(Self::project_icon(&a.project_name, icon, 28., Some(status_mark(a, theme, still)), theme))
             }))
     }
 
@@ -308,6 +308,7 @@ pub(super) fn appearance_dark(window: &Window) -> bool {
 pub(super) fn unfocused_tab(window: &Window, cx: &mut Context<Agents>) -> gpui::Subscription {
     let handle = window.window_handle();
     cx.observe_keystrokes(move |agents, event, window, cx| {
+        agents.touched |= window.window_handle() == handle;
         if event.action.is_some() || window.window_handle() != handle || agents.focus_handle.contains_focused(window, cx) {
             return;
         }
@@ -406,13 +407,13 @@ impl Mark {
 
 /// Agent `a`'s mark as the sidebar draws it (Mark; its row says the state's name, so the mark
 /// itself is not read twice); what works breathes (every working agent in step, on the GPU),
-/// the rest stays still. Home and the Widgets panel draw it still (`reduce`): one pulse for an
-/// agent is enough.
-pub(crate) fn status_mark(a: &SideAgent, theme: &Theme, reduce: bool) -> gpui::AnyElement {
+/// the rest stays still. `still`: this one too (Home and the Widgets panel, a window not in
+/// front): one pulse for an agent is enough.
+pub(crate) fn status_mark(a: &SideAgent, theme: &Theme, still: bool) -> gpui::AnyElement {
     let mark = Mark::of(a);
     if mark == Mark::Working {
         // Gone quiet: still (what breathes is at work).
-        let ring = loom_ui::motion::breathing(mark.icon(), mark.colour(theme), loom_ui::scale::MARK, reduce || a.stalled);
+        let ring = loom_ui::motion::breathing(mark.icon(), mark.colour(theme), loom_ui::scale::MARK, still || a.stalled);
         return div().flex_shrink_0().size(px(loom_ui::scale::MARK)).child(ring).into_any_element();
     }
     still_mark(mark, theme)
