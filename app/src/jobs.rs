@@ -266,7 +266,7 @@ impl Tray {
     /// Ctrl+J: a box to type a command in; Enter runs it in the project's tray.
     pub fn ask_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(project) = self.project.clone() else { return };
-        let input = crate::field::new("Command to run", "A command to run in the tray, then Enter", cx);
+        let input = crate::field::new("Command to run", "A command to run, then Enter", cx);
         cx.subscribe_in(&input, window, move |tray, _, e: &InputEvent, window, cx| {
             let InputEvent::Submit(command) = e else { return };
             conn::command("loom window", "run_job", json!({ "project": project, "command": command.trim() }));

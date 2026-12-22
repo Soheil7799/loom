@@ -305,7 +305,7 @@ impl Agents {
                 all.insert(project.clone(), json!(command));
             }
             crate::settings::Settings::save("worktree_setup", Value::Object(all));
-            a.show_toast(if command == "-" { "No setup for new worktrees.".to_owned() } else { format!("New worktrees run {command} first, in the tray.") }, cx);
+            a.show_toast(if command == "-" { "No setup for new worktrees.".to_owned() } else { format!("New worktrees run {command} first, in the Jobs panel.") }, cx);
         })
         .detach();
         self.show_overlay(picker, window, cx);

@@ -83,7 +83,7 @@ impl Agents {
             }
             "blocked" if conn::update_installed() => cx.new(|cx| {
                 // shortcut: restarts now only; add "when quiet" (once no agent works) if asked for.
-                loom_ui::dialog::Dialog::new("Restart into the new loom?", format!("Restarting stops loomd and this window and starts the new ones; conversations are kept.{stops}"), cx)
+                loom_ui::dialog::Dialog::new("Restart into the new loom?", format!("This window and loom's background service stop and the new ones start; conversations are kept.{stops}"), cx)
                     .destructive()
                     .button("Later", |_, _| {}, cx)
                     .button("Restart now", move |_, cx| relaunch(cx), cx)
@@ -91,14 +91,14 @@ impl Agents {
             "blocked" => cx.new(|cx| {
                 // (the footer's tooltip says "Click to restart"; here the button is beside it)
                 let tip = tip.replace("Click to restart it", "Restarting starts it");
-                loom_ui::dialog::Dialog::new("Restart loomd?", format!("{tip}{stops}"), cx).destructive().button("Cancel", |_, _| {}, cx).button("Restart", move |_, cx| {
+                loom_ui::dialog::Dialog::new("Restart loom's background service?", format!("{tip}{stops}"), cx).destructive().button("Cancel", |_, _| {}, cx).button("Restart", move |_, cx| {
                     this.update(cx, |a, cx| a.restart_loomd(cx)).ok();
                 }, cx)
             }),
-            "failed" => cx.new(|cx| loom_ui::dialog::Dialog::new("loomd refuses this window", tip, cx).button("Close", |_, _| {}, cx)),
+            "failed" => cx.new(|cx| loom_ui::dialog::Dialog::new("loom's background service refuses this window", tip, cx).button("Close", |_, _| {}, cx)),
             "done" if older_build => cx.new(|cx| {
-                let tip = "loomd runs an older build than the one installed. Restarting starts the installed one.";
-                loom_ui::dialog::Dialog::new("Restart loomd?", format!("{tip}{stops}"), cx).destructive().button("Cancel", |_, _| {}, cx).button("Restart", move |_, cx| {
+                let tip = "It runs an older build than the one installed. Restarting starts the installed one.";
+                loom_ui::dialog::Dialog::new("Restart loom's background service?", format!("{tip}{stops}"), cx).destructive().button("Cancel", |_, _| {}, cx).button("Restart", move |_, cx| {
                     this.update(cx, |a, cx| a.restart_loomd(cx)).ok();
                 }, cx)
             }),
@@ -110,7 +110,7 @@ impl Agents {
     /// loomd stopped, then started again as this window's version; the connection follows.
     pub fn restart_loomd(&mut self, cx: &mut Context<Self>) {
         self.restarting = true;
-        self.loomd_sign = ("suspended", "loomd…".to_owned(), "loomd is starting as this window's version.".to_owned());
+        self.loomd_sign = ("suspended", "loomd…".to_owned(), "Starting loom's background service as this window's version…".to_owned());
         cx.notify();
         // Asked to stop; one older than loomd_stop is sent SIGTERM (as `systemctl stop` would).
         let hello = conn::loomd().map(|r| r.hello()).unwrap_or_default();
@@ -127,7 +127,7 @@ impl Agents {
                 a.restarting = false;
                 a.loomd_sign = match started {
                     Ok(()) => a.loomd_state(),
-                    Err(err) => ("failed", "loomd: failed".to_owned(), err),
+                    Err(err) => ("failed", "Background service: failed".to_owned(), err),
                 };
                 // Home's "older build" notice looked at again with the new loomd.
                 if let Some(overview) = a.overview.clone() {

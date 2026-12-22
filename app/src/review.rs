@@ -889,7 +889,7 @@ impl Render for ReviewPage {
             .when(self.read.is_none(), |d| d.child(crate::files::loading("review-loading", &theme)))
             .when_some(self.read.as_ref().and_then(|r| r.clone().err()), |d, why| d.child(crate::files::failed(format!("The changes couldn't be read: {why}"), &theme)))
             .when(files.is_empty() && self.read == Some(Ok(())), |d| {
-                let empty = if self.turn { "No files from the latest turn: it changed none, or loomd restarted since (it keeps them in memory)." } else { "No changes: the agent's files are as the last commit has them." };
+                let empty = if self.turn { "No files from the latest turn: it changed none, or loom's background service restarted since (it keeps them in memory)." } else { "No changes: the agent's files are as the last commit has them." };
                 d.child(div().p(px(16.)).text_color(theme.quiet).child(empty))
             })
             .child(

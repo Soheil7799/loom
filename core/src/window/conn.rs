@@ -117,7 +117,7 @@ pub fn start_loomd(socket: &Path, app_id: &str) -> Result<(), String> {
     let deadline = Instant::now() + Duration::from_secs(10);
     while crate::api::socket::running(socket).as_deref() != Some("daemon") {
         if Instant::now() > deadline {
-            return Err(format!("loomd didn't start (its output: {})", log.display()));
+            return Err(format!("loom's background service didn't start (its output: {})", log.display()));
         }
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -220,7 +220,7 @@ pub fn restart_loomd(socket: &Path, app_id: &str, asked: bool) -> Result<(), Str
     let deadline = Instant::now() + Duration::from_secs(20);
     while crate::api::socket::running(socket).is_some() {
         if Instant::now() > deadline {
-            return Err("the old loomd didn't stop".to_owned());
+            return Err("the old background service didn't stop".to_owned());
         }
         std::thread::sleep(Duration::from_millis(200));
     }
@@ -235,14 +235,14 @@ pub fn loomd_state(mine: &str) -> Option<(&'static str, String, String)> {
     let hello = remote.hello();
     if hello.is_null() {
         return Some(match remote.refused() {
-            Some(why) => ("failed", "loomd: refused".to_owned(), format!("loomd refused this window ({why}). Stop it and open loom again: this window starts its own version.")),
-            None => ("suspended", "loomd…".to_owned(), "loomd isn't reachable now; the window tries again every second. Click to start it if it stopped. Your agents run in loomd.".to_owned()),
+            Some(why) => ("failed", "Background service: refused".to_owned(), format!("loom's background service refused this window ({why}). Stop it and open loom again: this window starts its own version.")),
+            None => ("suspended", "loomd…".to_owned(), "loom's background service isn't reachable now; the window tries again every second. Click to start it if it stopped. Your agents run in it.".to_owned()),
         });
     }
     let version = hello["server"]["version"].as_str().unwrap_or("?");
     if let Some(missing) = loomd_differs(&hello, mine) {
         let lacks = if missing > 0 { format!(", and lacks {missing} of the commands this window uses") } else { String::new() };
-        return Some(("blocked", format!("loomd {version}"), format!("loomd is {version}, this window {mine}{lacks}. Click to restart it as this window's version.")));
+        return Some(("blocked", format!("loomd {version}"), format!("loom's background service is {version}, this window {mine}{lacks}. Click to restart it as this window's version.")));
     }
     if update_installed() {
         return Some(("blocked", "Restart to update".to_owned(), "A newer loom is installed than the one running. Click to restart into it.".to_owned()));
@@ -254,7 +254,7 @@ pub fn loomd_state(mine: &str) -> Option<(&'static str, String, String)> {
     } else {
         "Closing this window stops it (Settings → General: keep agents working)."
     };
-    Some(("done", "loomd".to_owned(), format!("loomd {version} runs your agents, jobs and bridges. {closing}")))
+    Some(("done", "loomd".to_owned(), format!("loom's background service {version} runs your agents, jobs and bridges. {closing}")))
 }
 
 #[cfg(test)]
