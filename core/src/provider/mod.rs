@@ -69,7 +69,7 @@ pub fn search(sessions: &[String], query: &str, limit: usize, superseded: &dyn F
 /// session, started}` (`started` in Unix seconds). None when this Claude Code has no such
 /// command, or it fails. Blocking: off the UI's thread.
 pub fn outside_sessions() -> Option<Vec<serde_json::Value>> {
-    let mut command = std::process::Command::new(claude::program());
+    let mut command = std::process::Command::new(claude::program()?);
     command.args(["agents", "--json"]);
     outside(&crate::command_widgets::bounded(command, 1024 * 1024).ok()?)
 }
@@ -88,10 +88,13 @@ fn outside(said: &str) -> Option<Vec<serde_json::Value>> {
     )
 }
 
-/// What runs an agent, as a command line (for an error that names it).
-pub fn program() -> String {
-    claude::program().to_string_lossy().into_owned()
+/// What runs an agent (None: not installed, or not where loom looks).
+pub fn program() -> Option<std::path::PathBuf> {
+    claude::program()
 }
+
+/// Said when there is no `program`, with what to do.
+pub const NOT_INSTALLED: &str = "Claude Code isn't installed, or loom can't find it. Install it (in a terminal: curl -fsSL https://claude.ai/install.sh | bash), then try again.";
 
 /// What runs the agents, for people: "Claude Code 2.1.312".
 pub fn describe() -> String {

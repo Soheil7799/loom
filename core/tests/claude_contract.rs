@@ -31,7 +31,7 @@ impl Claude {
     fn start(cwd: &std::path::Path, session: &str) -> Self {
         let settings = loom_core::provider::claude_settings(&json!({ "idleCompaction": false })).expect("settings");
         assert!(settings.contains(r#""crossSessionInbound":"refuse""#), "{settings}");
-        let mut child = Command::new(loom_core::provider::program())
+        let mut child = Command::new(loom_core::provider::program().expect("claude is installed"))
             .args(["--output-format", "stream-json", "--verbose", "--input-format", "stream-json", "--permission-prompt-tool", "stdio", "--include-partial-messages"])
             .args(["--session-id", session, "--model", "haiku", "--permission-mode", "default", "--settings", &settings])
             .current_dir(cwd)

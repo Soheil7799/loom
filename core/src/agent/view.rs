@@ -84,6 +84,9 @@ pub trait View {
     fn thought(&self, text: &str);
     /// `class`: "dim", "error"…
     fn notice(&self, text: &str, class: &str);
+    /// A notice whose button is the window's own: it opens `what` ("trust": the dialog that
+    /// asks whether to trust the agent's project), which loomd can't.
+    fn notice_opens(&self, text: &str, class: &str, what: &str);
     /// A notice with a button that stays.
     fn notice_action(&self, text: &str, button: &str, action: Rc<dyn Fn()>);
     /// A notice with a button that goes once pressed.

@@ -59,13 +59,24 @@ pub fn wrap(program: &[String], agent: u32) -> Vec<String> {
     }
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let unit = format!("{}{agent}-{}", prefix(), NEXT.fetch_add(1, Ordering::Relaxed));
+    in_scope(program, &["--unit".to_owned(), unit])
+}
+
+/// `program` in a scope that is no agent's (as it is, when scopes aren't available): it
+/// outlives loomd.
+pub fn apart(program: &[String]) -> Vec<String> {
+    if available() { in_scope(program, &[]) } else { program.to_vec() }
+}
+
+fn in_scope(program: &[String], more: &[String]) -> Vec<String> {
     // The command as given: systemd-run would otherwise expand $VAR and ${…} in it first
     // (`${#s}`, `$1`, `${x:-y}` emptied before bash sees them).
     let mut wrapped: Vec<String> = ["systemd-run", "--user", "--scope", "--quiet", "--collect"].map(str::to_owned).to_vec();
     if NO_EXPAND.get() == Some(&true) {
         wrapped.push("--expand-environment=no".to_owned());
     }
-    wrapped.extend(["--unit".to_owned(), unit, "--".to_owned()]);
+    wrapped.extend_from_slice(more);
+    wrapped.push("--".to_owned());
     wrapped.extend_from_slice(program);
     wrapped
 }

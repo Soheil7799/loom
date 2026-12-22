@@ -382,6 +382,9 @@ const WINDOW_ONLY: &[&str] = &[
     "awayUntil",
     // keeps the user from hearing of agents: never turned on by one
     "noticesHeldUntil",
+    "notifyQuestions",
+    "notifyDone",
+    "needsYouPill",
     // how loom's window shows the agents: the window's own
     "calm",
     // agents messaging each other: never turned back on by one

@@ -555,8 +555,11 @@ fn ask(system: &str, input: &str, schema: &Value, model: &str) -> Result<Value, 
     let model = [model.trim(), settings.scribe_model.trim()].into_iter().find(|m| !m.is_empty()).unwrap_or("haiku");
     let effort = settings.scribe_effort.trim();
     let effort: &[&str] = if effort.is_empty() { &[] } else { &["--effort", effort] };
+    let claude = crate::provider::program().ok_or(crate::provider::NOT_INSTALLED)?;
     let mut child = Command::new("timeout")
-        .args(["180", "claude", "-p", "--model", model, "--setting-sources", "project", "--tools", "", "--strict-mcp-config", "--no-session-persistence"])
+        .arg("180")
+        .arg(claude)
+        .args(["-p", "--model", model, "--setting-sources", "project", "--tools", "", "--strict-mcp-config", "--no-session-persistence"])
         // (no other session's message steers what it writes in the notes)
         .args(["--settings", r#"{"crossSessionInbound":"refuse"}"#])
         .args(effort)

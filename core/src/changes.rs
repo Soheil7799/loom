@@ -240,7 +240,7 @@ pub fn revert(path: &Path, hunk: Option<(usize, &str)>) -> Result<Option<u64>, S
     let repo = crate::repos::repo_of(path).ok_or("it isn't in a git repository")?;
     let file = path.strip_prefix(&repo).unwrap_or(path).to_string_lossy().into_owned();
     if git(&repo, &["ls-files", "--error-unmatch", "--", &file], None).is_err() {
-        return Err("git doesn't know it yet (a new file): delete it instead".into());
+        return Err("it is a new file, with no version in git to go back to: move it to the trash instead".into());
     }
     own_filter_free(&repo, &file)?;
     match hunk {

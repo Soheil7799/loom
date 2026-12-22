@@ -445,6 +445,10 @@
             "type": "string",
             "description": "a notice's button, to `press` (gone once a choice is pressed)"
           },
+          "opens": {
+            "type": "string",
+            "description": "what a notice's own button opens in loom's window: trust (whether to trust the project the agent works in)"
+          },
           "images": {
             "type": "array",
             "description": "pictures: blob ids (`blob`)"
@@ -1436,7 +1440,7 @@
       }
     },
     "uris_shown": {
-      "description": "A web page an agent's MCP server asked the user to open (its sign-in): a client opens it.",
+      "description": "A web page an agent's MCP server asked the user to open (its sign-in), accepted: loomd opened it in this computer's browser. A client on another device may open it there.",
       "who": [
         "window",
         "cli"
@@ -3412,7 +3416,7 @@
       "result": "{}"
     },
     "set_settings": {
-      "description": "Changes settings. What may send things off this machine, decides what agents may do or names a program loom runs (bridges, pairing, speech to text, the agent program, the default mode, the editor, the notes vault, the user's command widgets, Home's widgets order and those hidden) only from loom's window.",
+      "description": "Changes settings. What may send things off this machine, decides what agents may do or names a program loom runs (bridges, pairing, speech to text, the agent program, the default mode, the editor, the notes vault, the user's command widgets, Home's widgets order and those hidden) or keeps the user from hearing of agents (the notices) only from loom's window.",
       "who": [
         "window",
         "cli"
@@ -4630,8 +4634,7 @@
     "decision_confirm": {
       "description": "The user confirms a decision an agent proposed: kept, and handed to Scribe for the project's notes.",
       "who": [
-        "window",
-        "cli"
+        "window"
       ],
       "later": false,
       "params": {
@@ -4651,8 +4654,7 @@
     "decision_remove": {
       "description": "A decision dropped (proposed) or taken away (confirmed).",
       "who": [
-        "window",
-        "cli"
+        "window"
       ],
       "later": false,
       "params": {

@@ -301,6 +301,9 @@ impl View for Recorded {
     fn notice(&self, text: &str, class: &str) {
         self.transcript.borrow_mut().push(json!({ "kind": "notice", "text": text, "class": class }));
     }
+    fn notice_opens(&self, text: &str, class: &str, what: &str) {
+        self.transcript.borrow_mut().push(json!({ "kind": "notice", "text": text, "class": class, "opens": what }));
+    }
     fn notice_action(&self, text: &str, button: &str, action: Rc<dyn Fn()>) {
         self.with_button(text, button, action.clone(), false);
     }

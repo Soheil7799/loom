@@ -4,7 +4,7 @@
 //! Entries, in order: `user` (`text`, `pictures`), `agent` (`text`, `message`: the agent's id
 //! for the latest message in it) and `thought` (`text`), `tool`
 //! (`id`, `title`, `tool`: its kind, `status`, `parent`: the task it runs under, `output`: the
-//! end of what it printed, `exit`), `notice` (`text`, `class`, `button`: one to `press`), `question` (`text`, `detail`,
+//! end of what it printed, `exit`), `notice` (`text`, `class`, `button`: one to `press`, `opens`: one of the window's own), `question` (`text`, `detail`,
 //! `options`: [{id, name, kind}] for a permission, `form`: the schema for a form; once
 //! settled, `answer`) and `turn` (`seconds`: how long the turn took). Entries change as they stream in; each change is a new revision, so a reader
 //! asks only for what changed after the last revision it saw. Revisions count within an
