@@ -101,6 +101,7 @@ impl Chat {
             chat.apply(&feed.items(), 0, cx);
             chat.feed = Some(feed);
         }
+        chat.take_draft(cx);
         chat
     }
 

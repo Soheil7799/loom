@@ -98,7 +98,6 @@ impl Chat {
         // loomd started again and gave this id to another agent: the text here is not for it
         // (loomd has it, under the id its agent has now).
         if before.is_some() && before != self.draft.session {
-            self.images.clear();
             self.draft.sent.clear();
             composer.update(cx, |c, cx| c.set_text("", cx));
         }
