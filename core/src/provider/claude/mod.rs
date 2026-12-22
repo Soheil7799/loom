@@ -186,8 +186,10 @@ fn final_report(path: &Path) -> Option<String> {
     let mut file = std::fs::File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
     file.seek(SeekFrom::Start(len.saturating_sub(256 * 1024))).ok()?;
-    let mut text = String::new();
-    file.read_to_string(&mut text).ok()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    // (the start may cut a letter)
+    let text = String::from_utf8_lossy(&bytes);
     let reply = text.lines().rev().filter_map(|l| serde_json::from_str::<Value>(l).ok()).find_map(|v| {
         let content = &v["message"]["content"];
         // Since Claude Code 2.1.337 the last reply is a SubagentHandback call, the report its message.
@@ -197,7 +199,7 @@ fn final_report(path: &Path) -> Option<String> {
     let report = match reply {
         Some(reply) => reply,
         None if text.lines().any(|l| l.trim_start().starts_with('{')) => return None,
-        None => text,
+        None => text.into_owned(),
     };
     let report = tools::agent_report(report.trim());
     (!report.is_empty()).then_some(report)
@@ -1752,6 +1754,17 @@ mod inbox_tests {
 
 #[cfg(test)]
 mod handback_tests {
+    #[test]
+    fn a_long_report_is_read_when_the_cut_falls_in_a_letter() {
+        let file = std::env::temp_dir().join(format!("loom-long-report-{}.jsonl", crate::rt::uuid()));
+        for lead in ["", "x"] {
+            let line = format!(r#"{{"type":"assistant","message":{{"content":[{{"type":"text","text":"{lead}Done."}}]}}}}"#);
+            std::fs::write(&file, format!("{}\n{line}", "س".repeat(200 * 1024))).unwrap();
+            assert_eq!(super::final_report(&file).as_deref(), Some(format!("{lead}Done.").as_str()));
+        }
+        std::fs::remove_file(&file).unwrap();
+    }
+
     #[test]
     fn a_background_subagents_file_gives_its_handed_back_report() {
         let file = std::env::temp_dir().join(format!("loom-handback-{}.jsonl", std::process::id()));

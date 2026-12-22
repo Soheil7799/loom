@@ -58,13 +58,12 @@ fn edges(path: &Path) -> Option<(String, String)> {
     use std::io::{Read, Seek, SeekFrom};
     let mut file = std::fs::File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
-    let mut head = vec![0; EDGE.min(len) as usize];
+    // (bytes, made text once whole: an edge may cut a letter)
+    let mut head = vec![0; if len <= EDGE * 2 { len } else { EDGE } as usize];
     file.read_exact(&mut head).ok()?;
     let head = String::from_utf8_lossy(&head).into_owned();
     if len <= EDGE * 2 {
-        let mut rest = String::new();
-        file.read_to_string(&mut rest).ok()?;
-        return Some((head + &rest, String::new()));
+        return Some((head, String::new()));
     }
     file.seek(SeekFrom::Start(len - EDGE)).ok()?;
     let mut tail = Vec::new();
@@ -186,7 +185,7 @@ pub fn fork(session: &str, at: Option<&str>) -> Result<String, String> {
         }
         out.push('\n');
     }
-    std::fs::write(path.with_file_name(format!("{id}.jsonl")), out).map_err(|e| e.to_string())?;
+    crate::state::write_private(&path.with_file_name(format!("{id}.jsonl")), out.as_bytes())?;
     Ok(id)
 }
 
@@ -374,6 +373,20 @@ mod tests {
         assert_eq!(user_after("s2", "m1").as_deref(), Some("u2"));
         assert_eq!(user_after("s2", "nope"), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_letter_across_an_edge_loses_no_conversation() {
+        let file = std::env::temp_dir().join(format!("loom-edges-{}.jsonl", crate::rt::uuid()));
+        for size in [EDGE as usize + 4000, EDGE as usize * 3] {
+            // (one of the two has a two-byte letter across each edge)
+            for lead in ["", "x"] {
+                let first = format!(r#"{{"type":"user","cwd":"/p","message":{{"content":"{lead}Hi"}}}}"#);
+                std::fs::write(&file, format!("{first}\n{{\"x\":\"{}\"}}\n", "س".repeat(size / 2))).unwrap();
+                assert_eq!(summary(&file), Some(("/p".to_owned(), Some(format!("{lead}Hi")))));
+            }
+        }
+        std::fs::remove_file(&file).unwrap();
     }
 
     #[test]
