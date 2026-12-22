@@ -17,7 +17,7 @@ use gpui::Focusable as _;
 use loom_ui::theme::Theme;
 use serde_json::{Value, json};
 
-actions!(board, [CardLeft, CardRight]);
+actions!(board, [CardLeft, CardRight, CloseBoard]);
 
 /// A card being dragged to another lane: its id, and its title (drawn under the pointer).
 #[derive(Clone)]
@@ -34,7 +34,7 @@ impl Render for DraggedCard {
 }
 
 pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("alt-left", CardLeft, Some("Card")), KeyBinding::new("alt-right", CardRight, Some("Card"))]);
+    cx.bind_keys([KeyBinding::new("alt-left", CardLeft, Some("Card")), KeyBinding::new("alt-right", CardRight, Some("Card")), KeyBinding::new("escape", CloseBoard, Some("Board"))]);
 }
 
 /// How often the board is read again while shown.
@@ -54,7 +54,14 @@ pub struct KeepTry(pub u32, pub &'static str);
 
 impl gpui::EventEmitter<KeepTry> for Board {}
 
+/// Back to the chat.
+pub struct Close;
+
+impl gpui::EventEmitter<Close> for Board {}
+
 pub struct Board {
+    /// The page's own focus (Esc closes it at once).
+    pub focus_handle: gpui::FocusHandle,
     project: PathBuf,
     name: String,
     lanes: Vec<Value>,
@@ -108,9 +115,18 @@ impl Board {
                 }
             }
         });
-        let board = Board { project, name, lanes: Vec::new(), past: Vec::new(), decisions, _follow: follow, adding: None, card_focus: Default::default(), options, trying: None, tries: Vec::new(), compared: None, paired, _reread: reread };
+        let board = Board { focus_handle: cx.focus_handle(), project, name, lanes: Vec::new(), past: Vec::new(), decisions, _follow: follow, adding: None, card_focus: Default::default(), options, trying: None, tries: Vec::new(), compared: None, paired, _reread: reread };
         board.read_past(cx);
         board
+    }
+
+    /// Esc: what is being typed is put away first, then the page.
+    fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.adding.take().is_none() & self.trying.take().is_none() {
+            return cx.emit(Close);
+        }
+        self.focus_handle.focus(window, cx);
+        cx.notify();
     }
 
     /// The board read again as it is polled: a failure is dropped silently (no toast every
@@ -261,12 +277,20 @@ impl Render for Board {
             .id("project-page")
             .role(Role::Region)
             .aria_label(format!("{}: board and past conversations", self.name))
+            .key_context("Board")
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(|b, _: &CloseBoard, window, cx| b.escape(window, cx)))
             .size_full()
             .flex()
             .flex_col()
             .p(px(16.))
             .gap(px(12.))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(format!("{} · board", self.name)))
+            .child(div().flex().items_center().gap(px(8.)).child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(format!("{} · board", self.name))).child(small("board-close", "Close", &theme, {
+                let this = this.clone();
+                move |_, cx| {
+                    this.update(cx, |_, cx| cx.emit(Close)).ok();
+                }
+            })))
             .child(
                 div().id("lanes").flex().gap(px(12.)).flex_1().min_h_0().overflow_x_scroll().children(lanes.iter().enumerate().map(|(l, lane)| {
                     let title = lane["title"].as_str().unwrap_or_default().to_owned();
@@ -277,8 +301,9 @@ impl Render for Board {
                         .id(SharedString::from(format!("lane-{l}")))
                         .role(Role::List)
                         .aria_label(format!("{title}, {} cards", cards.len()))
-                        .w(px(260.))
-                        .flex_shrink_0()
+                        // They share the width, down to 200 px each; then they scroll.
+                        .flex_1()
+                        .min_w(px(200.))
                         .flex()
                         .flex_col()
                         .gap(px(6.))
@@ -324,7 +349,7 @@ impl Render for Board {
                                 .focus_visible(|d| d.border_color(theme.accent))
                                 .on_action(cx.listener(move |b, _: &CardLeft, _, cx| b.move_card(id, l, -1, cx)))
                                 .on_action(cx.listener(move |b, _: &CardRight, _, cx| b.move_card(id, l, 1, cx)))
-                                .child(div().when(done, |d| d.text_color(theme.quiet)).child(format!("{}{card_title}", if done { "✓ " } else { "" })))
+                                .child(div().flex().gap(px(6.)).when(done, |d| d.text_color(theme.quiet).child(div().pt(px(4.)).child(crate::icons::icon(crate::icons::MARK_CHECK, theme.quiet, 12.)))).child(div().flex_1().min_w_0().child(card_title.clone())))
                                 .when(!body.is_empty(), |d| d.child(div().text_size(px(12.)).text_color(theme.quiet).truncate().child(body)))
                                 .children(tries.iter().filter(|t| t["card"].as_i64() == Some(id)).map(|t| try_row(t, paired, &theme, &this)))
                                 .child(match trying.as_ref().filter(|(card, _)| *card == id) {
@@ -366,18 +391,17 @@ impl Render for Board {
                         }))
                         .child(match adding_here {
                             Some(input) => div().child(input).into_any_element(),
-                            None => div()
+                            None => loom_ui::focus::ring(div(), &theme)
                                 .id(SharedString::from(format!("add-{l}")))
                                 .role(Role::Button)
                                 .aria_label(format!("Add a card to {title}"))
                                 .tab_index(0)
-                                .px(px(8.))
-                                .py(px(4.))
+                                .px(px(6.))
+                                .py(px(2.))
                                 .rounded(px(6.))
                                 .text_color(theme.quiet)
                                 .cursor_pointer()
                                 .hover(|d| d.bg(theme.pane))
-                                .focus_visible(|d| d.bg(theme.pane))
                                 .on_click(cx.listener(move |b, _, window, cx| b.start_adding(add_lane.clone(), window, cx)))
                                 .child("+ Add")
                                 .into_any_element(),
@@ -403,19 +427,18 @@ impl Render for Board {
                     let (session, folder) = (c["session"].as_str().unwrap_or_default().to_owned(), c["folder"].as_str().unwrap_or_default().to_owned());
                     let title = c["title"].as_str().unwrap_or("A past conversation").to_owned();
                     let resume = (session, folder, title.clone());
-                    div()
+                    loom_ui::focus::ring(div(), &theme)
                         .id(("past-item", i))
                         .role(Role::Button)
                         .aria_label(format!("Resume {title}"))
                         .tab_index(0)
                         .flex()
                         .gap(px(8.))
-                        .px(px(8.))
-                        .py(px(3.))
+                        .px(px(6.))
+                        .py(px(1.))
                         .rounded(px(6.))
                         .cursor_pointer()
                         .hover(|d| d.bg(theme.pane))
-                        .focus_visible(|d| d.bg(theme.pane))
                         .on_click(cx.listener(move |_, _, _, cx| cx.emit(Resume(resume.0.clone(), resume.1.clone(), resume.2.clone()))))
                         .child(div().flex_1().truncate().child(title))
                         .child(div().text_size(px(12.)).text_color(theme.quiet).child(c["updated"].as_str().unwrap_or_default().chars().take(10).collect::<String>()))

@@ -246,22 +246,21 @@ impl Notes {
 
 impl Notes {
     fn row(id: SharedString, label: String, selected: bool, theme: &Theme) -> gpui::Stateful<gpui::Div> {
-        div()
+        loom_ui::focus::ring(div(), theme)
             .id(id)
             .role(Role::ListItem)
             .aria_label(label.clone())
             .aria_selected(selected)
             .tab_index(0)
             .mx(px(8.))
-            .px(px(10.))
-            .py(px(5.))
+            .px(px(8.))
+            .py(px(3.))
             .rounded(px(6.))
             .truncate()
             .cursor_pointer()
             .when(selected, |d| d.bg(theme.selected()))
             .when(!selected, |d| d.hover(|d| d.bg(theme.hover())))
             .active(|d| d.bg(theme.pressed()))
-            .focus_visible(|d| d.bg(theme.fg.opacity(0.06)))
             .child(label)
     }
 
@@ -372,7 +371,7 @@ impl Notes {
                             .flex()
                             .items_center()
                             .gap(px(6.))
-                            .pl(px(10. + 14. * *depth as f32))
+                            .pl(px(8. + 14. * *depth as f32))
                             .child(if is_folder {
                                 crate::icons::icon(if opened { crate::icons::CHEVRON_DOWN } else { crate::icons::CHEVRON_RIGHT }, theme.quiet, 12.).into_any_element()
                             } else {
