@@ -3743,6 +3743,7 @@ dependencies = [
  "async-channel",
  "data-encoding",
  "flate2",
+ "image",
  "jiff",
  "libc",
  "loom-proto",
