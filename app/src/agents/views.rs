@@ -53,7 +53,8 @@ impl Agents {
 
     /// loom knows no project yet: the first screen, where one thing is offered.
     pub(super) fn bare(&self) -> bool {
-        self.projects().is_empty() && self.agents().is_empty()
+        // (known, not just not heard yet: else every start would draw this for a moment)
+        self.feeds.projects.as_ref().is_some_and(Feed::synced) && self.projects().is_empty() && self.agents().is_empty()
     }
 
     /// Where the window keeps its sides' widths (its own file, beside loom's state; a test
