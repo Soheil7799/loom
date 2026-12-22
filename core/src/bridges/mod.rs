@@ -134,7 +134,7 @@ pub fn random_hex(len: usize) -> Option<String> {
 }
 
 /// `len` bytes from the kernel's generator (getrandom(2), no file to open).
-fn random_bytes(len: usize) -> Option<Vec<u8>> {
+pub(crate) fn random_bytes(len: usize) -> Option<Vec<u8>> {
     let mut bytes = vec![0u8; len];
     let mut filled = 0;
     while filled < len {

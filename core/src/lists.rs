@@ -132,7 +132,7 @@ pub fn show(id: u32, session: Option<&str>) {
             if !kept.is_empty() {
                 // (not saved: still shown, from memory, rather than lost from view)
                 if let Err(err) = put(kind, id, kept) {
-                    crate::log::write("lists", &err);
+                    crate::log::error("lists", &err);
                 }
                 continue;
             }
@@ -204,7 +204,7 @@ pub fn told(id: u32) -> Option<String> {
     }
     if let Err(err) = put(&YOUR_MOVE, id, left) {
         // (still kept done: told again next time rather than never)
-        crate::log::write("lists", &err);
+        crate::log::error("lists", &err);
     }
     Some(format!("[loom] The user did: {}", done.iter().filter_map(|i| i["text"].as_str()).collect::<Vec<_>>().join("; ")))
 }

@@ -40,11 +40,8 @@ pub fn list_files(root: &Path) -> Vec<String> {
 }
 
 fn git_files(root: &Path) -> Option<Vec<String>> {
-    let output = crate::files::git_command(root, &["-c", "core.quotePath=false", "ls-files", "--cached", "--others", "--exclude-standard"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())?;
-    Some(String::from_utf8_lossy(&output.stdout).lines().take(MAX_FILES).map(str::to_owned).collect())
+    let listed = crate::files::git(root, &["-c", "core.quotePath=false", "ls-files", "--cached", "--others", "--exclude-standard"]).ok()?;
+    Some(listed.lines().take(MAX_FILES).map(str::to_owned).collect())
 }
 
 /// Files under `dir`, not going into `skip` (repos listed by git already) nor SKIP folders.

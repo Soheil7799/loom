@@ -6,6 +6,7 @@ pub const TERMINAL_FONT: &str = "JetBrains Mono, Vazirmatn 10";
 
 use std::cell::RefCell;
 use std::path::PathBuf;
+use std::sync::{PoisonError, RwLock};
 use std::rc::Rc;
 
 use serde_json::{Value, json};
@@ -306,28 +307,31 @@ thread_local! {
     static LISTENERS: RefCell<Vec<Listener>> = const { RefCell::new(Vec::new()) };
 }
 
-/// The strict sandbox's switch for every thread: a job restarted from its waiting thread
-/// (where `get` gives the defaults) must still be held to it.
-static STRICT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The same settings for every other thread (Scribe's calls, a job started again from its
+/// waiting thread): `get` there would give the defaults otherwise.
+static SHARED: RwLock<Option<Settings>> = RwLock::new(None);
 
-/// Whether agents run in the strict sandbox (any thread).
-pub fn strict_sandbox() -> bool {
-    STRICT.load(std::sync::atomic::Ordering::SeqCst)
+fn keep(settings: Settings) {
+    // (the unit tests run beside each other, each thread with settings of its own)
+    if !cfg!(test) {
+        *SHARED.write().unwrap_or_else(PoisonError::into_inner) = Some(settings.clone());
+    }
+    CURRENT.with(|c| *c.borrow_mut() = Some(settings));
 }
 
-/// Reads the settings for `app_id` (a test instance keeps its own file).
+/// The file of `app_id`'s settings (a test instance keeps its own).
+pub fn file(app_id: &str) -> PathBuf {
+    let name = crate::state::suffix(app_id).map_or("settings.json".to_owned(), |s| format!("settings-{s}.json"));
+    crate::paths::config_dir().join("loom").join(name)
+}
+
+/// Reads the settings for `app_id`.
 pub fn init(app_id: &str) {
-    let name = match app_id.rsplit('.').next() {
-        Some("Loom") | None => "settings.json".to_owned(),
-        Some(suffix) => format!("settings-{suffix}.json"),
-    };
-    let file = crate::paths::config_dir().join("loom").join(name);
+    let file = file(app_id);
     let settings = std::fs::read_to_string(&file).map(|t| parse(&t)).unwrap_or_default();
     FILE.with(|f| *f.borrow_mut() = Some(file));
-    crate::scribe::choose(&settings.scribe_model, &settings.scribe_effort);
     publish(&settings);
-    STRICT.store(settings.strict_sandbox, std::sync::atomic::Ordering::SeqCst);
-    CURRENT.with(|c| *c.borrow_mut() = Some(settings));
+    keep(settings);
     crate::api::hub().handle("set_settings", |who, params| {
         if !matches!(who, crate::api::Principal::Window | crate::api::Principal::Cli) {
             return Err(crate::api::Error::Forbidden("settings, but from loom's window or the CLI".into()));
@@ -378,6 +382,9 @@ const WINDOW_ONLY: &[&str] = &[
     "awayUntil",
     // keeps the user from hearing of agents: never turned on by one
     "noticesHeldUntil",
+    "notifyQuestions",
+    "notifyDone",
+    "needsYouPill",
     // how loom's window shows the agents: the window's own
     "calm",
     // agents messaging each other: never turned back on by one
@@ -543,8 +550,9 @@ fn kind(value: &Value) -> &'static str {
     }
 }
 
+/// The settings now (any thread).
 pub fn get() -> Settings {
-    CURRENT.with(|c| c.borrow().clone().unwrap_or_default())
+    CURRENT.with(|c| c.borrow().clone()).or_else(|| SHARED.read().unwrap_or_else(PoisonError::into_inner).clone()).unwrap_or_default()
 }
 
 /// Changes the settings, saves them and tells the listeners.
@@ -567,9 +575,7 @@ pub fn adopt(settings: Settings) {
 }
 
 fn set(settings: Settings, save: bool) {
-    STRICT.store(settings.strict_sandbox, std::sync::atomic::Ordering::SeqCst);
-    CURRENT.with(|c| *c.borrow_mut() = Some(settings.clone()));
-    crate::scribe::choose(&settings.scribe_model, &settings.scribe_effort);
+    keep(settings.clone());
     publish(&settings);
     crate::log::debug!("settings", "changed: {}", {
         let text = render(&settings).replace('\n', " ");
@@ -578,27 +584,11 @@ fn set(settings: Settings, save: bool) {
         if settings.stt_key.is_empty() { text } else { text.replace(&settings.stt_key, "…") }
     });
     if let Some(file) = FILE.with(|f| f.borrow().clone()).filter(|_| save) {
-        if let Some(dir) = file.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let temporary = file.with_extension("json.tmp");
-        // It may hold the bot token and the remote key: readable by its owner only.
-        // A left-over one could be readable by others: made anew.
-        let _ = std::fs::remove_file(&temporary);
-        let written = {
-            use std::io::Write;
-            use std::os::unix::fs::OpenOptionsExt;
-            std::fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .mode(0o600)
-                .open(&temporary)
-                .and_then(|mut f| f.write_all(render(&settings).as_bytes()))
-        };
-        // Not silent: a new token or key that isn't on disk is gone after a restart.
-        if let Err(e) = written.and_then(|()| std::fs::rename(&temporary, &file)) {
-            eprintln!("loom: settings could not be saved to {}: {e}", file.display());
+        // It may hold the bot token and the remote key: readable by its owner only. Not
+        // silent: a new token or key that isn't on disk is gone after a restart.
+        if let Err(e) = crate::state::write_private(&file, render(&settings).as_bytes()) {
+            eprintln!("loom: settings could not be saved to {e}");
+            crate::log::error("settings", &e);
         }
     }
     let listeners = LISTENERS.with(|l| l.borrow().clone());

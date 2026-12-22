@@ -110,7 +110,7 @@ pub fn start_loomd(socket: &Path, app_id: &str) -> Result<(), String> {
         Some(suffix) => format!("loomd-{suffix}.log"),
         None => "loomd.log".to_owned(),
     });
-    std::fs::create_dir_all(crate::state::dir()).map_err(|e| e.to_string())?;
+    crate::state::make_dir()?;
     if !under_systemd(&program, &log, app_id) {
         spawn_loomd(&program, &log)?;
     }

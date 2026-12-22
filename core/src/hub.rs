@@ -102,15 +102,9 @@ impl Store {
     }
 
     pub fn save(&self) {
-        use std::os::unix::fs::OpenOptionsExt;
-        let path = crate::journal::store_path();
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
         let text = json!({ "pending": self.pending, "questions": self.questions, "recent": self.recent, "teach": self.teach, "day": self.day, "calls": self.calls, "nextId": self.next_id }).to_string();
-        let written = std::fs::OpenOptions::new().create(true).write(true).truncate(true).mode(0o600).open(&path).and_then(|mut f| std::io::Write::write_all(&mut f, text.as_bytes()));
-        if let Err(err) = written {
-            crate::log::write("scribe", &format!("{}: {err}", path.display()));
+        if let Err(err) = crate::state::write_private(&crate::journal::store_path(), text.as_bytes()) {
+            crate::log::error("scribe", &err);
         }
     }
 
@@ -146,7 +140,7 @@ fn append_line(path: &std::path::Path, v: &Value) {
     use std::os::unix::fs::OpenOptionsExt;
     let written = std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(path).and_then(|mut f| writeln!(f, "{v}"));
     if let Err(err) = written {
-        crate::log::write("scribe", &format!("{}: {err}", path.display()));
+        crate::log::error("scribe", &format!("{}: {err}", path.display()));
     }
 }
 
@@ -764,7 +758,7 @@ impl Hub {
             let rule = match drafted {
                 Ok(Ok(Some(rule))) => rule,
                 Ok(Ok(None)) => return,
-                Ok(Err(why)) => return crate::log::write("scribe", &format!("no rule from an answer: {why}")),
+                Ok(Err(why)) => return crate::log::error("scribe", &format!("no rule from an answer: {why}")),
                 Err(_) => return,
             };
             let mut t = json!({ "kind": "answer", "topic": q["topic"], "question": q["question"], "answer": answer, "session": q["session"], "title": q["title"], "stage": "draft", "draft": rule });

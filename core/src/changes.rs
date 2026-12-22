@@ -13,7 +13,7 @@ use crate::agent::Mark;
 /// git in `repo`, as `repos::status` runs it (no optional locks, names as they are, nothing
 /// the repo's config names run: `files::git_command`).
 pub(crate) fn git(repo: &Path, args: &[&str], input: Option<&str>) -> Result<String, String> {
-    run(crate::files::git_command(repo, &[&["--no-optional-locks", "-c", "core.quotePath=false"], args].concat()), input)
+    crate::files::git_with(repo, &[&["--no-optional-locks", "-c", "core.quotePath=false"], args].concat(), input)
 }
 
 /// Refuses `file` when the repo's own config filters it (git-crypt…): going back on it would
@@ -26,30 +26,6 @@ fn own_filter_free(repo: &Path, file: &str) -> Result<(), String> {
         return Err("this repository runs it through its own git filter: go back on it with git yourself".into());
     }
     Ok(())
-}
-
-fn run(mut command: std::process::Command, input: Option<&str>) -> Result<String, String> {
-    use std::io::Write;
-    command.stdin(if input.is_some() { std::process::Stdio::piped() } else { std::process::Stdio::null() });
-    command.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
-    let mut child = command.spawn().map_err(|e| format!("git: {e}"))?;
-    let stdin = child.stdin.take();
-    // Written from its own thread while the output is read: git may answer as it reads
-    // (check-ignore --stdin), and a full pipe each way would wait forever.
-    let (out, wrote) = std::thread::scope(|scope| {
-        let writer = input.zip(stdin).map(|(text, mut stdin)| scope.spawn(move || stdin.write_all(text.as_bytes())));
-        let out = child.wait_with_output();
-        (out, writer.map(|w| w.join().unwrap_or_else(|_| Err(std::io::Error::other("the writer panicked")))))
-    });
-    let out = out.map_err(|e| format!("git: {e}"))?;
-    if out.status.success() {
-        if let Some(Err(e)) = wrote {
-            return Err(format!("git: {e}"));
-        }
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-    } else {
-        Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
-    }
 }
 
 /// How much of a new file is shown as its diff.
@@ -264,7 +240,7 @@ pub fn revert(path: &Path, hunk: Option<(usize, &str)>) -> Result<Option<u64>, S
     let repo = crate::repos::repo_of(path).ok_or("it isn't in a git repository")?;
     let file = path.strip_prefix(&repo).unwrap_or(path).to_string_lossy().into_owned();
     if git(&repo, &["ls-files", "--error-unmatch", "--", &file], None).is_err() {
-        return Err("git doesn't know it yet (a new file): delete it instead".into());
+        return Err("it is a new file, with no version in git to go back to: move it to the trash instead".into());
     }
     own_filter_free(&repo, &file)?;
     match hunk {

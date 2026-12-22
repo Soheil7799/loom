@@ -105,7 +105,7 @@ pub fn enter(allow: &[PathBuf]) -> Result<(), String> {
 /// `program` as run under the sandbox, when the setting is on. Fails closed: with no `loom`
 /// to enter it, what runs only says so and fails.
 pub fn wrap(program: &[String]) -> Vec<String> {
-    if !crate::settings::strict_sandbox() || program.is_empty() {
+    if !crate::settings::get().strict_sandbox || program.is_empty() {
         return program.to_vec();
     }
     let Some(loom) = crate::paths::loom_program() else {

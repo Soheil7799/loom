@@ -49,17 +49,15 @@ pub fn user_mcp_servers() -> Vec<String> {
 }
 
 /// The `claude` program: on PATH, else where its installers put it (a launcher's PATH may
-/// leave those out).
-pub fn program() -> PathBuf {
-    static PROGRAM: OnceLock<PathBuf> = OnceLock::new();
-    PROGRAM
-        .get_or_init(|| {
-            let on_path = std::env::var_os("PATH").into_iter().flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>()).map(|d| d.join("claude"));
-            let home = crate::paths::home();
-            let usual = [home.join(".local/bin/claude"), home.join(".claude/local/claude"), PathBuf::from("/usr/local/bin/claude"), PathBuf::from("/usr/bin/claude")];
-            on_path.chain(usual).find(|p| p.is_file()).unwrap_or_else(|| PathBuf::from("claude"))
-        })
-        .clone()
+/// leave those out). Looked for each time: it may be installed, or moved, while loomd runs.
+pub fn program() -> Option<PathBuf> {
+    find_program(&std::env::var_os("PATH").unwrap_or_default(), &crate::paths::home())
+}
+
+fn find_program(path: &std::ffi::OsStr, home: &Path) -> Option<PathBuf> {
+    let on_path = std::env::split_paths(path).map(|d| d.join("claude"));
+    let usual = [home.join(".local/bin/claude"), home.join(".claude/local/claude"), PathBuf::from("/usr/local/bin/claude"), PathBuf::from("/usr/bin/claude")];
+    on_path.chain(usual).find(|p| p.is_file())
 }
 
 static VERSION: OnceLock<Option<String>> = OnceLock::new();
@@ -186,8 +184,10 @@ fn final_report(path: &Path) -> Option<String> {
     let mut file = std::fs::File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
     file.seek(SeekFrom::Start(len.saturating_sub(256 * 1024))).ok()?;
-    let mut text = String::new();
-    file.read_to_string(&mut text).ok()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    // (the start may cut a letter)
+    let text = String::from_utf8_lossy(&bytes);
     let reply = text.lines().rev().filter_map(|l| serde_json::from_str::<Value>(l).ok()).find_map(|v| {
         let content = &v["message"]["content"];
         // Since Claude Code 2.1.337 the last reply is a SubagentHandback call, the report its message.
@@ -197,7 +197,7 @@ fn final_report(path: &Path) -> Option<String> {
     let report = match reply {
         Some(reply) => reply,
         None if text.lines().any(|l| l.trim_start().starts_with('{')) => return None,
-        None => text,
+        None => text.into_owned(),
     };
     let report = tools::agent_report(report.trim());
     (!report.is_empty()).then_some(report)
@@ -549,7 +549,9 @@ impl Link {
         self.stop();
         // Where its usage totals stood (usage history counts each turn's part of them).
         *self.totals.borrow_mut() = if resume { TOTALS.with_borrow(|t| t.get(&id).cloned()).unwrap_or(UNKNOWN_TOTALS) } else { Value::Null };
-        let mut program: Vec<String> = [program().to_string_lossy().as_ref(), "--output-format", "stream-json", "--verbose", "--input-format", "stream-json", "--permission-prompt-tool", "stdio", "--include-partial-messages"]
+        // (looked for here: through systemd-run, a missing program only shows as an agent that ends)
+        let Some(program) = program() else { return reply(Err(error(super::NOT_INSTALLED))) };
+        let mut program: Vec<String> = [program.to_string_lossy().as_ref(), "--output-format", "stream-json", "--verbose", "--input-format", "stream-json", "--permission-prompt-tool", "stdio", "--include-partial-messages"]
             .iter()
             .map(|s| s.to_string())
             .collect();
@@ -1753,6 +1755,17 @@ mod inbox_tests {
 #[cfg(test)]
 mod handback_tests {
     #[test]
+    fn a_long_report_is_read_when_the_cut_falls_in_a_letter() {
+        let file = std::env::temp_dir().join(format!("loom-long-report-{}.jsonl", crate::rt::uuid()));
+        for lead in ["", "x"] {
+            let line = format!(r#"{{"type":"assistant","message":{{"content":[{{"type":"text","text":"{lead}Done."}}]}}}}"#);
+            std::fs::write(&file, format!("{}\n{line}", "س".repeat(200 * 1024))).unwrap();
+            assert_eq!(super::final_report(&file).as_deref(), Some(format!("{lead}Done.").as_str()));
+        }
+        std::fs::remove_file(&file).unwrap();
+    }
+
+    #[test]
     fn a_background_subagents_file_gives_its_handed_back_report() {
         let file = std::env::temp_dir().join(format!("loom-handback-{}.jsonl", std::process::id()));
         // As Claude Code 2.1.337 wrote it, trimmed: the last reply is the SubagentHandback call.
@@ -1765,5 +1778,25 @@ mod handback_tests {
         let report = super::final_report(&file);
         let _ = std::fs::remove_file(&file);
         assert_eq!(report.as_deref(), Some("2\n\nTwo lines."));
+    }
+}
+
+#[cfg(test)]
+mod program_tests {
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn claude_is_looked_for_anew_each_time() {
+        let root = std::env::temp_dir().join(format!("loom-claude-{}", crate::rt::uuid()));
+        let (bin, home) = (root.join("bin"), root.join("home"));
+        std::fs::create_dir_all(home.join(".local/bin")).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        let found = || super::find_program(bin.as_os_str(), &home).filter(|p: &PathBuf| p.starts_with(&root));
+        assert_eq!(found(), None);
+        std::fs::write(home.join(".local/bin/claude"), "").unwrap();
+        assert_eq!(found().as_deref(), Some(home.join(".local/bin/claude").as_path()), "installed since");
+        std::fs::write(bin.join("claude"), "").unwrap();
+        assert_eq!(found().as_deref(), Some(Path::new(&bin.join("claude"))), "PATH first");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

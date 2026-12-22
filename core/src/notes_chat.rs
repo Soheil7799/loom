@@ -35,7 +35,7 @@ pub fn remember_chat(vault: &Path, session: &str) {
     }
     all.push(session.to_owned());
     let _ = std::fs::create_dir_all(vault.join(crate::vault::OWN));
-    let _ = std::fs::write(chats_file(vault), serde_json::to_string(&all).unwrap_or_default());
+    let _ = crate::state::write_whole(&chats_file(vault), serde_json::to_string(&all).unwrap_or_default().as_bytes());
 }
 
 /// The topics chats are about (`.loom/chat-topics.json`): session → topic name.
@@ -55,7 +55,7 @@ pub fn remember_topic(vault: &Path, session: &str, topic: &str) {
     }
     all.insert(session.to_owned(), topic.to_owned());
     let _ = std::fs::create_dir_all(vault.join(crate::vault::OWN));
-    let _ = std::fs::write(topics_file(vault), serde_json::to_string(&all).unwrap_or_default());
+    let _ = crate::state::write_whole(&topics_file(vault), serde_json::to_string(&all).unwrap_or_default().as_bytes());
 }
 
 /// `path` with its folder's links resolved (the vault may be reached through a link).
@@ -139,7 +139,7 @@ pub fn collect_edits(vault: &Path, before: &Before, done: impl FnOnce(Vec<(Strin
                     // Files it linked come into the vault's attachments, linked from its root.
                     // (only the files sent to the chat: an agent's links never copy files in)
                     let adopted = crate::vault::adopt_links(&root, &after, false);
-                    if adopted.text != after && std::fs::write(&path, &adopted.text).is_ok() {
+                    if adopted.text != after && crate::state::write_whole(&path, adopted.text.as_bytes()).is_ok() {
                         after = adopted.text.clone();
                         adopted.done();
                     }

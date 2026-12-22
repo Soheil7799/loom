@@ -19,7 +19,11 @@ impl Agent {
         // A project whose own settings would run what loom can't turn off: not started
         // until the user trusts it (trust.rs).
         if let Some(crate::trust::Guard::Refuse(why)) = crate::trust::guard(&self.cwd) {
-            return self.fail(&why);
+            self.fail(&why);
+            return self.view.notice_opens("Trust this project's settings, then press Retry.", "warning", "trust");
+        }
+        if self.cwd.is_dir() && provider::program().is_none() {
+            return self.fail(provider::NOT_INSTALLED);
         }
         self.readings.set(self.readings.get() + 1);
         let weak = Rc::downgrade(self);
@@ -34,7 +38,7 @@ impl Agent {
                 let text = if !self.cwd.is_dir() {
                     format!("Could not start: this agent's folder no longer exists ({}). Its conversation is kept; resume it from the project page in a folder that exists.", self.cwd.display())
                 } else {
-                    format!("Could not start Claude Code ({}): {err}", provider::program())
+                    format!("Could not start Claude Code: {err}")
                 };
                 if self.cwd.is_dir() {
                     self.offer_retry(&text);
@@ -118,7 +122,7 @@ impl Agent {
                 }
             }
             if !self.trust_said.replace(true) {
-                self.view.notice(&said, "warning");
+                self.view.notice_opens(&said, "warning", "trust");
             }
         }
         // The session starts in its mode (--permission-mode), not in Claude Code's own config's

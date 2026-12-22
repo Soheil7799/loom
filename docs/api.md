@@ -84,6 +84,7 @@ Who: window, cli, bridge (Telegram: no Notes chat's), agent (its own).
 | `text` | string? | text; streamed as `append` ops |
 | `message` | string? | the agent's id for it (rewind, forks) |
 | `button` | string? | a notice's button, to `press` (gone once a choice is pressed) |
+| `opens` | string? | what a notice's own button opens in loom's window: trust (whether to trust the project the agent works in) |
 | `images` | array? | pictures: blob ids (`blob`) |
 | `call` | string? | a tool's call id |
 | `title` | string? | a tool's title |
@@ -425,7 +426,7 @@ Who: window, cli.
 
 ### `uris_shown`
 
-A web page an agent's MCP server asked the user to open (its sign-in): a client opens it.
+A web page an agent's MCP server asked the user to open (its sign-in), accepted: loomd opened it in this computer's browser. A client on another device may open it there.
 
 Who: window, cli.
 
@@ -1251,7 +1252,7 @@ Who: window, cli. Result: `{}`.
 
 ### `set_settings`
 
-Changes settings. What may send things off this machine, decides what agents may do or names a program loom runs (bridges, pairing, speech to text, the agent program, the default mode, the editor, the notes vault, the user's command widgets, Home's widgets order and those hidden) only from loom's window.
+Changes settings. What may send things off this machine, decides what agents may do or names a program loom runs (bridges, pairing, speech to text, the agent program, the default mode, the editor, the notes vault, the user's command widgets, Home's widgets order and those hidden) or keeps the user from hearing of agents (the notices) only from loom's window.
 
 Who: window, cli. Result: `{}`.
 
@@ -1781,7 +1782,7 @@ Who: window, cli. Result: `{}`.
 
 The user confirms a decision an agent proposed: kept, and handed to Scribe for the project's notes.
 
-Who: window, cli. Result: `{}`.
+Who: window. Result: `{}`.
 
 | Param | Type | |
 |---|---|---|
@@ -1791,7 +1792,7 @@ Who: window, cli. Result: `{}`.
 
 A decision dropped (proposed) or taken away (confirmed).
 
-Who: window, cli. Result: `{}`.
+Who: window. Result: `{}`.
 
 | Param | Type | |
 |---|---|---|

@@ -96,6 +96,8 @@ struct State {
     generation: u64,
     size: PtySize,
     screen: vt100::Parser,
+    /// An ended run's lines above its screen, as text (its scrollback let go: `settle`).
+    above: String,
     /// Bytes this run printed into `screen` so far (the byte offset its output is at).
     printed: u64,
 }
@@ -165,6 +167,7 @@ impl Jobs {
                 generation: 0,
                 size,
                 screen: vt100::Parser::new(size.rows, size.cols, SCROLLBACK),
+                above: String::new(),
                 printed: 0,
             }),
         });
@@ -261,7 +264,13 @@ impl Jobs {
     pub fn output(&self, id: Id, lines: usize) -> String {
         let Some(job) = self.get(id) else { return String::new() };
         let mut state = job.state.lock().unwrap();
-        text(&mut state.screen, lines)
+        let shown = text(&mut state.screen, lines);
+        if state.above.is_empty() || shown.lines().count() >= lines {
+            return shown;
+        }
+        let all = format!("{}{shown}", state.above);
+        let all: Vec<&str> = all.trim_end().lines().collect();
+        all[all.len().saturating_sub(lines)..].join("\n")
     }
 
     /// Job `id` is queued: its command waits for a lock before it starts (a `flock` in its
@@ -314,6 +323,7 @@ impl Inner {
         state.generation += 1;
         state.outcome = None;
         state.screen = vt100::Parser::new(state.size.rows, state.size.cols, SCROLLBACK);
+        state.above = String::new();
         state.printed = 0;
         let generation = state.generation;
         let cwd = state.cwd.clone().unwrap_or_else(|| self.cwd.clone());
@@ -380,6 +390,7 @@ impl Inner {
                 return;
             }
             state.outcome = Some(code);
+            settle(&mut state);
             drop(state);
             inner.emit(Event::Exited(wait_job.id, code));
         });
@@ -479,6 +490,22 @@ fn info(job: &Job) -> Info {
         exit_code: state.outcome.flatten(),
         by: state.by,
         cwd: state.cwd.clone(),
+    }
+}
+
+/// An ended run's scrollback kept as text only: a terminal's cells take some 30 times the
+/// memory (about 25 MB for 10,000 lines). Its screen stays as it is.
+fn settle(state: &mut State) {
+    let (rows, cols) = state.screen.screen().size();
+    let mut screen = vt100::Parser::new(rows, cols, SCROLLBACK);
+    screen.process(&state.screen.screen().contents_formatted());
+    let all = text(&mut state.screen, usize::MAX);
+    // (a screen that doesn't read back the same stays as it was, scrollback and all)
+    let shown = text(&mut screen, usize::MAX);
+    if let Some(above) = all.strip_suffix(&shown) {
+        // (an empty screen under it: what a child left behind still prints is a new line)
+        state.above = if shown.is_empty() && !above.is_empty() { format!("{above}\n") } else { above.to_owned() };
+        state.screen = screen;
     }
 }
 
@@ -687,7 +714,12 @@ mod tests {
         let text = jobs.output(id, 1000);
         let wide = format!("{:0200}", 7);
         assert!(text.lines().any(|l| l == wide), "{text}");
-        assert!(text.ends_with("79\n80"), "{text}");
+        assert!(text.starts_with("1\n2\n") && text.ends_with("79\n80"), "{text}");
+        assert_eq!((jobs.output(id, 2), jobs.output(id, 40).lines().count()), ("79\n80".to_owned(), 40));
+        let job = jobs.get(id).unwrap();
+        let mut state = job.state.lock().unwrap();
+        state.screen.screen_mut().set_scrollback(usize::MAX);
+        assert_eq!(state.screen.screen().scrollback(), 0, "ended: its scrollback is text now");
     }
 
     #[test]

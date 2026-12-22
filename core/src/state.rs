@@ -104,6 +104,15 @@ pub fn dir() -> PathBuf {
         .join("loom")
 }
 
+/// loom's state folder made, and closed to other users (an older loom made it as any folder:
+/// the logs in it, and drafts, were readable where the home folder is).
+pub fn make_dir() -> Result<(), String> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let dir = dir();
+    let made = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir);
+    made.and_then(|()| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))).map_err(|e| format!("{}: {e}", dir.display()))
+}
+
 pub fn load(app_id: &str) -> Layout {
     let Ok(text) = std::fs::read_to_string(path(app_id)) else { return Layout::default() };
     parse(&text)
@@ -128,22 +137,73 @@ fn saved(a: &Value) -> Option<Saved> {
 }
 
 /// `bytes` written to `path` for the user alone, whole or not at all: its folder made 0700
-/// (if it isn't there), a temporary file 0600 beside it, then renamed over it.
+/// (if it isn't there), the file 0600 (`write_whole`).
 pub fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    use std::io::Write;
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-    let failed = |e: std::io::Error| format!("{}: {e}", path.display());
+    use std::os::unix::fs::DirBuilderExt;
     let parent = path.parent().ok_or_else(|| format!("{}: no folder", path.display()))?;
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(parent).map_err(failed)?;
-    let temp = parent.join(format!(".{}.{}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), crate::rt::uuid()));
-    let written = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temp).and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()));
-    match written.and_then(|()| std::fs::rename(&temp, path)) {
-        Ok(()) => Ok(()),
-        Err(e) => {
-            std::fs::remove_file(&temp).ok();
-            Err(failed(e))
-        }
+    let made = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(parent);
+    made.and_then(|()| replace(path, bytes, true)).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// `bytes` written to `path`, whole or not at all: to a file beside it, renamed over it. A
+/// file there keeps its permissions, and one that is a link stays one (what it points at is
+/// written).
+pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    replace(path, bytes, false)
+}
+
+fn replace(path: &Path, bytes: &[u8], private: bool) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = &std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    let kept = std::fs::metadata(path).ok().filter(|_| !private).map(|m| m.permissions());
+    // (a rename would go over a file its owner made read-only)
+    if kept.as_ref().is_some_and(std::fs::Permissions::readonly) {
+        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "the file is read-only"));
     }
+    let temp = path.with_file_name(format!(".{}.{}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), crate::rt::uuid()));
+    let mode = if private || kept.is_some() { 0o600 } else { 0o666 };
+    let written = std::fs::OpenOptions::new().write(true).create_new(true).mode(mode).open(&temp).and_then(|mut f| {
+        if let Some(kept) = kept {
+            f.set_permissions(kept)?;
+        }
+        f.write_all(bytes)?;
+        f.sync_all()
+    });
+    written.and_then(|()| std::fs::rename(&temp, path)).inspect_err(|_| {
+        std::fs::remove_file(&temp).ok();
+    })
+}
+
+/// loomd's files of JSON for `app_id` that can't be read (a bad comma from a hand edit, a
+/// file cut short) moved aside as `<name>.broken`, so the defaults saved in their place lose
+/// nothing; what to tell the user of each. Before anything reads them.
+pub fn set_aside_broken(app_id: &str) -> Vec<String> {
+    let files = [
+        (crate::settings::file(app_id), "Its settings are the defaults now"),
+        (path(app_id), "Its projects, agents and schedules start empty (the conversations are still in history)"),
+        (crate::journal::store_file(app_id), "Scribe's waiting questions and changes start empty"),
+    ];
+    files.iter().filter_map(|(file, lost)| set_aside(file, lost)).collect()
+}
+
+fn set_aside(file: &Path, lost: &str) -> Option<String> {
+    let why = match std::fs::read_to_string(file) {
+        Ok(text) => match serde_json::from_str::<Value>(&text) {
+            Ok(value) if value.is_object() => return None,
+            Ok(_) => "not a JSON object".to_owned(),
+            Err(e) => e.to_string(),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(e) => e.to_string(),
+    };
+    let mut aside = file.as_os_str().to_owned();
+    aside.push(".broken");
+    let aside = crate::files::free_name(Path::new(&aside));
+    Some(match std::fs::rename(file, &aside) {
+        Ok(()) => format!("loom couldn't read {} ({why}). {lost}. The old file is kept as {}: mend it, then put it back while loom is stopped.", file.display(), aside.display()),
+        Err(e) => format!("loom couldn't read {} ({why}), nor move it aside ({e}). {lost}. Copy it somewhere safe: loom writes it anew.", file.display()),
+    })
 }
 
 /// Now, in Unix seconds.
@@ -219,14 +279,9 @@ fn render(layout: &Layout) -> String {
 }
 
 pub fn save(app_id: &str, layout: &Layout) {
-    let path = path(app_id);
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    // Written aside and renamed, so a crash mid-write can't lose the list.
-    let temporary = path.with_extension("json.tmp");
-    if let Err(e) = std::fs::write(&temporary, render(layout)).and_then(|()| std::fs::rename(&temporary, &path)) {
-        eprintln!("loom: the window's layout could not be saved to {}: {e}", path.display());
+    if let Err(e) = write_private(&path(app_id), render(layout).as_bytes()) {
+        eprintln!("loom: the window's layout could not be saved to {e}");
+        crate::log::error("state", &e);
     }
 }
 
@@ -268,6 +323,45 @@ mod tests {
     #[test]
     fn a_broken_file_reads_as_empty() {
         assert_eq!(parse("{nope"), Layout::default());
+    }
+
+    #[test]
+    fn a_broken_file_is_kept_aside_and_a_good_or_missing_one_left() {
+        let dir = std::env::temp_dir().join(format!("loom-broken-{}", crate::rt::uuid()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (file, aside) = (dir.join("settings.json"), dir.join("settings.json.broken"));
+        assert_eq!(set_aside(&file, "Lost"), None, "none yet");
+        std::fs::write(&file, render(&Layout::default())).unwrap();
+        assert!(set_aside(&file, "Lost").is_none() && file.exists());
+        std::fs::write(&file, "{ \"telegramToken\": \"1:abc\",, }").unwrap();
+        assert!(set_aside(&file, "Lost").is_some_and(|said| said.contains(&*aside.to_string_lossy())));
+        assert!(!file.exists() && std::fs::read_to_string(&aside).unwrap().contains("1:abc"));
+        // Broken again (cut short): the one kept before isn't written over.
+        std::fs::write(&file, "").unwrap();
+        assert!(set_aside(&file, "Lost").is_some());
+        assert!(std::fs::read_to_string(&aside).unwrap().contains("1:abc"));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_written_whole_keeps_its_permissions_and_its_link() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("loom-whole-{}", crate::rt::uuid()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (file, link) = (dir.join("note.md"), dir.join("link.md"));
+        std::fs::write(&file, "one").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
+        std::os::unix::fs::symlink("note.md", &link).unwrap();
+        write_whole(&link, b"two").unwrap();
+        assert!(link.is_symlink() && std::fs::read_to_string(&file).unwrap() == "two");
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o640);
+        write_private(&file, b"three").unwrap();
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o400)).unwrap();
+        assert!(write_whole(&file, b"four").is_err(), "one made read-only stays as it is");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "nothing left beside them");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

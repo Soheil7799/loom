@@ -171,6 +171,14 @@ impl Agent {
         if params["mode"].as_str() == Some("url") {
             let url = params["url"].as_str().unwrap_or("").to_owned();
             let message = params["message"].as_str().unwrap_or("A step in the browser").to_owned();
+            // (anything else would start whatever program the desktop has for it)
+            if !web_address(&url) {
+                if let Some(conn) = self.conn.borrow().clone() {
+                    conn.respond(rpc, json!({ "action": "decline" }));
+                }
+                self.view.notice(&format!("Declined: an MCP server asked to open what isn't a web address: {}", crate::log::cut(&url)), "warning");
+                return;
+            }
             let options = vec![
                 ("open".to_owned(), "Open in the browser".to_owned(), "allow_once".to_owned()),
                 ("decline".to_owned(), "Decline".to_owned(), "reject_once".to_owned()),
@@ -245,6 +253,9 @@ impl Agent {
             let answer = match &question.url {
                 Some(url) if option_id == "open" => {
                     self.view.open_uri(url);
+                    if let Err(why) = open_page(url) {
+                        self.view.notice(&format!("The page didn't open ({why}). Open it yourself: {url}"), "error");
+                    }
                     json!({ "action": "accept" })
                 }
                 Some(_) => json!({ "action": "decline" }),
@@ -308,6 +319,41 @@ impl Agent {
     pub(super) fn drop_questions(&self, why: &str) {
         for question in self.pending.borrow_mut().drain(..) {
             question.card.resolve(why);
+        }
+    }
+}
+
+/// Whether `url` is a page of the web and nothing else: http or https, one word.
+fn web_address(url: &str) -> bool {
+    let host = url.split_once("://").filter(|(scheme, _)| ["http", "https"].iter().any(|s| scheme.eq_ignore_ascii_case(s))).map(|(_, rest)| rest);
+    host.is_some_and(|h| h.starts_with(|c: char| c.is_alphanumeric() || c == '[')) && !url.contains(|c: char| c.is_whitespace() || c.is_control())
+}
+
+/// `url` in the user's browser (never from a test).
+fn open_page(url: &str) -> Result<(), String> {
+    if cfg!(test) || crate::api::test_instance() {
+        return Ok(());
+    }
+    let opener = crate::paths::find_program("xdg-open").ok_or("xdg-open isn't installed")?;
+    // In a scope of its own: a browser this starts isn't loomd's to end when it restarts.
+    let words = crate::scope::apart(&[opener.to_string_lossy().into_owned(), url.to_owned()]);
+    let mut command = std::process::Command::new(&words[0]);
+    command.args(&words[1..]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    let mut child = command.spawn().map_err(|e| e.to_string())?;
+    // Waited for, off this thread (no zombie left).
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn only_a_web_address_is_opened() {
+        for page in ["https://example.com/login?x=$HOME", "HTTP://127.0.0.1:8080/cb", "http://[::1]/"] {
+            assert!(super::web_address(page), "{page}");
+        }
+        for other in ["", "file:///etc/passwd", "vscode://x", "https://", "https:///x", "http:// x", "https://a.b/\n--x", "--help", "javascript://https://a.b"] {
+            assert!(!super::web_address(other), "{other}");
         }
     }
 }

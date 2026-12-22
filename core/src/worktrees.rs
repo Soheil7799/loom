@@ -87,25 +87,25 @@ pub fn add(project: &Path, branch: &str) -> Result<PathBuf, String> {
 /// Files git ignores that a new worktree needs too (`.env`, local settings), as the project's
 /// `.worktreeinclude` names them (gitignore patterns, the file Claude Code reads): copied
 /// in, never over one there. Only copied: nothing of the project's is run.
-fn copy_included(project: &Path, dir: &Path) -> usize {
+fn copy_included(project: &Path, dir: &Path) {
     if !project.join(".worktreeinclude").is_file() {
-        return 0;
+        return;
     }
-    let Ok(listed) = git(project, &["ls-files", "--others", "--ignored", "--exclude-from=.worktreeinclude"]) else { return 0 };
-    let mut copied = 0;
-    for name in listed.lines().filter(|l| !l.is_empty()) {
+    let failed = |what: &str, why: &dyn std::fmt::Display| crate::log::error("worktree", &format!("{} not copied into {}: {why}", what, dir.display()));
+    // (-z: names as they are; otherwise git quotes an accent or a Persian letter)
+    let listed = match git(project, &["ls-files", "-z", "--others", "--ignored", "--exclude-from=.worktreeinclude"]) {
+        Ok(listed) => listed,
+        Err(why) => return failed("what .worktreeinclude names", &why),
+    };
+    for name in listed.split('\0').filter(|l| !l.is_empty()) {
         let (from, to) = (project.join(name), dir.join(name));
         if to.exists() || !from.is_file() {
             continue;
         }
-        if let Some(parent) = to.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        if std::fs::copy(&from, &to).is_ok() {
-            copied += 1;
+        if let Err(why) = std::fs::create_dir_all(to.parent().unwrap_or(dir)).and_then(|()| std::fs::copy(&from, &to)) {
+            failed(name, &why);
         }
     }
-    copied
 }
 
 /// `dir`'s branch merged into what its project has checked out (a merge commit). A conflict
@@ -386,11 +386,10 @@ mod tests {
         project
     }
 
-    /// What the user asks git to do (a worktree made, Review's commit) runs no hook and no
-    /// fsmonitor an agent may have put in the repo, but the repo's filters still run: git-crypt
-    /// must encrypt what is committed and decrypt what is checked out.
+    /// What the user asks git to do (a worktree made, Review's commit) runs no hook, no
+    /// fsmonitor and no filter loom doesn't know: an agent may have put them in the repo.
     #[test]
-    fn acting_runs_the_repos_filters_but_no_hook() {
+    fn acting_runs_no_hook_and_no_unknown_filter() {
         use std::os::unix::fs::PermissionsExt;
         let project = repo("hooks");
         let root = project.parent().unwrap().to_owned();
@@ -401,18 +400,29 @@ mod tests {
         for hook in ["post-checkout", "pre-commit", "reference-transaction"] {
             script(project.join(".git/hooks").join(hook), hook);
         }
-        script(root.join("fsmonitor"), "fsmonitor");
-        let monitor = root.join("fsmonitor").to_string_lossy().into_owned();
-        for (key, value) in [("core.fsmonitor", monitor.as_str()), ("filter.up.clean", "tr a-z A-Z"), ("filter.up.smudge", "tr A-Z a-z"), ("filter.up.required", "true"), ("user.name", "t"), ("user.email", "t@t")] {
+        for program in ["fsmonitor", "git-crypt", "driver"] {
+            script(root.join(program), program);
+        }
+        let at = |program: &str| root.join(program).to_string_lossy().into_owned();
+        for (key, value) in [("core.fsmonitor", at("fsmonitor").as_str()), ("user.name", "t"), ("user.email", "t@t")] {
             git(&project, &["config", key, value]).unwrap();
         }
-        std::fs::write(project.join(".gitattributes"), "*.txt filter=up\n").unwrap();
+        std::fs::write(project.join(".gitattributes"), "*.txt filter=up merge=up\n").unwrap();
         std::fs::write(project.join("a.txt"), "secret\n").unwrap();
         git_acting(&project, &["add", "a.txt", ".gitattributes"]).unwrap();
         git_acting(&project, &["commit", "-q", "-m", "a"]).unwrap();
-        assert_eq!(git(&project, &["show", "HEAD:a.txt"]).unwrap(), "SECRET\n", "cleaned as committed");
         let dir = add(&project, "hooked").unwrap();
-        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "secret\n", "smudged as checked out");
+        // A script of the agent's named as a filter loom knows; then a merge driver.
+        git(&project, &["config", "filter.up.smudge", &at("git-crypt")]).unwrap();
+        assert!(add(&project, "filtered").is_err_and(|e| e.contains("filter.up.smudge")));
+        assert!(pair(&dir, false).is_err() && paired_from(&project).is_none());
+        git(&project, &["config", "--unset", "filter.up.smudge"]).unwrap();
+        git(&project, &["config", "merge.up.driver", &at("driver")]).unwrap();
+        for (at, text) in [(&dir, "theirs\n"), (&project, "ours\n")] {
+            std::fs::write(at.join("a.txt"), text).unwrap();
+            git_acting(at, &["commit", "-q", "-am", "b"]).unwrap();
+        }
+        assert!(merge(&dir).is_err_and(|e| e.contains("merge.up.driver")));
         let ran = || std::fs::read_dir(&root).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("ran-")).collect::<Vec<_>>();
         assert_eq!(ran(), Vec::<String>::new());
         // the user's own git runs them: the test would see one
@@ -458,11 +468,12 @@ mod tests {
         assert_eq!(port(&dir), Some(base));
         assert_eq!((port(&project), port(&other)), (None, None));
         // What .worktreeinclude names, git-ignored, comes along (and nothing else ignored).
-        std::fs::write(project.join(".gitignore"), ".env\nconfig/local.toml\nbuild/\n").unwrap();
-        std::fs::write(project.join(".worktreeinclude"), ".env\nconfig/local.toml\n").unwrap();
+        std::fs::write(project.join(".gitignore"), ".env\nconfig/local.toml\nclé.env\nbuild/\n").unwrap();
+        std::fs::write(project.join(".worktreeinclude"), ".env\nconfig/local.toml\nclé.env\n").unwrap();
         git(&project, &["add", ".gitignore", ".worktreeinclude"]).unwrap();
         git(&project, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "ignore"]).unwrap();
         std::fs::write(project.join(".env"), "KEY=1\n").unwrap();
+        std::fs::write(project.join("clé.env"), "KEY=2\n").unwrap();
         std::fs::create_dir_all(project.join("config")).unwrap();
         std::fs::write(project.join("config/local.toml"), "x = 1\n").unwrap();
         std::fs::create_dir_all(project.join("build")).unwrap();
@@ -470,6 +481,7 @@ mod tests {
         let with_env = add(&project, "with-env").unwrap();
         assert_eq!(std::fs::read_to_string(with_env.join(".env")).unwrap(), "KEY=1\n");
         assert!(with_env.join("config/local.toml").is_file());
+        assert!(with_env.join("clé.env").is_file(), "a name git would quote");
         assert!(!with_env.join("build/out").exists());
         git(&project, &["worktree", "remove", "--force", &with_env.to_string_lossy()]).unwrap();
         assert_eq!(diffstat(&dir).unwrap(), Diffstat { committed: true, ..Default::default() });

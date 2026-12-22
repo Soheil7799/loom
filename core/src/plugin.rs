@@ -117,7 +117,7 @@ pub fn init(app_id: &str) {
     let name = crate::state::suffix(app_id).map_or("claude".to_owned(), |s| format!("claude-{s}"));
     let dir = crate::paths::config_dir().join("loom").join(name);
     if let Err(err) = prepare(&dir) {
-        crate::log::write("plugin", &format!("folder {}: {err}", dir.display()));
+        crate::log::error("plugin", &format!("folder {}: {err}", dir.display()));
     }
     let _ = DIR.set(dir);
 }
@@ -167,7 +167,7 @@ fn write_shipped(file: &Path, text: &str) -> std::io::Result<()> {
     if let Some(parent) = file.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(file, text)?;
+    crate::state::write_whole(file, text.as_bytes())?;
     std::fs::write(shipped_mark(file), hash(text))
 }
 
@@ -332,7 +332,7 @@ pub fn remove_allow_rule(file: &std::path::Path, rule: &str) -> Result<(), Strin
     let Some(allow) = settings["permissions"]["allow"].as_array_mut() else { return Ok(()) };
     allow.retain(|r| r.as_str() != Some(rule));
     let out = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
-    std::fs::write(file, out + "\n").map_err(|e| e.to_string())
+    crate::state::write_whole(file, (out + "\n").as_bytes()).map_err(|e| e.to_string())
 }
 
 /// A description as a row shows it: the first sentence, at most two lines' worth.

@@ -81,7 +81,7 @@ impl Link {
         // Best effort: a loomd that refuses it (older) leaves the list empty, the bridge going on.
         match link.subscribe("your_move") {
             Ok(sub) => *link.moves_sub.borrow_mut() = sub,
-            Err(why) => crate::log::write("bridges", &format!("{name}: your_move not followed: {why}")),
+            Err(why) => crate::log::error("bridges", &format!("{name}: your_move not followed: {why}")),
         }
         let weak = Rc::downgrade(&link);
         crate::rt::spawn_local(async move {

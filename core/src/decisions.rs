@@ -26,7 +26,7 @@ pub fn init(app_id: &str) {
     match load() {
         Ok(all) => publish(&all),
         Err(err) => {
-            crate::log::write("decisions", &err);
+            crate::log::error("decisions", &err);
             publish(&[]);
         }
     }
@@ -89,8 +89,9 @@ pub fn propose(project: &Path, project_name: &str, title: &str, session: Option<
 /// The user confirms (`confirm`) or removes decision `params.id`; a confirmed one goes to its
 /// conversation's journal, for Scribe.
 fn act(who: &Principal, params: &Value, confirm: bool) -> Result<Value, Error> {
-    if !matches!(who, Principal::Window | Principal::Cli) {
-        return Err(Error::Forbidden("decisions are the user's to settle".into()));
+    // Not the CLI's: that is whatever loom can't place under an agent (a test instance's is).
+    if *who != Principal::Window && !(*who == Principal::Cli && crate::api::test_instance()) {
+        return Err(Error::Forbidden("decisions, but in loom's window".into()));
     }
     let id = params["id"].as_str().ok_or_else(|| Error::Invalid("which decision? its id".into()))?;
     let mut all = load().map_err(Error::Failed)?;
@@ -140,6 +141,7 @@ mod tests {
         // The user's to settle: an agent or a bridge can't.
         let id = json!({ "id": jwt["id"] });
         assert!(crate::api::hub().connect(Principal::Agent("1".into())).command("c0", "decision_confirm", id.clone()).is_err());
+        assert!(crate::api::hub().connect(Principal::Cli).command("c0", "decision_confirm", id.clone()).is_err(), "nor the CLI, which a loose agent passes for");
         let window = crate::api::hub().connect(Principal::Window);
         window.command("c1", "decision_confirm", id.clone()).unwrap();
         assert_eq!(load().unwrap().iter().find(|d| d["id"] == jwt["id"]).unwrap()["state"], "confirmed");
