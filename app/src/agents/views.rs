@@ -15,27 +15,35 @@ impl Agents {
         })
         .detach();
         cx.subscribe_in(&board, window, |a, _, KeepTry(agent, method), window, cx| a.worktree_git(*agent, method, window, cx)).detach();
-        self.page = Some(board.into());
-        // (Overview would stay drawn over it; focus left on a chat no longer drawn would swallow
-        // the window's keys)
-        self.view = View::Workshop;
-        window.focus(&self.focus_handle, cx);
-        cx.notify();
+        self.leave_page(
+            move |a, window, cx| {
+                a.page = Some(board.into());
+                // (Overview would stay drawn over it; focus left on a chat no longer drawn would
+                // swallow the window's keys)
+                a.view = View::Workshop;
+                window.focus(&a.focus_handle, cx);
+                cx.notify();
+            },
+            window,
+            cx,
+        );
     }
 
     /// Home (the overview: today, usage, who is on what), in place of the chat.
     pub fn open_overview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.overview = None;
+        // (kept from last time, its scroll place too: its data is asked for again as it shows)
         self.ensure_overview(window, cx);
         self.view = View::Overview;
-        if let Some(overview) = self.overview.clone() {
-            overview.update(cx, |o, cx| o.set_shown(true, cx));
-        }
         // A file left open in the workshop isn't the overview's.
         self.files.update(cx, |f, _| f.drop_file());
         // The view's keys work at once (what had the keyboard may have gone with the old view).
         self.focus_handle.focus(window, cx);
         cx.notify();
+    }
+
+    /// Home is in view: its own view, or the workshop's empty state (no page, no chat).
+    pub(super) fn home_shows(&self) -> bool {
+        self.view == View::Overview || self.view == View::Workshop && self.page.is_none() && self.shown.is_none() && self.panes.is_empty()
     }
 
     /// Where the window keeps its sides' widths (its own file, beside loom's state; a test

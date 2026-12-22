@@ -128,9 +128,10 @@ impl Agents {
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Some(agent)) = answer.recv().await {
                 this.update_in(cx, |a, window, cx| {
-                    a.focus(agent, window, cx);
-                    let chat = a.chat_of(agent, window, cx);
-                    chat.update(cx, |chat, cx| chat.find_text(&find, &query, window, cx));
+                    a.focus_then(agent, move |a, window, cx| {
+                        let chat = a.chat_of(agent, window, cx);
+                        chat.update(cx, |chat, cx| chat.find_text(&find, &query, window, cx));
+                    }, window, cx);
                 })
                 .ok();
             }

@@ -70,6 +70,11 @@ impl Toast {
         Toast { text: text.into(), left: SHOWN, hovered: false, seen: false, error: true, action: None }
     }
 
+    /// It has a button (Undo): not to be replaced before its time is over.
+    pub fn has_action(&self) -> bool {
+        self.action.is_some()
+    }
+
     /// An error's toast, kept until dismissed.
     pub fn is_error(&self) -> bool {
         self.error

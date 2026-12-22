@@ -9,6 +9,17 @@ impl Agents {
         self.put_toast(toast, cx);
     }
 
+    /// A toast saying `text`, with a button `label` doing `run`.
+    pub(super) fn toast_with(&mut self, text: String, label: &'static str, cx: &mut Context<Self>, run: impl Fn(&mut Agents, &mut Window, &mut Context<Agents>) + 'static) {
+        let this = cx.entity().downgrade();
+        let toast = cx.new(|cx| {
+            loom_ui::toast::Toast::new(text, cx).action(label, move |window, cx| {
+                this.update(cx, |a, cx| run(a, window, cx)).ok();
+            })
+        });
+        self.put_toast(toast, cx);
+    }
+
     /// A toast saying the error `text`, kept until it is closed.
     pub fn show_error(&mut self, text: String, cx: &mut Context<Self>) {
         let toast = cx.new(|_| loom_ui::toast::Toast::error(text));
@@ -16,17 +27,25 @@ impl Agents {
     }
 
     pub(super) fn put_toast(&mut self, toast: Entity<loom_ui::toast::Toast>, cx: &mut Context<Self>) {
-        // (an error stays until closed: a passing notice doesn't hide it)
-        if self.toast.as_ref().is_some_and(|t| t.read(cx).is_error()) && !toast.read(cx).is_error() {
-            return;
+        let kind = |t: &Entity<loom_ui::toast::Toast>| (t.read(cx).is_error(), t.read(cx).has_action());
+        match toast_turn(self.toast.as_ref().map(&kind), kind(&toast)) {
+            Turn::Now => {
+                cx.subscribe(&toast, |a, _, _: &gpui::DismissEvent, cx| {
+                    a.toast = None;
+                    if let Some(next) = a.toasts_waiting.pop_front() {
+                        a.put_toast(next, cx);
+                    }
+                    cx.notify();
+                })
+                .detach();
+                self.toast = Some(toast);
+                cx.notify();
+            }
+            // shortcut: five wait at most, the rest are not said; a list of past notices if
+            // people miss one.
+            Turn::Waits if self.toasts_waiting.len() < 5 => self.toasts_waiting.push_back(toast),
+            Turn::Waits | Turn::Dropped => {}
         }
-        cx.subscribe(&toast, |a, _, _: &gpui::DismissEvent, cx| {
-            a.toast = None;
-            cx.notify();
-        })
-        .detach();
-        self.toast = Some(toast);
-        cx.notify();
     }
 
     /// Something floating over the window, dropped (and the focus back) when it is done.
@@ -121,6 +140,26 @@ impl Agents {
     }
 }
 
+/// When a new toast shows.
+#[derive(Debug, PartialEq)]
+enum Turn {
+    Now,
+    Waits,
+    Dropped,
+}
+
+/// The turn of toast `new` with `shown` up (each: whether it is an error, whether it has a
+/// button). An error stays until closed and one with a button (Undo) until its time is over:
+/// the new one waits behind it, but a passing notice behind an error is dropped (old news by
+/// the time that is closed).
+fn toast_turn(shown: Option<(bool, bool)>, new: (bool, bool)) -> Turn {
+    match (shown, new) {
+        (None | Some((false, false)), _) => Turn::Now,
+        (Some((true, _)), (false, false)) => Turn::Dropped,
+        _ => Turn::Waits,
+    }
+}
+
 /// Go to an agent's rows, "title · project"; one that repeats an earlier row gets its count
 /// ("New agent (2) · lg-ta"): two agents of one name in one project read as one row twice.
 pub(super) fn go_to_labels<'a>(agents: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<String> {
@@ -132,4 +171,18 @@ pub(super) fn go_to_labels<'a>(agents: impl Iterator<Item = (&'a str, &'a str)>)
             if *n == 1 { format!("{title} · {project}") } else { format!("{title} ({n}) · {project}") }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_toast_with_a_button_or_an_error_is_not_replaced() {
+        let (plain, undo, error) = ((false, false), (false, true), (true, false));
+        assert_eq!((toast_turn(None, plain), toast_turn(Some(plain), error)), (Turn::Now, Turn::Now));
+        assert_eq!((toast_turn(Some(undo), plain), toast_turn(Some(undo), error)), (Turn::Waits, Turn::Waits), "Undo keeps its time");
+        assert_eq!((toast_turn(Some(error), error), toast_turn(Some(error), undo)), (Turn::Waits, Turn::Waits));
+        assert_eq!(toast_turn(Some(error), plain), Turn::Dropped);
+    }
 }

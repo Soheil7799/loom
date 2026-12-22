@@ -376,6 +376,10 @@ pub struct Agents {
     overlay_focus: Option<gpui::WeakFocusHandle>,
     /// A notice at the bottom (a refusal from loomd).
     toast: Option<Entity<loom_ui::toast::Toast>>,
+    /// Notices held until the one shown is over (`put_toast`).
+    toasts_waiting: std::collections::VecDeque<Entity<loom_ui::toast::Toast>>,
+    /// A key or a click came since the window was last in front (or opened).
+    touched: bool,
     /// The window has drawn a frame: its key bindings can be looked up (the hint bar's);
     /// before, GPUI's dispatch tree is empty and a lookup would panic.
     drawn: bool,
@@ -446,7 +450,7 @@ impl Agents {
         .detach();
         cx.subscribe(&todos, |a, _, crate::widgets::OpenFile(path), cx| a.show_file(path, cx)).detach();
         cx.subscribe_in(&todos, window, |a, _, crate::widgets::GoTo(id), window, cx| a.focus(*id, window, cx)).detach();
-        cx.subscribe_in(&tray, window, |a, _, jobs::OpenBrowser(port), window, cx| a.show_browser(*port, window, cx)).detach();
+        cx.subscribe_in(&tray, window, |a, _, jobs::OpenBrowser(port), window, cx| a.browser_asked(*port, window, cx)).detach();
         cx.subscribe_in(&cx.entity(), window, |a, _, _: &FoldersReady, window, cx| a.open_pending_folders(window, cx)).detach();
         cx.subscribe_in(&cx.entity(), window, |a, _, OpenAgent(id): &OpenAgent, window, cx| a.focus(*id, window, cx)).detach();
         let me = cx.entity();
@@ -462,9 +466,14 @@ impl Agents {
         // (at start, only on the default view: a launch that focused an agent keeps it)
         cx.subscribe_in(&digest, window, |a, _, arrived: &crate::digest::Arrived, window, cx| {
             let kept = arrived.at_start && (a.focused.is_some() || a.view != View::Workshop);
-            if a.view != View::Overview && !kept {
-                a.open_overview(window, cx);
+            if a.view == View::Overview || kept {
+                return;
             }
+            // The user is at something already: said, not switched under their hands.
+            if a.touched {
+                return a.toast_with("Home has what happened while you were away.".into(), "See Home", cx, |a, window, cx| a.open_overview(window, cx));
+            }
+            a.open_overview(window, cx);
         })
         .detach();
         let mut agents = Agents { sidebar, jobs_panel, todo_panel, notes_panel: None, catalog: None, file_reader, side_agents: Default::default(), side_projects: Default::default(), side_drawn: Default::default(), side_hovered: false, previous: None, panes: Vec::new(), split: None, focus_handle,
@@ -530,6 +539,8 @@ impl Agents {
         overlay_opener: None,
         overlay_focus: None,
         toast: None,
+        toasts_waiting: Default::default(),
+        touched: false,
         drawn: false,
         _window_subs: [
             // Open's last change written before the window goes (the save waits 300 ms).
@@ -548,6 +559,7 @@ impl Agents {
             // Left and back: the digest's clock.
             cx.observe_window_activation(window, |a, window, cx| {
                 let active = window.is_window_active();
+                a.touched = false;
                 a.digest.update(cx, |d, cx| if active { d.back(cx) } else { d.left(Self::app_id(), cx) });
             }),
         ],
@@ -566,11 +578,6 @@ impl Agents {
             loop {
                 cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
                 let alive = this.update(cx, |a, cx| {
-                    // Home asks git and loomd only while in view.
-                    let shown = a.view == View::Overview;
-                    if let Some(overview) = a.overview.clone().filter(|o| o.read(cx).shown() != shown) {
-                        overview.update(cx, |o, cx| o.set_shown(shown, cx));
-                    }
                     let sign = a.loomd_state();
                     if !a.restarting && sign != a.loomd_sign {
                         a.loomd_sign = sign;
@@ -694,9 +701,21 @@ impl Agents {
         (agents, self.tray.read(cx).running_all())
     }
 
-    /// Whether the file open to edit has changes not yet saved.
+    /// Whether the file open to edit, or the note, has changes not yet saved.
     pub fn unsaved(&self, cx: &App) -> bool {
-        self.page.clone().and_then(|p| p.downcast::<crate::editor::EditorPage>().ok()).is_some_and(|p| p.read(cx).is_modified(cx))
+        self.editor_page().is_some_and(|p| p.read(cx).is_modified(cx)) || self.notes.as_ref().is_some_and(|n| n.read(cx).unsaved(cx))
+    }
+
+    /// The page shown when it is a file open to edit.
+    fn editor_page(&self) -> Option<Entity<crate::editor::EditorPage>> {
+        self.page.clone().and_then(|p| p.downcast().ok())
+    }
+
+    /// `then` once the page shown may go: at once, or, with unsaved changes in it, after the
+    /// editor's question (Cancel: the page stays and `then` is dropped). Everything that
+    /// replaces the page goes through here.
+    fn leave_page(&mut self, then: impl FnOnce(&mut Agents, &mut Window, &mut Context<Agents>) + 'static, window: &mut Window, cx: &mut Context<Self>) {
+        crate::editor::leave(self.editor_page(), self, then, window, cx);
     }
 
     pub(crate) fn agents(&self) -> std::rc::Rc<Vec<SideAgent>> {
@@ -735,10 +754,22 @@ impl Agents {
 
     /// Focuses `agent`, showing its conversation (made the first time, kept after).
     pub(crate) fn focus(&mut self, agent: u32, window: &mut Window, cx: &mut Context<Self>) {
-        // (made through chat_of: its events — files to open, subagents — reach the shell)
-        let chat = self.chat_of(agent, window, cx);
-        chat.update(cx, |chat, cx| chat.focus(window, cx));
-        self.bring_forward(agent, window, cx);
+        self.focus_then(agent, |_, _, _| {}, window, cx);
+    }
+
+    /// `agent` focused, then `then` (both after a page with unsaved changes asked).
+    fn focus_then(&mut self, agent: u32, then: impl FnOnce(&mut Agents, &mut Window, &mut Context<Agents>) + 'static, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_page(
+            move |a, window, cx| {
+                // (made through chat_of: its events — files to open, subagents — reach the shell)
+                let chat = a.chat_of(agent, window, cx);
+                chat.update(cx, |chat, cx| chat.focus(window, cx));
+                a.bring_forward(agent, window, cx);
+                then(a, window, cx);
+            },
+            window,
+            cx,
+        );
     }
 
     /// `agent` the one in front (the panels follow it, split view marks its pane), the
@@ -806,10 +837,51 @@ impl Agents {
                 continue;
             }
             if let Some(path) = item["path"].as_str() {
-                self.show_file(std::path::Path::new(path), cx);
+                self.file_asked(item["agent"].as_str().and_then(|a| a.parse().ok()), item["title"].as_str().unwrap_or("An agent"), PathBuf::from(path), cx);
             }
             conn::command("loom window", "ask_done", json!({ "id": id }));
         }
+    }
+
+    /// Agent `agent` (its `title`) wants the user to see `path`: beside its chat when that is
+    /// in view; else said, and shown when the user takes it up (never over what they are at).
+    fn file_asked(&mut self, agent: Option<u32>, title: &str, path: PathBuf, cx: &mut Context<Self>) {
+        if agent.is_some() && self.shown_agent() == agent {
+            return self.show_file(&path, cx);
+        }
+        let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
+        let agent = agent.filter(|id| self.agents().iter().any(|a| a.id == *id));
+        self.toast_with(format!("{title} wants to show {name}"), "Show", cx, move |a, window, cx| match agent {
+            Some(agent) => {
+                let path = path.clone();
+                a.focus_then(agent, move |a, _, cx| a.show_file(&path, cx), window, cx);
+            }
+            // (a Notes chat, or one gone since: the file alone)
+            None => {
+                let path = path.clone();
+                a.leave_page(
+                    move |a, _, cx| {
+                        a.page = None;
+                        a.view = View::Workshop;
+                        a.show_file(&path, cx);
+                    },
+                    window,
+                    cx,
+                );
+            }
+        });
+    }
+
+    /// An agent wants the user to look at the browser on `port` (a login): shown when an agent
+    /// of its project is in view (or that browser is), else said, as a file is (`file_asked`).
+    fn browser_asked(&mut self, port: u16, window: &mut Window, cx: &mut Context<Self>) {
+        let of_port = |project: &std::path::Path| loom_core::browser::port_of(project) == port;
+        let up = self.view == View::Workshop && self.page.clone().and_then(|p| p.downcast::<crate::browser::BrowserView>().ok()).is_some_and(|b| b.read(cx).port == port);
+        if up || self.shown_agent().is_some_and(|id| self.agents().iter().any(|a| a.id == id && of_port(&a.project))) {
+            return self.show_browser(port, window, cx);
+        }
+        let name = self.projects().iter().find(|p| of_port(&p.path)).map_or_else(|| "a project".to_owned(), |p| p.name.clone());
+        self.toast_with(format!("An agent of {name} wants you to look at its browser"), "Show", cx, move |a, window, cx| a.show_browser(port, window, cx));
     }
 
     /// `path` in the files panel's viewer, beside the chat.

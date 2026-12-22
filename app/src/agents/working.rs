@@ -247,7 +247,8 @@ impl Agents {
     /// split, brought back.
     pub(super) fn resume_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some((agent, _)) = self.resume.clone() else { return false };
-        if self.shown.is_some() || !self.agents().iter().any(|a| a.id == agent) {
+        // (a file open to edit is what the user comes back to)
+        if self.shown.is_some() || self.page.is_some() || !self.agents().iter().any(|a| a.id == agent) {
             return false;
         }
         self.focus(agent, window, cx);

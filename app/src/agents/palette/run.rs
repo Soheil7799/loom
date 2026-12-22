@@ -87,8 +87,7 @@ impl Agents {
                     "quiet" => say("set_quiet", json!({ "quiet": item["quiet"] != true })),
                     "rename" => {
                         self.close_overlay(window, cx);
-                        self.focus(agent, window, cx);
-                        self.rename_agent(agent, window, cx);
+                        self.focus_then(agent, move |a, window, cx| a.rename_agent(agent, window, cx), window, cx);
                         return false;
                     }
                     "recipe" => {

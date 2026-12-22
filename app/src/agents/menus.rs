@@ -88,8 +88,7 @@ impl Agents {
                 .item(if quiet { "Show its desktop notices" } else { "Mute its desktop notices" }, say("set_quiet", json!({ "quiet": !quiet })))
                 .section()
                 .item("Rename…", with(|a, id, w, cx| {
-                    a.focus(id, w, cx);
-                    a.rename_agent(id, w, cx);
+                    a.focus_then(id, move |a, w, cx| a.rename_agent(id, w, cx), w, cx);
                 }))
                 .hint("F2")
                 .item("Open its folder in the file manager", move |_, cx| cx.open_with_system(&open))

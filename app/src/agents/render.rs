@@ -27,6 +27,11 @@ impl Render for Agents {
                 });
             }
         }
+        // Home asks git and loomd only while in view.
+        let home_shows = self.home_shows();
+        if let Some(overview) = self.overview.clone().filter(|o| o.read(cx).shown() != home_shows) {
+            cx.defer(move |cx| overview.update(cx, |o, cx| o.set_shown(home_shows, cx)));
+        }
         // A narrow window (half a tiling WM's screen): the chat keeps 400 px, and the files
         // panel, opened on purpose, wins over the sidebar (it comes back as the window widens).
         // The right panel of the shown view: the Notes' tools, or the workshop's files panel.
@@ -125,6 +130,7 @@ impl Render for Agents {
             .aria_label("loom")
             .key_context("Agents Window")
             .track_focus(&self.focus_handle)
+            .capture_any_mouse_down(cx.listener(|a, _, _, _| a.touched = true))
             .on_action(loom_ui::focus::next)
             .on_action(loom_ui::focus::previous)
             .on_action(cx.listener(Self::close))

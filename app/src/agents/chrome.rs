@@ -307,6 +307,7 @@ pub(super) fn appearance_dark(window: &Window) -> bool {
 pub(super) fn unfocused_tab(window: &Window, cx: &mut Context<Agents>) -> gpui::Subscription {
     let handle = window.window_handle();
     cx.observe_keystrokes(move |agents, event, window, cx| {
+        agents.touched |= window.window_handle() == handle;
         if event.action.is_some() || window.window_handle() != handle || agents.focus_handle.contains_focused(window, cx) {
             return;
         }

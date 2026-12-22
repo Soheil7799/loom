@@ -69,15 +69,19 @@ impl Agents {
         // A subagent's conversation, opened from the crew strip: shown in place of the chat.
         // Back (or Esc) returns to the agent's chat.
         cx.subscribe_in(&chat, window, |a, _, crate::chat::OpenSubagent(agent, id, name): &crate::chat::OpenSubagent, window, cx| {
-            let page = cx.new(|cx| crate::subagent::SubagentPage::new(*agent, id, name, window, cx));
-            cx.subscribe_in(&page, window, |a, _, _: &crate::subagent::Close, window, cx| {
-                a.page = None;
-                a.close_overlay(window, cx);
-            })
-            .detach();
-            a.page = Some(page.into());
-            a.view = View::Workshop;
-            cx.notify();
+            let (agent, id, name) = (*agent, id.clone(), name.clone());
+            let show = move |a: &mut Agents, window: &mut Window, cx: &mut Context<Agents>| {
+                let page = cx.new(|cx| crate::subagent::SubagentPage::new(agent, &id, &name, window, cx));
+                cx.subscribe_in(&page, window, |a, _, _: &crate::subagent::Close, window, cx| {
+                    a.page = None;
+                    a.close_overlay(window, cx);
+                })
+                .detach();
+                a.page = Some(page.into());
+                a.view = View::Workshop;
+                cx.notify();
+            };
+            a.leave_page(show, window, cx);
         })
         .detach();
         self.chats.insert(agent, chat.clone());
@@ -153,17 +157,28 @@ impl Agents {
             return self.show_toast("No other agent to show beside this one".into(), cx);
         };
         panes.push(agent);
-        self.panes = panes;
-        self.focus(agent, window, cx);
+        self.leave_page(
+            move |a, window, cx| {
+                a.panes = panes;
+                a.focus(agent, window, cx);
+            },
+            window,
+            cx,
+        );
     }
 
     /// Ctrl+B Q: the focused pane closed (its agent goes on, in the sidebar); the one in its
     /// place focused.
     pub(super) fn close_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(focused) = self.focused else { return };
-        if let Some(next) = grid::remove(&mut self.panes, focused) {
-            self.focus(next, window, cx);
-        }
+        self.leave_page(
+            |a, window, cx| {
+                if let Some(next) = a.focused.and_then(|focused| grid::remove(&mut a.panes, focused)) {
+                    a.focus(next, window, cx);
+                }
+            },
+            window,
+            cx,
+        );
     }
 
     /// The split shown saved as set `name` (one of that name replaced), written at once.
@@ -200,12 +215,18 @@ impl Agents {
         let Some(&first) = panes.first() else {
             return self.show_toast(format!("None of {name}'s agents is open now"), cx);
         };
-        for &agent in &panes {
-            self.chat_of(agent, window, cx);
-        }
-        // (one left is no split: shown alone)
-        self.panes = if panes.len() < 2 { Vec::new() } else { panes };
-        self.focus(first, window, cx);
+        self.leave_page(
+            move |a, window, cx| {
+                for &agent in &panes {
+                    a.chat_of(agent, window, cx);
+                }
+                // (one left is no split: shown alone)
+                a.panes = if panes.len() < 2 { Vec::new() } else { panes };
+                a.focus(first, window, cx);
+            },
+            window,
+            cx,
+        );
     }
 
     /// Alt+← / Alt+→: the focus to the pane `by` places on, round the grid.

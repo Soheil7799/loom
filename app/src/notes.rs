@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use crate::chat::Chat;
 
-actions!(notes, [NewChat, PreviousChat, NextChat]);
+actions!(notes, [NewChat, PreviousChat, NextChat, CloseNote]);
 
 /// The Notes view's tools on the right, picked from the window's strip.
 #[derive(Clone, Copy, PartialEq)]
@@ -30,6 +30,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-n", NewChat, Some("Notes")),
         KeyBinding::new("alt-up", PreviousChat, Some("Notes")),
         KeyBinding::new("alt-down", NextChat, Some("Notes")),
+        KeyBinding::new("escape", CloseNote, Some("Notes")),
     ]);
 }
 
@@ -91,7 +92,7 @@ impl Notes {
         cx.subscribe_in(&scribe, window, |n, _, crate::scribe::ChatAbout(topic): &crate::scribe::ChatAbout, window, cx| n.open_with(json!({ "topic": topic }), window, cx)).detach();
         // Its Full history button: the History tool.
         cx.subscribe_in(&scribe, window, |n, _, _: &crate::scribe::ShowHistory, window, cx| n.pick(Tool::History, window, cx)).detach();
-        let notes = Notes { focus_handle: cx.focus_handle(), chats, vault, chat: None, note: None, editing: None, scribe, tool: Tool::Scribe, history: None, folders: std::collections::HashMap::new(), wake, _follow: follow };
+        let mut notes = Notes { focus_handle: cx.focus_handle(), chats, vault, chat: None, note: None, editing: None, scribe, tool: Tool::Scribe, history: None, folders: std::collections::HashMap::new(), wake, _follow: follow };
         // The chat open in loomd (the current one), else a new one.
         let current = notes.past().into_iter().find(|c| c["current"].as_bool().unwrap_or(false)).and_then(|c| c["id"].as_str().map(str::to_owned));
         notes.open(current, window, cx);
@@ -103,7 +104,7 @@ impl Notes {
     }
 
     /// Opens the Notes chat of `session` (none: a new one) and shows it.
-    pub fn open(&self, session: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open(&mut self, session: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let params = match session {
             Some(session) => json!({ "session": session }),
             None => json!({}),
@@ -112,8 +113,12 @@ impl Notes {
     }
 
     /// `notes_open` with `params` (a past chat's session, a topic to talk about, or neither:
-    /// a new chat), and the chat it opens shown.
-    pub fn open_with(&self, params: Value, window: &mut Window, cx: &mut Context<Self>) {
+    /// a new chat), and the chat it opens shown (a note with unsaved changes asks first).
+    pub fn open_with(&mut self, params: Value, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_editor(move |n, window, cx| n.open_chat(params, window, cx), window, cx);
+    }
+
+    fn open_chat(&mut self, params: Value, window: &mut Window, cx: &mut Context<Self>) {
         let (done, answer) = async_channel::bounded::<Option<u32>>(1);
         conn::command_then("loom window", "notes_open", params, move |result| {
             let _ = done.try_send(result.and_then(|r| r["agent"].as_str().and_then(|a| a.parse().ok())));
@@ -177,6 +182,37 @@ impl Notes {
         let top = self.vault.as_ref().map(|f| f.items().clone()).unwrap_or_default();
         add(&mut rows, &top, 0, &self.folders);
         rows
+    }
+
+    /// Whether the note being edited has changes not yet saved.
+    pub fn unsaved(&self, cx: &App) -> bool {
+        self.editing.as_ref().is_some_and(|p| p.read(cx).is_modified(cx))
+    }
+
+    /// `then` once the note being edited may go (`editor::leave`), its editor gone.
+    fn leave_editor(&mut self, then: impl FnOnce(&mut Notes, &mut Window, &mut Context<Notes>) + 'static, window: &mut Window, cx: &mut Context<Self>) {
+        crate::editor::leave(
+            self.editing.clone(),
+            self,
+            |n, window, cx| {
+                n.editing = None;
+                then(n, window, cx);
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// The note read closed: back to the chat.
+    fn close_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.is_some() || self.note.take().is_none() {
+            return cx.propagate();
+        }
+        match &self.chat {
+            Some((_, chat)) => chat.clone().update(cx, |chat, cx| chat.focus(window, cx)),
+            None => self.focus_handle.focus(window, cx),
+        }
+        cx.notify();
     }
 
     /// A note read: its text drawn as a reply would be (markdown), following the file.
@@ -279,6 +315,7 @@ impl Notes {
             .on_action(cx.listener(|n, _: &NewChat, window, cx| n.open(None, window, cx)))
             .on_action(cx.listener(|n, _: &PreviousChat, window, cx| n.step(-1, window, cx)))
             .on_action(cx.listener(|n, _: &NextChat, window, cx| n.step(1, window, cx)))
+            .on_action(cx.listener(|n, _: &CloseNote, window, cx| n.close_note(window, cx)))
     }
 
     /// The window's left sidebar in the Notes view: the chats (New chat is at its foot).
@@ -314,8 +351,7 @@ impl Notes {
             Tool::Vault => {
                 let vault = self.vault_rows();
                 let reading = self.note.as_ref().map(|(p, _)| p.clone());
-                div()
-                    .id("vault")
+                Self::keys(div().id("vault"), cx)
                     .role(Role::Tree)
                     .aria_label("The vault")
                     .size_full()
@@ -344,7 +380,10 @@ impl Notes {
                             .when(is_folder, |d| d.aria_expanded(opened).on_click(cx.listener(move |n, _, _, cx| n.toggle_folder(open.clone(), cx))))
                             .when(is_note, |d| {
                                 let open = path.clone();
-                                d.on_click(cx.listener(move |n, _, _, cx| n.read(open.clone(), cx)))
+                                d.on_click(cx.listener(move |n, _, window, cx| {
+                                    let open = open.clone();
+                                    n.leave_editor(move |n, _, cx| n.read(open, cx), window, cx);
+                                }))
                             })
                     }))
                     .into_any_element()
@@ -366,17 +405,27 @@ impl Render for Notes {
                     div()
                         .flex()
                         .items_center()
+                        .gap(px(8.))
                         .px(px(20.))
                         .py(px(10.))
                         .border_b_1()
                         .border_color(theme.line)
-                        .child(div().flex_1().font_weight(FontWeight::MEDIUM).child(path.clone()))
+                        .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(path.clone()))
                         .child(loom_ui::button::small("edit-note", "Edit", &theme, {
                             let this = cx.entity().downgrade();
                             move |window, cx| {
                                 this.update(cx, |n, cx| n.edit_note(window, cx)).ok();
                             }
-                        })),
+                        }))
+                        .child(
+                            loom_ui::button::small("close-note", "Close", &theme, {
+                                let this = cx.entity().downgrade();
+                                move |window, cx| {
+                                    this.update(cx, |n, cx| n.close_note(window, cx)).ok();
+                                }
+                            })
+                            .map(|b| crate::tips::tip(b, "Back to the chat", Some("Esc"))),
+                        ),
                 )
                 .child(div().flex_1().min_h_0().child(view.clone()))
                 .into_any_element(),
