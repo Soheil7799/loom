@@ -171,7 +171,7 @@ impl Files {
         let edit = path.clone();
         cx.subscribe(&view, move |_, _, event: &libnevis::editor::Event, cx| match event {
             libnevis::editor::Event::EditAt(_) => cx.emit(EditFile(edit.clone())),
-            libnevis::editor::Event::OpenUrl(url) => cx.open_url(url),
+            libnevis::editor::Event::OpenUrl(url) => crate::chat::open_outside(url, cx),
             _ => {}
         })
         .detach();

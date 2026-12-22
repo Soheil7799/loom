@@ -48,6 +48,7 @@ use render::{CHAT_PADDING, COLUMN_MAX, LINE_HEIGHT, MESSAGE_GAP, Segs};
 use rows::RowIndex;
 use select::{Selection, SharedSel};
 pub use draft::{keep_all as keep_drafts, unkept as unkept_drafts};
+pub(crate) use links::{open_linked_file, open_outside};
 use chrome::{Mark, rail};
 use feed::Pace;
 use mentions::Completion;

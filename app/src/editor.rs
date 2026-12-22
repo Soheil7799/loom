@@ -115,7 +115,7 @@ impl EditorPage {
                 }
                 // A picture, a PDF…: opened in its own app (this page shows text alone)
                 Err(err) if err.kind() == std::io::ErrorKind::InvalidData => {
-                    cx.update(|_, cx| cx.open_with_system(&path)).ok();
+                    cx.update(|_, cx| crate::chat::open_linked_file(&path, cx)).ok();
                 }
                 Err(err) => conn::tell_error(&format!("{}: {err}", path.display())),
             }
@@ -134,7 +134,7 @@ impl EditorPage {
                     cx.emit(Saved(self.path.clone()));
                 }
             }
-            Event::OpenUrl(url) => cx.open_url(url),
+            Event::OpenUrl(url) => crate::chat::open_outside(url, cx),
             Event::Link { target, .. } => self.follow(target.clone(), window, cx),
             Event::Open { path, .. } => self.follow(path.to_string_lossy().into_owned(), window, cx),
             Event::CloseRequested => cx.emit(Close),

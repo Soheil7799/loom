@@ -15,7 +15,7 @@ impl Chat {
     /// `file://`, or a relative link: from the agent's folder; `~/` from home) in the files
     /// panel, at its `:line`; a folder selected in the panel's tree.
     pub(super) fn open_link(&mut self, link: &str, cx: &mut Context<Self>) {
-        if is_web(link) || link.starts_with("mailto:") {
+        if leaves_loom(link) {
             return cx.open_url(link);
         }
         let cwd = self.agent_cwd();
@@ -148,6 +148,30 @@ pub(super) fn pasted_files(text: &str) -> Option<Vec<std::path::PathBuf>> {
     (!paths.is_empty() && paths.iter().all(|p| p.exists())).then_some(paths)
 }
 
+/// Whether loom gives `link` to the system as it is: web and mail addresses. Any other one an
+/// agent wrote (`file:`, an app's own scheme) may start a program.
+fn leaves_loom(link: &str) -> bool {
+    is_web(link) || link.starts_with("mailto:")
+}
+
+/// A link in a file or note opened outside loom, by the chat's rule; one it refuses is said so.
+pub(crate) fn open_outside(link: &str, cx: &mut App) {
+    if leaves_loom(link) {
+        cx.open_url(link);
+    } else {
+        conn::tell(&format!("Not opened: {link}. Only web and mail links open from a file"));
+    }
+}
+
+/// File `path`, that a link in a note names, opened with its app, unless that may run a program.
+pub(crate) fn open_linked_file(path: &std::path::Path, cx: &mut App) {
+    if runs_program(path) {
+        conn::tell(&format!("Not opened: {} is a program. Open it from the Files panel if you trust it", path.display()));
+    } else {
+        cx.open_with_system(path);
+    }
+}
+
 fn is_web(link: &str) -> bool {
     link.starts_with("http://") || link.starts_with("https://")
 }
@@ -277,7 +301,7 @@ pub(super) fn file_link(link: &str, cwd: Option<&std::path::Path>) -> Option<(st
 
 #[cfg(test)]
 mod link_tests {
-    use super::file_link;
+    use super::{file_link, leaves_loom};
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -316,6 +340,9 @@ mod link_tests {
 
     #[test]
     fn programs_are_told_apart_from_documents() {
+        // (and links: only the web and mail go to the system as they are)
+        assert!(["https://example.com", "http://example.com", "mailto:a@example.com"].into_iter().all(leaves_loom));
+        assert!(!["file:///tmp/x.desktop", "steam://run/1", "javascript:alert(1)", "/tmp/x.sh", ""].into_iter().any(leaves_loom));
         use super::runs_program;
         use std::os::unix::fs::PermissionsExt as _;
         for name in ["a.desktop", "setup.EXE", "x.AppImage", "run.sh", "t.ps1", "b.jar"] {
