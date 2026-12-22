@@ -39,14 +39,22 @@ pub fn use_dir(path: PathBuf) {
 
 /// The folder for `app_id` (a test instance keeps its own), set once at start.
 pub fn init(app_id: &str) {
-    let name = crate::state::suffix(app_id).map_or("journal".to_owned(), |s| format!("journal-{s}"));
-    let _ = DIR.set(crate::state::dir().join(name));
+    let _ = DIR.set(dir_for(app_id));
     prune();
+}
+
+fn dir_for(app_id: &str) -> PathBuf {
+    crate::state::dir().join(crate::state::suffix(app_id).map_or("journal".to_owned(), |s| format!("journal-{s}")))
 }
 
 /// Scribe's own record (questions, changes to review, what it did), with the journal.
 pub fn store_path() -> PathBuf {
     dir().join("scribe.json")
+}
+
+/// `store_path` for `app_id`, before `init`.
+pub fn store_file(app_id: &str) -> PathBuf {
+    dir_for(app_id).join("scribe.json")
 }
 
 fn dir() -> PathBuf {
@@ -67,7 +75,7 @@ pub fn append(session: &str, role: &str, text: &str, title: &str, cwd: &Path) {
     let Some(path) = file(session) else { return };
     let line = json!({ "at": crate::state::now(), "role": role, "text": text, "title": title, "cwd": cwd.to_string_lossy() });
     if let Err(err) = write_line(&path, &line) {
-        crate::log::write("journal", &format!("{}: {err}", path.display()));
+        crate::log::error("journal", &format!("{}: {err}", path.display()));
     }
 }
 
@@ -164,7 +172,7 @@ fn add_done_line(session: &str, line: &str) {
         }
         let written = std::fs::OpenOptions::new().create(true).append(true).open(&path).and_then(|mut f| writeln!(f, "{line}"));
         if let Err(err) = written {
-            crate::log::write("journal", &format!("{}: {err}", path.display()));
+            crate::log::error("journal", &format!("{}: {err}", path.display()));
         }
     }
 }

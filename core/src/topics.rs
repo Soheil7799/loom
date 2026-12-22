@@ -207,7 +207,7 @@ pub fn set_enabled(topic: &Topic, on: bool) -> std::io::Result<()> {
         lines.retain(|l| !l.trim_start().starts_with("enabled:"));
         lines.push(format!("enabled: {on}"));
     });
-    std::fs::write(&topic.path, changed)
+    crate::state::write_whole(&topic.path, changed.as_bytes())
 }
 
 /// A new topic from the template; its file (to open). Err if the name is unusable or taken.
@@ -232,7 +232,7 @@ pub fn new_file(vault: &Path, name: &str) -> Result<PathBuf, String> {
 pub fn create_with(vault: &Path, name: &str, text: &str) -> Result<PathBuf, String> {
     let file = new_file(vault, name)?;
     std::fs::create_dir_all(vault.join(vault::TOPICS)).map_err(|e| e.to_string())?;
-    std::fs::write(&file, text).map_err(|e| e.to_string())?;
+    crate::state::write_whole(&file, text.as_bytes()).map_err(|e| e.to_string())?;
     Ok(file)
 }
 

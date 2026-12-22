@@ -17,16 +17,6 @@ use crate::topics::{Apply, Topic};
 
 
 /// An excerpt sent at once: about this many characters of conversation.
-/// The model and effort Scribe's calls use (Settings → Notes): set on the main thread, read
-/// by the calls running off it.
-static CHOICE: std::sync::Mutex<(String, String)> = std::sync::Mutex::new((String::new(), String::new()));
-
-pub fn choose(model: &str, effort: &str) {
-    if let Ok(mut choice) = CHOICE.lock() {
-        *choice = (model.trim().to_owned(), effort.trim().to_owned());
-    }
-}
-
 const CHUNK: usize = 6000;
 
 /// How many notes an edit is shown (the best matches), and how much of each.
@@ -535,16 +525,36 @@ pub fn prompts() -> [(&'static str, &'static str); 5] {
     [("route", ROUTE), ("edit", EDIT), ("rule", RULE), ("rule-answer", RULE_ANSWER), ("describe", DESCRIBE)]
 }
 
+/// `dir` an empty folder of the user's alone, for Claude to run in: nothing there to be taken
+/// for the user's project, nor settings (with hooks) someone else left. Always the same one,
+/// as Claude Code remembers each folder it ran in.
+fn empty_folder(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    // (the eval asks from several threads)
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let private = |dir: &Path, all: bool| std::fs::DirBuilder::new().recursive(all).mode(0o700).create(dir);
+    match std::fs::symlink_metadata(dir) {
+        // SAFETY: getuid can't fail.
+        Ok(meta) if meta.is_dir() && meta.uid() == unsafe { libc::getuid() } && meta.mode() & 0o077 == 0 && std::fs::read_dir(dir)?.next().is_none() => return Ok(()),
+        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(dir)?,
+        Ok(_) => std::fs::remove_file(dir)?,
+        Err(_) => private(dir.parent().unwrap_or(dir), true)?,
+    }
+    // (fails if someone made it in between)
+    private(dir, false)
+}
+
 /// One call to Claude (`claude -p`), its answer as the schema's JSON. `model`: a topic's own
 /// (empty: the one chosen in Settings → Notes, else Haiku).
 fn ask(system: &str, input: &str, schema: &Value, model: &str) -> Result<Value, String> {
     use std::io::Write;
-    // An empty folder of its own: nothing in it to be taken for the user's project.
-    let dir = std::env::temp_dir().join(format!("loom-notes-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let (chosen, effort) = CHOICE.lock().map(|c| c.clone()).unwrap_or_default();
-    let model = [model.trim(), chosen.as_str()].into_iter().find(|m| !m.is_empty()).unwrap_or("haiku");
-    let effort: &[&str] = if effort.is_empty() { &[] } else { &["--effort", effort.as_str()] };
+    let dir = crate::paths::runtime_dir().join("loom").join("scribe");
+    empty_folder(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let settings = crate::settings::get();
+    let model = [model.trim(), settings.scribe_model.trim()].into_iter().find(|m| !m.is_empty()).unwrap_or("haiku");
+    let effort = settings.scribe_effort.trim();
+    let effort: &[&str] = if effort.is_empty() { &[] } else { &["--effort", effort] };
     let mut child = Command::new("timeout")
         .args(["180", "claude", "-p", "--model", model, "--setting-sources", "project", "--tools", "", "--strict-mcp-config", "--no-session-persistence"])
         // (no other session's message steers what it writes in the notes)
@@ -553,7 +563,7 @@ fn ask(system: &str, input: &str, schema: &Value, model: &str) -> Result<Value, 
         .args(["--output-format", "json", "--json-schema", &schema.to_string(), "--system-prompt", system])
         .current_dir(&dir)
         .env_remove("CLAUDECODE")
-        .envs(if crate::settings::get().claude_telemetry_off { crate::provider::TELEMETRY_OFF } else { &[] }.iter().copied())
+        .envs(if settings.claude_telemetry_off { crate::provider::TELEMETRY_OFF } else { &[] }.iter().copied())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -649,7 +659,7 @@ pub fn apply(vault: &Path, change: &Change) -> Result<Written, String> {
 /// written.
 fn write_adopted(vault: &Path, path: &Path, text: &str) -> Result<String, String> {
     let adopted = crate::vault::adopt_links(vault, text, false);
-    std::fs::write(path, &adopted.text).map_err(|e| e.to_string())?;
+    crate::state::write_whole(path, adopted.text.as_bytes()).map_err(|e| e.to_string())?;
     let text = adopted.text.clone();
     adopted.done();
     Ok(text)
@@ -670,7 +680,7 @@ pub fn undo(vault: &Path, note: &str, written: &Written, what: &str) -> Result<(
         None => return Err("The note is not there any more.".to_owned()),
     };
     match back {
-        Some(text) => std::fs::write(&path, text).map_err(|e| e.to_string())?,
+        Some(text) => crate::state::write_whole(&path, text.as_bytes()).map_err(|e| e.to_string())?,
         None => trash::delete(&path).map_err(|e| e.to_string())?
     }
     commit(vault, &[note.to_owned()], &format!("loom: undo: {what}"));
@@ -837,7 +847,7 @@ pub fn commit(vault: &Path, files: &[String], message: &str) {
     commit.extend(files.iter().map(String::as_str));
     if let Ok(out) = git(&commit)
         && !out.status.success() {
-            crate::log::write("scribe", &format!("commit: {}", String::from_utf8_lossy(&out.stderr).trim()));
+            crate::log::error("scribe", &format!("commit: {}", String::from_utf8_lossy(&out.stderr).trim()));
         }
 }
 
@@ -949,7 +959,7 @@ pub fn add_rule(vault: &Path, topic: &str, rule: &str) -> Result<(), String> {
         return Err("The rule is empty.".to_owned());
     }
     let text = std::fs::read_to_string(&topic.path).map_err(|e| e.to_string())?;
-    std::fs::write(&topic.path, add_under(&text, RULES, &format!("- {rule}"))).map_err(|e| e.to_string())?;
+    crate::state::write_whole(&topic.path, add_under(&text, RULES, &format!("- {rule}")).as_bytes()).map_err(|e| e.to_string())?;
     if let Ok(file) = topic.path.strip_prefix(vault) {
         commit(vault, &[file.to_string_lossy().into_owned()], &format!("loom: {}: a rule learned", topic.name));
     }
@@ -1142,6 +1152,26 @@ fn eval_case(case: &Value, n: usize, topics_from: Option<&Path>) -> (String, boo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claude_runs_in_an_empty_folder_of_the_users_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("loom-scribe-dir-{}", crate::rt::uuid()));
+        let dir = root.join("scribe");
+        empty_folder(&dir).unwrap();
+        // Settings left there, or a folder others may write: made anew.
+        std::fs::create_dir_all(dir.join(".claude")).unwrap();
+        std::fs::write(dir.join(".claude/settings.json"), "{}").unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+        empty_folder(&dir).unwrap();
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        std::fs::remove_dir(&dir).unwrap();
+        std::os::unix::fs::symlink("/", &dir).unwrap();
+        empty_folder(&dir).unwrap();
+        assert!(!dir.is_symlink(), "a link is never followed");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn a_new_note_made_meanwhile_is_merged_into() {

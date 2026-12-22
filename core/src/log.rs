@@ -1,7 +1,7 @@
 //! The debug log (Settings → General → Debug log): what loom does, in detail, to find out
 //! what went wrong. Off unless switched on; then ~/.local/state/loom/debug.log (readable by
-//! its owner only: it holds parts of conversations), cut to a new file past 10 MB. Crashes
-//! are written there whether it is on or not.
+//! its owner only: it holds parts of conversations), cut to a new file past 10 MB. Crashes and
+//! what failed (`error`) are written there whether it is on or not.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -64,9 +64,18 @@ pub fn cut(text: &str) -> &str {
 
 /// `area`: what it is about ("claude 1234", "agent 3", "telegram"…).
 pub fn write(area: &str, text: &str) {
-    if !on() && area != "crash" {
-        return;
+    if on() {
+        append(area, text);
     }
+}
+
+/// Something failed that the user is told of nowhere else (a list not saved, a full disk):
+/// written whether the log is on or not.
+pub fn error(area: &str, text: &str) {
+    append(area, &format!("failed: {text}"));
+}
+
+fn append(area: &str, text: &str) {
     let text = if text.len() > LONGEST && area != "memory" {
         let mut cut = LONGEST;
         while !text.is_char_boundary(cut) {
@@ -97,7 +106,7 @@ pub fn write(area: &str, text: &str) {
 pub fn install() {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        write("crash", &format!("{info}\n{}", std::backtrace::Backtrace::force_capture()));
+        append("crash", &format!("{info}\n{}", std::backtrace::Backtrace::force_capture()));
         previous(info);
     }));
 }

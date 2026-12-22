@@ -107,7 +107,7 @@ fn watch(root: &Path) {
     let watcher = match watcher {
         Ok(watcher) => watcher,
         Err(err) => {
-            crate::log::write("notes", &format!("can't watch the vault: {err}"));
+            crate::log::error("notes", &format!("can't watch the vault: {err}"));
             return;
         }
     };

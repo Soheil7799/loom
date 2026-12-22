@@ -407,7 +407,7 @@ fn forget_old_model_lines(path: &Path) {
         let Ok(text) = std::fs::read_to_string(&file) else { continue };
         if text.lines().any(|l| l.trim() == "model: haiku") {
             let kept: Vec<&str> = text.split_inclusive('\n').filter(|l| l.trim() != "model: haiku").collect();
-            let _ = std::fs::write(&file, kept.concat());
+            let _ = crate::state::write_whole(&file, kept.concat().as_bytes());
         }
     }
     let _ = std::fs::write(&marker, "{ \"version\": 2 }\n");

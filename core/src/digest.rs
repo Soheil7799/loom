@@ -128,7 +128,7 @@ fn write(file: &Path, bytes: &[u8], taken: u64) {
     }
     match crate::state::write_private(file, bytes) {
         Ok(()) => *newest = taken,
-        Err(err) => crate::log::write("digest", &err),
+        Err(err) => crate::log::error("digest", &err),
     }
 }
 

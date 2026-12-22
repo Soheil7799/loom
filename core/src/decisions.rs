@@ -26,7 +26,7 @@ pub fn init(app_id: &str) {
     match load() {
         Ok(all) => publish(&all),
         Err(err) => {
-            crate::log::write("decisions", &err);
+            crate::log::error("decisions", &err);
             publish(&[]);
         }
     }

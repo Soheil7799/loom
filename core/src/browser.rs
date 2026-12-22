@@ -218,7 +218,7 @@ fn close(port: u16) -> bool {
         // Its answer: it is closing.
         socket.read().map(|_| ()).map_err(|e| e.to_string())
     };
-    asked().map_err(|e| crate::log::write("browser", &format!("Browser.close on port {port}: {e}"))).is_ok()
+    asked().map_err(|e| crate::log::error("browser", &format!("Browser.close on port {port}: {e}"))).is_ok()
 }
 
 fn item(project: &Path, b: &Running) -> Value {
@@ -295,7 +295,7 @@ fn start(project: &Path) -> Result<Running, String> {
                     Some(n)
                 }
                 Err(err) => {
-                    crate::log::write("browser", &format!("Xvfb didn't start ({err}): headless"));
+                    crate::log::error("browser", &format!("Xvfb didn't start ({err}): headless"));
                     None
                 }
             }

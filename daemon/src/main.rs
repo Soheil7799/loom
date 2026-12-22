@@ -310,6 +310,20 @@ fn main() -> std::process::ExitCode {
     std::process::ExitCode::from(local.block_on(&runtime, run()))
 }
 
+/// A panic on the core's thread ends loomd with an error code, so systemd starts it again
+/// (the agents resume as after any restart). tokio would only drop the task that panicked:
+/// loomd would stay up, deaf to its clients or to an agent.
+fn end_on_panic() {
+    let core = std::thread::current().id();
+    let logged = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        logged(info);
+        if std::thread::current().id() == core {
+            std::process::exit(101);
+        }
+    }));
+}
+
 async fn run() -> u8 {
     // The core's thread: this one, in tokio's local set.
     loom_core::rt::set_host(
@@ -330,12 +344,21 @@ async fn run() -> u8 {
         eprintln!("loomd: a loom ({host}) is running for {app_id} already: one core at a time");
         return ANOTHER_CORE;
     }
+    loom_core::log::name_for(&app_id);
+    loom_core::log::install();
+    end_on_panic();
+    if let Err(err) = state::make_dir() {
+        loom_core::log::error("state", &err);
+    }
+    // Before anything reads them: the defaults are saved in their place.
+    for said in state::set_aside_broken(&app_id) {
+        loom_core::log::error("state", &said);
+        desktop("A damaged file was set aside", &said, None, Kind::Summary);
+    }
     loom_core::settings::init(&app_id);
     loom_core::audit::init(&app_id);
     // As the window starts its core: the log, loom's plugin for the agents (its skills and
     // tools), the journal, the vault.
-    loom_core::log::name_for(&app_id);
-    loom_core::log::install();
     loom_core::log::set(loom_core::settings::get().debug_log);
     loom_core::plugin::init(&app_id);
     loom_core::journal::init(&app_id);
@@ -350,7 +373,7 @@ async fn run() -> u8 {
     if let Some(vault) = loom_core::vault::current()
         && let Err(err) = loom_core::vault::prepare(&vault)
     {
-        loom_core::log::write("notes", &format!("vault {}: {err}", vault.display()));
+        loom_core::log::error("notes", &format!("vault {}: {err}", vault.display()));
     }
     loom_core::asks::serve();
     loom_core::lists::serve();
@@ -698,7 +721,7 @@ fn commands(daemon: &Rc<Daemon>) {
         let project = params["project"].as_str().ok_or_else(|| Error::Invalid("which project?".into()))?;
         let project = loom_core::project_files::inside(project, &loom_core::project_files::projects()).map_err(|_| Error::Forbidden("only a project of the sidebar's".into()))?;
         let id = params["card"].as_u64().ok_or_else(|| Error::Invalid("which card?".into()))? as u32;
-        let board = loom_core::board::Board::load(&project);
+        let board = loom_core::board::Board::load(&project).map_err(|e| Error::Failed(e.to_string()))?;
         let card = board.cards().find(|c| c.id == id).ok_or_else(|| Error::NotFound(format!("card c{id}")))?;
         let message = card_message(card, None);
         // An agent of this project's, given (it takes the card after its turn, if working), or a
@@ -743,7 +766,10 @@ fn commands(daemon: &Rc<Daemon>) {
         if verify.is_some() && *who != Principal::Window {
             return reply(Err(Error::Forbidden("a check command, but from loom's window".into())));
         }
-        let board = loom_core::board::Board::load(&project);
+        let board = match loom_core::board::Board::load(&project) {
+            Ok(board) => board,
+            Err(e) => return reply(Err(Error::Failed(e.to_string()))),
+        };
         let Some(card) = board.cards().find(|c| c.id == id).cloned() else { return reply(Err(Error::NotFound(format!("card c{id}")))) };
         let weak = weak.clone();
         loom_core::rt::spawn_local(async move {
