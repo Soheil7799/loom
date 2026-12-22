@@ -217,7 +217,8 @@ impl Agent {
     /// What waits in its input, said from elsewhere (a page that sent it, or took it).
     pub fn set_draft(self: &Rc<Self>, text: &str) {
         self.view.set_draft(text);
-        self.emit(Event::Changed);
+        // (saved too, not only shown)
+        self.emit(Event::Chosen);
     }
 
     /// Kept awake (never suspended for being idle), or not.

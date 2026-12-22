@@ -77,15 +77,23 @@ impl Chat {
         });
         cx.spawn(async move |this, cx| {
             let Ok(bytes) = came.recv().await else { return };
-            let format = gpui::ImageFormat::from_mime_type(image_mime(&bytes)).unwrap_or(gpui::ImageFormat::Png);
             this.update(cx, |chat, cx| {
                 // Its 96 px square was kept while it came: no row changes height.
-                chat.pictures.borrow_mut().insert(id, Some(std::sync::Arc::new(gpui::Image::from_bytes(format, bytes))));
+                chat.pictures.borrow_mut().insert(id, Some(std::sync::Arc::new(image_of(bytes))));
                 cx.notify();
             })
             .ok();
         })
         .detach();
+    }
+
+    /// Whether button `key` was pressed less than `within` ago; else it is now.
+    pub(super) fn pressed_lately(&mut self, key: &str, within: std::time::Duration) -> bool {
+        if self.pressed.get(key).is_some_and(|at| at.elapsed() < within) {
+            return true;
+        }
+        self.pressed.insert(key.to_owned(), std::time::Instant::now());
+        false
     }
 
     pub(super) fn act(&mut self, act: render::Act, cx: &mut Context<Self>) {
@@ -95,9 +103,10 @@ impl Chat {
             Act::Answer { entry, option } => self.answer(&entry, json!({ "option": option })),
             // A double click presses once ("Log in" twice would start two logins); pressed
             // again later (a retry), it runs again.
-            Act::Press(entry) if self.pressed.get(&entry).is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2)) => {}
             Act::Press(entry) => {
-                self.pressed.insert(entry.clone(), std::time::Instant::now());
+                if self.pressed_lately(&entry, std::time::Duration::from_secs(2)) {
+                    return;
+                }
                 match self.agent {
                     Some(agent) => conn::command("loom window", "press", json!({ "agent": agent.to_string(), "entry": entry })),
                     None => println!("PRESS {entry}"),
@@ -250,6 +259,12 @@ impl Chat {
         self.sel.borrow_mut().set_selection(Some(Selection { anchor: select::pos(a.min(last), 0, 0), head: select::pos(b.min(last), usize::MAX, usize::MAX) }));
         cx.notify();
     }
+}
+
+/// The picture `bytes` are, of the type they say.
+pub(super) fn image_of(bytes: Vec<u8>) -> gpui::Image {
+    let format = gpui::ImageFormat::from_mime_type(image_mime(&bytes)).unwrap_or(gpui::ImageFormat::Png);
+    gpui::Image::from_bytes(format, bytes)
 }
 
 /// A picture's type by its first bytes (what loomd kept: PNG mostly, JPEG, GIF or WebP).

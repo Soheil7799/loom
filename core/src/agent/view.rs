@@ -124,6 +124,10 @@ pub trait View {
     fn draft_images(&self) -> Vec<String> {
         Vec::new()
     }
+    /// Changes each time messages are put back in the draft.
+    fn draft_returned(&self) -> String {
+        String::new()
+    }
     fn set_draft(&self, text: &str);
     /// A message taken back from the queue, into the input.
     fn unqueue(&self, text: &str, images: Vec<Png>);

@@ -161,6 +161,7 @@ fn relaunch(cx: &mut App) {
         conn::tell_error(&format!("loom couldn't restart: {err}"));
         return;
     }
+    crate::chat::keep_drafts();
     // Quit once loomd has the stop (sent and quitting at once, it could be lost).
     let (done, answer) = async_channel::bounded::<()>(1);
     conn::command_then("loom window", "loomd_stop", json!({}), move |_| {

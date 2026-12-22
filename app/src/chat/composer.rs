@@ -171,17 +171,31 @@ impl Chat {
         loom_core::window::status::line_now(&me, now)
     }
 
+    /// The messages queued for when the turn ends, as they were sent.
+    pub(super) fn queued(&self) -> Vec<String> {
+        self.mine(&self.inputs).and_then(|i| i["queued"].as_array().cloned()).unwrap_or_default().iter().map(|q| q.as_str().or(q["text"].as_str()).unwrap_or_default().to_owned()).collect()
+    }
+
+    /// Queued message `text`, the one at `index` as drawn, taken back into the message box.
+    fn unqueue(&mut self, index: usize, text: &str) {
+        let Some(agent) = self.agent else { return };
+        // (a double click takes one)
+        if !self.strips_settled() || self.pressed_lately("unqueue", crate::pill::SETTLE) {
+            return;
+        }
+        conn::command_result("loom window", "unqueue", json!({ "agent": agent.to_string(), "index": index, "text": text }), |result| match result {
+            Err(loom_core::api::Error::Conflict(_)) => conn::tell("That message was sent already"),
+            Err(err) => conn::tell_error(&format!("That didn't work: {err}")),
+            Ok(_) => {}
+        });
+    }
+
     /// Above the composer: the messages queued for when the turn ends (× takes one back), and
     /// the status line: what the agent does, how long, a stall (Stop, Keep waiting), its
     /// subagents' strip shown or not.
     pub(super) fn input_bar(&self, theme: &Theme, window: &Window, line: Option<&loom_core::window::status::Line>, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let agent = self.agent?;
-        let input = self.mine(&self.inputs);
         let me = self.mine(&self.agents);
-        let queued: Vec<String> = input.as_ref().and_then(|i| i["queued"].as_array().cloned()).unwrap_or_default().iter().map(|q| q.as_str().or(q["text"].as_str()).unwrap_or_default()).map(|q| match loom_core::aware::told(q) {
-            Some((from, said)) => format!("{}: {said}", loom_core::aware::told_label(from)),
-            None => q.to_owned(),
-        }).collect();
         let busy = me.as_ref().is_some_and(|m| m["busy"].as_bool().unwrap_or(false));
         // The hint bar says the keys already: then only the state.
         // (calm mode hides the hint bar: the keys are said here then)
@@ -259,7 +273,12 @@ impl Chat {
                     .flex_col()
                     .gap(px(4.))
                     .text_size(px(12.))
-                    .children(queued.into_iter().enumerate().map(|(i, text)| {
+                    .children(self.queued().into_iter().enumerate().map(|(i, sent)| {
+                        let text = match loom_core::aware::told(&sent) {
+                            Some((from, said)) => format!("{}: {said}", loom_core::aware::told_label(from)),
+                            None => sent.clone(),
+                        };
+                        let this = this.clone();
                         div()
                             .id(("queued", i))
                             .role(A11yRole::ListItem)
@@ -291,7 +310,9 @@ impl Chat {
                                     .cursor_pointer()
                                     .text_color(theme.quiet)
                                     .hover(|s| s.bg(theme.hover()).text_color(theme.fg))
-                                    .on_click(move |_, _, _| conn::command("loom window", "unqueue", json!({ "agent": agent.to_string(), "index": i })))
+                                    .on_click(move |_, _, cx| {
+                                        this.update(cx, |c, _| c.unqueue(i, &sent)).ok();
+                                    })
                                     .child("×"),
                             )
                     }))
@@ -570,13 +591,12 @@ impl Chat {
         if pictures.is_empty() {
             return;
         }
-        // Read off the window's thread: a photo can be megabytes. Over 20 MB (or unreadable),
-        // one is left out and said so.
-        const MAX: u64 = 20 << 20;
+        // Read off the window's thread: a photo can be megabytes. Too heavy for one message (or
+        // unreadable), one is left out and said so.
         let read = cx.background_executor().spawn(async move {
             let (mut taken, mut left) = (Vec::new(), Vec::new());
             for p in pictures {
-                let small = std::fs::metadata(&p).is_ok_and(|m| m.len() <= MAX);
+                let small = std::fs::metadata(&p).is_ok_and(|m| m.len() <= super::draft::MAX_PICTURES as u64);
                 match (small, crate::files::picture_format(&p), small.then(|| std::fs::read(&p).ok()).flatten()) {
                     (true, Some(format), Some(bytes)) => taken.push(std::sync::Arc::new(gpui::Image::from_bytes(format, bytes))),
                     _ => left.push(p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
@@ -587,11 +607,10 @@ impl Chat {
         cx.spawn(async move |this, cx| {
             let (taken, left) = read.await;
             if !left.is_empty() {
-                conn::tell_error(&format!("Not attached (over 20 MB or unreadable): {}", left.join(", ")));
+                conn::tell_error(&format!("Not attached (over {} MB or unreadable): {}", super::draft::MAX_PICTURES >> 20, left.join(", ")));
             }
             this.update(cx, |c, cx| {
-                c.images.extend(taken);
-                cx.notify();
+                c.attach(taken, cx);
             })
             .ok();
         })

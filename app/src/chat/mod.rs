@@ -7,6 +7,7 @@ mod chrome;
 mod composer;
 mod diagram;
 mod dictate;
+mod draft;
 mod events;
 mod feed;
 mod links;
@@ -46,6 +47,7 @@ const ASLEEP_HINT: &str = "Ask Claude. It wakes when you send.";
 use render::{CHAT_PADDING, COLUMN_MAX, LINE_HEIGHT, MESSAGE_GAP, Segs};
 use rows::RowIndex;
 use select::{Selection, SharedSel};
+pub use draft::{keep_all as keep_drafts, unkept as unkept_drafts};
 use chrome::{Mark, rail};
 use feed::Pace;
 use mentions::Completion;
@@ -218,8 +220,8 @@ pub struct Chat {
     usage: Option<Feed>,
     /// Every project's jobs (`jobs`): its own show above the composer.
     jobs: Option<Feed>,
-    /// The draft loomd last gave the input (a rewind's message, a queued one taken back).
-    draft_seen: String,
+    /// The message box's text, as told to loomd and back (draft.rs).
+    draft: draft::Draft,
     /// What waits in the agents' inputs (queued messages, a suggestion), and the agents (this
     /// one's mode, whether a turn is under way).
     inputs: Option<Feed>,
@@ -283,6 +285,9 @@ pub struct Chat {
     /// them back (a key still held from an answer, an answer just sent).
     waiting_since: Option<(String, std::time::Instant)>,
     settle: crate::pill::Settle,
+    /// The rows with a button over the message box (queued messages, subagents, jobs) as last
+    /// drawn, and when they last changed (`strips_settled`).
+    strips: (Vec<String>, Option<std::time::Instant>),
     /// The crew strip folded away (the status line's Show opens it again).
     crew_hidden: bool,
     /// What the status line's live region says: changed only when the line is worth saying
@@ -381,6 +386,10 @@ impl Render for Chat {
         let waiting = self.messages.borrow().iter().rev().filter_map(|m| m.question.as_ref()).find(|q| q.waiting).map(|q| q.entry.clone());
         if waiting.as_ref() != self.waiting_since.as_ref().map(|(entry, _)| entry) {
             self.waiting_since = waiting.map(|entry| (entry, std::time::Instant::now()));
+        }
+        let strips = self.strip_rows();
+        if strips != self.strips.0 {
+            self.strips = (strips, Some(std::time::Instant::now()));
         }
         let scale = cx.try_global::<crate::agents::TextScale>().map_or(1.0, |s| s.0);
         if scale != self.scale {
@@ -702,7 +711,7 @@ impl Render for Chat {
             })
             .children(self.plan_card(&theme))
             .children(self.crew_strip(&theme, cx))
-            .children(self.jobs_strip(&theme))
+            .children(self.jobs_strip(&theme, cx))
             .children(self.side_card(&theme, cx))
             .children(self.why_card(&theme, cx))
             .children(self.input_bar(&theme, window, line.as_ref(), cx))

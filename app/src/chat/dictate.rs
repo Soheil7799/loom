@@ -6,8 +6,14 @@ use super::*;
 /// Dictation under way.
 pub(super) struct Dictation {
     how: Listening,
-    /// The message box's text when it started: what is said goes after it.
+    /// The message box's text when it started, or as the user changed it since: what is said
+    /// goes after it.
     before: String,
+    /// The text last seen in the box: another one there now is the user's typing.
+    shown: String,
+    /// What was said so far, and how much of it is in `before` (bytes).
+    said: String,
+    typed_at: usize,
     /// Stopped, its last words still to come.
     stopping: bool,
     _heard: Option<Task<()>>,
@@ -17,6 +23,39 @@ enum Listening {
     Live(loom_core::asr::Live),
     /// A service's: the recording, sent once finished (taken then).
     Recording(Option<loom_core::stt::Recording>),
+}
+
+impl Dictation {
+    /// The message box's text with all that was `said`, `now` being in it: typed since the
+    /// last words, it is kept, and only what is said from there on goes after it.
+    fn with(&mut self, said: String, now: &str) -> String {
+        if now != self.shown {
+            self.before = now.to_owned();
+            self.typed_at = self.said.len();
+        }
+        // (words heard before the typing and heard better since stay as they were typed around)
+        let new = said.get(said.ceil_char_boundary(self.typed_at)..).unwrap_or_default().trim_start();
+        let text = [self.before.trim_end(), new].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" ");
+        self.shown = if new.is_empty() { self.before.clone() } else { text };
+        self.said = said;
+        self.shown.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typing_while_dictating_is_kept() {
+        let mut d = Dictation { how: Listening::Recording(None), before: "Note:".into(), shown: "Note:".into(), said: String::new(), typed_at: 0, stopping: false, _heard: None };
+        assert_eq!(d.with("fix".into(), "Note:"), "Note: fix");
+        assert_eq!(d.with("fix the".into(), "Note: fix"), "Note: fix the");
+        // The user corrects and adds to it: what is said next goes after.
+        assert_eq!(d.with("fix the".into(), "Note: mend the, "), "Note: mend the, ");
+        assert_eq!(d.with("fix the test".into(), "Note: mend the, "), "Note: mend the, test");
+        assert_eq!(d.with("fix the tests now".into(), "Note: mend the, test"), "Note: mend the, tests now");
+    }
 }
 
 impl Chat {
@@ -54,11 +93,12 @@ impl Chat {
             });
             return;
         }
-        let before = self.composer.as_ref().map(|c| c.read(cx).text().trim_end().to_owned()).unwrap_or_default();
+        let before = self.composer.as_ref().map(|c| c.read(cx).text().to_string()).unwrap_or_default();
+        let dictation = |how, heard| Dictation { how, shown: before.clone(), before: before.clone(), said: String::new(), typed_at: 0, stopping: false, _heard: heard };
         let s = loom_core::settings::get();
         if s.stt_local.is_empty() {
             match loom_core::stt::record() {
-                Ok(recording) => self.dictation = Some(Dictation { how: Listening::Recording(Some(recording)), before, stopping: false, _heard: None }),
+                Ok(recording) => self.dictation = Some(dictation(Listening::Recording(Some(recording)), None)),
                 Err(why) => conn::tell_error(&format!("Can't listen: {why}")),
             }
             return;
@@ -73,7 +113,7 @@ impl Chat {
                         }
                     }
                 });
-                self.dictation = Some(Dictation { how: Listening::Live(live), before, stopping: false, _heard: Some(task) });
+                self.dictation = Some(dictation(Listening::Live(live), Some(task)));
             }
             Err(why) => conn::tell_error(&format!("Can't listen: {why}")),
         }
@@ -83,12 +123,19 @@ impl Chat {
         use loom_core::asr::Heard;
         match heard {
             Heard::Words(said) => {
-                let Some(d) = &self.dictation else { return };
-                // shortcut: what is typed while dictating is overwritten by the next words; keep a caret-aware insert if that bites.
-                let text = [d.before.as_str(), said.as_str()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" ");
-                if let Some(composer) = &self.composer {
-                    composer.update(cx, |c, cx| c.set_text(&text, cx));
-                }
+                let (Some(d), Some(composer)) = (&mut self.dictation, &self.composer) else { return };
+                composer.update(cx, |c, cx| {
+                    let text = d.with(said, c.text());
+                    if text != c.text() {
+                        // (typing before the end: the caret stays there)
+                        let caret = c.selection();
+                        let at_end = caret.end == c.text().len();
+                        c.set_text(&text, cx);
+                        if !at_end {
+                            c.select(caret, cx);
+                        }
+                    }
+                });
             }
             Heard::Failed(why) => {
                 self.dictation = None;

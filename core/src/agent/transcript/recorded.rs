@@ -23,6 +23,9 @@ pub struct Recorded {
     draft: RefCell<String>,
     /// Pictures of messages taken back (blob ids), for the input to attach again.
     draft_images: RefCell<Vec<String>>,
+    /// A new id each time messages are put back in the draft (and for each loomd): a client
+    /// that last saw another one has not read them yet.
+    draft_returned: RefCell<String>,
 }
 
 /// The core API's `usage` resource: the account's limits (`{id: "account", kind: "account",
@@ -133,7 +136,7 @@ impl Recorded {
 
     pub fn new() -> Recorded {
         let transcript = Transcript { epoch: crate::rt::uuid(), ..Transcript::default() };
-        Recorded { transcript: Rc::new(RefCell::new(transcript)), usage: RefCell::new(json!({})), agent: RefCell::default(), actions: RefCell::default(), commands: RefCell::default(), suggestion: RefCell::default(), shown: std::cell::Cell::new(0), draft: RefCell::default(), draft_images: RefCell::default() }
+        Recorded { transcript: Rc::new(RefCell::new(transcript)), usage: RefCell::new(json!({})), agent: RefCell::default(), actions: RefCell::default(), commands: RefCell::default(), suggestion: RefCell::default(), shown: std::cell::Cell::new(0), draft: RefCell::default(), draft_images: RefCell::default(), draft_returned: RefCell::new(crate::rt::uuid()) }
     }
 
     /// Messages taken back: before what is in the draft, a blank line between each (as the
@@ -148,6 +151,7 @@ impl Recorded {
         // their pictures too: kept as blobs, for the input to attach again
         let images = messages.into_iter().flat_map(|(_, images)| images).map(crate::api::blobs::put);
         self.draft_images.borrow_mut().extend(images);
+        *self.draft_returned.borrow_mut() = crate::rt::uuid();
     }
 }
 
@@ -431,6 +435,9 @@ impl View for Recorded {
     }
     fn draft_images(&self) -> Vec<String> {
         self.draft_images.borrow().clone()
+    }
+    fn draft_returned(&self) -> String {
+        self.draft_returned.borrow().clone()
     }
     fn unqueue(&self, text: &str, images: Vec<Png>) {
         self.put_back(vec![(text.to_owned(), images)]);

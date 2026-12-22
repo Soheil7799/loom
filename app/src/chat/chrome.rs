@@ -29,7 +29,7 @@ impl Chat {
                     .children(crew.into_iter().enumerate().map(|(i, c)| {
                         let id = c["id"].as_str().unwrap_or_default().to_owned();
                         let name = c["name"].as_str().unwrap_or("A subagent").to_owned();
-                        let (open, stop, this) = (id.clone(), id, this.clone());
+                        let (open, stop, this, stop_this) = (id.clone(), id, this.clone(), this.clone());
                         let open_name = name.clone();
                         div()
                             .id(("subagent", i))
@@ -50,12 +50,27 @@ impl Chat {
                             .child(loom_ui::button::small(gpui::SharedString::from(format!("open-sub-{i}")), "Open", theme, move |_, cx| {
                                 this.update(cx, |_, cx| cx.emit(OpenSubagent(agent, open.clone(), open_name.clone()))).ok();
                             }).aria_label(format!("Open {name}'s conversation")))
-                            .child(loom_ui::button::small(gpui::SharedString::from(format!("stop-sub-{i}")), "Stop", theme, move |_, _| {
-                                conn::command("loom window", "stop_subagent", serde_json::json!({ "agent": agent.to_string(), "subagent": stop }));
+                            .child(loom_ui::button::small(gpui::SharedString::from(format!("stop-sub-{i}")), "Stop", theme, move |_, cx| {
+                                if stop_this.upgrade().is_some_and(|c| c.read(cx).strips_settled()) {
+                                    conn::command("loom window", "stop_subagent", serde_json::json!({ "agent": agent.to_string(), "subagent": stop }));
+                                }
                             }).aria_label(format!("Stop {name}")))
                     })),
             ),
         )
+    }
+
+    /// What the rows with a button over the message box stand for: the queued messages, the
+    /// subagents and the jobs.
+    pub(super) fn strip_rows(&self) -> Vec<String> {
+        let crew = self.crew.as_ref().map(|c| c.items().iter().filter(|c| c["ended"].is_null() && !self.crew_hidden).map(|c| c["id"].to_string()).collect::<Vec<_>>()).unwrap_or_default();
+        self.queued().into_iter().chain(crew).chain(self.own_jobs().iter().map(|j| j["id"].to_string())).collect()
+    }
+
+    /// Whether those rows have kept still for the settle delay: until then a click does
+    /// nothing, as another row may have come under the pointer.
+    pub(super) fn strips_settled(&self) -> bool {
+        self.strips.1.is_none_or(|at| at.elapsed() >= crate::pill::SETTLE)
     }
 
     /// The agent's own jobs still running (loom_run), each with how long it has run and Stop:
@@ -73,11 +88,12 @@ impl Chat {
         self.own_jobs().iter().filter_map(|j| loom_core::api::seconds(&j["started"])).map(|at| (now - at).max(0)).map(|age| if age < 60 { 1 } else { (60 - age % 60) as u64 }).min()
     }
 
-    pub(super) fn jobs_strip(&self, theme: &Theme) -> Option<impl IntoElement + use<>> {
+    pub(super) fn jobs_strip(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let jobs = self.own_jobs();
         if jobs.is_empty() {
             return None;
         }
+        let this = cx.entity().downgrade();
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
         Some(
             div().w_full().flex().justify_center().px(px(CHAT_PADDING[1])).child(
@@ -96,6 +112,7 @@ impl Chat {
                         let name = j["name"].as_str().unwrap_or("A job").to_owned();
                         // Behind a lock (a shared build's): not started yet, though it runs.
                         let queued = j["queued"] == true;
+                        let this = this.clone();
                         div()
                             .id(("own-job", i))
                             .role(A11yRole::ListItem)
@@ -113,8 +130,10 @@ impl Chat {
                             .child(div().flex_1().min_w_0().truncate().text_color(theme.quiet).child(if queued { loom_core::jobs::QUEUED.to_owned() } else { j["command"].as_str().unwrap_or_default().to_owned() }))
                             .children(loom_core::api::seconds(&j["started"]).map(|at| div().flex_shrink_0().text_color(theme.quiet).child(loom_core::window::status::minutes(now - at))))
                             // The tray's own Stop.
-                            .child(loom_ui::button::small(gpui::SharedString::from(format!("stop-job-{i}")), "Stop", theme, move |_, _| {
-                                conn::command("loom window", "stop_job", serde_json::json!({ "job": id }));
+                            .child(loom_ui::button::small(gpui::SharedString::from(format!("stop-job-{i}")), "Stop", theme, move |_, cx| {
+                                if this.upgrade().is_some_and(|c| c.read(cx).strips_settled()) {
+                                    conn::command("loom window", "stop_job", serde_json::json!({ "job": id }));
+                                }
                             }).aria_label(format!("Stop the job {name}")))
                     })),
             ),

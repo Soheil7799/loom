@@ -112,6 +112,7 @@ impl Agents {
         self.restarting = true;
         self.loomd_sign = ("suspended", "loomd…".to_owned(), "loomd is starting as this window's version.".to_owned());
         cx.notify();
+        crate::chat::keep_drafts();
         // Asked to stop; one older than loomd_stop is sent SIGTERM (as `systemctl stop` would).
         let hello = conn::loomd().map(|r| r.hello()).unwrap_or_default();
         let asked = hello["capabilities"]["commands"].as_array().is_some_and(|c| c.iter().any(|c| c == "loomd_stop"));

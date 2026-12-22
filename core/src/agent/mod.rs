@@ -1126,6 +1126,21 @@ mod tests {
     }
 
     #[test]
+    fn a_draft_from_before_a_message_was_put_back_is_refused() {
+        use crate::api::{Error, Principal};
+        crate::rt::set_host(|_| {}, |_, _| {});
+        let agent = test_agent(9_024);
+        let window = crate::api::hub().connect(Principal::Window);
+        let draft = |id: &str, text: &str, returned: &str| window.command(id, "set_draft", json!({ "agent": "9024", "text": text, "returned": returned }));
+        let before = agent.view.draft_returned();
+        assert_eq!(draft("d1", "half", &before), Ok(json!({})));
+        agent.restore_unsent(vec![("queued".into(), Vec::new(), vec![Origin::Person])]);
+        assert!(matches!(draft("d2", "half a line", &before), Err(Error::Conflict(_))));
+        assert_eq!(agent.recorded.draft(), "queued\n\nhalf");
+        assert_eq!(draft("d3", "queued\n\nhalf a line", &agent.view.draft_returned()), Ok(json!({})));
+    }
+
+    #[test]
     fn an_agents_bang_message_never_goes_back_into_the_input() {
         crate::rt::set_host(|_| {}, |_, _| {});
         let agent = test_agent(9_021);

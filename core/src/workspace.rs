@@ -339,7 +339,7 @@ impl Workspace {
             .map(|a| {
                 let (commands, suggestion) = a.composer();
                 let commands: Vec<Value> = commands.into_iter().map(|(name, about)| json!({ "name": name, "about": about })).collect();
-                json!({ "id": a.id.to_string(), "draft": a.view.draft(), "draft_images": a.view.draft_images(), "queued": a.queued(), "commands": commands, "suggestion": suggestion })
+                json!({ "id": a.id.to_string(), "draft": a.view.draft(), "draft_images": a.view.draft_images(), "returned": a.view.draft_returned(), "session": a.session_id(), "queued": a.queued(), "commands": commands, "suggestion": suggestion })
             })
             .collect();
         crate::api::hub().store("inputs").set(inputs);
