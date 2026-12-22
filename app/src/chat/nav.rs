@@ -7,6 +7,20 @@ impl Chat {
     /// The first list row of message `msg`, brought into view.
     pub(super) fn reveal(&self, msg: usize) {
         if let Some(&row) = self.index.borrow().first.get(msg) {
+            self.reveal_row(row);
+        }
+    }
+
+    /// List row `row` brought into view.
+    pub(super) fn reveal_row(&self, row: usize) {
+        // (following the end would snap back there on the next layout; it follows again once
+        // the user scrolls down to it)
+        self.list.pause_following_tail();
+        // Below the view and never drawn, its height and those before it are not known: put at
+        // the top, as it can't be counted how far it is.
+        if row > self.list.logical_scroll_top().item_ix && self.list.bounds_for_item(row).is_none() {
+            self.list.scroll_to(gpui::ListOffset { item_ix: row, offset_in_item: px(0.) });
+        } else {
             self.list.scroll_to_reveal_item(row);
         }
     }
@@ -50,8 +64,8 @@ impl Chat {
 /// listeners, so a drag keeps going outside the list and the window).
 pub(super) fn selection_listeners(list: ListState, sel: SharedSel, drag: Rc<RefCell<Autoscroll>>, chat: gpui::WeakEntity<Chat>, over: gpui::Hitbox, window: &mut Window) {
     {
-        let (sel, over, drag) = (sel.clone(), over.clone(), drag.clone());
-        window.on_mouse_event(move |e: &MouseDownEvent, phase, window, _cx| {
+        let (sel, over, drag, chat) = (sel.clone(), over.clone(), drag.clone(), chat.clone());
+        window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
             if phase != DispatchPhase::Bubble || e.button != MouseButton::Left {
                 return;
             }
@@ -62,13 +76,14 @@ pub(super) fn selection_listeners(list: ListState, sel: SharedSel, drag: Rc<RefC
                 // A click elsewhere clears the chat's selection.
                 if shared.selection().is_some() {
                     shared.set_selection(None);
-                    window.refresh();
+                    cx.notify(chat.entity_id());
                 }
                 return;
             }
             shared.press_at(e.position, e.click_count, e.modifiers.shift);
             drop(shared);
-            window.refresh();
+            // (only the chat: the window whole would draw every other view again too)
+            cx.notify(chat.entity_id());
         });
     }
     {
@@ -90,10 +105,10 @@ pub(super) fn selection_listeners(list: ListState, sel: SharedSel, drag: Rc<RefC
                 }
                 return;
             }
-            drag_to(&list, &sel, e.position, window);
+            drag_to(&list, &sel, &chat, e.position, cx);
             let (list, sel, chat) = (list.clone(), sel.clone(), chat.clone());
             let view = list.viewport_bounds();
-            drag.borrow_mut().update(e.position, view, window, cx, move |delta, at, window, cx| autoscroll(&list, &sel, &chat, delta, at, window, cx));
+            drag.borrow_mut().update(e.position, view, window, cx, move |delta, at, _, cx| autoscroll(&list, &sel, &chat, delta, at, cx));
         });
     }
     window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
@@ -134,11 +149,11 @@ pub(super) fn scrolled_up(list: &ListState) -> bool {
 }
 
 /// Moves the selection's head to the text under `p`, held inside the list's viewport.
-pub(super) fn drag_to(list: &ListState, sel: &SharedSel, p: Point<Pixels>, window: &mut Window) {
+pub(super) fn drag_to(list: &ListState, sel: &SharedSel, chat: &gpui::WeakEntity<Chat>, p: Point<Pixels>, cx: &mut App) {
     let view = list.viewport_bounds();
     let p = point(p.x, p.y.clamp(view.top(), view.bottom() - px(1.)));
     if sel.borrow_mut().drag_at(p) {
-        window.refresh();
+        cx.notify(chat.entity_id());
     }
 }
 
@@ -146,7 +161,7 @@ pub(super) fn drag_to(list: &ListState, sel: &SharedSel, p: Point<Pixels>, windo
 /// False (no more ticks) when the drag ended, the chat is hidden or gone (its listeners would
 /// never see the release), or the list has reached that edge.
 /// shortcut: untested (needs a Chat in a test window); add a gpui test if these rules grow.
-pub(super) fn autoscroll(list: &ListState, sel: &SharedSel, chat: &gpui::WeakEntity<Chat>, delta: Pixels, at: Point<Pixels>, window: &mut Window, cx: &mut App) -> bool {
+pub(super) fn autoscroll(list: &ListState, sel: &SharedSel, chat: &gpui::WeakEntity<Chat>, delta: Pixels, at: Point<Pixels>, cx: &mut App) -> bool {
     let shown = chat.upgrade().is_some_and(|c| c.read(cx).visible);
     let top = list.logical_scroll_top();
     let can_move = if delta > px(0.) { list.is_scrolled_to_end() != Some(true) } else { top.item_ix > 0 || top.offset_in_item > px(0.) };
@@ -154,8 +169,8 @@ pub(super) fn autoscroll(list: &ListState, sel: &SharedSel, chat: &gpui::WeakEnt
         return false;
     }
     list.scroll_by(delta);
-    drag_to(list, sel, at, window);
-    window.refresh();
+    drag_to(list, sel, chat, at, cx);
+    cx.notify(chat.entity_id());
     true
 }
 

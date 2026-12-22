@@ -217,6 +217,10 @@ fn closing(app_id: &str) {
         return;
     }
     let path = socket::socket_path(app_id);
+    if let Err(err) = keep_drafts(&path) {
+        loom_core::log::write("loomd", &err);
+        eprintln!("loom: a draft was not kept: {err}");
+    }
     let done = if stops_loomd() {
         stop_loomd(&path)
     } else {
@@ -226,6 +230,16 @@ fn closing(app_id: &str) {
         loom_core::log::write("loomd", &err);
         eprintln!("loom: {err}");
     }
+}
+
+/// The messages half written that loomd at `socket` doesn't have yet, given to it.
+fn keep_drafts(socket: &std::path::Path) -> Result<(), String> {
+    let drafts = chat::unkept_drafts();
+    if drafts.is_empty() {
+        return Ok(());
+    }
+    let mut connection = connect(socket)?;
+    drafts.into_iter().map(|draft| connection.command(&loom_core::rt::uuid(), "set_draft", draft).map(|_| ()).map_err(|e| e.message)).fold(Ok(()), Result::and)
 }
 
 /// loomd at `socket` stopped: asked, or (one too old to be asked) sent SIGTERM.

@@ -459,6 +459,8 @@ Who: window, cli.
 | `id` | string | an agent's id |
 | `draft` | string | what waits in its input (a rewind's message, one taken back) |
 | `draft_images` | array | the pictures of the messages taken back (blob ids, `blob`): attached again with the draft |
+| `returned` | string | changes each time messages are put back in the draft |
+| `session` | string? | its conversation's: ids are given anew when loomd starts, so an id with another one is another agent |
 | `queued` | array | its messages waiting for the turn to end, in order (`unqueue`) |
 | `commands` | array | its slash commands: {name, about} |
 | `suggestion` | string? | the next message it suggests (Tab takes it) |
@@ -883,6 +885,7 @@ Who: window, cli, bridge. Result: `{}`.
 |---|---|---|
 | `agent` | string | the agent's id |
 | `text` | string | what its input holds (empty: nothing) |
+| `returned` | string? | the `inputs` item's `returned` you last saw: refused when messages were put back since |
 
 ### `unqueue`
 
@@ -894,6 +897,7 @@ Who: window, cli, bridge. Result: `{}`.
 |---|---|---|
 | `agent` | string | the agent's id |
 | `index` | integer | which of its queued messages (`inputs`) |
+| `text` | string? | what that message says: that one is taken wherever it is now, or none |
 
 ### `rename`
 

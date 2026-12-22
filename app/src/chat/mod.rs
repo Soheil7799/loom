@@ -7,6 +7,7 @@ mod chrome;
 mod composer;
 mod diagram;
 mod dictate;
+mod draft;
 mod events;
 mod feed;
 mod links;
@@ -46,6 +47,8 @@ const ASLEEP_HINT: &str = "Ask Claude. It wakes when you send.";
 use render::{CHAT_PADDING, COLUMN_MAX, LINE_HEIGHT, MESSAGE_GAP, Segs};
 use rows::RowIndex;
 use select::{Selection, SharedSel};
+pub use draft::{keep_all as keep_drafts, unkept as unkept_drafts};
+pub(crate) use links::{open_linked_file, open_outside};
 use chrome::{Mark, rail};
 use feed::Pace;
 use mentions::Completion;
@@ -218,8 +221,8 @@ pub struct Chat {
     usage: Option<Feed>,
     /// Every project's jobs (`jobs`): its own show above the composer.
     jobs: Option<Feed>,
-    /// The draft loomd last gave the input (a rewind's message, a queued one taken back).
-    draft_seen: String,
+    /// The message box's text, as told to loomd and back (draft.rs).
+    draft: draft::Draft,
     /// What waits in the agents' inputs (queued messages, a suggestion), and the agents (this
     /// one's mode, whether a turn is under way).
     inputs: Option<Feed>,
@@ -283,6 +286,15 @@ pub struct Chat {
     /// them back (a key still held from an answer, an answer just sent).
     waiting_since: Option<(String, std::time::Instant)>,
     settle: crate::pill::Settle,
+    /// Where what sits over the message box is scrolled to (`strips`).
+    strips_scroll: gpui::ScrollHandle,
+    /// The questions answered here, until loomd says so: what the answer was ("Allowed").
+    given: Shared<std::collections::HashMap<String, &'static str>>,
+    /// When the turn was last told to stop here (the status line says so until it did).
+    stopping: Option<std::time::Instant>,
+    /// The rows with a button over the message box (queued messages, subagents, jobs) as last
+    /// drawn, and when they last changed (`strips_settled`).
+    strips: (Vec<String>, Option<std::time::Instant>),
     /// The crew strip folded away (the status line's Show opens it again).
     crew_hidden: bool,
     /// What the status line's live region says: changed only when the line is worth saying
@@ -382,6 +394,10 @@ impl Render for Chat {
         if waiting.as_ref() != self.waiting_since.as_ref().map(|(entry, _)| entry) {
             self.waiting_since = waiting.map(|entry| (entry, std::time::Instant::now()));
         }
+        let strips = self.strip_rows();
+        if strips != self.strips.0 {
+            self.strips = (strips, Some(std::time::Instant::now()));
+        }
         let scale = cx.try_global::<crate::agents::TextScale>().map_or(1.0, |s| s.0);
         if scale != self.scale {
             // Rows measured at the old size: measured again.
@@ -416,6 +432,7 @@ impl Render for Chat {
         let pictures = self.pictures.clone();
         let form_boxes = self.form_boxes.clone();
         let toggled = self.toggled.clone();
+        let given = self.given.clone();
         let editable = self.agent.is_some();
         let chat_id = cx.entity_id();
         // The rail down the left: from the user's first message to the end.
@@ -443,9 +460,10 @@ impl Render for Chat {
             })
             .detach();
         }
-        // Gone quiet: what breathes stops (it is not at work).
+        // The rail's ring alone breathes in a chat; not once the agent went quiet (it is not at
+        // work), nor behind other windows (each frame would be drawn for nobody).
         let stalled = line.as_ref().is_some_and(|l| l.stalled);
-        let reduce = cx.reduce_motion() || stalled;
+        let reduce = cx.reduce_motion() || stalled || !window.is_window_active();
         let cwd = self.agent_cwd();
         let rows = list(self.list.clone(), move |ix, _window, _cx| {
             render::drawing(chat_id);
@@ -477,8 +495,8 @@ impl Render for Chat {
                 let failed_here = if m.folded { first && m.tools.iter().any(failed) } else { m.tools.get(part.block).is_some_and(failed) };
                 let mark = if first && m.role == model::Role::User {
                     Some(Mark::Turn)
-                } else if first && m.question.is_some() {
-                    Some(Mark::Wait)
+                } else if let Some(q) = m.question.as_ref().filter(|_| first) {
+                    Some(if q.options.is_empty() { Mark::Ask } else { Mark::Allow })
                 } else if failed_here {
                     Some(Mark::Failed)
                 } else {
@@ -504,7 +522,7 @@ impl Render for Chat {
                         .children(rail)
                         .w_full()
                         .max_w(px(COLUMN_MAX))
-                        .child(render::row_body(&messages[*msg], part, ix == mine.start, message_end, &mut segs, &render::Ctx { act: &act, forms: &forms, diagrams: &diagrams, pictures: &pictures, form_boxes: &form_boxes, msg: *msg, toggled: &toggled, cwd: cwd.as_deref() }))
+                        .child(render::row_body(&messages[*msg], part, ix == mine.start, message_end, &mut segs, &render::Ctx { act: &act, forms: &forms, diagrams: &diagrams, pictures: &pictures, form_boxes: &form_boxes, msg: *msg, toggled: &toggled, cwd: cwd.as_deref(), given: &given }))
                         // A finished reply: its text copied whole (as markdown).
                         .when(message_end && messages[*msg].role == model::Role::Agent && !messages[*msg].streaming, |d| d.child(render::copy_button(*msg, &act)))
                         // One of the user's messages, of an agent (not a read-only one): edit from there.
@@ -530,13 +548,13 @@ impl Render for Chat {
             .on_drop(cx.listener(|c, paths: &gpui::ExternalPaths, window, cx| c.dropped(paths.paths(), window, cx)))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(|c, _: &libnevis::input::InputCopy, w, cx| c.copy(&CopySelection, w, cx)))
-            .on_action(cx.listener(|c, _: &Allow, _, _| c.allow(true)))
-            .on_action(cx.listener(|c, _: &Deny, _, _| c.allow(false)))
+            .on_action(cx.listener(|c, _: &Allow, _, cx| c.allow(true, cx)))
+            .on_action(cx.listener(|c, _: &Deny, _, cx| c.allow(false, cx)))
             .on_action(cx.listener(|c, _: &DenyWhy, window, cx| c.deny_why(None, window, cx)))
             .on_action(cx.listener(|c, _: &CloseWhy, window, cx| c.close_why(window, cx)))
-            .on_action(cx.listener(|c, _: &SendForm, _, _| {
+            .on_action(cx.listener(|c, _: &SendForm, _, cx| {
                 if let Some(q) = c.waiting() {
-                    c.send_form(&q.entry, false);
+                    c.send_form(&q.entry, false, cx);
                 }
             }))
             .on_action(cx.listener(|c, Pick(n): &Pick, window, cx| {
@@ -615,7 +633,7 @@ impl Render for Chat {
             .text_size(px(render::font_px()))
             .line_height(relative(LINE_HEIGHT))
             .text_color(theme.fg)
-            .children(self.header(&theme, reduce))
+            .children(self.header(&theme))
             .children(self.finding.clone().map(|input| {
                 let count = if self.found.is_empty() { "No matches".to_owned() } else { format!("{} of {}", self.found_at + 1, self.found.len()) };
                 div()
@@ -674,7 +692,7 @@ impl Render for Chat {
                                 let note = div()
                                     .id("empty-chat")
                                     .role(A11yRole::Note)
-                                    .aria_label("A new conversation: @ mentions a file (@card, @note and @todo the rest), / runs a command, ! runs a shell line in the tray")
+                                    .aria_label("A new conversation: @ mentions a file, / runs a command")
                                     .flex()
                                     .flex_col()
                                     .gap(px(6.))
@@ -691,18 +709,14 @@ impl Render for Chat {
                                             .children((!place.is_empty()).then(|| div().text_color(theme.quiet).child(place)))
                                     }))
                                     .child(hint("@ file", "mention a file"))
-                                    .child(hint("@card @note @todo", "mention a card, a note, a todo"))
-                                    .child(hint("/ command", "Claude's commands"))
-                                    .child(hint("! line", "run it in the tray"));
+                                    .child(hint("/ command", "Claude's commands"));
                                 if self.empty_keyed == Some(true) { note.into_any_element() } else { loom_ui::motion::enter(note, "empty-chat-in", 220, 6.).into_any_element() }
                             },
                         ),
                     )
                 })
             })
-            .children(self.plan_card(&theme))
-            .children(self.crew_strip(&theme, cx))
-            .children(self.jobs_strip(&theme))
+            .children(self.strips(&theme, cx))
             .children(self.side_card(&theme, cx))
             .children(self.why_card(&theme, cx))
             .children(self.input_bar(&theme, window, line.as_ref(), cx))
@@ -710,7 +724,7 @@ impl Render for Chat {
             .children(self.composer.clone().map(|composer| {
                 let completing = self.completion.is_some();
                 let focused = composer.read(cx).is_focused(window);
-                let controls = self.agent.map(|_| self.composer_controls(&theme, window, stalled, cx));
+                let controls = self.agent.map(|_| self.composer_controls(&theme, window, cx));
                 let pictures = self.pictures(&theme, cx);
                 div()
                     .w_full()
@@ -729,7 +743,7 @@ impl Render for Chat {
                             .children(self.completion_list(&theme).map(|list| div().absolute().bottom_full().left_0().right_0().child(list)))
                             .rounded(px(12.))
                             .border_1()
-                            .border_color(if focused { theme.accent.opacity(0.55) } else { theme.fg.opacity(0.18) })
+                            .border_color(if focused { theme.ring() } else { theme.fg.opacity(0.18) })
                             .bg(theme.fg.opacity(0.07))
                             .children(pictures)
                             .child(div().min_h(px(52.)).pt(px(4.)).when(completing, |d| d.key_context("Completing")).child(composer))

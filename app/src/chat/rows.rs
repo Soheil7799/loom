@@ -5,7 +5,9 @@
 
 use std::ops::Range;
 
-use super::model::{Message, Role};
+use gpui::{ListOffset, ListState, Pixels, px};
+
+use super::model::{Message, Role, Source};
 use loom_proto::blocks::{Block, LineKind};
 
 /// Lines (text, code) or rows (table) per list row. Small, so a row coming into view costs
@@ -195,6 +197,11 @@ impl RowIndex {
             .find(|&r| self.rows[r].1.block == block && self.rows[r].1.chunk == chunk)
     }
 
+    /// The row drawing segment `seg` of message `msg`.
+    pub fn row_showing(&self, msg: usize, seg: usize) -> Option<usize> {
+        (msg < self.first.len()).then(|| self.rows_of(msg))?.rev().find(|&r| self.rows[r].1.seg0 <= seg)
+    }
+
     /// The rows where diagram `id` (`diagram-<key>`) is drawn: each code block it is, by its
     /// first row (a diagram is one).
     pub fn diagram_rows(&self, messages: &[Message], id: &str) -> Vec<usize> {
@@ -233,9 +240,119 @@ impl RowIndex {
     }
 }
 
+/// Where the reader is, found again once rows were cut, merged or folded anew (the list alone
+/// goes to the first row replaced): what the row at the view's top draws, and how far into it
+/// the view begins.
+pub struct Place {
+    offset: Pixels,
+    block: usize,
+    chunk: usize,
+    /// A tool's row: the call's id.
+    call: Option<String>,
+    /// The ids of its message and of those after it: the first one left is where it goes.
+    ids: Vec<String>,
+}
+
+impl Place {
+    /// The view's top, when it is in row `first` or after (the rows about to change). None at
+    /// the conversation's end, which the list keeps by itself.
+    pub fn of(list: &ListState, first: usize, index: &RowIndex, messages: &[Message], sources: &[Source]) -> Option<Place> {
+        let top = list.logical_scroll_top();
+        if list.is_following_tail() || top.item_ix < first {
+            return None;
+        }
+        let (msg, part) = index.rows.get(top.item_ix)?;
+        let call = messages.get(*msg).filter(|m| m.role == Role::Tool).and_then(|m| m.tools.get(part.block)).map(|t| t.id.clone());
+        Some(Place { offset: top.offset_in_item, block: part.block, chunk: part.chunk, call, ids: sources.get(*msg..)?.iter().map(|s| s.id.clone()).collect() })
+    }
+
+    /// The row it is now, and whether that draws the same thing (else its start is shown).
+    /// `ids`: the messages' own.
+    fn now(&self, index: &RowIndex, messages: &[Message], ids: &[&str]) -> Option<(usize, bool)> {
+        if let Some(call) = &self.call
+            && let Some((msg, block)) = messages.iter().enumerate().find_map(|(at, m)| Some((at, m.tools.iter().position(|t| t.id == *call)?)))
+        {
+            let folded = messages[msg].folded;
+            return Some((index.row_of(msg, if folded { 0 } else { block }, 0)?, !folded));
+        }
+        let (n, msg) = self.ids.iter().enumerate().find_map(|(n, id)| Some((n, ids.iter().position(|i| i == id)?)))?;
+        let rows = index.rows_of(msg);
+        // Its message is still there: the same chunk of it, or the last one before. (One with no
+        // rows left: `rows` starts at the next message's first.)
+        let near = rows.clone().rev().find(|&r| (index.rows[r].1.block, index.rows[r].1.chunk) <= (self.block, self.chunk)).filter(|_| n == 0);
+        let same = self.call.is_none() && near.is_some_and(|r| (index.rows[r].1.block, index.rows[r].1.chunk) == (self.block, self.chunk));
+        Some((near.unwrap_or(rows.start), same))
+    }
+
+    /// The view put back there, after the splice.
+    pub fn keep(&self, list: &ListState, index: &RowIndex, messages: &[Message], ids: &[&str]) {
+        let Some((row, same)) = self.now(index, messages, ids) else { return };
+        list.scroll_to(ListOffset { item_ix: row, offset_in_item: if same { self.offset } else { px(0.) } });
+        // (its height may have changed: the offset is held inside it as it is measured)
+        if row < index.len() {
+            list.remeasure_items(row..row + 1);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn source(id: &str) -> Source {
+        Source { id: id.into(), kind: String::new(), text: String::new(), streaming: false, button: None, images: Vec::new(), fold: None }
+    }
+
+    fn calls(ids: &[&str]) -> Message {
+        let tool = |id: &&str| crate::chat::model::Tool { id: (*id).into(), title: (*id).into(), status: "done".into(), detail: Vec::new(), open: false, command: None, exit: None, ran_ms: None, started: None, path: None };
+        Message { tools: ids.iter().map(tool).collect(), ..Message::new(Role::Tool, Vec::new()) }
+    }
+
+    /// Reading at `top` of `old` (messages by id), where the list is once they are `new`.
+    fn after(old: &[(&str, Message)], top: (usize, f32), new: &[(&str, Message)]) -> (usize, f32) {
+        let list_of = |m: &[(&str, Message)]| m.iter().map(|(_, m)| m.clone()).collect::<Vec<_>>();
+        let (before, now) = (list_of(old), list_of(new));
+        let (was, index) = (RowIndex::new(&before), RowIndex::new(&now));
+        let list = ListState::new(was.len(), gpui::ListAlignment::Bottom, px(100.));
+        list.set_follow_mode(gpui::FollowMode::Tail);
+        list.scroll_to(ListOffset { item_ix: top.0, offset_in_item: px(top.1) });
+        let sources: Vec<Source> = old.iter().map(|(id, _)| source(id)).collect();
+        let place = Place::of(&list, 0, &was, &before, &sources).unwrap();
+        list.splice(0..was.len(), index.len());
+        place.keep(&list, &index, &now, &new.iter().map(|(id, _)| *id).collect::<Vec<_>>());
+        let top = list.logical_scroll_top();
+        (top.item_ix, f32::from(top.offset_in_item))
+    }
+
+    #[test]
+    fn a_reader_scrolled_up_stays_on_the_same_words_as_a_turn_ends() {
+        let working = [("u", Message::new(Role::User, vec![Block::Rule])), ("t1", calls(&["a", "b"])), ("r", big()), ("t2", calls(&["c"])), ("end", big())];
+        let mut turn = working.clone();
+        turn[1].1 = calls(&["turn-u"]);
+        turn[3].1 = Message::new(Role::Tool, Vec::new());
+        // In the middle of the reply: a row above it went.
+        assert_eq!(after(&working, (3 + 4, 12.), &turn), (2 + 4, 12.));
+        // On calls that folded: their turn's line, or with nothing left what follows them.
+        assert_eq!(after(&working, (2, 5.), &turn), (1, 0.));
+        let n = parts(&big()).len();
+        assert_eq!(after(&working, (3 + n, 5.), &turn), (2 + n, 0.));
+        // Folded into one line, and opened again.
+        let mut folded = working.clone();
+        folded[1].1.folded = true;
+        assert_eq!(after(&working, (2, 5.), &folded), (1, 0.));
+        assert_eq!(after(&turn, (2 + 4, 12.), &working), (3 + 4, 12.));
+        // Its message taken away: the next one left.
+        let gone = [working[0].clone(), working[2].clone()];
+        assert_eq!(after(&working, (2, 5.), &gone), (1, 0.));
+    }
+
+    #[test]
+    fn a_reader_at_the_end_is_left_to_the_list() {
+        let list = ListState::new(1, gpui::ListAlignment::Bottom, px(100.));
+        list.set_follow_mode(gpui::FollowMode::Tail);
+        let one = [calls(&["a"])];
+        assert!(Place::of(&list, 0, &RowIndex::new(&one), &one, &[source("a")]).is_none());
+    }
     use loom_proto::blocks::{Line, Run, Span, Style};
     use crate::chat::model::{Message, Role};
 
@@ -335,6 +452,9 @@ mod tests {
         assert_eq!(index.row_of(1, 3, last_table_chunk), Some(n));
         assert_eq!(index.row_of(1, 3, last_table_chunk + 1), None);
         assert_eq!(index.row_of(2, 0, 0), Some(n + 1));
+        // A match's own row, not its message's first: line 38 of the text, the table's start.
+        assert_eq!(index.row_showing(1, 38), index.row_of(1, 0, 38 / C));
+        assert_eq!(index.row_showing(1, table_seg0()), index.row_of(1, 3, 0));
     }
 
     #[test]

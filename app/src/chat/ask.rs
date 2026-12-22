@@ -5,25 +5,55 @@ use super::*;
 
 impl Chat {
     /// Sends `answer` (its `option`, `content` or `skip`) for question `entry`: to loomd, or
-    /// printed for a fixture (`ANSWER {…}`).
-    pub(super) fn answer(&self, entry: &str, mut answer: Value) {
-        answer["entry"] = entry.into();
-        match self.agent {
-            Some(agent) => {
-                answer["agent"] = agent.to_string().into();
-                conn::command("loom window", "answer", answer);
+    /// printed for a fixture (`ANSWER {…}`). Its card says so at once, and takes no second one.
+    pub(super) fn answer(&mut self, entry: &str, mut answer: Value, cx: &mut Context<Self>) {
+        let said = {
+            let messages = self.messages.borrow();
+            let kind = messages.iter().filter_map(|m| m.question.as_ref()).find(|q| q.entry == entry).and_then(|q| q.options.iter().find(|(id, ..)| answer["option"] == **id)).map(|(_, _, kind)| kind.as_str());
+            match kind {
+                Some(kind) if kind.starts_with("allow") => "Allowed",
+                Some(kind) if kind.starts_with("reject") => "Denied",
+                _ if answer["skip"] == true => "Skipped",
+                _ => "Sent",
             }
-            None => println!("ANSWER {answer}"),
+        };
+        answer["entry"] = entry.into();
+        let Some(agent) = self.agent else { return println!("ANSWER {answer}") };
+        if self.given.borrow().contains_key(entry) {
+            return;
         }
+        self.given.borrow_mut().insert(entry.to_owned(), said);
+        cx.notify();
+        answer["agent"] = agent.to_string().into();
+        let (done, came) = async_channel::bounded::<bool>(1);
+        conn::command_then("loom window", "answer", answer, move |result| {
+            let _ = done.try_send(result.is_some());
+        });
+        let entry = entry.to_owned();
+        cx.spawn(async move |this, cx| {
+            // Taken: the card goes with loomd's next word (still there a while later, it can be
+            // answered again). Refused: again at once.
+            let taken = came.recv().await.unwrap_or(false);
+            if taken {
+                cx.background_executor().timer(std::time::Duration::from_secs(3)).await;
+            }
+            this.update(cx, |chat, cx| {
+                chat.given.borrow_mut().remove(&entry);
+                chat.settle.gone(&Default::default());
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
-    pub(super) fn send_form(&self, entry: &str, skip: bool) {
+    pub(super) fn send_form(&mut self, entry: &str, skip: bool, cx: &mut Context<Self>) {
         if skip {
-            return self.answer(entry, json!({ "skip": true }));
+            return self.answer(entry, json!({ "skip": true }), cx);
         }
         let content = self.forms.borrow().get(entry).map(|m| m.content());
         match content {
-            Some(Ok(content)) => self.answer(entry, json!({ "content": content })),
+            Some(Ok(content)) => self.answer(entry, json!({ "content": content }), cx),
             Some(Err(why)) => conn::tell(&why),
             None => {}
         }
@@ -91,11 +121,11 @@ impl Chat {
 
     /// Alt+Y / Alt+N: the waiting permission question's option allowing once, or denying;
     /// not while it settles (`keyed_option`).
-    pub(super) fn allow(&mut self, allow: bool) {
+    pub(super) fn allow(&mut self, allow: bool, cx: &mut Context<Self>) {
         let Some(q) = self.waiting() else { return };
         let now = std::time::Instant::now();
         if let Some(id) = keyed_option(&self.settle, self.agent.unwrap_or(0), &q, self.shown_since(&q.entry, now), allow, now) {
-            self.answer(&q.entry, json!({ "option": id }));
+            self.answer(&q.entry, json!({ "option": id }), cx);
             self.settle.answer(self.agent.unwrap_or(0), q.entry, allow, true, now);
         }
     }
@@ -142,7 +172,7 @@ impl Chat {
         let deny = self.messages.borrow().iter().filter_map(|m| m.question.as_ref()).find(|q| q.waiting && q.entry == *entry).and_then(|q| Some(q.options.get(q.keyed(false)?)?.0.clone()));
         if let Some(option) = deny {
             let entry = entry.clone();
-            self.answer(&entry, json!({ "option": option, "reason": reason }));
+            self.answer(&entry, json!({ "option": option, "reason": reason }), cx);
             // (Enter sent it: the next one waits, as after Alt+N)
             self.settle.answer(self.agent.unwrap_or(0), entry, false, true, std::time::Instant::now());
         }

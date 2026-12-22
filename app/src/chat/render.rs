@@ -600,14 +600,18 @@ fn tool_row(m: &Message, part: &Part, segs: &mut Segs, act: &Do) -> AnyElement {
             .hover(|s| s.text_color(fg(1.0)).bg(fg(0.06)))
             .focus_visible(|s| s.text_color(fg(1.0)))
             .on_click(move |_, window, cx| on_open(Act::OpenFile(path.clone()), window, cx))
-            .child("Open ↗")
+            .flex()
+            .items_center()
+            .gap(px(3.0))
+            .child("Open")
+            .child(crate::icons::icon(crate::icons::EXTERNAL, quiet(), 12.))
     });
     // (a finished turn's line opens the turn's calls, not a detail of its own)
     let tool = call.filter(|t| t.open && (t.command.is_some() || !t.detail.is_empty()));
     // A call under way a while: how long so far (beside its line, not in its text: selections
     // and the reader keep the line as it is; the chat redraws it each second, mod.rs).
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
-    let so_far = super::model::running_for(m, part.block, now).map(|ms| div().flex_shrink_0().text_size(px(font_px() * 0.8)).text_color(quiet()).child(super::model::running_label(ms)));
+    let so_far = super::model::running_for(m, part.block, now).map(|ms| div().flex_shrink_0().font(loom_ui::fonts::digits(FontWeight::NORMAL)).text_size(px(font_px() * 0.8)).text_color(quiet()).child(super::model::running_label(ms)));
     div()
         .flex()
         .flex_col()
@@ -716,15 +720,16 @@ fn card_button(id: SharedString, label: String, primary: bool, act: &Do, what: i
         .px(px(9.0))
         .py(px(2.0))
         .rounded(px(6.0))
-        .when(primary, |d| d.bg(theme.accent).text_color(theme.on_accent).hover(|s| s.bg(theme.accent.opacity(0.85))))
+        .when(primary, |d| d.bg(theme.accent).text_color(theme.on_accent).hover(|s| s.bg(Theme::filled_hover(theme.accent, theme.on_accent))))
         .when(!primary, |d| d.border_color(fg(0.3)).text_color(fg(1.0)).hover(|s| s.bg(theme.hover())))
         .cursor_pointer()
         .on_click(move |_, window, cx| on_click(what(), window, cx))
         .child(label)
 }
 
-/// A question's row: waiting, its card (options, or the form's choices); answered, one line.
-fn question_row(q: &Question, act: &Do, forms: &Forms, boxes: &FormBoxes, cwd: Option<&std::path::Path>) -> AnyElement {
+/// A question's row: waiting, its card (options, or the form's choices; `given`: answered here,
+/// what was); answered, one line.
+fn question_row(q: &Question, act: &Do, forms: &Forms, boxes: &FormBoxes, cwd: Option<&std::path::Path>, given: Option<&'static str>) -> AnyElement {
     if let Some(findings) = &q.findings {
         return findings_card(q, findings, cwd, act);
     }
@@ -744,11 +749,19 @@ fn question_row(q: &Question, act: &Do, forms: &Forms, boxes: &FormBoxes, cwd: O
         .border_1()
         .border_color(theme().wait)
         .child(div().font_weight(FontWeight::BOLD).child(q.title.clone()))
-        .when(!q.detail.is_empty(), |c| c.child(div().text_color(quiet()).child(q.detail.clone())));
+        .when(!q.detail.is_empty(), |c| c.child(div().text_color(quiet()).child(q.detail.clone())))
+        // Answered: said over the title's end, so the card keeps its height.
+        .relative()
+        .children(given.map(|said| {
+            let colour = if said == "Allowed" { theme().ok } else { quiet() };
+            div().id("answered").role(A11yRole::Status).aria_label(said).absolute().top(px(12.0)).right(px(12.0)).pl(px(8.0)).bg(theme().pane).text_color(colour).child(said)
+        }));
+    // Its buttons, off once it is answered.
+    let buttons = || div().flex().gap(px(6.0)).when(given.is_some(), |d| d.opacity(0.5));
     if !q.options.is_empty() {
         // Keys by kind, not by place: Alt+Y allows once, Alt+N denies, a lasting allow is clicked.
         let keys = [(q.keyed(true), "Alt+Y"), (q.keyed(false), "Alt+N")];
-        let row = div().flex().flex_wrap().gap(px(6.0)).children(q.options.iter().enumerate().map(|(i, (id, name, _))| {
+        let row = buttons().flex_wrap().children(q.options.iter().enumerate().map(|(i, (id, name, _))| {
             let (entry, option) = (q.entry.clone(), id.clone());
             let key = keys.iter().find(|(at, _)| *at == Some(i)).map(|(_, key)| *key);
             let label = key.map_or_else(|| name.clone(), |key| format!("{name}  {key}"));
@@ -811,9 +824,7 @@ fn question_row(q: &Question, act: &Do, forms: &Forms, boxes: &FormBoxes, cwd: O
         }
         let (skip, send) = (q.entry.clone(), q.entry.clone());
         card = card.child(
-            div()
-                .flex()
-                .gap(px(6.0))
+            buttons()
                 .child(card_button(format!("skip-{}", q.entry).into(), "Skip".into(), false, act, move || Act::Send { entry: skip.clone(), skip: true }))
                 .child(card_button(format!("send-{}", q.entry).into(), "Send".into(), true, act, move || Act::Send { entry: send.clone(), skip: false }).aria_label("Send, Alt+Enter").map(|d| crate::tips::tip(d, "Send the answers", Some("Alt+Enter")))),
         );
@@ -1014,6 +1025,8 @@ pub struct Ctx<'a> {
     pub toggled: &'a std::collections::HashSet<String>,
     /// The agent's folder (paths shown from it).
     pub cwd: Option<&'a std::path::Path>,
+    /// The questions answered here, loomd's word still to come: what the answer was.
+    pub given: &'a std::cell::RefCell<std::collections::HashMap<String, &'static str>>,
 }
 
 pub fn row_body(m: &Message, part: &Part, first: bool, last: bool, segs: &mut Segs, ctx: &Ctx) -> AnyElement {
@@ -1021,7 +1034,7 @@ pub fn row_body(m: &Message, part: &Part, first: bool, last: bool, segs: &mut Se
     match m.role {
         Role::Tool => tool_row(m, part, segs, act),
         Role::Question => match &m.question {
-            Some(q) => question_row(q, act, forms, ctx.form_boxes, ctx.cwd),
+            Some(q) => question_row(q, act, forms, ctx.form_boxes, ctx.cwd, ctx.given.borrow().get(&q.entry).copied()),
             None => div().into_any_element(),
         },
         Role::User | Role::Agent => {

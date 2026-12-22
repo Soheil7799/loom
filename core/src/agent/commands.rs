@@ -449,15 +449,17 @@ fn handle() {
         if *who != Principal::Window && super::shell_command(text).is_some() {
             return Err(Error::Forbidden("a `!` command in the input, but from loom's window".into()));
         }
+        // Messages put back since the client last looked: its text would wipe them out.
+        if params["returned"].as_str().is_some_and(|seen| seen != agent.view.draft_returned()) {
+            return Err(Error::Conflict("messages were put back in the input meanwhile".into()));
+        }
         agent.set_draft(text);
         Ok(json!({}))
     });
     hub.handle("unqueue", |who, params| {
         let agent = target(who, params, "take messages back")?;
         let index = params["index"].as_u64().ok_or_else(|| Error::Invalid("which queued message (index)?".into()))? as usize;
-        if index >= agent.queued().len() {
-            return Err(Error::Conflict("not waiting any more (sent already?)".into()));
-        }
+        let index = queued_at(&agent.queued(), index, params["text"].as_str()).ok_or_else(|| Error::Conflict("not waiting any more (sent already?)".into()))?;
         agent.unqueue(index);
         Ok(json!({}))
     });
@@ -466,6 +468,15 @@ fn handle() {
         agent.cancel();
         Ok(json!({}))
     });
+}
+
+/// Which of the messages `queued` is meant by `index`: the one there, or, with its `text` given,
+/// that one wherever it is now (the queue may have moved since the client drew it).
+fn queued_at(queued: &[String], index: usize, text: Option<&str>) -> Option<usize> {
+    match text {
+        Some(text) if queued.get(index).is_none_or(|q| q != text) => queued.iter().position(|q| q == text),
+        _ => (index < queued.len()).then_some(index),
+    }
 }
 
 /// An option's values (a list of {value, name}, or of groups with their own `options`).
@@ -598,6 +609,16 @@ mod tests {
         assert_eq!(rewind_point(&entries, "e2"), None, "only a message of yours");
         assert_eq!(rewind_point(&entries, "e9"), None);
         assert_eq!(rewind_point(&entries, "e5").map(|p| p.2), Some(String::new()), "an agent's `!`: not put back to run");
+    }
+
+    #[test]
+    fn a_queued_message_is_taken_back_by_what_it_says() {
+        let queued: Vec<String> = ["b", "c", "b"].map(str::to_owned).into();
+        assert_eq!(queued_at(&queued, 1, None), Some(1));
+        assert_eq!(queued_at(&queued, 3, None), None);
+        assert_eq!(queued_at(&queued, 2, Some("b")), Some(2));
+        assert_eq!(queued_at(&queued, 2, Some("c")), Some(1), "the one before it went");
+        assert_eq!(queued_at(&queued, 0, Some("a")), None, "sent already: no other in its place");
     }
 
     #[test]

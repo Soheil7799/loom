@@ -11,10 +11,15 @@ impl Chat {
         cx.subscribe(&composer, move |chat, _, e: &InputEvent, cx| {
             // A picture pasted (the clipboard had no text): it goes with the next message.
             if let InputEvent::PastePictures(pictures) = e {
-                chat.images.extend(pictures.iter().cloned().map(std::sync::Arc::new));
-                return cx.notify();
+                return chat.attach(pictures.iter().cloned().map(std::sync::Arc::new).collect(), cx);
+            }
+            if let InputEvent::Changed = e {
+                return chat.draft_changed(cx);
             }
             let InputEvent::Submit(text) = e else { return };
+            // The box is empty by now: loomd forgets the draft before it gets the message.
+            chat.draft_changed(cx);
+            chat.keep_draft();
             // Dictation ends with the message sent (its words already in it): what it would
             // still hear must not write the sent text back.
             chat.dictation = None;
@@ -36,10 +41,13 @@ impl Chat {
                 if back.recv().await.is_ok() {
                     this.update(cx, |chat, cx| {
                         if let Some(composer) = chat.composer.clone() {
-                            composer.update(cx, |c, cx| if c.text().is_empty() { c.set_text(&text, cx) });
+                            composer.update(cx, |c, cx| {
+                                let text = draft::joined(&text, c.text());
+                                c.set_text(&text, cx);
+                            });
                         }
-                        chat.images = pictures;
-                        cx.notify();
+                        let since = std::mem::replace(&mut chat.images, pictures);
+                        chat.attach(since, cx);
                     })
                     .ok();
                 }
@@ -86,11 +94,14 @@ impl Chat {
         chat.inputs = inputs;
         chat.agents = agents;
         chat._follow = Some(follow);
+        // Closed with a draft not sent yet: sent now.
+        cx.on_release(move |_, _| draft::keep(agent)).detach();
         // What came with the feed (Feed::new took it in already): drawn whole.
         if let Some(feed) = chat.feed.take() {
             chat.apply(&feed.items(), 0, cx);
             chat.feed = Some(feed);
         }
+        chat.take_draft(cx);
         chat
     }
 
@@ -176,7 +187,7 @@ impl Chat {
         });
         // The theme changed: the messages' code coloured for the new one.
         cx.observe_global::<Theme>(|c: &mut Chat, cx| c.recolour(cx)).detach();
-        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, scale: 1.0, sel: SharedSel::default(), drag: Rc::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, hint_shown: gpui::SharedString::default(), agent: None, forms: Rc::default(), diagrams: Rc::default(), pictures: Rc::default(), form_boxes: Rc::default(), form_of: Default::default(), plan: None, crew: None, usage: None, jobs: None, draft_seen: String::new(), inputs: None, agents: None, history_at: None, history_draft: String::new(), ticking: None, completion: None, completing: None, completed_at: (String::new(), 0), send_focus: cx.focus_handle().tab_stop(true), jump_focus: cx.focus_handle().tab_stop(true), empty_keyed: None, mic_focus: cx.focus_handle().tab_stop(true), dictation: None, option_menu: None, images: Vec::new(), side: None, why: None, finding: None, found: Vec::new(), found_at: 0, found_query: String::new(), _follow: None, pace: None, stream_cache: Default::default(), settled: 0, visible: false, marked: false, _pacer: None, _copied: None, pressed: Default::default(), waiting_since: None, settle: Default::default(), opens_links: false, crew_hidden: false, said_aloud: RefCell::default(), coloured_for: rgb(&Theme::of(cx)), found_target: Vec::new() }
+        Chat { feed, sources: Vec::new(), item_ix: Vec::new(), toggled: HashSet::new(), messages: Rc::default(), index: Rc::default(), list, scale: 1.0, sel: SharedSel::default(), drag: Rc::default(), fixed: Vec::new(), focus_handle: cx.focus_handle(), composer: None, hint_shown: gpui::SharedString::default(), agent: None, forms: Rc::default(), diagrams: Rc::default(), pictures: Rc::default(), form_boxes: Rc::default(), form_of: Default::default(), plan: None, crew: None, usage: None, jobs: None, draft: Default::default(), inputs: None, agents: None, history_at: None, history_draft: String::new(), ticking: None, completion: None, completing: None, completed_at: (String::new(), 0), send_focus: cx.focus_handle().tab_stop(true), jump_focus: cx.focus_handle().tab_stop(true), empty_keyed: None, mic_focus: cx.focus_handle().tab_stop(true), dictation: None, option_menu: None, images: Vec::new(), side: None, why: None, finding: None, found: Vec::new(), found_at: 0, found_query: String::new(), _follow: None, pace: None, stream_cache: Default::default(), settled: 0, visible: false, marked: false, _pacer: None, _copied: None, pressed: Default::default(), waiting_since: None, settle: Default::default(), strips_scroll: Default::default(), given: Rc::default(), stopping: None, opens_links: false, strips: Default::default(), crew_hidden: false, said_aloud: RefCell::default(), coloured_for: rgb(&Theme::of(cx)), found_target: Vec::new() }
     }
 
     /// Applies what loomd sent: compared from the first message it changed.
@@ -198,17 +209,10 @@ impl Chat {
                 cx.notify();
             }
         }
-        // A draft given (a rewind's message, a queued one taken back) goes into an empty input.
-        // shortcut: its pictures (draft_images) are not attached again.
-        let draft = self.mine(&self.inputs).and_then(|i| i["draft"].as_str().map(str::to_owned)).unwrap_or_default();
-        if draft != self.draft_seen {
-            if !draft.is_empty()
-                && let Some(composer) = &self.composer
-                && composer.read(cx).text().is_empty()
-            {
-                composer.update(cx, |c, cx| c.set_text(&draft.clone(), cx));
-            }
-            self.draft_seen = draft;
+        self.take_draft(cx);
+        // Its turn stopped.
+        if self.stopping.is_some() && self.mine(&self.agents).is_none_or(|me| me["busy"] != true) {
+            self.stopping = None;
         }
         // Claude's suggested next prompt: written in the empty composer, Tab takes it.
         let suggestion = self.mine(&self.inputs).and_then(|i| i["suggestion"].as_str().filter(|s| !s.is_empty()).map(str::to_owned));
@@ -313,12 +317,20 @@ impl Chat {
         let mut index = self.index.borrow_mut();
         let old_rows = index.len();
         let streamed = same + 1 == old_count && new_count == old_count;
+        // Scrolled up into what changes: the reader stays where they are.
+        let first_row = index.first.get(same).copied().unwrap_or(old_rows);
+        let place = rows::Place::of(&self.list, first_row, &index, &messages, &self.sources);
         if streamed {
             // The last message changed (a reply streaming): its rows from the first change.
             let new = sources[0].message_cached(fg, &self.toggled, &mut self.stream_cache);
             let (rows, added) = index.replace_last(&messages[same], &new);
             messages[same] = new;
+            // (reading before the rows replaced: the list keeps its place itself)
+            let place = place.filter(|_| rows.contains(&self.list.logical_scroll_top().item_ix));
             self.list.splice(rows, added);
+            if let Some(place) = place {
+                place.keep(&self.list, &index, &messages, &self.sources.iter().map(|s| s.id.as_str()).collect::<Vec<_>>());
+            }
         } else if same == old_count {
             // Messages added at the end; the old last row loses its bottom padding.
             for source in &sources {
@@ -331,13 +343,18 @@ impl Chat {
                 self.list.remeasure_items(old_rows - 1..old_rows);
             }
         } else {
-            // Anything else: made again from the first change (and the row before it, whose
-            // bottom gap may change).
+            // Anything else: made again from the first change; the row before it measured again
+            // (its bottom gap may change).
             messages.truncate(same);
             messages.extend(sources.iter().map(|s| s.message(fg, &self.toggled)));
-            let from = if same == 0 { 0 } else { index.first.get(same - 1).copied().unwrap_or(old_rows) };
             *index = RowIndex::new(&messages);
-            self.list.splice(from..old_rows, index.len() - from);
+            self.list.splice(first_row..old_rows, index.len() - first_row);
+            if first_row > 0 {
+                self.list.remeasure_items(first_row - 1..first_row);
+            }
+            if let Some(place) = place {
+                place.keep(&self.list, &index, &messages, &self.sources[..same].iter().chain(&sources).map(|s| s.id.as_str()).collect::<Vec<_>>());
+            }
         }
         // A form question waiting: its form, to fill in (kept while it waits), and a box for
         // each answer in words.
@@ -418,7 +435,7 @@ impl Chat {
         }
         // A search open: its matches follow the conversation (one may be gone).
         if self.finding.is_some() && !self.found_query.is_empty() {
-            self.search(false, cx);
+            self.find_again(cx);
         }
         self.sources.truncate(same);
         self.sources.extend(sources);

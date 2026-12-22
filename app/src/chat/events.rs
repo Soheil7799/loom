@@ -15,6 +15,11 @@ impl Chat {
         if !self.toggled.remove(id) {
             self.toggled.insert(id.to_owned());
         }
+        // At the conversation's end the list would follow it, the row clicked moving away: the
+        // view stays where it is instead.
+        if self.list.logical_scroll_top().item_ix >= self.list.item_count() {
+            self.list.scroll_by(-self.list.viewport_bounds().size.height);
+        }
         // A finished turn's line (Enter or a click), or every turn (Alt+O): their groups.
         if id.starts_with("turn-") || id == model::ALL_TOOLS {
             return self.refold(|f| id == model::ALL_TOOLS || f.key == id, cx);
@@ -32,13 +37,7 @@ impl Chat {
         let Some(at) = found else { return };
         let fg = Theme::of(cx).fg.to_rgb();
         let fg = [fg.r, fg.g, fg.b].map(|c| (c * 255.0).round() as u8);
-        let mut messages = self.messages.borrow_mut();
-        messages[at] = self.sources[at].message(fg, &self.toggled);
-        let mut index = self.index.borrow_mut();
-        // Only its rows: the later ones keep their measured heights, so nothing jumps.
-        let old = index.rows_of(at);
-        *index = RowIndex::new(&messages);
-        self.list.splice(old, index.rows_of(at).len());
+        self.remake(&[at], fg);
         cx.notify();
     }
 
@@ -46,21 +45,31 @@ impl Chat {
     /// their rows laid out again.
     fn refold(&mut self, which: impl Fn(&model::Fold) -> bool, cx: &mut Context<Self>) {
         let groups: Vec<usize> = self.sources.iter().enumerate().filter(|(_, s)| s.fold.as_ref().is_some_and(&which)).map(|(at, _)| at).collect();
-        let (Some(&first), Some(&last)) = (groups.first(), groups.last()) else { return cx.notify() };
+        if groups.is_empty() {
+            return cx.notify();
+        }
         let fg = Theme::of(cx).fg.to_rgb();
         let fg = [fg.r, fg.g, fg.b].map(|c| (c * 255.0).round() as u8);
-        let mut messages = self.messages.borrow_mut();
-        for at in groups {
-            messages[at] = self.sources[at].message(fg, &self.toggled);
-        }
-        let mut index = self.index.borrow_mut();
-        let old = index.first[first]..index.rows_of(last).end;
-        *index = RowIndex::new(&messages);
-        // Only those rows: the ones before and after keep their measured heights.
-        self.list.splice(old, index.rows_of(last).end - index.first[first]);
-        drop((messages, index));
+        self.remake(&groups, fg);
         self.sel.borrow_mut().set_selection(None);
         cx.notify();
+    }
+
+    /// Messages `which` (in order) made again from their sources, the reader kept in place.
+    fn remake(&self, which: &[usize], fg: [u8; 3]) {
+        let (Some(&first), Some(&last)) = (which.first(), which.last()) else { return };
+        let (mut messages, mut index) = (self.messages.borrow_mut(), self.index.borrow_mut());
+        // Only those rows: the ones before and after keep their measured heights.
+        let old = index.first[first]..index.rows_of(last).end;
+        let place = rows::Place::of(&self.list, old.start, &index, &messages, &self.sources).filter(|_| self.list.logical_scroll_top().item_ix < old.end);
+        for &at in which {
+            messages[at] = self.sources[at].message(fg, &self.toggled);
+        }
+        *index = RowIndex::new(&messages);
+        self.list.splice(old.clone(), index.rows_of(last).end - old.start);
+        if let Some(place) = place {
+            place.keep(&self.list, &index, &messages, &self.sources.iter().map(|s| s.id.as_str()).collect::<Vec<_>>());
+        }
     }
 
     /// A sent picture fetched from loomd (`blob`), once; its row drawn again when it comes.
@@ -77,10 +86,9 @@ impl Chat {
         });
         cx.spawn(async move |this, cx| {
             let Ok(bytes) = came.recv().await else { return };
-            let format = gpui::ImageFormat::from_mime_type(image_mime(&bytes)).unwrap_or(gpui::ImageFormat::Png);
             this.update(cx, |chat, cx| {
                 // Its 96 px square was kept while it came: no row changes height.
-                chat.pictures.borrow_mut().insert(id, Some(std::sync::Arc::new(gpui::Image::from_bytes(format, bytes))));
+                chat.pictures.borrow_mut().insert(id, Some(std::sync::Arc::new(image_of(bytes))));
                 cx.notify();
             })
             .ok();
@@ -88,16 +96,26 @@ impl Chat {
         .detach();
     }
 
+    /// Whether button `key` was pressed less than `within` ago; else it is now.
+    pub(super) fn pressed_lately(&mut self, key: &str, within: std::time::Duration) -> bool {
+        if self.pressed.get(key).is_some_and(|at| at.elapsed() < within) {
+            return true;
+        }
+        self.pressed.insert(key.to_owned(), std::time::Instant::now());
+        false
+    }
+
     pub(super) fn act(&mut self, act: render::Act, cx: &mut Context<Self>) {
         use render::Act;
         match act {
             Act::Toggle(id) => self.toggle(&id, cx),
-            Act::Answer { entry, option } => self.answer(&entry, json!({ "option": option })),
+            Act::Answer { entry, option } => self.answer(&entry, json!({ "option": option }), cx),
             // A double click presses once ("Log in" twice would start two logins); pressed
             // again later (a retry), it runs again.
-            Act::Press(entry) if self.pressed.get(&entry).is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2)) => {}
             Act::Press(entry) => {
-                self.pressed.insert(entry.clone(), std::time::Instant::now());
+                if self.pressed_lately(&entry, std::time::Duration::from_secs(2)) {
+                    return;
+                }
                 match self.agent {
                     Some(agent) => conn::command("loom window", "press", json!({ "agent": agent.to_string(), "entry": entry })),
                     None => println!("PRESS {entry}"),
@@ -120,7 +138,7 @@ impl Chat {
                 }
                 self.redraw_question(&entry, cx);
             }
-            Act::Send { entry, skip } => self.send_form(&entry, skip),
+            Act::Send { entry, skip } => self.send_form(&entry, skip, cx),
             Act::OpenFile(path) => cx.emit(OpenFile(path.into(), None)),
             Act::Link(link) => self.open_link(&link, cx),
             Act::FixFindings(entry) => self.fix_findings(&entry, cx),
@@ -250,6 +268,12 @@ impl Chat {
         self.sel.borrow_mut().set_selection(Some(Selection { anchor: select::pos(a.min(last), 0, 0), head: select::pos(b.min(last), usize::MAX, usize::MAX) }));
         cx.notify();
     }
+}
+
+/// The picture `bytes` are, of the type they say.
+pub(super) fn image_of(bytes: Vec<u8>) -> gpui::Image {
+    let format = gpui::ImageFormat::from_mime_type(image_mime(&bytes)).unwrap_or(gpui::ImageFormat::Png);
+    gpui::Image::from_bytes(format, bytes)
 }
 
 /// A picture's type by its first bytes (what loomd kept: PNG mostly, JPEG, GIF or WebP).
