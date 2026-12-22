@@ -178,7 +178,7 @@ impl File {
         self.note.is_some()
     }
 
-    fn new(&self) -> bool {
+    fn is_new(&self) -> bool {
         crate::files::new_to_git(&self.status)
     }
 }
@@ -688,7 +688,7 @@ impl ReviewPage {
     /// it is asked about, then goes to the trash.
     fn revert(&mut self, file: usize, hunk: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(f) = self.files.get(file) else { return };
-        if f.new() {
+        if f.is_new() {
             let this = cx.entity().downgrade();
             let dialog = crate::files::trash_dialog(&f.name, f.path.clone().into(), move |cx| {
                 this.update(cx, |p, cx| p.read(cx)).ok();
@@ -947,7 +947,7 @@ impl Render for ReviewPage {
                                 }
                                 Row::Head(fi, hi) => {
                                     let this = this.clone();
-                                    let label = if files[fi].new() { "Move to trash" } else { "Revert" };
+                                    let label = if files[fi].is_new() { "Move to trash" } else { "Revert" };
                                     div()
                                         .flex()
                                         .items_center()
@@ -955,7 +955,7 @@ impl Render for ReviewPage {
                                         .child(div().flex_1().min_w_0().child(crate::diffview::row(&files[fi].hunks[hi], None, &theme, 12.)))
                                         .child(small(SharedString::from(format!("revert-{fi}-{hi}")), label, &theme, move |window, cx| {
                                             this.update(cx, |p, cx| p.revert(fi, hi, window, cx)).ok();
-                                        }).text_size(px(11.)).aria_label(if files[fi].new() { format!("Move {} to the trash", files[fi].name) } else { format!("Revert this change to {}", files[fi].name) }))
+                                        }).text_size(px(11.)).aria_label(if files[fi].is_new() { format!("Move {} to the trash", files[fi].name) } else { format!("Revert this change to {}", files[fi].name) }))
                                         .into_any_element()
                                 }
                                 Row::Line(fi, hi, li) => crate::diffview::row(&files[fi].hunks[hi], Some(li), &theme, 12.),

@@ -28,7 +28,7 @@ impl Agents {
 
     pub(super) fn put_toast(&mut self, toast: Entity<loom_ui::toast::Toast>, cx: &mut Context<Self>) {
         let kind = |t: &Entity<loom_ui::toast::Toast>| (t.read(cx).is_error(), t.read(cx).has_action());
-        match toast_turn(self.toast.as_ref().map(&kind), kind(&toast)) {
+        match toast_turn(self.toast.as_ref().map(kind), kind(&toast)) {
             Turn::Now => {
                 cx.subscribe(&toast, |a, _, _: &gpui::DismissEvent, cx| {
                     a.toast = None;
