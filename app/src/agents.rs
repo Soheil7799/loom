@@ -54,8 +54,10 @@ mod views;
 mod working;
 
 pub use keys::bind_keys;
-use chrome::{DraggedAgent, Mark, Resize, appearance_dark, open_count, overlap_badge, overlap_words, side_row, status_mark, unfocused_tab};
+use chrome::{DraggedAgent, Resize, appearance_dark, open_count, overlap_badge, overlap_words, side_row, unfocused_tab};
+pub(crate) use chrome::{Mark, status_mark, still_mark};
 use inbox::keep_snoozed;
+pub(crate) use overlays::go_to_labels;
 pub(crate) use render::{TAGLINE, mark};
 use render::{full, wordmark};
 
@@ -542,6 +544,7 @@ impl Agents {
             }),
             unfocused_tab(window, cx),
             cx.observe_window_appearance(window, |a, window, cx| {
+                cx.set_global(crate::themes::SystemDark(appearance_dark(window)));
                 a.apply_settings(cx);
             }),
             // Left and back: the digest's clock.

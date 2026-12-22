@@ -1,7 +1,7 @@
 //! Home as a deck: widgets on a grid (four columns, two when the main view is narrow), each a
 //! glance at one thing, of the size the user gives it and packed in their order (grid.rs), at
-//! least a row high and as tall as what it holds. A widget with nothing to show folds into one
-//! quiet line under the deck; one still loading shows its frame, never "nothing"; Needs you
+//! least a row high and as tall as what it holds. A widget with nothing to show isn't drawn (Edit
+//! Home lists it); one still loading shows its frame, never "nothing"; Needs you
 //! comes first, full width, while it holds anything, two rows high when it holds more than three
 //! (it has no size of its own); every other widget is drawn exactly at its size, rows past what
 //! fits said as "and N more". The user orders, sizes and hides them (Settings, or Arrange… under
@@ -30,7 +30,8 @@ use super::grid::{self, Size};
 
 mod edit;
 pub(crate) use edit::{DraggedNew, DraggedWidget, Edit};
-use super::{Open, Overview, overlap_pairs, status_color, todo_line};
+use super::{Open, Overview, overlap_pairs, todo_line};
+use crate::agents::{Mark, status_mark, still_mark};
 
 /// A widget's least height a grid row high: a card holding `FIT[0]` one-line rows (tested), so
 /// a row or a job coming grows nothing; the others in its grid row stretch to it. And the gap
@@ -105,34 +106,14 @@ fn synced(feed: &Option<loom_core::window::feed::Feed>) -> bool {
     feed.as_ref().is_some_and(|f| f.synced())
 }
 
-/// A widget as the deck draws it: its card, or, with nothing to show, its words in the quiet
-/// line under the deck (its icon and what it would say).
+/// A widget as the deck draws it: its card, or nothing while it has nothing to show.
 enum Drawn {
     /// Its card and the (columns, rows) it takes.
     Card((u16, u16), AnyElement),
     /// Its frame while its source hasn't answered.
     Loading((u16, u16), AnyElement),
-    Quiet(&'static str, String),
-    /// Nothing to show, and nothing said under the deck either (another line says it, or it is
-    /// rarely anything): its icon and words, for its card while Home is edited.
+    /// Nothing to show: its icon and words, for its card while Home is edited.
     Empty(&'static str, String),
-}
-
-/// The quiet line under the deck: each widget with nothing to show, an icon and a few words.
-fn quiet_line(quiet: Vec<(&'static str, String)>, theme: &Theme) -> AnyElement {
-    div()
-        .id("deck-quiet")
-        .role(Role::List)
-        .aria_label("Nothing to show")
-        .flex()
-        .flex_wrap()
-        .gap_x(px(16.))
-        .gap_y(px(6.))
-        .px(px(8.))
-        .text_size(px(scale::TEXT_SM))
-        .text_color(theme.quiet)
-        .children(quiet.into_iter().enumerate().map(|(i, (icon, said))| div().id(("deck-quiet", i)).role(Role::ListItem).aria_label(said.clone()).flex().items_center().gap(px(6.)).child(crate::icons::icon(icon, theme.quiet, 12.)).child(said)))
-        .into_any_element()
 }
 
 /// What got done in `digest`'s projects: turns, files changed, commits and the steps done;
@@ -158,12 +139,13 @@ fn capped(mut rows: Vec<AnyElement>, fit: usize, theme: &Theme) -> Vec<AnyElemen
     rows
 }
 
-/// A one-line row of a widget: its dot, what it is, more about it, a time or place at the
+/// A one-line row of a widget: its dot (an agent's: its state's mark), what it is, more about it, a time or place at the
 /// right; with `agent`, it goes there (a stop of its widget's ↑/↓); with `ask`, the agent's
 /// permission, answered from it.
 struct Row {
     id: SharedString,
     dot: Hsla,
+    mark: Option<AnyElement>,
     text: String,
     sub: Option<String>,
     aside: Option<String>,
@@ -175,7 +157,14 @@ struct Row {
 
 impl Row {
     fn new(id: SharedString, dot: Hsla, text: String, sub: Option<String>, aside: Option<String>, agent: Option<u32>) -> Row {
-        Row { id, dot, text, sub, aside, agent, ask: None, said: None }
+        Row { id, dot, mark: None, text, sub, aside, agent, ask: None, said: None }
+    }
+
+    /// Agent `a`'s row: its mark as the sidebar draws it, its state said by its name.
+    fn of_agent(id: String, a: &SideAgent, sub: Option<String>, aside: Option<String>, theme: &Theme) -> Row {
+        let state = Mark::of(a).name();
+        let said = [Some(a.title.clone()), Some(state.to_owned()), sub.clone().filter(|s| s != state), aside.clone()].into_iter().flatten().collect::<Vec<_>>().join(", ");
+        Row { mark: Some(status_mark(a, theme, true)), said: Some(said), ..Row::new(id.into(), theme.quiet, a.title.clone(), sub, aside, Some(a.id)) }
     }
 }
 
@@ -364,10 +353,16 @@ fn needs_you(a: &SideAgent) -> bool {
     a.questions > 0 || matches!(a.status, Status::Blocked | Status::Failed)
 }
 
+/// Whether another of `agents` is called as `a` is: their rows then say their project.
+fn shares_title(agents: &[SideAgent], a: &SideAgent) -> bool {
+    agents.iter().any(|b| b.id != a.id && b.title == a.title)
+}
+
 /// The agents in the order the Agents widget lists them: what works first, then what waits,
 /// then the rest by when it was last used.
 fn by_state(agents: &[SideAgent]) -> Vec<&SideAgent> {
     let rank = |a: &SideAgent| match a.status {
+        _ if needs_you(a) => 1,
         Status::Working | Status::Starting => 0,
         Status::Blocked | Status::Failed => 1,
         Status::Idle => 2,
@@ -555,7 +550,7 @@ impl Overview {
             .line_height(px(18.))
             .rounded(px(scale::RADIUS_MD))
             .text_size(px(scale::TEXT_MD))
-            .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(r.dot))
+            .child(r.mark.unwrap_or_else(|| dot(r.dot)))
             // (a permission's tool line is what to read: its name takes less)
             .child(div().flex_shrink_0().max_w(gpui::relative(if asks { 0.35 } else { 0.55 })).truncate().font_weight(FontWeight::MEDIUM).child(r.text))
             // (what it says takes the room left, the aside at the right either way)
@@ -628,10 +623,18 @@ impl Overview {
     fn clock(&self, agents: &[SideAgent], moves: usize, theme: &Theme) -> AnyElement {
         let now = loom_core::schedule::now();
         let need = agents.iter().filter(|a| needs_you(a)).count() + moves;
-        let working = agents.iter().filter(|a| matches!(a.status, Status::Working | Status::Starting)).count();
-        let idle = agents.iter().filter(|a| a.status == Status::Idle).count();
-        let resting = agents.iter().filter(|a| a.status == Status::Suspended).count();
-        let states: Vec<(usize, &str, Hsla)> = [(need, word(need, "needs you", "need you"), theme.wait), (working, "working", theme.accent), (idle, "idle", theme.ok), (resting, "resting", theme.quiet)].into_iter().filter(|(n, ..)| *n > 0).collect();
+        let of = |marks: &[Mark]| agents.iter().filter(|a| marks.contains(&Mark::of(a))).count();
+        let done = of(&[Mark::Done]);
+        let states: Vec<(usize, &str, Mark)> = [
+            (need, word(need, "needs you", "need you"), Mark::Blocked),
+            (of(&[Mark::Working, Mark::Starting]), "working", Mark::Working),
+            (done, word(done, "new reply", "new replies"), Mark::Done),
+            (of(&[Mark::Idle]), "idle", Mark::Idle),
+            (of(&[Mark::Resting]), "resting", Mark::Resting),
+        ]
+        .into_iter()
+        .filter(|(n, ..)| *n > 0)
+        .collect();
         // (no agent: how to start one, in a project open, else how to open one)
         let projects = self.projects.as_ref().filter(|f| f.synced()).map(|f| !f.items().is_empty());
         let none = match projects {
@@ -657,7 +660,7 @@ impl Overview {
                     .gap(px(14.))
                     .text_size(px(scale::TEXT_MD))
                     .children(calm.map(|c| div().text_color(theme.quiet).child(c)))
-                    .children(states.into_iter().map(|(n, word, color)| div().flex().items_center().gap(px(6.)).child(div().size(px(7.)).rounded_full().bg(color)).child(div().font(fonts::digits(FontWeight::NORMAL)).child(format!("{n} {word}"))))),
+                    .children(states.into_iter().map(|(n, word, mark)| div().flex().items_center().gap(px(6.)).child(still_mark(mark, theme)).child(div().font(fonts::digits(FontWeight::NORMAL)).child(format!("{n} {word}"))))),
             )
             .into_any_element()
     }
@@ -673,7 +676,7 @@ impl Overview {
         let account = self.usage.as_ref().and_then(|f| f.items().iter().find(|i| i["id"] == "account").cloned());
         let windows: Vec<Value> = account.as_ref().and_then(|a| a["windows"].as_array().cloned()).unwrap_or_default();
         if windows.is_empty() {
-            return Drawn::Quiet(crate::icons::GAUGE, "Plan limits after the first reply".to_owned());
+            return Drawn::Empty(crate::icons::GAUGE, "Plan limits after the first reply".to_owned());
         }
         let mut shown: Vec<(String, Option<f64>, Option<String>)> = windows.iter().take(2).map(|w| (limit_name(w["kind"].as_str().unwrap_or("limit")), w["utilization"].as_f64().map(loom_core::unattended::percent), when(&w["resets_at"]))).collect();
         if size == Size::Small {
@@ -713,6 +716,9 @@ impl Overview {
         let cards: Vec<Value> = self.overview.as_ref().map(|f| f.items().clone()).unwrap_or_default();
         let mut rows: Vec<Row> = Vec::new();
         for a in agents {
+            // (the row's text says the state too: nothing more for a screen reader)
+            let mark = needs_you(a).then(|| status_mark(a, theme, true));
+            let place = shares_title(agents, a).then(|| a.project_name.clone());
             // A permission: what it wants, answered here.
             let first = cards.iter().find(|c| c["id"].as_str() == Some(a.id.to_string().as_str())).map(|c| c["questions"][0].clone()).unwrap_or_default();
             if a.questions > 0
@@ -722,11 +728,12 @@ impl Overview {
                 let title = first["title"].as_str().unwrap_or("a tool");
                 if !crate::pill::readable(&first, &allow, READABLE) {
                     // (more than the row can show: read in its conversation, answered there)
-                    rows.push(Row::new(SharedString::from(format!("deck-need-{}", a.id)), theme.wait, a.title.clone(), Some(crate::pill::read_it_there(&first, &allow)), None, Some(a.id)));
+                    rows.push(Row { mark, ..Row::new(SharedString::from(format!("deck-need-{}", a.id)), theme.wait, a.title.clone(), Some(crate::pill::read_it_there(&first, &allow)), place, Some(a.id)) });
                     continue;
                 }
                 let since = self.asks.get(&a.id).filter(|(e, _)| *e == entry).map_or_else(Instant::now, |(_, at)| *at);
-                let mut row = Row::new(SharedString::from(format!("deck-need-{}", a.id)), theme.wait, a.title.clone(), Some(format!("Wants to run: {title}")), None, Some(a.id));
+                let mut row = Row::new(SharedString::from(format!("deck-need-{}", a.id)), theme.wait, a.title.clone(), Some(format!("Wants to run: {title}")), place, Some(a.id));
+                row.mark = mark;
                 row.ask = Some(Ask { entry, since });
                 rows.push(row);
                 continue;
@@ -742,7 +749,7 @@ impl Overview {
             } else {
                 continue;
             };
-            rows.push(Row::new(SharedString::from(format!("deck-need-{}", a.id)), color, a.title.clone(), Some(sub), None, Some(a.id)));
+            rows.push(Row { mark, ..Row::new(SharedString::from(format!("deck-need-{}", a.id)), color, a.title.clone(), Some(sub), place, Some(a.id)) });
         }
         for (i, m) in moves.iter().enumerate() {
             let agent = agents.iter().find(|a| m["agent"].as_str() == Some(a.id.to_string().as_str()));
@@ -794,7 +801,7 @@ impl Overview {
     }
 
     /// Every agent: its state, what it does now or how far its todo is, going to it. Without
-    /// any, nothing under the deck (the clock's line says so, and how to start one).
+    /// any, no card (the clock's line says so, and how to start one).
     fn agents_widget(&self, agents: &[SideAgent], theme: &Theme, cx: &mut Context<Self>) -> Drawn {
         if !synced(&self.agents) {
             return Drawn::Loading(self.cells("agents"), self.loading("agents", "Agents", crate::icons::WORKSHOP, self.cells("agents"), theme));
@@ -802,7 +809,7 @@ impl Overview {
         if agents.is_empty() {
             return Drawn::Empty(crate::icons::WORKSHOP, "No agents open".to_owned());
         }
-        // (Medium: what each does; Large and Wide: its project too)
+        // (Medium: what each does; Large and Wide, or two agents of one name: its project too)
         let projects = self.size("agents") != Size::Medium;
         let rows: Vec<Row> = by_state(agents)
             .into_iter()
@@ -813,7 +820,7 @@ impl Overview {
                     Status::Suspended => Some("resting".to_owned()),
                     _ => todo.or_else(|| (a.used > 0).then(|| loom_core::paths::ago((loom_core::state::now()).saturating_sub(a.used)))),
                 };
-                Row::new(SharedString::from(format!("deck-agent-{}", a.id)), status_color(a.status, theme), a.title.clone(), sub, projects.then(|| a.project_name.clone()), Some(a.id))
+                Row::of_agent(format!("deck-agent-{}", a.id), a, sub, (projects || shares_title(agents, a)).then(|| a.project_name.clone()), theme)
             })
             .collect();
         let n = rows.len();
@@ -840,7 +847,7 @@ impl Overview {
             })
             .collect();
         if rows.is_empty() {
-            return Drawn::Quiet(crate::icons::CLOCK, if later.is_empty() { "No prompts scheduled".to_owned() } else { format!("Nothing scheduled for today, {} later", later.len()) });
+            return Drawn::Empty(crate::icons::CLOCK, if later.is_empty() { "No prompts scheduled".to_owned() } else { format!("Nothing scheduled for today, {} later", later.len()) });
         }
         let size = self.cells("today");
         let rows = self.rows("today", rows, if later.is_empty() { fit(size) } else { fit(size) - 1 }, theme, cx);
@@ -872,7 +879,7 @@ impl Overview {
             })
             .collect();
         if rows.is_empty() {
-            return Drawn::Quiet(crate::icons::JOBS, "No jobs".to_owned());
+            return Drawn::Empty(crate::icons::JOBS, "No jobs".to_owned());
         }
         let size = self.size("jobs");
         let cells = size.cells();
@@ -891,7 +898,7 @@ impl Overview {
         let size = self.cells("done");
         let Some(done) = &self.done else { return Drawn::Loading(size, self.loading("done", "Done today", crate::icons::CIRCLE_CHECK, size, theme)) };
         let Some((turns, files, commits, steps)) = day_done(done.as_array().map(Vec::as_slice).unwrap_or_default()) else {
-            return Drawn::Quiet(crate::icons::CIRCLE_CHECK, "Nothing done yet today".to_owned());
+            return Drawn::Empty(crate::icons::CIRCLE_CHECK, "Nothing done yet today".to_owned());
         };
         let kind = self.size("done");
         let stats = [(turns, "turn", "turns"), (files, "file changed", "files changed"), (commits, "commit", "commits"), (steps.len(), "step done", "steps done")];
@@ -912,7 +919,7 @@ impl Overview {
             // (only what was done: no row of big zeros)
             .child(div().flex().flex_wrap().gap_x(px(22.)).children(stats.into_iter().filter(|(n, ..)| *n > 0).map(stat)))
             .when(kind != Size::Large, |d| d.children(last.first().map(|last| small_line(format!("Last done: {last}"), theme.quiet))))
-            .when(kind == Size::Large && !last.is_empty(), |d| d.child(div().flex().flex_col().gap(px(2.)).child(small_line("Last done".to_owned(), theme.quiet)).children(last.iter().map(|s| div().flex().items_center().gap(px(6.)).min_w_0().child(crate::icons::icon(crate::icons::CIRCLE_CHECK, theme.ok, 12.)).child(div().min_w_0().truncate().text_size(px(scale::TEXT_MD)).child((*s).clone()))))));
+            .when(kind == Size::Large && !last.is_empty(), |d| d.child(div().flex().flex_col().gap(px(2.)).child(small_line("Last done".to_owned(), theme.quiet)).children(last.iter().map(|s| div().flex().items_center().gap(px(6.)).min_w_0().child(crate::icons::icon(crate::icons::CIRCLE_CHECK, theme.ok, scale::ICON_SM)).child(div().min_w_0().truncate().text_size(px(scale::TEXT_MD)).child((*s).clone()))))));
         Drawn::Card(size, card("done", "Done today", crate::icons::CIRCLE_CHECK, size, None, theme).child(body).into_any_element())
     }
 
@@ -924,7 +931,7 @@ impl Overview {
         let most = week.iter().map(|(_, n)| *n).max().unwrap_or(0);
         let today = week.last().map_or(0, |(_, n)| *n);
         if most == 0 {
-            return Drawn::Quiet(crate::icons::CHART, "No tokens used this week".to_owned());
+            return Drawn::Empty(crate::icons::CHART, "No tokens used this week".to_owned());
         }
         let kind = self.size("tokens");
         if kind == Size::Small {
@@ -967,7 +974,7 @@ impl Overview {
         }
         let rows = self.branches.rows(theme);
         if rows.is_empty() {
-            return Drawn::Quiet(crate::icons::GRAPH, "Every repo is clean".to_owned());
+            return Drawn::Empty(crate::icons::GRAPH, "Every repo is clean".to_owned());
         }
         let size = self.cells("repos");
         Drawn::Card(size, card("repos", "Repos", crate::icons::GRAPH, size, None, theme).child(div().flex_1().flex().flex_col().gap(px(4.)).children(capped(rows, fit(size), theme))).into_any_element())
@@ -995,7 +1002,7 @@ impl Overview {
             })
             .collect();
         if rows.is_empty() {
-            return Drawn::Quiet(crate::icons::CHANGES, "No files edited lately".to_owned());
+            return Drawn::Empty(crate::icons::CHANGES, "No files edited lately".to_owned());
         }
         let size = self.cells("who");
         Drawn::Card(size, card("who", "Who's on what", crate::icons::CHANGES, size, None, theme).child(div().flex_1().flex().flex_col().gap(px(4.)).children(capped(rows, fit(size), theme))).into_any_element())
@@ -1052,7 +1059,7 @@ impl Overview {
     /// only: each one's state, name and folder. Nothing under the deck when its CLI can't list
     /// them (or before it was asked).
     fn outside(&self, theme: &Theme, cx: &mut Context<Self>) -> Drawn {
-        let Some(all) = self.outside.as_ref() else { return Drawn::Empty(crate::icons::TAIL, "This Claude Code can't list its sessions".to_owned()) };
+        let Some(all) = self.outside.as_ref() else { return Drawn::Empty(crate::icons::OUTSIDE, "This Claude Code can't list its sessions".to_owned()) };
         // (one loom resumed is loom's)
         let ours: Vec<String> = self.overview.as_ref().map(|f| f.items().iter().filter_map(|c| c["session"].as_str().map(str::to_owned)).collect()).unwrap_or_default();
         let now = loom_core::state::now() as i64;
@@ -1076,7 +1083,7 @@ impl Overview {
             .collect();
         let n = rows.len();
         if n == 0 {
-            return Drawn::Quiet(crate::icons::TAIL, "No Claude Code sessions outside loom".to_owned());
+            return Drawn::Empty(crate::icons::OUTSIDE, "No Claude Code sessions outside loom".to_owned());
         }
         let size = self.size("outside");
         let cells = size.cells();
@@ -1085,9 +1092,9 @@ impl Overview {
             let working = rows.iter().filter(|r| r.dot == theme.accent).count();
             let line = (working > 0).then(|| format!("{working} working"));
             let label = [Some(format!("Outside loom: {n} {}", word(n, "session", "sessions"))), line.clone()].into_iter().flatten().collect::<Vec<_>>().join(", ");
-            return Drawn::Card(cells, card("outside", "Outside loom", crate::icons::TAIL, cells, None, theme).aria_label(label).child(figure(n.to_string(), word(n, "session", "sessions"), theme)).children(line.map(|l| small_line(l, theme.accent))).into_any_element());
+            return Drawn::Card(cells, card("outside", "Outside loom", crate::icons::OUTSIDE, cells, None, theme).aria_label(label).child(figure(n.to_string(), word(n, "session", "sessions"), theme)).children(line.map(|l| small_line(l, theme.accent))).into_any_element());
         }
-        Drawn::Card(cells, card("outside", "Outside loom", crate::icons::TAIL, cells, Some(count(n, theme.quiet)), theme).child(self.rows("outside", rows, fit(cells), theme, cx)).into_any_element())
+        Drawn::Card(cells, card("outside", "Outside loom", crate::icons::OUTSIDE, cells, Some(count(n, theme.quiet)), theme).child(self.rows("outside", rows, fit(cells), theme, cx)).into_any_element())
     }
 
     /// The user's own cards (commands in Settings, run by loomd): a big value and a few lines.
@@ -1174,20 +1181,21 @@ impl Overview {
             return Drawn::Loading(cells, self.loading("todo", "Todo", crate::icons::TODO, cells, theme));
         }
         let Some((agent, todo)) = by_state(agents).into_iter().find_map(|a| Some((a, self.todo_of(a.id).filter(|t| loom_core::todo::progress(t).1 > 0)?))) else {
-            return Drawn::Quiet(crate::icons::TODO, "No agent keeps a todo".to_owned());
+            return Drawn::Empty(crate::icons::TODO, "No agent keeps a todo".to_owned());
         };
         let (done, all) = loom_core::todo::progress(&todo);
         let steps = todo["steps"].as_array().cloned().unwrap_or_default();
         let current = steps.iter().position(|s| s["status"] == "doing");
         let text = |key: &str| todo[key].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
         let now = text("now").or_else(|| current.and_then(|i| steps[i]["title"].as_str().map(str::to_owned))).or_else(|| text("goal"));
-        let mut rows = vec![Row::new(SharedString::from(format!("deck-todo-{}", agent.id)), status_color(agent.status, theme), agent.title.clone(), now, None, Some(agent.id))];
+        let mut rows = vec![Row::of_agent(format!("deck-todo-{}", agent.id), agent, now, None, theme)];
         if size == Size::Large {
             // (the steps not finished, and the one being done)
             let open = |(i, s): &(usize, &Value)| Some(*i) == current || !matches!(s["status"].as_str(), Some("done" | "skipped"));
             rows.extend(steps.iter().enumerate().filter(open).map(|(i, s)| {
-                let (_, color) = crate::widgets::step_mark(s["status"].as_str().unwrap_or("todo"), theme);
-                Row::new(SharedString::from(format!("deck-todo-step-{i}")), color, format!("{}.", i + 1), s["title"].as_str().map(str::to_owned), None, None)
+                let (icon, color) = crate::widgets::step_mark(s["status"].as_str().unwrap_or("todo"), theme);
+                let mark = Some(crate::icons::icon(icon, color, scale::MARK).into_any_element());
+                Row { mark, ..Row::new(SharedString::from(format!("deck-todo-step-{i}")), color, format!("{}.", i + 1), s["title"].as_str().map(str::to_owned), None, None) }
             }));
         }
         let share = if all == 0 { 0. } else { done as f32 / all as f32 };
@@ -1204,7 +1212,7 @@ impl Overview {
         }
         let mut all: Vec<Value> = self.decisions.as_ref().map(|f| f.items().clone()).unwrap_or_default();
         if all.is_empty() {
-            return Drawn::Quiet(crate::icons::SCRIBE, "No decisions kept yet".to_owned());
+            return Drawn::Empty(crate::icons::SCRIBE, "No decisions kept yet".to_owned());
         }
         // (newest first, as loomd gives them; those to confirm before the rest)
         all.sort_by_key(|d| d["state"] == "confirmed");
@@ -1287,20 +1295,15 @@ impl Overview {
             return self.edit_deck(drawn, cols, theme, cx);
         }
         let mut cards: Vec<(&'static str, (u16, u16), AnyElement)> = Vec::new();
-        let mut quiet = Vec::new();
         for (key, d) in drawn {
             match d {
                 Drawn::Card(size, card) | Drawn::Loading(size, card) => cards.push((key, size, card)),
-                Drawn::Quiet(icon, said) => quiet.push((icon, said)),
                 Drawn::Empty(..) => {}
             }
         }
         if let Some(left_off) = left_off {
             // (first of the rest: `place` puts it right under Needs you, wherever that is in the order)
             cards.insert(0, ("leftoff", Size::Wide.cells(), left_off));
-        }
-        if !quiet.is_empty() {
-            cards.push(("quiet", Size::Wide.cells(), quiet_line(quiet, theme)));
         }
         let cells = grid::place(&cards.iter().map(|(key, size, _)| (*key, *size)).collect::<Vec<_>>(), cols);
         // The cards moved (one folded, grew or came): what is now under the pointer waits the

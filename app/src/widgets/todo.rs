@@ -6,31 +6,20 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use gpui::{Hsla, Role, SharedString, div, prelude::*, px};
-use loom_core::agent::Status;
 use loom_ui::theme::Theme;
 use serde_json::Value;
 
 use super::state::Kind;
 use super::{OpenFile, Todos};
 
-pub(super) fn status_colour(status: Status, theme: &Theme) -> Hsla {
-    match status {
-        Status::Working | Status::Starting => theme.accent,
-        Status::Blocked => theme.wait,
-        Status::Failed => theme.err,
-        Status::Idle => theme.ok,
-        Status::Suspended => theme.quiet,
-    }
-}
-
-/// A step's mark and its colour.
+/// A step's mark (an icon of icons.rs) and its colour.
 pub(crate) fn mark(status: &str, theme: &Theme) -> (&'static str, Hsla) {
     match status {
-        "done" => ("✓", theme.ok),
-        "doing" => ("●", theme.accent),
-        "blocked" => ("!", theme.err),
-        "skipped" => ("–", theme.quiet),
-        _ => ("○", theme.quiet),
+        "done" => (crate::icons::MARK_CHECK, theme.ok),
+        "doing" => (crate::icons::MARK_DOT, theme.accent),
+        "blocked" => (crate::icons::MARK_CROSS, theme.err),
+        "skipped" => (crate::icons::MINIMIZE, theme.quiet),
+        _ => (crate::icons::MARK_RING, theme.quiet),
     }
 }
 
@@ -118,7 +107,7 @@ fn evidence(s: &Value, place: &str, thumbs: bool, look: &Look, theme: &Theme) ->
 }
 
 /// The focused agent's todo, in its box: the progress bar, goal, now, what blocks it, its
-/// finished steps in one "✓ 5 done" row (`done_shown`: listed under it), then the step being
+/// finished steps in one "5 done" row (`done_shown`: listed under it), then the step being
 /// done (with none, the last one done) and those to come. Thumbnails only on that step; the
 /// other steps say how many pictures they have.
 pub(super) fn body(agent: u32, todo: &Value, done_shown: bool, theme: &Theme, look: &Look) -> Vec<gpui::AnyElement> {
@@ -132,7 +121,7 @@ pub(super) fn body(agent: u32, todo: &Value, done_shown: bool, theme: &Theme, lo
     let current = steps.iter().position(|s| s["status"] == "doing").or_else(|| steps.iter().rposition(|s| s["status"] == "done"));
     let step_row = |s: &Value, place: String, inner: bool, thumbs: bool| {
         let status = s["status"].as_str().unwrap_or("todo");
-        let (glyph, colour) = mark(status, theme);
+        let (icon, colour) = mark(status, theme);
         let note = s["note"].as_str().unwrap_or_default().to_owned();
         let time = step_time(s, look.now, &progress);
         div()
@@ -140,7 +129,8 @@ pub(super) fn body(agent: u32, todo: &Value, done_shown: bool, theme: &Theme, lo
             .gap(px(8.))
             .when(inner, |d| d.pl(px(18.)))
             .text_size(px(12.))
-            .child(div().w(px(10.)).flex_shrink_0().text_color(colour).child(glyph))
+            // (as high as the title's first line, the mark at its middle)
+            .child(div().w(px(10.)).h(px(19.)).flex_shrink_0().flex().items_center().child(crate::icons::icon(icon, colour, loom_ui::scale::MARK)))
             .child(
                 div()
                     .flex()
@@ -159,7 +149,7 @@ pub(super) fn body(agent: u32, todo: &Value, done_shown: bool, theme: &Theme, lo
         rows.push(super::rows::text(goal).text_size(px(12.)).text_color(theme.fg.opacity(0.85)).into_any_element());
     }
     if !now.is_empty() {
-        rows.push(super::rows::text(format!("▸ {now}")).text_size(px(12.)).text_color(theme.accent).into_any_element());
+        rows.push(super::rows::text(format!("Now: {now}")).text_size(px(12.)).text_color(theme.accent).into_any_element());
     }
     if !blocked.is_empty() {
         rows.push(super::rows::text(format!("Blocked: {blocked}")).text_size(px(12.)).text_color(theme.wait).into_any_element());
@@ -173,7 +163,11 @@ pub(super) fn body(agent: u32, todo: &Value, done_shown: bool, theme: &Theme, lo
             .self_start()
             .text_size(px(12.))
             .text_color(theme.ok)
-            .aria_label(format!("{} the finished steps: {}", if done_shown { "Hide" } else { "Show" }, label.trim_start_matches("✓ ")))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(crate::icons::icon(crate::icons::MARK_CHECK, theme.ok, loom_ui::scale::MARK))
+            .aria_label(format!("{} the finished steps: {}", if done_shown { "Hide" } else { "Show" }, label))
             .aria_expanded(done_shown)
             .into_any_element(),
         );

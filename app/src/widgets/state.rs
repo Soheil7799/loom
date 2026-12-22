@@ -353,15 +353,15 @@ pub(super) fn todo_head(todo: &Value) -> (String, String) {
     (format!("{done}/{all}"), if now.is_empty() { String::new() } else { format!("now: {now}") })
 }
 
-/// The done-steps row: "✓ 5 done", "✓ 5 done · 1 skipped" (None: neither).
+/// The done-steps row: "5 done", "5 done · 1 skipped" (None: neither).
 pub(super) fn done_label(todo: &Value) -> Option<String> {
     let steps = todo["steps"].as_array().map(Vec::as_slice).unwrap_or_default();
     let of = |status: &str| steps.iter().filter(|s| s["status"] == status).count();
     match (of("done"), of("skipped")) {
         (0, 0) => None,
-        (done, 0) => Some(format!("✓ {done} done")),
+        (done, 0) => Some(format!("{done} done")),
         (0, skipped) => Some(format!("{skipped} skipped")),
-        (done, skipped) => Some(format!("✓ {done} done · {skipped} skipped")),
+        (done, skipped) => Some(format!("{done} done · {skipped} skipped")),
     }
 }
 
@@ -521,7 +521,7 @@ mod tests {
         assert_eq!(waiting(1000, 1000 + 3 * 3600), Some("waiting 3 h".to_owned()));
         assert_eq!(count(1, "file", "files"), "1 file");
         let todo = json!({ "steps": [{ "status": "done" }, { "status": "done" }, { "status": "skipped" }, { "status": "doing" }] });
-        assert_eq!(done_label(&todo).as_deref(), Some("✓ 2 done · 1 skipped"));
+        assert_eq!(done_label(&todo).as_deref(), Some("2 done · 1 skipped"));
         assert_eq!(done_label(&json!({ "steps": [{ "status": "todo" }] })), None);
         assert_eq!(announcement("Needs you", &[]), None);
     }

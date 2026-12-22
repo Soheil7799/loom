@@ -201,7 +201,8 @@ impl Agents {
                         // (the root's: GPUI's own lookup goes by the last drawn context, empty after a frame)
                     None => loom_ui::kbd::binding_in(&*action, &self.focus_handle, window),
                     };
-                    Some((key?, what))
+                    // (only a chord left: its own key does something else here)
+                    key.filter(|k| !k.contains(' ')).map(|k| (k, what))
                 })
                 .take(5)
                 .collect()
@@ -283,8 +284,8 @@ pub(super) fn pane_of(stack: &[gpui::KeyContext]) -> Option<Pane> {
 /// agent in view is `busy`.
 pub(super) fn hints(pane: Option<Pane>, busy: bool) -> Vec<(&'static str, Box<dyn gpui::Action>)> {
     match pane {
-        Some(Pane::Chat) if busy => vec![("stop", Box::new(crate::chat::Stop)), ("send into the turn", Box::new(crate::chat::SendNow)), ("next mode", Box::new(crate::chat::NextMode)), ("find", Box::new(crate::chat::Find)), ("every action", Box::new(Palette))],
-        Some(Pane::Chat) => vec![("next mode", Box::new(crate::chat::NextMode)), ("find", Box::new(crate::chat::Find)), ("every action", Box::new(Palette))],
+        Some(Pane::Chat) if busy => vec![("stop", Box::new(crate::chat::Stop)), ("send into the turn", Box::new(crate::chat::SendNow)), ("next permission mode", Box::new(crate::chat::NextMode)), ("find", Box::new(crate::chat::Find)), ("every action", Box::new(Palette))],
+        Some(Pane::Chat) => vec![("next permission mode", Box::new(crate::chat::NextMode)), ("find", Box::new(crate::chat::Find)), ("every action", Box::new(Palette))],
         Some(Pane::Sidebar) => vec![("next", Box::new(SideDown)), ("previous", Box::new(SideUp)), ("rename", Box::new(Rename)), ("its menu", Box::new(RowMenu)), ("rest", Box::new(RestAgent)), ("remove", Box::new(CloseAgent))],
         Some(Pane::Files) => vec![("open", Box::new(crate::files::TreeOpen)), ("unfold", Box::new(crate::files::TreeIn)), ("rename", Box::new(crate::files::TreeRename)), ("trash", Box::new(crate::files::TreeTrash)), ("find a file", Box::new(FindFile))],
         Some(Pane::Review) => vec![("next", Box::new(crate::review::NextHunk)), ("previous", Box::new(crate::review::PreviousHunk)), ("viewed", Box::new(crate::review::ViewedFile)), ("revert", Box::new(crate::review::RevertHunk)), ("comment", Box::new(crate::review::CommentHere)), ("send comments", Box::new(crate::review::SendComments)), ("stage", Box::new(crate::review::StageFile)), ("commit", Box::new(crate::review::CommitStaged)), ("close", Box::new(crate::review::CloseReview))],
@@ -331,7 +332,7 @@ pub(super) fn unfocused_tab(window: &Window, cx: &mut Context<Agents>) -> gpui::
 /// An agent's state as its mark shows it: each its own shape, not only its own colour, and
 /// its own words for screen readers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) enum Mark {
+pub(crate) enum Mark {
     Working,
     Idle,
     /// A reply not seen yet.
@@ -348,7 +349,7 @@ pub(super) enum Mark {
 
 impl Mark {
     /// What needs the user wins (failed, blocked, asked), then what goes on, then what is left.
-    pub(super) fn of(a: &SideAgent) -> Mark {
+    pub(crate) fn of(a: &SideAgent) -> Mark {
         match a.status {
             Status::Failed => Mark::Failed,
             Status::Blocked => Mark::Blocked,
@@ -362,7 +363,7 @@ impl Mark {
     }
 
     /// Its name, as screen readers say it.
-    pub(super) fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Mark::Working => "working",
             Mark::Idle => "idle",
@@ -405,17 +406,24 @@ impl Mark {
 
 /// Agent `a`'s mark as the sidebar draws it (Mark; its row says the state's name, so the mark
 /// itself is not read twice); what works breathes (every working agent in step, on the GPU),
-/// the rest stays still.
-pub(super) fn status_mark(a: &SideAgent, theme: &Theme, reduce: bool) -> gpui::AnyElement {
+/// the rest stays still. Home and the Widgets panel draw it still (`reduce`): one pulse for an
+/// agent is enough.
+pub(crate) fn status_mark(a: &SideAgent, theme: &Theme, reduce: bool) -> gpui::AnyElement {
     let mark = Mark::of(a);
-    let (path, colour) = (mark.icon(), mark.colour(theme));
-    let base = div().flex_shrink_0().size(px(9.)).flex().items_center().justify_center();
     if mark == Mark::Working {
         // Gone quiet: still (what breathes is at work).
-        return base.child(loom_ui::motion::breathing(path, colour, 9., reduce || a.stalled)).into_any_element();
+        let ring = loom_ui::motion::breathing(mark.icon(), mark.colour(theme), loom_ui::scale::MARK, reduce || a.stalled);
+        return div().flex_shrink_0().size(px(loom_ui::scale::MARK)).child(ring).into_any_element();
     }
+    still_mark(mark, theme)
+}
+
+/// `mark` alone, still.
+pub(crate) fn still_mark(mark: Mark, theme: &Theme) -> gpui::AnyElement {
+    let size = loom_ui::scale::MARK;
     // (the dot drawn smaller: a full 9 px disc would read as louder than the rest)
-    base.child(crate::icons::icon(path, colour, if mark == Mark::Idle { 6. } else { 9. })).into_any_element()
+    let icon = crate::icons::icon(mark.icon(), mark.colour(theme), if mark == Mark::Idle { 6. } else { size });
+    div().flex_shrink_0().size(px(size)).flex().items_center().justify_center().child(icon).into_any_element()
 }
 
 /// Who else edited which of `a`'s files lately (`a.overlaps`), by agent: "docs also edited
