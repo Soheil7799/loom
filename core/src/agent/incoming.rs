@@ -306,8 +306,8 @@ impl Agent {
                     .map(|all| {
                         all.iter()
                             .filter_map(|c| Some((c["name"].as_str()?.to_owned(), c["description"].as_str().unwrap_or("").to_owned())))
-                            // Remote control has no place on this machine.
-                            .filter(|(name, _)| !name.contains("remote"))
+                            // Claude Code's own remote control and cloud sessions, which loom never offers.
+                            .filter(|(name, _)| !matches!(name.as_str(), "remote-control" | "remote-env"))
                             .collect()
                     })
                     .unwrap_or_default();

@@ -87,25 +87,25 @@ pub fn add(project: &Path, branch: &str) -> Result<PathBuf, String> {
 /// Files git ignores that a new worktree needs too (`.env`, local settings), as the project's
 /// `.worktreeinclude` names them (gitignore patterns, the file Claude Code reads): copied
 /// in, never over one there. Only copied: nothing of the project's is run.
-fn copy_included(project: &Path, dir: &Path) -> usize {
+fn copy_included(project: &Path, dir: &Path) {
     if !project.join(".worktreeinclude").is_file() {
-        return 0;
+        return;
     }
-    let Ok(listed) = git(project, &["ls-files", "--others", "--ignored", "--exclude-from=.worktreeinclude"]) else { return 0 };
-    let mut copied = 0;
-    for name in listed.lines().filter(|l| !l.is_empty()) {
+    let failed = |what: &str, why: &dyn std::fmt::Display| crate::log::error("worktree", &format!("{} not copied into {}: {why}", what, dir.display()));
+    // (-z: names as they are; otherwise git quotes an accent or a Persian letter)
+    let listed = match git(project, &["ls-files", "-z", "--others", "--ignored", "--exclude-from=.worktreeinclude"]) {
+        Ok(listed) => listed,
+        Err(why) => return failed("what .worktreeinclude names", &why),
+    };
+    for name in listed.split('\0').filter(|l| !l.is_empty()) {
         let (from, to) = (project.join(name), dir.join(name));
         if to.exists() || !from.is_file() {
             continue;
         }
-        if let Some(parent) = to.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        if std::fs::copy(&from, &to).is_ok() {
-            copied += 1;
+        if let Err(why) = std::fs::create_dir_all(to.parent().unwrap_or(dir)).and_then(|()| std::fs::copy(&from, &to)) {
+            failed(name, &why);
         }
     }
-    copied
 }
 
 /// `dir`'s branch merged into what its project has checked out (a merge commit). A conflict
@@ -468,11 +468,12 @@ mod tests {
         assert_eq!(port(&dir), Some(base));
         assert_eq!((port(&project), port(&other)), (None, None));
         // What .worktreeinclude names, git-ignored, comes along (and nothing else ignored).
-        std::fs::write(project.join(".gitignore"), ".env\nconfig/local.toml\nbuild/\n").unwrap();
-        std::fs::write(project.join(".worktreeinclude"), ".env\nconfig/local.toml\n").unwrap();
+        std::fs::write(project.join(".gitignore"), ".env\nconfig/local.toml\nclé.env\nbuild/\n").unwrap();
+        std::fs::write(project.join(".worktreeinclude"), ".env\nconfig/local.toml\nclé.env\n").unwrap();
         git(&project, &["add", ".gitignore", ".worktreeinclude"]).unwrap();
         git(&project, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "ignore"]).unwrap();
         std::fs::write(project.join(".env"), "KEY=1\n").unwrap();
+        std::fs::write(project.join("clé.env"), "KEY=2\n").unwrap();
         std::fs::create_dir_all(project.join("config")).unwrap();
         std::fs::write(project.join("config/local.toml"), "x = 1\n").unwrap();
         std::fs::create_dir_all(project.join("build")).unwrap();
@@ -480,6 +481,7 @@ mod tests {
         let with_env = add(&project, "with-env").unwrap();
         assert_eq!(std::fs::read_to_string(with_env.join(".env")).unwrap(), "KEY=1\n");
         assert!(with_env.join("config/local.toml").is_file());
+        assert!(with_env.join("clé.env").is_file(), "a name git would quote");
         assert!(!with_env.join("build/out").exists());
         git(&project, &["worktree", "remove", "--force", &with_env.to_string_lossy()]).unwrap();
         assert_eq!(diffstat(&dir).unwrap(), Diffstat { committed: true, ..Default::default() });

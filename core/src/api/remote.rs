@@ -225,7 +225,10 @@ impl Inner {
             return;
         }
         let was = !me.hello.replace(Value::Null).is_null();
-        me.writer.take();
+        // Both ways: a loomd that refused still holds its end, and the reading thread would wait on it.
+        if let Some(stream) = me.writer.take() {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
         me.by_sub.borrow_mut().clear();
         for sub in me.followed.borrow().iter().filter_map(Weak::upgrade) {
             sub.sub.take();

@@ -91,13 +91,18 @@ fn totals<'a>(lines: impl Iterator<Item = &'a str>, today: jiff::civil::Date, tz
 
 /// `usage_history` for loom's window and the CLI.
 pub fn serve() {
-    crate::api::hub().handle("usage_history", |who, _| {
+    crate::api::hub().handle_later("usage_history", |who, _, reply| {
         if !matches!(who, Principal::Window | Principal::Cli) {
-            return Err(Error::Forbidden("usage history, but from loom's window or the CLI".into()));
+            return reply(Err(Error::Forbidden("usage history, but from loom's window or the CLI".into())));
         }
-        // shortcut: both files (up to ~20 MB) are read on the core's thread each time; keep daily totals if opening it ever stalls loom.
-        let text: String = FILE.get().map(|f| [f.with_extension("jsonl.1"), f.clone()].iter().filter_map(|f| std::fs::read_to_string(f).ok()).collect()).unwrap_or_default();
-        Ok(totals(text.lines(), jiff::Zoned::now().date(), &TimeZone::system()))
+        // Both files (up to ~20 MB) are read off the core's thread: agents go on meanwhile.
+        crate::rt::spawn_local(async move {
+            let read = || {
+                let text: String = FILE.get().map(|f| [f.with_extension("jsonl.1"), f.clone()].iter().filter_map(|f| std::fs::read_to_string(f).ok()).collect()).unwrap_or_default();
+                totals(text.lines(), jiff::Zoned::now().date(), &TimeZone::system())
+            };
+            reply(crate::rt::spawn_blocking(read).await.map_err(|_| Error::Failed("it stopped unexpectedly".into())));
+        });
     });
 }
 
@@ -152,7 +157,8 @@ mod tests {
         crate::rt::set_host(|_| {}, |_, _| {});
         serve();
         let hub = crate::api::hub();
-        assert!(hub.connect(Principal::Cli).command("u1", "usage_history", json!({})).is_ok_and(|r| r["days"].as_array().is_some_and(|d| d.len() == DAYS as usize)));
+        // (answered later: "still being done" here)
+        assert!(matches!(hub.connect(Principal::Cli).command("u1", "usage_history", json!({})), Err(Error::Failed(_))));
         assert!(matches!(hub.connect(Principal::Agent("1".into())).command("u2", "usage_history", json!({})), Err(Error::Forbidden(_))));
     }
 }
