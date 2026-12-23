@@ -458,7 +458,7 @@ Who: window, cli.
 |---|---|---|
 | `id` | string | an agent's id |
 | `draft` | string | what waits in its input (a rewind's message, one taken back) |
-| `draft_images` | array | the pictures of the messages taken back (blob ids, `blob`): attached again with the draft |
+| `draft_images` | array | the draft's pictures (blob ids, `blob`): attached to it, or of messages taken back; attached again with the draft |
 | `returned` | string | changes each time messages are put back in the draft |
 | `session` | string? | its conversation's: ids are given anew when loomd starts, so an id with another one is another agent |
 | `queued` | array | its messages waiting for the turn to end, in order (`unqueue`) |
@@ -885,6 +885,7 @@ Who: window, cli, bridge. Result: `{}`.
 |---|---|---|
 | `agent` | string | the agent's id |
 | `text` | string | what its input holds (empty: nothing) |
+| `images` | array? | the pictures attached to it (blob ids: `keep_picture`, or the `inputs` item's); left out: none |
 | `returned` | string? | the `inputs` item's `returned` you last saw: refused when messages were put back since |
 
 ### `unqueue`
@@ -1284,6 +1285,16 @@ Who: window, cli, bridge. Result: `{data}`.
 | Param | Type | |
 |---|---|---|
 | `id` | string | a blob id (an entry's `images`) |
+
+### `keep_picture`
+
+Keeps a picture attached to a message not sent yet: its blob id, for `set_draft`'s `images`.
+
+Who: window. Result: `{id}`.
+
+| Param | Type | |
+|---|---|---|
+| `data` | string | the picture, base64 |
 
 ### `scribe_answer`
 

@@ -712,7 +712,7 @@ mod tests {
     #[test]
     fn messages_taken_back_go_before_the_draft_a_blank_line_apart() {
         let view = Recorded::new();
-        view.set_draft("and then this");
+        view.set_draft("and then this", Vec::new());
         let returned = view.draft_returned();
         view.restore_unsent(vec![("fix tests".into(), Vec::new()), ("then commit".into(), Vec::new())]);
         assert_eq!(view.draft(), "fix tests\n\nthen commit\n\nand then this");

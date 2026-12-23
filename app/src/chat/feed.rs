@@ -18,12 +18,12 @@ impl Chat {
             }
             let InputEvent::Submit(text) = e else { return };
             // The box is empty by now: loomd forgets the draft before it gets the message.
+            let pictures: Vec<_> = std::mem::take(&mut chat.images).into_iter().map(|p| p.image).collect();
             chat.draft_changed(cx);
             chat.keep_draft();
             // Dictation ends with the message sent (its words already in it): what it would
             // still hear must not write the sent text back.
             chat.dictation = None;
-            let pictures = std::mem::take(&mut chat.images);
             let images: Vec<String> = pictures.iter().map(|image| loom_core::api::wire::base64(&image.bytes)).collect();
             let mut message = serde_json::json!({ "agent": agent.to_string(), "text": text });
             if !images.is_empty() {
@@ -46,8 +46,8 @@ impl Chat {
                                 c.set_text(&text, cx);
                             });
                         }
-                        let since = std::mem::replace(&mut chat.images, pictures);
-                        chat.attach(since, cx);
+                        let since = std::mem::take(&mut chat.images).into_iter().map(|p| p.image);
+                        chat.attach(pictures.into_iter().chain(since).collect(), cx);
                     })
                     .ok();
                 }

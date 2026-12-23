@@ -30,7 +30,7 @@ on-device speech recognition first. Releases up to 0.8.2 stay MIT.
 ### Your work is safer
 
 - Leaving a file you edited, for another agent or page, asks before the changes go.
-- Text typed but not sent survives closing loom (pictures don't yet).
+- Text typed but not sent survives closing loom, and so do the pictures attached to it.
 - A damaged settings file is kept beside the new one and you are told, instead of being
   replaced with the defaults.
 - Lines you wrote by hand on a project's board stay there.

@@ -123,7 +123,7 @@ pub trait View {
 
     // The input.
     fn draft(&self) -> String;
-    /// Pictures put back with the draft (blob ids: a client attaches them again).
+    /// The draft's pictures (blob ids): attached there, or put back with a message.
     fn draft_images(&self) -> Vec<String> {
         Vec::new()
     }
@@ -131,7 +131,7 @@ pub trait View {
     fn draft_returned(&self) -> String {
         String::new()
     }
-    fn set_draft(&self, text: &str);
+    fn set_draft(&self, text: &str, images: Vec<String>);
     /// A message taken back from the queue, into the input.
     fn unqueue(&self, text: &str, images: Vec<Png>);
     fn restore_unsent(&self, messages: Vec<(String, Vec<Png>)>);

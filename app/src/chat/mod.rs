@@ -251,7 +251,7 @@ pub struct Chat {
     /// A session setting's menu open (model, effort…), and where.
     option_menu: loom_ui::menu::Open,
     /// Pictures pasted or dropped, shown in the composer and sent with the next message.
-    images: Vec<std::sync::Arc<gpui::Image>>,
+    images: Vec<draft::Picture>,
     /// Ctrl+;: a side question's card (side.rs).
     side: Option<side::Side>,
     /// Alt+Shift+N: the box for why permission question `.0` is denied (ask.rs).

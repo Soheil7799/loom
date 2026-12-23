@@ -43,6 +43,13 @@ pub(super) fn keep(agent: u32) {
     });
 }
 
+/// A picture attached to the message being written.
+pub(super) struct Picture {
+    pub image: std::sync::Arc<gpui::Image>,
+    /// Its blob id in loomd, once it keeps it (`keep_picture`).
+    id: Option<String>,
+}
+
 /// What the chat and loomd last said to each other of the draft.
 #[derive(Default)]
 pub(super) struct Draft {
@@ -52,6 +59,10 @@ pub(super) struct Draft {
     session: Option<String>,
     /// The last few texts sent: loomd's draft ends with one of them when it puts messages back.
     sent: Vec<String>,
+    /// The pictures last sent with it.
+    sent_pictures: Vec<String>,
+    /// loomd's pictures being fetched into the box: the draft's still.
+    coming: Vec<String>,
     later: Option<Task<()>>,
 }
 
@@ -61,11 +72,12 @@ impl Chat {
         // (before loomd's draft is in the box, what is typed must not replace it there)
         let (Some(agent), Some(returned), Some(composer)) = (self.agent, &self.draft.returned, &self.composer) else { return };
         let text = composer.read(cx).text().to_string();
+        let pictures = self.picture_ids();
         let waiting = UNKEPT.with_borrow(|drafts| drafts.contains_key(&agent));
-        if !waiting && self.draft.sent.last() == Some(&text) {
+        if !waiting && self.draft.sent.last() == Some(&text) && self.draft.sent_pictures == pictures {
             return;
         }
-        UNKEPT.with_borrow_mut(|drafts| drafts.insert(agent, json!({ "agent": agent.to_string(), "text": text, "returned": returned })));
+        UNKEPT.with_borrow_mut(|drafts| drafts.insert(agent, json!({ "agent": agent.to_string(), "text": text, "images": pictures, "returned": returned })));
         self.draft.later = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(PAUSE).await;
             this.update(cx, |chat, _| chat.keep_draft()).ok();
@@ -76,11 +88,12 @@ impl Chat {
     pub(super) fn keep_draft(&mut self) {
         self.draft.later = None;
         let Some(agent) = self.agent else { return };
-        if let Some(text) = UNKEPT.with_borrow(|drafts| drafts.get(&agent).and_then(|d| d["text"].as_str().map(str::to_owned))) {
+        if let Some(draft) = UNKEPT.with_borrow(|drafts| drafts.get(&agent).cloned()) {
             if self.draft.sent.len() >= 4 {
                 self.draft.sent.remove(0);
             }
-            self.draft.sent.push(text);
+            self.draft.sent.push(draft["text"].as_str().unwrap_or_default().to_owned());
+            self.draft.sent_pictures = ids(&draft["images"]);
         }
         keep(agent);
     }
@@ -99,43 +112,86 @@ impl Chat {
         // (loomd has it, under the id its agent has now).
         if before.is_some() && before != self.draft.session {
             self.draft.sent.clear();
+            self.draft.coming.clear();
+            self.images.clear();
             composer.update(cx, |c, cx| c.set_text("", cx));
         }
         let draft = item["draft"].as_str().unwrap_or_default().to_owned();
         let typed = composer.read(cx).text().to_string();
         let text = merged(&draft, &self.draft.sent, &typed);
-        let pictures: Vec<String> = item["draft_images"].as_array().into_iter().flatten().filter_map(|id| id.as_str().map(str::to_owned)).collect();
+        let pictures = ids(&item["draft_images"]);
         self.draft.returned = Some(returned.to_owned());
-        // (with pictures taken: said to loomd in any case, or it would give them again)
-        self.draft.sent = if pictures.is_empty() { vec![draft] } else { Vec::new() };
+        self.draft.sent = vec![draft];
+        self.draft.sent_pictures = pictures.clone();
         if text != typed {
             composer.update(cx, |c, cx| c.set_text(&text, cx));
         }
-        let given = !pictures.is_empty();
-        for id in pictures {
+        let here = self.picture_ids();
+        for id in pictures.into_iter().filter(|id| !here.contains(id)) {
             self.attach_blob(id, cx);
+        }
+        // Attached while loomd was away: it doesn't have them yet.
+        for picture in self.images.iter().filter(|p| p.id.is_none()) {
+            self.keep_picture(picture.image.clone(), cx);
         }
         // An old copy waiting to go has the old `returned`: made again from the box as it is.
         if let Some(agent) = self.agent {
             UNKEPT.with_borrow_mut(|drafts| drafts.remove(&agent));
         }
         self.draft_changed(cx);
-        if given {
-            self.keep_draft();
-        }
     }
 
-    /// A picture of a message taken back, fetched from loomd and attached again.
+    /// The ids of the draft's pictures: those in the box loomd keeps, and those on their way
+    /// from it.
+    fn picture_ids(&self) -> Vec<String> {
+        self.images.iter().filter_map(|p| p.id.as_ref()).chain(&self.draft.coming).cloned().collect()
+    }
+
+    /// `image`, in the box, given to loomd to keep: the draft names it once it has it.
+    fn keep_picture(&self, image: std::sync::Arc<gpui::Image>, cx: &mut Context<Self>) {
+        let (sent, came) = async_channel::bounded(1);
+        conn::command_result("loom window", "keep_picture", json!({ "data": loom_core::api::wire::base64(&image.bytes) }), move |result| {
+            // Refused (loomd is gone, or older): it is only in the box, and goes with the message.
+            let _ = sent.try_send(result.ok().and_then(|r| r["id"].as_str().map(str::to_owned)));
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Some(id)) = came.recv().await else { return };
+            this.update(cx, |chat, cx| {
+                // (sent or taken out meanwhile: not in the box any more)
+                let Some(picture) = chat.images.iter_mut().find(|p| p.id.is_none() && std::sync::Arc::ptr_eq(&p.image, &image)) else { return };
+                picture.id = Some(id);
+                chat.draft_changed(cx);
+                chat.keep_draft();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// A picture of loomd's draft (there since before the window started, or of a message
+    /// taken back), fetched and attached again.
     fn attach_blob(&mut self, id: String, cx: &mut Context<Self>) {
+        self.draft.coming.push(id.clone());
         let (sent, came) = async_channel::bounded(1);
         conn::command_result("loom window", "blob", json!({ "id": id }), move |result| {
             let _ = sent.try_send(result.ok().and_then(|r| r["data"].as_str().map(loom_proto::wire::bytes_of)));
         });
         cx.spawn(async move |this, cx| {
-            let Ok(Some(bytes)) = came.recv().await else {
-                return conn::tell_error("A picture of the message taken back is gone: attach it again.");
-            };
-            this.update(cx, |chat, cx| chat.attach(vec![std::sync::Arc::new(super::events::image_of(bytes))], cx)).ok();
+            let bytes = came.recv().await.ok().flatten();
+            this.update(cx, |chat, cx| {
+                // (the box is another agent's by now)
+                let Some(at) = chat.draft.coming.iter().position(|c| *c == id) else { return };
+                chat.draft.coming.remove(at);
+                match bytes {
+                    Some(bytes) => {
+                        let image = std::sync::Arc::new(super::events::image_of(bytes));
+                        chat.add(vec![Picture { image, id: Some(id) }], cx);
+                    }
+                    None => conn::tell_error("A picture of a message not sent yet is gone: attach it again."),
+                }
+                chat.draft_changed(cx);
+            })
+            .ok();
         })
         .detach();
     }
@@ -143,6 +199,14 @@ impl Chat {
     /// Pictures added to the message being written; those that would make it too heavy are
     /// left out, and said so.
     pub(super) fn attach(&mut self, pictures: Vec<std::sync::Arc<gpui::Image>>, cx: &mut Context<Self>) {
+        let before = self.images.len();
+        self.add(pictures.into_iter().map(|image| Picture { image, id: None }).collect(), cx);
+        for picture in &self.images[before..] {
+            self.keep_picture(picture.image.clone(), cx);
+        }
+    }
+
+    fn add(&mut self, pictures: Vec<Picture>, cx: &mut Context<Self>) {
         let left = add_pictures(&mut self.images, pictures);
         if left > 0 {
             let which = if left == 1 { "A picture was".to_owned() } else { format!("{left} pictures were") };
@@ -153,18 +217,23 @@ impl Chat {
 }
 
 /// `more` added to `images` while they fit in one message: how many did not.
-fn add_pictures(images: &mut Vec<std::sync::Arc<gpui::Image>>, more: Vec<std::sync::Arc<gpui::Image>>) -> usize {
-    let mut weight: usize = images.iter().map(|i| i.bytes.len()).sum();
+fn add_pictures(images: &mut Vec<Picture>, more: Vec<Picture>) -> usize {
+    let mut weight: usize = images.iter().map(|p| p.image.bytes.len()).sum();
     let mut left = 0;
-    for image in more {
-        if weight + image.bytes.len() > MAX_PICTURES {
+    for picture in more {
+        if weight + picture.image.bytes.len() > MAX_PICTURES {
             left += 1;
         } else {
-            weight += image.bytes.len();
-            images.push(image);
+            weight += picture.image.bytes.len();
+            images.push(picture);
         }
     }
     left
+}
+
+/// Blob ids, out of an item or a command.
+fn ids(list: &Value) -> Vec<String> {
+    list.as_array().into_iter().flatten().filter_map(|id| id.as_str().map(str::to_owned)).collect()
 }
 
 /// The message box's text once loomd's `draft` is taken in, with `typed` there now. loomd puts
@@ -214,7 +283,7 @@ mod tests {
 
     #[test]
     fn pictures_past_what_one_message_takes_are_left_out() {
-        let picture = |mb: usize| std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![0; mb << 20]));
+        let picture = |mb: usize| Picture { image: std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![0; mb << 20])), id: None };
         let mut images = vec![picture(6)];
         assert_eq!(add_pictures(&mut images, vec![picture(6), picture(5), picture(1)]), 2);
         assert_eq!(images.len(), 2);

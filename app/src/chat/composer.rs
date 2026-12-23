@@ -727,7 +727,7 @@ impl Chat {
                     .relative()
                     .size(px(SIDE))
                     .flex_shrink_0()
-                    .child(render::picture_square(gpui::img(image.clone()).id(("picture", i)).aria_label(format!("Picture {} to send", i + 1)), SIDE, theme.fg.opacity(0.18)))
+                    .child(render::picture_square(gpui::img(image.image.clone()).id(("picture", i)).aria_label(format!("Picture {} to send", i + 1)), SIDE, theme.fg.opacity(0.18)))
                     .child(
                         div()
                             .id(("drop-picture", i))
@@ -753,6 +753,7 @@ impl Chat {
                             .on_click(cx.listener(move |c, _, _, cx| {
                                 if i < c.images.len() {
                                     c.images.remove(i);
+                                    c.draft_changed(cx);
                                 }
                                 cx.notify();
                             })),

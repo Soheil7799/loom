@@ -453,7 +453,9 @@ fn handle() {
         if params["returned"].as_str().is_some_and(|seen| seen != agent.view.draft_returned()) {
             return Err(Error::Conflict("messages were put back in the input meanwhile".into()));
         }
-        agent.set_draft(text);
+        // (one gone is left out: the draft would point at nothing)
+        let images = params["images"].as_array().into_iter().flatten().filter_map(|id| id.as_str()).filter(|id| crate::api::blobs::get(id).is_some()).map(str::to_owned).collect();
+        agent.set_draft(text, images);
         Ok(json!({}))
     });
     hub.handle("unqueue", |who, params| {
