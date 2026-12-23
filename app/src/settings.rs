@@ -710,7 +710,7 @@ impl Render for Settings {
                         .pt(px(20.))
                         .flex()
                         .flex_col()
-                        .child(div().id("settings-title").role(Role::Heading).aria_level(1).px(px(10.)).pb(px(16.)).text_size(px(loom_ui::scale::TEXT_MD)).text_color(theme.quiet).font_weight(FontWeight::MEDIUM).child("Settings"))
+                        .child(div().id("settings-title").role(Role::Heading).aria_label("Settings").aria_level(1).px(px(10.)).pb(px(16.)).text_size(px(loom_ui::scale::TEXT_MD)).text_color(theme.quiet).font_weight(FontWeight::MEDIUM).child("Settings"))
                         .child(
                             div()
                                 .id("settings-pages")
@@ -754,7 +754,7 @@ impl Render for Settings {
                                 // A divider once the page has scrolled up under the title.
                                 .border_b_1()
                                 .border_color(if self.page_scroll.offset().y < px(0.) { theme.line } else { gpui::transparent_black() })
-                                .child(div().id("settings-page-title").flex_1().min_w_0().pt(px(8.)).role(Role::Heading).aria_level(2).text_size(px(17.)).font_weight(FontWeight::MEDIUM).child(PAGES[page]))
+                                .child(div().id("settings-page-title").flex_1().min_w_0().pt(px(8.)).role(Role::Heading).aria_label(PAGES[page]).aria_level(2).text_size(px(17.)).font_weight(FontWeight::MEDIUM).child(PAGES[page]))
                                 .child(esc)
                                 .child(close),
                         )

@@ -41,7 +41,7 @@ on-device speech recognition first. Releases up to 0.8.2 stay MIT.
 ### Security
 
 - git run by loom starts no hook, filter or merge driver a project names, and says so when it
-  refuses. git-crypt and git-lfs work as before.
+  refuses. git-crypt and git-lfs work as before, but for programs a project has git-lfs run.
 - `!` commands run only when you type them in loom's window.
 - Claude Code is told which messages came from a person and which from another agent.
 - Telegram offers Allow only for a command it shows in full.
@@ -56,4 +56,5 @@ on-device speech recognition first. Releases up to 0.8.2 stay MIT.
   come, not after a restart.
 - "Open a project folder" says what is missing when the desktop has no folder picker.
 - loom says so when Claude Code isn't installed.
+- A screen reader gets the sidebar, the headings, and the figures on Home's cards.
 - Colours, focus rings and file icons readable in the light themes.

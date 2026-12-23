@@ -326,7 +326,7 @@ impl Files {
                         .map(|i| {
                             let c = match &rows[i] {
                                 ChangeRow::Repo(name) => {
-                                    return div().id(("change-group", i)).role(Role::Heading).aria_level(3).w_full().h(px(CHANGE_ROW)).flex().items_end().pb(px(4.)).px(px(8.)).text_size(px(12.)).text_color(theme.quiet).child(div().truncate().child(name.clone())).into_any_element();
+                                    return div().id(("change-group", i)).role(Role::Heading).aria_label(name.clone()).aria_level(3).w_full().h(px(CHANGE_ROW)).flex().items_end().pb(px(4.)).px(px(8.)).text_size(px(12.)).text_color(theme.quiet).child(div().truncate().child(name.clone())).into_any_element();
                                 }
                                 ChangeRow::More(n) => {
                                     return div().w_full().h(px(CHANGE_ROW)).flex().items_center().px(px(8.)).text_size(px(12.)).text_color(theme.quiet).child(format!("and {n} more not listed")).into_any_element();

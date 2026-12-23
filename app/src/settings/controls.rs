@@ -35,7 +35,7 @@ impl Sheet {
     pub(super) fn section(mut self, title: impl Into<SharedString>) -> Sheet {
         self.close_box();
         let title = title.into();
-        self.done.push(div().id(title.clone()).role(Role::Heading).aria_level(3).pl(px(4.)).pt(px(24.)).pb(px(8.)).font_weight(FontWeight::MEDIUM).child(title).into_any_element());
+        self.done.push(div().id(title.clone()).role(Role::Heading).aria_label(title.clone()).aria_level(3).pl(px(4.)).pt(px(24.)).pb(px(8.)).font_weight(FontWeight::MEDIUM).child(title).into_any_element());
         self
     }
 
