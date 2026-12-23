@@ -15,6 +15,8 @@ pub struct Saved {
     pub named: bool,
     /// Typed but not sent.
     pub draft: String,
+    /// The pictures attached to it (blob ids; `save` keeps their files, `drafts`).
+    pub draft_images: Vec<String>,
     /// Folders beyond `cwd` it may work in (additionalDirectories, `--add-dir`).
     pub dirs: Vec<PathBuf>,
     /// When it was last used (opened, written to, a turn ended): Unix seconds, 0 unknown.
@@ -39,7 +41,7 @@ pub struct Saved {
 
 impl Saved {
     pub fn new(cwd: PathBuf) -> Saved {
-        Saved { cwd, session_id: None, title: String::new(), named: false, draft: String::new(), dirs: Vec::new(), used: now(), awake: false, quiet: false, options: serde_json::Value::Null, chosen: serde_json::json!({}), mode: String::new(), parent: None }
+        Saved { cwd, session_id: None, title: String::new(), named: false, draft: String::new(), draft_images: Vec::new(), dirs: Vec::new(), used: now(), awake: false, quiet: false, options: serde_json::Value::Null, chosen: serde_json::json!({}), mode: String::new(), parent: None }
     }
 }
 
@@ -87,6 +89,11 @@ fn path(app_id: &str) -> PathBuf {
     })
 }
 
+/// Where the pictures of messages not sent yet are kept, a file each, named as its blob.
+pub fn drafts(app_id: &str) -> PathBuf {
+    dir().join(suffix(app_id).map_or("drafts".to_owned(), |s| format!("drafts-{s}")))
+}
+
 /// A path with a leading ~ made absolute.
 pub fn expand(path: &std::path::Path) -> PathBuf {
     match path.strip_prefix("~") {
@@ -125,6 +132,7 @@ fn saved(a: &Value) -> Option<Saved> {
         title: a["title"].as_str().unwrap_or("").to_owned(),
         named: a["named"].as_bool().unwrap_or(false),
         draft: a["draft"].as_str().unwrap_or("").to_owned(),
+        draft_images: a["draftImages"].as_array().into_iter().flatten().filter_map(|id| id.as_str().map(str::to_owned)).collect(),
         dirs: a["dirs"].as_array().into_iter().flatten().filter_map(|d| d.as_str().map(PathBuf::from)).collect(),
         used: a["used"].as_u64().unwrap_or(0),
         awake: a["awake"].as_bool().unwrap_or(false),
@@ -230,7 +238,7 @@ pub fn claude_file(session: &str) -> Option<PathBuf> {
 }
 
 fn saved_json(a: &Saved) -> Value {
-    json!({ "cwd": a.cwd.to_string_lossy(), "sessionId": a.session_id, "title": a.title, "named": a.named, "draft": a.draft, "dirs": a.dirs.iter().map(|d| d.to_string_lossy()).collect::<Vec<_>>(), "used": a.used, "awake": a.awake, "quiet": a.quiet, "options": a.options, "chosen": a.chosen, "mode": a.mode, "parent": a.parent })
+    json!({ "cwd": a.cwd.to_string_lossy(), "sessionId": a.session_id, "title": a.title, "named": a.named, "draft": a.draft, "draftImages": a.draft_images, "dirs": a.dirs.iter().map(|d| d.to_string_lossy()).collect::<Vec<_>>(), "used": a.used, "awake": a.awake, "quiet": a.quiet, "options": a.options, "chosen": a.chosen, "mode": a.mode, "parent": a.parent })
 }
 
 fn parse(text: &str) -> Layout {
@@ -279,6 +287,9 @@ fn render(layout: &Layout) -> String {
 }
 
 pub fn save(app_id: &str, layout: &Layout) {
+    // (the pictures first: a layout never names one that isn't there)
+    let pictures: Vec<&str> = layout.agents.iter().chain(layout.closed.iter().take(CLOSED_KEPT)).flat_map(|a| a.draft_images.iter().map(String::as_str)).collect();
+    crate::api::blobs::keep(&drafts(app_id), &pictures);
     if let Err(e) = write_private(&path(app_id), render(layout).as_bytes()) {
         eprintln!("loom: the window's layout could not be saved to {e}");
         crate::log::error("state", &e);
@@ -292,7 +303,7 @@ mod tests {
     #[test]
     fn saved_layouts_read_back() {
         let agents = vec![
-            Saved { cwd: "/home/x/p".into(), session_id: Some("abc".into()), title: "Fix it".into(), named: true, draft: "and then".into(), dirs: vec!["/home/x/q".into()], used: 1_700_000_000, awake: true, quiet: true, options: json!([{ "id": "model", "currentValue": "opus" }]), chosen: json!({ "model": "opus" }), mode: "plan".into(), parent: Some("def".into()) },
+            Saved { cwd: "/home/x/p".into(), session_id: Some("abc".into()), title: "Fix it".into(), named: true, draft: "and then".into(), draft_images: vec!["00ff-3".into()], dirs: vec!["/home/x/q".into()], used: 1_700_000_000, awake: true, quiet: true, options: json!([{ "id": "model", "currentValue": "opus" }]), chosen: json!({ "model": "opus" }), mode: "plan".into(), parent: Some("def".into()) },
             Saved::new("/tmp".into()),
         ];
         let layout = Layout {

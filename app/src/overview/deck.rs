@@ -910,6 +910,9 @@ impl Overview {
         let stat = |(n, one, many): (usize, &str, &str)| div().flex().flex_col().child(div().text_size(px(scale::TEXT_BIG)).font(fonts::digits(FontWeight::LIGHT)).child(n.to_string())).child(div().text_size(px(scale::TEXT_SM)).text_color(theme.quiet).child(word(n, one, many).to_owned()));
         // Large: the last steps done, newest first; else the last one.
         let last: Vec<&String> = steps.iter().rev().take(if kind == Size::Large { 6 } else { 1 }).collect();
+        // (what the figures say, for a screen reader)
+        let did = stats.iter().filter(|(n, ..)| *n > 0).map(|(n, one, many)| format!("{n} {}", word(*n, one, many))).collect::<Vec<_>>().join(", ");
+        let label = format!("Done today: {did}{}", last.iter().enumerate().map(|(i, s)| format!("{}{s}", if i == 0 { ". Last done: " } else { "; " })).collect::<String>());
         let body = div()
             .flex_1()
             .flex()
@@ -920,7 +923,7 @@ impl Overview {
             .child(div().flex().flex_wrap().gap_x(px(22.)).children(stats.into_iter().filter(|(n, ..)| *n > 0).map(stat)))
             .when(kind != Size::Large, |d| d.children(last.first().map(|last| small_line(format!("Last done: {last}"), theme.quiet))))
             .when(kind == Size::Large && !last.is_empty(), |d| d.child(div().flex().flex_col().gap(px(2.)).child(small_line("Last done".to_owned(), theme.quiet)).children(last.iter().map(|s| div().flex().items_center().gap(px(6.)).min_w_0().child(crate::icons::icon(crate::icons::CIRCLE_CHECK, theme.ok, scale::ICON_SM)).child(div().min_w_0().truncate().text_size(px(scale::TEXT_MD)).child((*s).clone()))))));
-        Drawn::Card(size, card("done", "Done today", crate::icons::CIRCLE_CHECK, size, None, theme).child(body).into_any_element())
+        Drawn::Card(size, card("done", "Done today", crate::icons::CIRCLE_CHECK, size, None, theme).aria_label(label).child(body).into_any_element())
     }
 
     /// The last 7 days' tokens as bars, today's at the right.
@@ -940,6 +943,7 @@ impl Overview {
         // (Wide: each day's tokens under its bar)
         let values = kind == Size::Wide;
         let last = week.len().saturating_sub(1);
+        let label = format!("Tokens, last 7 days: {}", week.iter().map(|(day, n)| format!("{} {}", weekday_of(day), tokens(*n))).collect::<Vec<_>>().join(", "));
         let body = div()
                 .flex_1()
                 .flex()
@@ -962,6 +966,7 @@ impl Overview {
         Drawn::Card(
             size,
             card("tokens", "Tokens, last 7 days", crate::icons::CHART, size, Some(div().text_size(px(scale::TEXT_SM)).font(fonts::digits(FontWeight::NORMAL)).text_color(theme.quiet).child(format!("today {}", tokens(today))).into_any_element()), theme)
+                .aria_label(label)
                 .child(body)
                 .into_any_element(),
         )

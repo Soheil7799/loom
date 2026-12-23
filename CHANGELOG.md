@@ -24,13 +24,15 @@ on-device speech recognition first. Releases up to 0.8.2 stay MIT.
 - **Select an element** in the agents' browser and send it to the agent.
 - **Attach pictures** with a button beside the microphone.
 - **Hold notices** for a while and get one summary after.
+- **Text size for the whole window.** Ctrl+= and Ctrl+-, or Settings, now grow the sidebar, Home,
+  menus and icons with the conversation, not the conversation alone.
 - **Usage history** over 30 and 90 days.
 - A switch that turns off Claude Code's telemetry for loom's agents.
 
 ### Your work is safer
 
 - Leaving a file you edited, for another agent or page, asks before the changes go.
-- Text typed but not sent survives closing loom (pictures don't yet).
+- Text typed but not sent survives closing loom, and so do the pictures attached to it.
 - A damaged settings file is kept beside the new one and you are told, instead of being
   replaced with the defaults.
 - Lines you wrote by hand on a project's board stay there.
@@ -39,7 +41,7 @@ on-device speech recognition first. Releases up to 0.8.2 stay MIT.
 ### Security
 
 - git run by loom starts no hook, filter or merge driver a project names, and says so when it
-  refuses. git-crypt and git-lfs work as before.
+  refuses. git-crypt and git-lfs work as before, but for programs a project has git-lfs run.
 - `!` commands run only when you type them in loom's window.
 - Claude Code is told which messages came from a person and which from another agent.
 - Telegram offers Allow only for a command it shows in full.
@@ -54,4 +56,5 @@ on-device speech recognition first. Releases up to 0.8.2 stay MIT.
   come, not after a restart.
 - "Open a project folder" says what is missing when the desktop has no folder picker.
 - loom says so when Claude Code isn't installed.
+- A screen reader gets the sidebar, the headings, and the figures on Home's cards.
 - Colours, focus rings and file icons readable in the light themes.

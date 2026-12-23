@@ -34,24 +34,33 @@ pub fn git_acting(repo: &Path, args: &[&str]) -> Result<String, String> {
     }
     let mut command = Command::new("git");
     command.arg("-C").arg(repo).args(args);
-    let config = [("core.hooksPath", "/dev/null"), ("core.fsmonitor", "false"), ("maintenance.auto", "false")];
+    let mut config = vec![("core.hooksPath", "/dev/null"), ("core.fsmonitor", "false"), ("maintenance.auto", "false")];
+    // A partial clone fetches what it lacks, by programs the repo's config may name too.
+    if !own_config(repo, r"^(core\.(sshcommand|gitproxy|askpass)|credential\.(.*\.)?helper|protocol\..*|remote\..*\.uploadpack)$").is_empty() {
+        command.env("GIT_NO_LAZY_FETCH", "1");
+        // So does git-lfs: no ssh and no login program for it (a file it lacks, and can't get
+        // without them, is an error; `git lfs pull` in a terminal gets it).
+        command.env("GIT_SSH_COMMAND", "false").env("GIT_ASKPASS", "false");
+        config.push(("credential.helper", ""));
+    }
     command.env("GIT_CONFIG_COUNT", config.len().to_string());
     for (i, (key, value)) in config.iter().enumerate() {
         command.env(format!("GIT_CONFIG_KEY_{i}"), key).env(format!("GIT_CONFIG_VALUE_{i}"), value);
     }
-    // A partial clone fetches what it lacks, by programs the repo's config may name too.
-    if !own_config(repo, r"^(core\.(sshcommand|gitproxy|askpass)|credential\.(.*\.)?helper|protocol\..*|remote\..*\.uploadpack)$").is_empty() {
-        command.env("GIT_NO_LAZY_FETCH", "1");
-    }
     run(command, None, ACT)
 }
+
+/// The keys whose values git runs as a filter, or git-lfs as one of its own programs
+/// (`lfs.extension.<name>.clean`, `lfs.customtransfer.<name>.path`; in any case: git-lfs reads
+/// them so, where git keeps a subsection's letters).
+const FILTERS: &str = r"filter\..*\.(clean|smudge|process)|lfs\..*\.(path|clean|smudge)";
 
 /// The first program the repo's own config (which an agent can write, where the user's own
 /// is theirs) has git run for `args`, as "key = value": a filter other than git-crypt or
 /// git-lfs as they set themselves up, a program git-lfs would run, and for a commit or a merge
 /// what signs it, or a merge driver.
 fn unknown_command(repo: &Path, args: &[&str]) -> Option<String> {
-    let mut keys = r"filter\..*\.(clean|smudge|process)|lfs\.(customtransfer\..*\.path|extension\..*\.(clean|smudge))".to_owned();
+    let mut keys = FILTERS.to_owned();
     let act = args.iter().find(|a| !a.starts_with('-'));
     if matches!(act, Some(&"commit" | &"merge")) {
         keys.push_str(r"|gpg\.(.*\.)?(program|defaultkeycommand)");
@@ -134,13 +143,14 @@ pub(crate) fn run(mut command: Command, input: Option<&str>, limit: Duration) ->
 /// its own config or attributes name runs, outside the agent's sandbox, while the user only
 /// looks. Off: fsmonitor, hooks, signature checks, fetching (a partial clone's lazy fetch),
 /// external diffs and textconv, submodules' own work trees, and the filters the repo's own
-/// config defines (the user's global ones, git-lfs's, still run). Settings go in by
+/// config defines, but for git-crypt's and git-lfs's: without them every file they keep would
+/// look changed (the user's global ones still run). Settings go in by
 /// `GIT_CONFIG_COUNT`, which beats the repo's config and takes a filter's name as it is.
 fn git_command(repo: &Path, args: &[&str]) -> Command {
     let mut command = Command::new("git");
     command.arg("-C").arg(repo);
     let mut config: Vec<(String, &str)> = [("core.fsmonitor", "false"), ("core.hooksPath", "/dev/null"), ("protocol.allow", "never"), ("log.showSignature", "false")].map(|(key, value)| (key.to_owned(), value)).to_vec();
-    for name in own_filters(repo) {
+    for name in own_filters(repo).into_iter().filter(|(_, known)| !known).map(|(name, _)| name) {
         config.extend(["clean", "smudge", "process"].map(|key| (format!("filter.{name}.{key}"), "")));
         config.push((format!("filter.{name}.required"), "false"));
     }
@@ -168,13 +178,22 @@ fn git_command(repo: &Path, args: &[&str]) -> Command {
     command
 }
 
-/// The filters `repo`'s own config defines (not the user's global or system one), by name.
-pub(crate) fn own_filters(repo: &Path) -> Vec<String> {
-    let keys = own_config(repo, r"^filter\..*\.(clean|smudge|process)$");
-    let mut names: Vec<String> = keys.iter().filter_map(|(key, _)| Some(key.strip_prefix("filter.")?.rsplit_once('.')?.0.to_owned())).collect();
-    names.sort();
-    names.dedup();
-    names
+/// The filters `repo`'s own config defines (not the user's global or system one), by name, and
+/// whether loom knows all each one runs (`known_filter`). None is known where that config names
+/// programs for git-lfs to run, and git-lfs's own ("lfs") is among them then, global or not.
+pub(crate) fn own_filters(repo: &Path) -> std::collections::BTreeMap<String, bool> {
+    let settings: Vec<_> = own_config(repo, &format!("^({FILTERS})$")).into_iter().filter(|(_, value)| !value.trim().is_empty()).collect();
+    let lfs_runs_more = settings.iter().any(|(key, _)| key.starts_with("lfs."));
+    let mut filters = std::collections::BTreeMap::new();
+    if lfs_runs_more {
+        filters.insert("lfs".to_owned(), false);
+    }
+    for (key, value) in &settings {
+        if let Some((name, _)) = key.strip_prefix("filter.").and_then(|key| key.rsplit_once('.')) {
+            *filters.entry(name.to_owned()).or_insert(true) &= !lfs_runs_more && known_filter(value, repo);
+        }
+    }
+    filters
 }
 
 /// The settings `repo`'s own config has (not the user's global or system one) whose key
@@ -341,7 +360,18 @@ mod tests {
         // git-lfs's own programs; a signer and a merge driver where they run.
         config(&["lfs.extension.x.smudge", "sh"]);
         assert_eq!(named(&["switch"]).as_deref(), Some("lfs.extension.x.smudge = sh"));
+        // Only looked at: git-lfs's filter and git-crypt's stay on, but for one of the repo's
+        // own programs, or one git-lfs would run.
+        let filters = || own_filters(&dir).into_iter().map(|(name, known)| format!("{name} {known}")).collect::<Vec<_>>().join(", ");
+        assert!(filters().contains("lfs false") && !filters().contains("true"), "{}", filters());
         config(&["--unset", "lfs.extension.x.smudge"]);
+        assert!(filters().contains("lfs true"), "{}", filters());
+        config(&["lfs.Extension.x.clean", "sh"]);
+        assert!(filters().contains("lfs false") && named(&["add"]).is_some());
+        config(&["--unset", "lfs.Extension.x.clean"]);
+        config(&["filter.lfs.smudge", "sh"]);
+        assert!(filters().contains("lfs false"), "{}", filters());
+        config(&["--unset", "filter.lfs.smudge"]);
         config(&["merge.ours.driver", "true"]);
         config(&["merge.Own.driver", "sh %A"]);
         assert_eq!((named(&["add"]), named(&["--literal-pathspecs", "commit"])), (None, None));

@@ -396,6 +396,7 @@ async fn run() -> u8 {
     }
     loom_core::notes_api::serve();
     loom_core::api::blobs::serve();
+    loom_core::api::blobs::kept_in(state::drafts(&app_id));
     loom_core::agent::commands::serve();
     loom_core::jobs_api::serve();
     // Lists nothing may have filled yet: there from the start, or a window that asks first (a

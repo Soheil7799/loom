@@ -192,7 +192,7 @@ pub struct Chat {
     /// The list's rows, finer than messages (rows.rs).
     index: Shared<RowIndex>,
     list: ListState,
-    /// The text zoom the rows were measured at.
+    /// The window's zoom (the text size) the rows were measured at.
     scale: f32,
     sel: SharedSel,
     /// A selection drag's autoscroll.
@@ -251,7 +251,7 @@ pub struct Chat {
     /// A session setting's menu open (model, effort…), and where.
     option_menu: loom_ui::menu::Open,
     /// Pictures pasted or dropped, shown in the composer and sent with the next message.
-    images: Vec<std::sync::Arc<gpui::Image>>,
+    images: Vec<draft::Picture>,
     /// Ctrl+;: a side question's card (side.rs).
     side: Option<side::Side>,
     /// Alt+Shift+N: the box for why permission question `.0` is denied (ask.rs).
@@ -403,13 +403,12 @@ impl Render for Chat {
         if strips != self.strips.0 {
             self.strips = (strips, Some(std::time::Instant::now()));
         }
-        let scale = cx.try_global::<crate::agents::TextScale>().map_or(1.0, |s| s.0);
+        let scale = window.zoom();
         if scale != self.scale {
             // Rows measured at the old size: measured again.
             self.scale = scale;
             self.list.remeasure();
         }
-        render::set_scale(scale);
         if !(self.sources.is_empty() && self.agent.is_some()) {
             self.empty_keyed = None;
         } else if self.empty_keyed.is_none() {
@@ -635,7 +634,7 @@ impl Render for Chat {
             .flex()
             .flex_col()
             .font(fonts::font(fonts::SANS, gpui::FontWeight::NORMAL))
-            .text_size(px(render::font_px()))
+            .text_size(px(render::FONT_PX))
             .line_height(relative(LINE_HEIGHT))
             .text_color(theme.fg)
             .children(self.header(&theme))

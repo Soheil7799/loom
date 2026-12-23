@@ -122,11 +122,11 @@ pub fn test_instance() -> bool {
 }
 
 /// Whether command `method` only reads (asked again and again, as `loom_wait` does), or only
-/// says what the window shows (`set_looking`, every 20 s): such a command is neither kept
-/// for a replay nor written to the audit log.
+/// says what the window shows (`set_looking`, every 20 s), or hands over a picture (megabytes,
+/// and twice is once): such a command is neither kept for a replay nor written to the audit log.
 pub fn reads_only(method: &str, params: &Value) -> bool {
     match method {
-        "blob" | "search_notes" | "set_looking" | "recent_edits" | "overlaps" | "digest" => true,
+        "blob" | "keep_picture" | "search_notes" | "set_looking" | "recent_edits" | "overlaps" | "digest" => true,
         "tool" => matches!(params["name"].as_str(), Some("job_output" | "list_jobs" | "list_agents" | "notes_info" | "edit_state" | "board" | "todo")),
         "bridge" => matches!(
             params["method"].as_str(),

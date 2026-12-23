@@ -17,7 +17,7 @@ use loom_ui::button::small;
 use loom_ui::theme::Theme;
 use serde_json::{Value, json};
 
-use crate::agents::Agents;
+use crate::agents::{Agents, TextScale};
 
 /// What the pill says: the agent, its question, and how it can be answered from here.
 #[derive(Clone, Debug, PartialEq)]
@@ -287,6 +287,8 @@ fn refresh(watch: &Rc<RefCell<Watch>>, cx: &mut App) {
         }
         (Some(ask), None) => {
             let main = w.main;
+            // As big as loom's own window draws things.
+            let zoom = TextScale::of(cx);
             let options = WindowOptions {
                 kind: WindowKind::LayerShell(LayerShellOptions {
                     namespace: "loom-needs-you".into(),
@@ -297,13 +299,17 @@ fn refresh(watch: &Rc<RefCell<Watch>>, cx: &mut App) {
                     margin: Some((px(12.), px(12.), px(0.), px(0.))),
                     keyboard_interactivity: KeyboardInteractivity::None,
                 }),
-                window_bounds: Some(WindowBounds::Windowed(Bounds { origin: point(px(0.), px(0.)), size: size(px(460.), px(44.)) })),
+                window_bounds: Some(WindowBounds::Windowed(Bounds { origin: point(px(0.), px(0.)), size: size(px(460.) * zoom, px(44.) * zoom) })),
                 window_background: WindowBackgroundAppearance::Transparent,
                 focus: false,
                 show: true,
                 ..Default::default()
             };
-            match cx.open_window(options, |_, cx| cx.new(|_| Pill { ask, main, changed: Instant::now() })) {
+            let shown = cx.open_window(options, |window, cx| {
+                window.set_zoom(zoom, cx);
+                cx.new(|_| Pill { ask, main, changed: Instant::now() })
+            });
+            match shown {
                 Ok(shown) => w.shown = Some(shown),
                 Err(err) => {
                     eprintln!("loom: no needs-you pill on this desktop: {err}");

@@ -17,14 +17,11 @@ use super::super::grid::{self, Size};
 use super::super::{DeckAbove, DeckBelow, DeckEarlier, DeckEscape, DeckLarger, DeckLater, DeckRemove, DeckSmaller, EditingChanged, Overview};
 use super::{Drawn, GAP, ROW, card};
 
-/// Edit Home, while on: the columns frozen as it began (0 until the deck is measured); the deck
-/// as the user is making it (saved at each change, and drawn from here until done, so a key
-/// pressed again before loomd answers builds on the last); a drag in progress; the last change
-/// said; where each card was placed and laid out, and each widget's focus handle.
+/// Edit Home, while on: the deck as the user is making it (saved at each change, and drawn from
+/// here until done, so a key pressed again before loomd answers builds on the last); a drag in
+/// progress; the last change said; where each card was placed and laid out, and each widget's
+/// focus handle.
 pub(crate) struct Edit {
-    pub(crate) cols: u16,
-    /// The frames drawn before the columns froze.
-    frames: u8,
     pub(super) order: Vec<String>,
     pub(super) hidden: Vec<String>,
     pub(super) sizes: Map<String, Value>,
@@ -201,7 +198,7 @@ impl Overview {
         }
         let (order, hidden) = self.deck_settings();
         let sizes = self.deck_sizes().as_object().cloned().unwrap_or_default();
-        self.edit = Some(Edit { cols: 0, frames: 0, order, hidden, sizes, drag: None, said: String::new(), cells: RefCell::default(), folded: RefCell::default(), rects: Rc::default(), handles: RefCell::default() });
+        self.edit = Some(Edit { order, hidden, sizes, drag: None, said: String::new(), cells: RefCell::default(), folded: RefCell::default(), rects: Rc::default(), handles: RefCell::default() });
         if let Some(first) = self.shown_keys().into_iter().find(|k| *k != grid::PINNED).or(self.shown_keys().first().copied()) {
             self.focus_widget(first, window, cx);
         }
@@ -218,19 +215,10 @@ impl Overview {
         }
     }
 
-    /// Before a frame while editing: the columns frozen once the deck is measured beside the
-    /// catalog (the first frames' width is from before it took its room; until then they follow
-    /// the width), and a drag that ended off any drop target forgotten (the cards back).
+    /// Before a frame while editing: a drag that ended off any drop target forgotten (the cards
+    /// back).
     pub(in crate::overview) fn edit_frame(&mut self, cx: &mut Context<Self>) {
-        let width = self.width.get();
-        let Some(edit) = self.edit.as_mut() else { return };
-        if edit.cols == 0 && width > 0. {
-            edit.frames = edit.frames.saturating_add(1);
-            if edit.frames > 2 {
-                edit.cols = super::columns(width);
-            }
-        }
-        if edit.drag.is_some() && !cx.has_active_drag() {
+        if let Some(edit) = self.edit.as_mut().filter(|_| !cx.has_active_drag()) {
             edit.drag = None;
         }
     }
@@ -408,7 +396,7 @@ impl Overview {
             _ => grid::Slot::new(shown.iter().position(|k| *k == key).unwrap_or(0), pointer),
         };
         // (a column's width: going back to the slot before needs that much of a move)
-        let cols = edit.cols.max(1) as f32;
+        let cols = super::columns(self.width.get()) as f32;
         let column = (self.width.get() - GAP * (cols - 1.)) / cols;
         let slot = grid::next_slot(&edit.rects.borrow(), pointer, key, current, column);
         let dragging = Some(Dragging { key, slot, new });

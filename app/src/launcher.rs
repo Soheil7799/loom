@@ -11,7 +11,7 @@ use gpui::{App, AppContext as _, Bounds, Context, DismissEvent, Entity, Global, 
 use loom_ui::theme::Theme;
 use serde_json::json;
 
-use crate::agents::Agents;
+use crate::agents::{Agents, TextScale};
 use crate::picker::{Item, Picked, Picker};
 
 /// What the picker shown asks for.
@@ -61,8 +61,15 @@ pub fn toggle(main: WindowHandle<Agents>, cx: &mut App) {
         shown.update(cx, |_, window, _| window.remove_window()).ok();
         return;
     }
-    let size = size(px(580.), px(460.));
-    let build = move |framed: bool| move |window: &mut Window, cx: &mut App| cx.new(|cx| Launcher::new(main, framed, window, cx));
+    // As big as loom's own window draws things.
+    let zoom = TextScale::of(cx);
+    let size = size(px(580.) * zoom, px(460.) * zoom);
+    let build = move |framed: bool| {
+        move |window: &mut Window, cx: &mut App| {
+            window.set_zoom(zoom, cx);
+            cx.new(|cx| Launcher::new(main, framed, window, cx))
+        }
+    };
     let layer = WindowOptions {
         kind: WindowKind::LayerShell(LayerShellOptions {
             namespace: "loom-launcher".into(),

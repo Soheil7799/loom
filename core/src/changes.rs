@@ -22,7 +22,7 @@ pub(crate) fn git(repo: &Path, args: &[&str], input: Option<&str>) -> Result<Str
 fn own_filter_free(repo: &Path, file: &str) -> Result<(), String> {
     let attr = git(repo, &["check-attr", "filter", "--", file], None)?;
     let driver = attr.trim_end().rsplit(": ").next().unwrap_or("");
-    if crate::files::own_filters(repo).iter().any(|name| name == driver) {
+    if crate::files::own_filters(repo).contains_key(driver) {
         return Err("this repository runs it through its own git filter: go back on it with git yourself".into());
     }
     Ok(())

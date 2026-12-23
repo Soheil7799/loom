@@ -413,7 +413,7 @@ impl Todos {
                 let noop: OpenAgent = std::rc::Rc::new(|_, _, _| {});
                 for ((id, title, asks), take) in self.model.asks.iter().zip(shown).filter(|(_, take)| *take > 0) {
                     let rtl = rows::rtl(title);
-                    body.push(div().id(("asks-of", *id as usize)).role(Role::Heading).pt(px(2.)).text_size(px(12.)).text_color(theme.quiet).when(rtl, |d| d.text_right()).child(title.clone()).into_any_element());
+                    body.push(div().id(("asks-of", *id as usize)).role(Role::Heading).aria_label(title.clone()).pt(px(2.)).text_size(px(12.)).text_color(theme.quiet).when(rtl, |d| d.text_right()).child(title.clone()).into_any_element());
                     let rows = asks.iter().take(take).map(|m| self.fresh(m["id"].as_str().unwrap_or_default(), move_row(m, None, theme, noop.clone()))).collect();
                     body.push(list(SharedString::from(format!("asks-{id}")), format!("{title}'s asks"), rows));
                 }

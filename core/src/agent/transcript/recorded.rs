@@ -21,7 +21,7 @@ pub struct Recorded {
     shown: std::cell::Cell<u64>,
     /// What is in its input, not sent yet.
     draft: RefCell<String>,
-    /// Pictures of messages taken back (blob ids), for the input to attach again.
+    /// Its pictures (blob ids): attached there, or of messages taken back.
     draft_images: RefCell<Vec<String>>,
     /// A new id each time messages are put back in the draft (and for each loomd): a client
     /// that last saw another one has not read them yet.
@@ -431,10 +431,9 @@ impl View for Recorded {
     fn draft(&self) -> String {
         self.draft.borrow().clone()
     }
-    fn set_draft(&self, text: &str) {
+    fn set_draft(&self, text: &str, images: Vec<String>) {
         *self.draft.borrow_mut() = text.to_owned();
-        // the input took what was put back (its pictures are attached there now)
-        self.draft_images.borrow_mut().clear();
+        *self.draft_images.borrow_mut() = images;
     }
     fn draft_images(&self) -> Vec<String> {
         self.draft_images.borrow().clone()

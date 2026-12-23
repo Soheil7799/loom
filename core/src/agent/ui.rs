@@ -124,6 +124,7 @@ impl Agent {
             title: self.title.borrow().clone(),
             named: self.named.get(),
             draft: self.view.draft(),
+            draft_images: self.view.draft_images(),
             dirs: self.dirs.borrow().clone(),
             used: self.used.get(),
             awake: self.awake.get(),
@@ -214,9 +215,10 @@ impl Agent {
         self.recorded.press(entry)
     }
 
-    /// What waits in its input, said from elsewhere (a page that sent it, or took it).
-    pub fn set_draft(self: &Rc<Self>, text: &str) {
-        self.view.set_draft(text);
+    /// What waits in its input (`images`: blob ids), said from elsewhere (a page that sent it,
+    /// or took it).
+    pub fn set_draft(self: &Rc<Self>, text: &str, images: Vec<String>) {
+        self.view.set_draft(text, images);
         // (saved too, not only shown)
         self.emit(Event::Chosen);
     }

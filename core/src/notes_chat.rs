@@ -80,7 +80,7 @@ pub fn saved_for(vault: &Path, session: Option<String>, scope: Option<&Scope>) -
         (None, Some((name, _))) => format!("About {name}"),
         (None, None) => "New chat".to_owned(),
     };
-    Saved { cwd: vault.to_owned(), session_id: session, title, named: false, draft: String::new(), dirs: Vec::new(), used: 0, awake: false, quiet: false, options: serde_json::Value::Null, chosen: serde_json::json!({}), mode: String::new(), parent: None }
+    Saved { cwd: vault.to_owned(), session_id: session, title, named: false, draft: String::new(), draft_images: Vec::new(), dirs: Vec::new(), used: 0, awake: false, quiet: false, options: serde_json::Value::Null, chosen: serde_json::json!({}), mode: String::new(), parent: None }
 }
 
 /// What the chat's input says before anything is typed.

@@ -872,7 +872,7 @@ fn welcome(theme: &Theme) -> gpui::AnyElement {
         .flex_col()
         .gap(px(6.))
         .child(gpui::img(crate::agents::mark(theme.window.l < 0.5)).size(px(48.)).object_fit(gpui::ObjectFit::Contain))
-        .child(div().id("welcome-title").pt(px(12.)).role(Role::Heading).aria_level(1).text_size(px(loom_ui::scale::TEXT_XL)).font_weight(FontWeight::MEDIUM).child("Welcome to loom"))
+        .child(div().id("welcome-title").pt(px(12.)).role(Role::Heading).aria_label("Welcome to loom").aria_level(1).text_size(px(loom_ui::scale::TEXT_XL)).font_weight(FontWeight::MEDIUM).child("Welcome to loom"))
         .child(div().pb(px(16.)).text_size(px(loom_ui::scale::TEXT_MD)).text_color(theme.quiet).child(crate::agents::TAGLINE))
         .child(row("welcome-open", "Open a project folder", "Ctrl+Shift+N", true, || Box::new(crate::agents::OpenFolder)))
         .child(row("welcome-palette", "Every command", "Ctrl+Shift+P", false, || Box::new(crate::agents::Palette)))
@@ -899,8 +899,7 @@ impl Render for Overview {
         // of the deck.
         let first_run = self.projects.as_ref().is_some_and(|f| f.synced() && f.items().is_empty());
         self.edit_frame(cx);
-        // (editing, the columns frozen as it began)
-        let cols = self.edit.as_ref().map(|e| e.cols).filter(|c| *c > 0).unwrap_or_else(|| deck::columns(self.width.get()));
+        let cols = deck::columns(self.width.get());
         let (deck, left_off) = if first_run { (None, left_off) } else { (Some(self.deck(&agents, cols, left_off, &theme, cx)), None) };
         let editing = self.edit.is_some();
         let edit_bar = self.edit_bar(&theme, cx);
@@ -910,7 +909,9 @@ impl Render for Overview {
             move |bounds, _, cx| {
                 let was = width.replace(bounds.size.width / px(1.));
                 if was <= 0. || deck::columns(was) != deck::columns(width.get()) {
-                    this.update(cx, |_, cx| cx.notify()).ok();
+                    // (asked for after this frame: one asked for while it is drawn is dropped)
+                    let this = this.clone();
+                    cx.defer(move |cx| drop(this.update(cx, |_, cx| cx.notify())));
                 }
             },
             |_, _, _, _| {},

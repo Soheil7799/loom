@@ -1516,7 +1516,7 @@
           },
           "draft_images": {
             "type": "array",
-            "description": "the pictures of the messages taken back (blob ids, `blob`): attached again with the draft"
+            "description": "the draft's pictures (blob ids, `blob`): attached to it, or of messages taken back; attached again with the draft"
           },
           "returned": {
             "type": "string",
@@ -2583,6 +2583,10 @@
             "type": "string",
             "description": "what its input holds (empty: nothing)"
           },
+          "images": {
+            "type": "array",
+            "description": "the pictures attached to it (blob ids: `keep_picture`, or the `inputs` item's); left out: none"
+          },
           "returned": {
             "type": "string",
             "description": "the `inputs` item's `returned` you last saw: refused when messages were put back since"
@@ -3500,6 +3504,26 @@
         ]
       },
       "result": "{data}"
+    },
+    "keep_picture": {
+      "description": "Keeps a picture attached to a message not sent yet: its blob id, for `set_draft`'s `images`.",
+      "who": [
+        "window"
+      ],
+      "later": false,
+      "params": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "string",
+            "description": "the picture, base64"
+          }
+        },
+        "required": [
+          "data"
+        ]
+      },
+      "result": "{id}"
     },
     "scribe_answer": {
       "description": "Answers Scribe's question.",
