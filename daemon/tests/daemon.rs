@@ -384,6 +384,10 @@ fn loomd_hosts_the_core_with_no_window() {
     for listed in loom_core::api::spec::COMMANDS {
         assert!(commands.contains(&listed.name), "spec.rs lists {}, which loomd doesn't have", listed.name);
     }
+    // What Home follows is there before anything filled it (a new user's first window).
+    for list in ["jobs", "usage", "browsers", "widgets", "decisions", "your_move", "agents", "projects", "schedules", "overview"] {
+        assert!(c.get(list).is_ok(), "no {list} yet");
+    }
     // One core per app id.
     let second = spawn(&d.app_id, &d.root, &[], &[]).wait_with_output().unwrap();
     assert_eq!(second.status.code(), Some(3), "a second loomd starts no second core (and says so with 3)");

@@ -398,6 +398,11 @@ async fn run() -> u8 {
     loom_core::api::blobs::serve();
     loom_core::agent::commands::serve();
     loom_core::jobs_api::serve();
+    // Lists nothing may have filled yet: there from the start, or a window that asks first (a
+    // new user's) hears there is no such list and never follows it.
+    for list in ["jobs", "usage", "browsers", "widgets", "decisions", "your_move"] {
+        loom_core::api::hub().store(list);
+    }
     loom_core::bridges::api::serve();
     loom_core::scope::probe();
 

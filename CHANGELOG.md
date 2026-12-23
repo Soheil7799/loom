@@ -50,7 +50,8 @@ on-device speech recognition first. Releases up to 0.8.2 stay MIT.
 - The chat keeps your place when a turn ends while you read further up.
 - Taking back a queued message takes that one, with its pictures.
 - The palette's selected row stays in view.
-- Home fills in at once after a start.
+- Home fills in at once after a start, and on a first start shows jobs and plan limits as they
+  come, not after a restart.
 - "Open a project folder" says what is missing when the desktop has no folder picker.
 - loom says so when Claude Code isn't installed.
 - Colours, focus rings and file icons readable in the light themes.

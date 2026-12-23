@@ -6,11 +6,11 @@ through [libnevis](https://github.com/Soheil7799/libnevis)). Website: [loom.shir
 Each agent is a Claude Code session, driven by loom and shown as a chat, not a terminal.
 Agents are grouped by project, and a project may hold several git repos.
 
-![An agent's chat, with the Running list and projects in the sidebar](docs/chat.png)
+![An agent's chat, with the open agents and the projects in the sidebar](docs/chat.png)
 
 | | |
 |---|---|
-| ![Home: the day's todos and schedule, plan usage, who is on what](docs/overview.png) | ![Claude asking a question, answered from the keyboard, with a file open beside it](docs/question.png) |
+| ![Home: what needs you, the agents, the jobs and what was done today](docs/overview.png) | ![Claude asking a question, answered from the keyboard](docs/question.png) |
 
 ## Features
 
