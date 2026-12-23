@@ -2,7 +2,7 @@
 //! kept by key and shown as a row (the picture, or its code once toggled).
 
 use super::*;
-use super::render::{Act, Do, Segs, code_block, fg, font_px, quiet};
+use super::render::{Act, Do, Segs, code_block, fg, FONT_PX, quiet};
 use super::rows::Part;
 use gpui::{AnyElement, AvailableSpace, Bounds, ElementId, GlobalElementId, LayoutId, SharedString, Style};
 use std::sync::Arc;
@@ -209,7 +209,7 @@ pub(super) fn diagram_row(lang: &str, code: &str, lines: &[Vec<loom_proto::block
         .tab_index(0)
         .px(px(8.0))
         .rounded(px(6.0))
-        .text_size(px(font_px() * 0.85))
+        .text_size(px(FONT_PX * 0.85))
         .text_color(quiet())
         .cursor_pointer()
         .hover(|s| s.text_color(fg(1.0)))
@@ -220,7 +220,7 @@ pub(super) fn diagram_row(lang: &str, code: &str, lines: &[Vec<loom_proto::block
         // The code box has its own header (language, Copy): only the switch above it.
         return div().flex().flex_col().child(div().flex().justify_end().child(switch)).child(code_block(lang, code, lines, part, segs, act)).into_any_element();
     }
-    let head = div().flex().justify_between().items_center().pb(px(4.0)).text_size(px(font_px() * 0.85)).text_color(quiet()).child(lang.to_owned()).child(switch);
+    let head = div().flex().justify_between().items_center().pb(px(4.0)).text_size(px(FONT_PX * 0.85)).text_color(quiet()).child(lang.to_owned()).child(switch);
     segs.skip();
     let picture = div().id(SharedString::from(format!("{id}-picture"))).role(A11yRole::Image);
     let body = match kept {
@@ -238,7 +238,7 @@ pub(super) fn diagram_row(lang: &str, code: &str, lines: &[Vec<loom_proto::block
             .child(gpui::img(image).absolute().inset_0().size_full().object_fit(gpui::ObjectFit::Contain)),
         Diagram::Svg(image, None) => picture.aria_label(format!("A {lang} diagram")).max_h(px(TALLEST)).child(gpui::img(image).max_w_full().max_h(px(TALLEST)).object_fit(gpui::ObjectFit::Contain)),
         // Its code read out (Mermaid reads as text; an SVG's markup wouldn't).
-        Diagram::Mermaid(laid) => picture.aria_label(diagram_label(lang, code)).w_full().child(Mermaid { font: px(font_px()), theme: super::render::theme(), laid }),
+        Diagram::Mermaid(laid) => picture.aria_label(diagram_label(lang, code)).w_full().child(Mermaid { font: px(FONT_PX), theme: super::render::theme(), laid }),
     };
     div().flex().flex_col().mb(px(14.0)).child(head).child(body).into_any_element()
 }

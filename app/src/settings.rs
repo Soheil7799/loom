@@ -377,7 +377,7 @@ impl Settings {
         &[
             ("Appearance", "theme", "Theme"),
             ("Appearance", "theme_mode", "Dark or light"),
-            ("Appearance", "text_scale", "Conversation text size"),
+            ("Appearance", "text_scale", "Text size"),
             ("Appearance", "terminal_font", "Terminal font"),
             ("General", "editor", "Program that opens files"),
             ("General", "deck_order", "Home's widgets: their order, sizes, and those hidden"),
@@ -501,9 +501,9 @@ impl Render for Settings {
                     .child(control_row("Dark or light", "", self.mark("theme_mode", segmented("theme_mode", "Dark or light", self.control("theme_mode"), &[("dark", "Dark"), ("light", "Light"), ("", "System")], values["theme_mode"].as_str().unwrap_or(""))), &theme))
                     .section("Text")
                     .child(control_row(
-                        "Conversation text size",
-                        "Ctrl+= and Ctrl+- change it too.",
-                        self.mark("text_scale", Slider::new("text_scale", "Conversation text size", self.control("text_scale"), SCALES.len(), stop, |i, _, _| Settings::set("text_scale", json!(SCALES[i]))).value(scale, format!("{:.0}%", scale * 100.)).range(SCALES[0], SCALES[SCALES.len() - 1])),
+                        "Text size",
+                        "Everything in loom's windows grows with it. Ctrl+= and Ctrl+- change it too.",
+                        self.mark("text_scale", Slider::new("text_scale", "Text size", self.control("text_scale"), SCALES.len(), stop, |i, _, _| Settings::set("text_scale", json!(SCALES[i]))).value(scale, format!("{:.0}%", scale * 100.)).range(SCALES[0], SCALES[SCALES.len() - 1])),
                         &theme,
                     ))
                     .child(control_row("Terminal font", "The scratch terminal and the Jobs panel's terminals.", self.dropdown("terminal_font", "Terminal font", fonts, &font, Some(first), &theme, cx), &theme));

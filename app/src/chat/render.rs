@@ -46,11 +46,6 @@ pub fn set_theme(theme: Theme) {
 }
 
 thread_local! {
-    /// The text zoom (Ctrl+= / Ctrl+-, the `text_scale` setting), set as the theme is.
-    static SCALE: Cell<f32> = const { Cell::new(1.0) };
-}
-
-thread_local! {
     /// What was just copied, in which chat (a reply's `reply:n`, or a code box's text): its
     /// Copy reads Copied for a moment; and the chat whose rows are being drawn.
     static COPIED: std::cell::RefCell<Option<(gpui::EntityId, String)>> = const { std::cell::RefCell::new(None) };
@@ -73,15 +68,6 @@ pub fn drawing(chat: gpui::EntityId) {
 
 fn copied(key: &str) -> bool {
     COPIED.with_borrow(|c| c.as_ref().is_some_and(|(chat, k)| Some(*chat) == DRAWING.get() && k == key))
-}
-
-pub fn set_scale(scale: f32) {
-    SCALE.set(scale);
-}
-
-/// The text's size, zoomed.
-pub fn font_px() -> f32 {
-    FONT_PX * SCALE.get()
 }
 
 pub fn theme() -> Theme {
@@ -195,7 +181,7 @@ pub fn segment_texts(m: &Message) -> Vec<String> {
 
 
 fn text_line(line: &Line, text_color: Hsla, segs: &mut Segs) -> AnyElement {
-    let base = font_px();
+    let base = FONT_PX;
     let row = div().w_full();
     let row = if line.rtl { row.text_right() } else { row };
     match &line.kind {
@@ -319,7 +305,7 @@ pub(super) fn code_block(
                     .gap(px(4.0))
                     .px(px(8.0))
                     .pt(px(6.0))
-                    .text_size(px(font_px() * 0.85))
+                    .text_size(px(FONT_PX * 0.85))
                     .text_color(quiet)
                     .child(lang.to_owned())
                     .child(
@@ -359,7 +345,7 @@ pub(super) fn code_block(
                 // Code reads left to right, even a line that starts with a Persian comment.
                 .text_direction(gpui::TextDirection::Ltr)
                 .font_family(MONO)
-                .text_size(px(font_px() * 0.92))
+                .text_size(px(FONT_PX * 0.92))
                 .line_height(relative(CODE_LINE_HEIGHT))
                 .child(segs.text((text.into(), runs, Links::new()))),
         )
@@ -398,7 +384,7 @@ fn table(
         if head {
             r = r
                 .bg(fg(TABLE_HEAD_ALPHA))
-                .text_size(px(font_px() * 0.9))
+                .text_size(px(FONT_PX * 0.9))
                 .font_weight(FontWeight::BOLD);
         } else {
             r = r.border_t_1().border_color(fg(TABLE_ROW_LINE_ALPHA));
@@ -561,7 +547,7 @@ fn tool_row(m: &Message, part: &Part, segs: &mut Segs, act: &Do) -> AnyElement {
         runs.push(run(text.len() - at, fg(TOOL_ALPHA)));
     }
     segs.next = part.seg0;
-    let line = div().px(px(8.0)).py(px(2.0)).font_family(MONO).text_size(px(font_px() * 0.92)).text_color(fg(TOOL_ALPHA)).when(!m.tools.is_empty(), |d| d.truncate()).child(segs.text((text.clone().into(), runs, Links::new())));
+    let line = div().px(px(8.0)).py(px(2.0)).font_family(MONO).text_size(px(FONT_PX * 0.92)).text_color(fg(TOOL_ALPHA)).when(!m.tools.is_empty(), |d| d.truncate()).child(segs.text((text.clone().into(), runs, Links::new())));
     let (id, open) = match (m.folded, m.tools.get(part.block)) {
         _ if m.tools.is_empty() => return notice_row(m, line, act),
         (true, _) => (m.id.clone(), false),
@@ -596,7 +582,7 @@ fn tool_row(m: &Message, part: &Part, segs: &mut Segs, act: &Do) -> AnyElement {
             .flex_shrink_0()
             .px(px(6.0))
             .rounded(px(4.0))
-            .text_size(px(font_px() * 0.8))
+            .text_size(px(FONT_PX * 0.8))
             .text_color(quiet())
             .cursor_pointer()
             .hover(|s| s.text_color(fg(1.0)).bg(fg(0.06)))
@@ -613,7 +599,7 @@ fn tool_row(m: &Message, part: &Part, segs: &mut Segs, act: &Do) -> AnyElement {
     // A call under way a while: how long so far (beside its line, not in its text: selections
     // and the reader keep the line as it is; the chat redraws it each second, mod.rs).
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
-    let so_far = super::model::running_for(m, part.block, now).map(|ms| div().flex_shrink_0().font(loom_ui::fonts::digits(FontWeight::NORMAL)).text_size(px(font_px() * 0.8)).text_color(quiet()).child(super::model::running_label(ms)));
+    let so_far = super::model::running_for(m, part.block, now).map(|ms| div().flex_shrink_0().font(loom_ui::fonts::digits(FontWeight::NORMAL)).text_size(px(FONT_PX * 0.8)).text_color(quiet()).child(super::model::running_label(ms)));
     div()
         .flex()
         .flex_col()
@@ -632,7 +618,7 @@ fn notice_row(m: &Message, line: gpui::Div, act: &Do) -> AnyElement {
 
 /// An open call's detail: its diffs (removed and added lines) and what it printed or said.
 fn detail_view(tool: &Tool) -> AnyElement {
-    let mono = |text: String, color: Hsla| div().font_family(MONO).text_size(px(font_px() * 0.85)).text_color(color).child(text);
+    let mono = |text: String, color: Hsla| div().font_family(MONO).text_size(px(FONT_PX * 0.85)).text_color(color).child(text);
     let mut out = div().flex().flex_col().gap(px(4.0)).ml(px(18.0)).mb(px(6.0)).px(px(10.0)).py(px(6.0)).rounded(px(6.0)).bg(fg(CODE_BG_ALPHA));
     // A command: what ran, and how it ended.
     if let Some(command) = &tool.command {
@@ -656,7 +642,7 @@ fn detail_view(tool: &Tool) -> AnyElement {
                     .flex()
                     .flex_col()
                     .child(mono(format!("{path}  +{added} −{removed}"), quiet()))
-                    .children(crate::diffview::rows(hunks).into_iter().map(|(h, l)| crate::diffview::row(&hunks[h], l, &theme, font_px() * 0.85)))
+                    .children(crate::diffview::rows(hunks).into_iter().map(|(h, l)| crate::diffview::row(&hunks[h], l, &theme, FONT_PX * 0.85)))
                     .into_any_element()
             }
             Detail::Text(text) => mono(text.trim_end().to_owned(), fg(TOOL_ALPHA)).into_any_element(),
@@ -690,7 +676,7 @@ fn under_button(msg: usize, label: &'static str, spoken: &'static str, what: fn(
                 .tab_index(0)
                 .px(px(6.0))
                 .rounded(px(4.0))
-                .text_size(px(font_px() * 0.8))
+                .text_size(px(FONT_PX * 0.8))
                 .text_color(quiet())
                 .cursor_pointer()
                 // Shown while the pointer is over its row (or it has the keyboard).
@@ -736,7 +722,7 @@ fn question_row(q: &Question, act: &Do, forms: &Forms, boxes: &FormBoxes, cwd: O
         return findings_card(q, findings, cwd, act);
     }
     if !q.waiting {
-        return div().px(px(8.0)).py(px(2.0)).font_family(MONO).text_size(px(font_px() * 0.92)).text_color(fg(TOOL_ALPHA)).child(question_line(q)).into_any_element();
+        return div().px(px(8.0)).py(px(2.0)).font_family(MONO).text_size(px(FONT_PX * 0.92)).text_color(fg(TOOL_ALPHA)).child(question_line(q)).into_any_element();
     }
     let mut card = div()
         .id(SharedString::from(format!("question-{}", q.entry)))
@@ -887,7 +873,7 @@ fn findings_card(q: &Question, findings: &[model::Finding], cwd: Option<&std::pa
                 .aria_label(format!("Open {shown}"))
                 .tab_index(0)
                 .font_family(MONO)
-                .text_size(px(font_px() * 0.88))
+                .text_size(px(FONT_PX * 0.88))
                 .text_color(accent(1.0))
                 .cursor_pointer()
                 .hover(|d| d.underline())
@@ -909,7 +895,7 @@ fn findings_card(q: &Question, findings: &[model::Finding], cwd: Option<&std::pa
                             .gap(px(2.0))
                             .child(file)
                             .child(div().child(f.summary.clone()))
-                            .when(!f.detail.is_empty(), |d| d.child(div().text_size(px(font_px() * 0.88)).text_color(quiet()).child(f.detail.clone()))),
+                            .when(!f.detail.is_empty(), |d| d.child(div().text_size(px(FONT_PX * 0.88)).text_color(quiet()).child(f.detail.clone()))),
                     ),
             );
         }
@@ -1006,9 +992,9 @@ fn option_row(id: SharedString, name: String, about: &str, preview: &str, on: bo
                 .flex_col()
                 .gap(px(2.0))
                 .child(div().child(name))
-                .when(!about.is_empty(), |d| d.child(div().text_size(px(font_px() * 0.88)).text_color(if on { theme().on_selected_quiet() } else { quiet() }).child(about.to_owned())))
+                .when(!about.is_empty(), |d| d.child(div().text_size(px(FONT_PX * 0.88)).text_color(if on { theme().on_selected_quiet() } else { quiet() }).child(about.to_owned())))
                 .when(!preview.is_empty(), |d| {
-                    d.child(div().mt(px(4.0)).px(px(10.0)).py(px(6.0)).rounded(px(6.0)).bg(fg(CODE_BG_ALPHA)).font_family(MONO).text_size(px(font_px() * 0.85)).whitespace_normal().child(preview.to_owned()))
+                    d.child(div().mt(px(4.0)).px(px(10.0)).py(px(6.0)).rounded(px(6.0)).bg(fg(CODE_BG_ALPHA)).font_family(MONO).text_size(px(FONT_PX * 0.85)).whitespace_normal().child(preview.to_owned()))
                 }),
         )
         .into_any_element()

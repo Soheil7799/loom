@@ -8,7 +8,7 @@ impl Agents {
         self.feeds.settings.as_ref().and_then(|f| f.items().first().cloned()).unwrap_or_default()
     }
 
-    /// The theme and the text zoom follow the settings, whoever changed them.
+    /// The theme and the text size follow the settings, whoever changed them.
     pub(super) fn apply_settings(&mut self, cx: &mut Context<Self>) {
         let s = self.settings();
         if s.is_null() {
@@ -30,18 +30,14 @@ impl Agents {
         }
         let theme = crate::themes::theme(s["theme"].as_str().unwrap_or("nocturne"), crate::themes::is_dark(s["theme_mode"].as_str().unwrap_or(""), cx));
         let scale = s["text_scale"].as_f64().unwrap_or(1.0) as f32;
-        let old = cx.try_global::<TextScale>().map_or(1.0, |t| t.0);
-        // Each only when it changed: the theme's observers colour every chat and file again
-        // (Ctrl+= changes the scale alone).
+        // Only when it changed: the theme's observers colour every chat and file again.
         let recoloured = theme != Theme::of(cx);
         if recoloured {
             cx.set_global(theme);
-        }
-        if scale != old {
-            cx.set_global(TextScale(scale));
-        }
-        if recoloured || scale != old {
             cx.refresh_windows();
+        }
+        if scale != TextScale::of(cx) {
+            TextScale::set(scale, cx);
         }
     }
 

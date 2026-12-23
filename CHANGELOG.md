@@ -24,6 +24,8 @@ on-device speech recognition first. Releases up to 0.8.2 stay MIT.
 - **Select an element** in the agents' browser and send it to the agent.
 - **Attach pictures** with a button beside the microphone.
 - **Hold notices** for a while and get one summary after.
+- **Text size for the whole window.** Ctrl+= and Ctrl+-, or Settings, now grow the sidebar, Home,
+  menus and icons with the conversation, not the conversation alone.
 - **Usage history** over 30 and 90 days.
 - A switch that turns off Claude Code's telemetry for loom's agents.
 

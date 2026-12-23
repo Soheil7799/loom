@@ -144,10 +144,27 @@ actions!(
     ]
 );
 
-/// The text zoom (the `text_scale` setting), for the chats to draw with.
-pub struct TextScale(pub f32);
+/// How big loom's windows draw everything (the `text_scale` setting): 1.0 as the desktop asks.
+pub struct TextScale(f32);
 
 impl gpui::Global for TextScale {}
+
+impl TextScale {
+    pub fn of(cx: &App) -> f32 {
+        cx.try_global::<TextScale>().map_or(1.0, |t| t.0)
+    }
+
+    /// Every window drawn at `scale` from now on: text, rows and icons alike.
+    fn set(scale: f32, cx: &mut App) {
+        cx.set_global(TextScale(scale));
+        // (once the window this is called from is free again)
+        cx.defer(move |cx| {
+            for window in cx.windows() {
+                window.update(cx, |_, window, cx| window.set_zoom(scale, cx)).ok();
+            }
+        });
+    }
+}
 
 /// loomd and this window stopped, and the newly installed window started (it starts its
 /// loomd): a moment after this one is gone, as there is one window per app id.
@@ -207,7 +224,7 @@ fn flip_calm() -> bool {
     calm
 }
 
-/// Ctrl+= / Ctrl+- / Ctrl+0: the text zoom one step up, down (70 % to 160 %), or back.
+/// Ctrl+= / Ctrl+- / Ctrl+0: the text size one step up, down (70 % to 160 %), or back.
 fn zoom_text(step: f64, current: f64) {
     let scale = if step == 0.0 { 1.0 } else { ((current + step) * 10.0).round().clamp(7.0, 16.0) / 10.0 };
     conn::command("loom window", "set_settings", json!({ "changes": { "text_scale": scale } }));
@@ -230,7 +247,7 @@ struct Feeds {
     closed: Option<Feed>,
     /// What agents ask of the user beyond the chat (`loom_open`: a file to see).
     asks: Option<Feed>,
-    /// loomd's settings: the theme, the text zoom and away mode follow them live.
+    /// loomd's settings: the theme, the text size and away mode follow them live.
     settings: Option<Feed>,
     /// For the palette only: drained as they change (nothing draws them).
     schedules: Option<Feed>,
